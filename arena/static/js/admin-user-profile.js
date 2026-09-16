@@ -30,6 +30,7 @@
         'confirmToggleCanEditModal',
         'confirmDisable2FAProfileModal',
         'confirmUnlockModal',
+        'confirmDeleteAccountModal',
     ];
     confirmModals.forEach(function (id) {
         const modal = document.getElementById(id);
@@ -46,4 +47,15 @@
             if (password) password.focus();
         });
     });
+
+    const deleteForm = document.querySelector('[data-account-delete-form]');
+    if (deleteForm) {
+        deleteForm.addEventListener('submit', function () {
+            const submit = deleteForm.querySelector('button[type="submit"]');
+            if (submit) {
+                submit.disabled = true;
+                submit.textContent = 'Deleting…';
+            }
+        });
+    }
 })();

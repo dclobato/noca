@@ -96,27 +96,43 @@ and is recorded as follow-on work.
 
 [Open issues](https://git.lobato.org:10880/dclobato/noca/issues?state=open)
 
-## Web
+## Reference implementations and limit calibration
 
-One idea, not an accepted contract: reference implementations
-(`good`/`wrong`/`slow`/`pass`) carried in the problem package and stored with the
+Reference implementations (`good`/`wrong`/`slow`/`pass`) stored with the Web
 problem, so limits can be *validated* — does the test data reject a wrong
-solution, does the time limit reject a slow one — rather than only derived from a
-single correct one; Arena is deliberately excluded.
+solution, does the time limit reject a slow one — rather than only derived from
+a single correct one. Calibration changes limits and takes per-resource maxima
+over every good source; validation checks the current limits and never changes
+them. Both stay explicit administrator actions, and a problem carries an
+explicit `manual` or `derived` limit mode enforced at the service boundary
+rather than only in the form. A problem may hold no references at all, but any
+nonempty set must cover good, wrong and slow.
 
-[Open `web` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=50&state=open)
+The transport and execution halves follow: a bumped problem-package format that
+Web round-trips and Arena parses and then discards with an explicit notice,
+validation reusing the existing non-scoring solution-test path as asynchronous
+batches whose expectations are snapshotted and never rewritten by later edits,
+and a bumped contest-backup format that preserves authored sources together
+with the mode. The umbrella still carries `idea`, but it has been split into
+six dependency-ordered children — storage, calibration, packages, validation
+batches, the limits-page action and history, and backups — which do not, and
+which are milestoned for the next release. Those children carry no module
+label, so the milestone is the way to reach them.
+
+[Open `web` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=50&state=open) ·
+[next milestone](https://git.lobato.org:10880/dclobato/noca/issues?milestone=12&state=open)
 
 ## Shared problem data and packages
 
-Two ideas outside the checker and token themes. Reaping derived objects on S3
-backends without lifecycle rules, which follows from the portability decision
-that NOCA rely only on features every S3-compatible provider has. And an
-evaluation of replacing JSON with TOML across the project, which concludes
-against it: TOML has no null, and the package format deliberately writes every
-key — as `null` where a producer cannot store it — so a consumer never has to
-guess whether absence means unset or unsupported. The narrow additive option it
-leaves open is a TOML *front end* for authoring a problem package, with JSON
-staying canonical.
+Two ideas outside the checker, token, and reference-implementation themes.
+Reaping derived objects on S3 backends without lifecycle rules, which follows
+from the portability decision that NOCA rely only on features every
+S3-compatible provider has. And an evaluation of replacing JSON with TOML
+across the project, which concludes against it: TOML has no null, and the
+package format deliberately writes every key — as `null` where a producer
+cannot store it — so a consumer never has to guess whether absence means unset
+or unsupported. The narrow additive option it leaves open is a TOML *front end*
+for authoring a problem package, with JSON staying canonical.
 
 [Open `shared` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=49&state=open)
 

@@ -19,6 +19,7 @@ from shared.services.user_presence import (
     count_online_users,
     get_users_online_map,
     get_users_presence_values,
+    list_online_user_ids,
     mark_user_offline,
     mark_user_online,
     online_set_key,
@@ -51,6 +52,13 @@ class _FakeValkey:
             for member in [m for m, sc in members.items() if sc <= float(cutoff)]:
                 members.pop(member)
             return len(members)
+        if "ZRANGE" in script and "ZCARD" not in script:  # list (purge stale, then members)
+            (set_key,) = keys
+            (cutoff,) = argv
+            members = self.zsets.setdefault(set_key, {})
+            for member in [m for m, sc in members.items() if sc <= float(cutoff)]:
+                members.pop(member)
+            return sorted(members)
         if "ZADD" in script:  # mark online
             live_key, set_key = keys
             _ttl, score, member, *rest = argv
@@ -299,3 +307,43 @@ async def test_round_trip_against_real_valkey_db_15(valkey_client: Any) -> None:
     await valkey_client.expire(user_live_key("arena", "real-1"), 1)
     await asyncio.sleep(1.1)
     assert await get_users_online_map(valkey_client, domain="arena", user_ids=["real-1"]) == {"real-1": False}
+
+
+@pytest.mark.asyncio
+async def test_listing_the_online_ids_returns_none_when_the_client_fails() -> None:
+    """Unavailability is None, never an empty set: a caller must not filter on a guess."""
+    client = _FakeValkey(fail=True)
+
+    assert await list_online_user_ids(client, domain="arena", ttl_seconds=60) is None
+
+
+@pytest.mark.asyncio
+async def test_listing_the_online_ids_distinguishes_an_empty_population() -> None:
+    """Nobody online is a real answer, and it is an empty set rather than None."""
+    client = _FakeValkey()
+
+    assert await list_online_user_ids(client, domain="arena", ttl_seconds=60) == set()
+
+
+@pytest.mark.asyncio
+async def test_listing_the_online_ids_returns_the_marked_users_and_drops_the_stale_ones() -> None:
+    """A member whose last-seen score aged past the TTL is purged before the read."""
+    client = _FakeValkey()
+    await mark_user_online(client, domain="arena", user_id="u1", ttl_seconds=60)
+    await mark_user_online(client, domain="arena", user_id="u2", ttl_seconds=60)
+    # Age u2 well past the freshness window without touching its live key, so the
+    # purge inside the script is the only thing that can exclude it.
+    client.zsets[online_set_key("arena")]["u2"] = time.time() - 3600
+
+    assert await list_online_user_ids(client, domain="arena", ttl_seconds=60) == {"u1"}
+
+
+@pytest.mark.asyncio
+async def test_listing_the_online_ids_is_namespaced_by_domain() -> None:
+    """The Arena and contest populations never bleed into one another."""
+    client = _FakeValkey()
+    await mark_user_online(client, domain="arena", user_id="u1", ttl_seconds=60)
+    await mark_user_online(client, domain="contest", user_id="u2", ttl_seconds=60)
+
+    assert await list_online_user_ids(client, domain="arena", ttl_seconds=60) == {"u1"}
+    assert await list_online_user_ids(client, domain="contest", ttl_seconds=60) == {"u2"}

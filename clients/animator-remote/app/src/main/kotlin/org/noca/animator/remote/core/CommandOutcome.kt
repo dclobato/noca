@@ -92,6 +92,17 @@ enum class ControllerLeaseState {
     READ_ONLY,
     LOST,
     UNAVAILABLE,
+
+    /**
+     * The animator refused this app's version and will never grant it a lease.
+     *
+     * Terminal, and deliberately not [UNAVAILABLE]: an unavailable lease is
+     * worth retrying and a refused version is not, so folding the two together
+     * would leave an operator tapping "Retry lease" at a problem only a new APK
+     * fixes. It is also not [READ_ONLY] or [LOST], which both say a *controller*
+     * took the scope and invite a takeover that cannot work either.
+     */
+    UPGRADE_REQUIRED,
 }
 
 /**
@@ -135,6 +146,19 @@ sealed interface LeaseOutcome {
     data object AuthFailure : LeaseOutcome
     data object Released : LeaseOutcome
     data object Suppressed : LeaseOutcome
+
+    /**
+     * The animator refused this app's version; no lease will ever be granted.
+     *
+     * Both fields are nullable because a proxy can damage the body on the way
+     * back. The status alone is the decision -- the text only improves what the
+     * banner can say -- so a mangled body must not demote the outcome to a
+     * retryable [Unavailable].
+     *
+     * @property detail The server's own explanation, when it arrived intact.
+     * @property serverVersion The animator's version, for the operator to quote.
+     */
+    data class UpgradeRequired(val detail: String?, val serverVersion: String?) : LeaseOutcome
 }
 
 /**
@@ -163,6 +187,11 @@ enum class HeartbeatStep {
 /**
  * Pure decision for the heartbeat loop, so the "a suppressed renewal must not
  * kill the ticker" rule is testable on a plain JVM without Android types.
+ *
+ * [LeaseOutcome.UpgradeRequired] needs no branch of its own: it falls to
+ * [HeartbeatStep.TERMINATE], which is exactly right. A version the animator has
+ * refused will be refused again a tick later, so the only thing a retry could
+ * add is a doomed request behind a banner the operator is already reading.
  */
 fun heartbeatStep(outcome: LeaseOutcome, missedHeartbeats: Int): HeartbeatStep = when {
     outcome is LeaseOutcome.Active -> HeartbeatStep.CONFIRMED

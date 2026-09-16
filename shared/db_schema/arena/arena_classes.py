@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -195,6 +195,12 @@ arena_problem_sets = Table(
         DateTime(timezone=True),
         nullable=True,
         comment="Deadline: submissions are accepted up to this moment (date/time).",
+    ),
+    Column(
+        "membership_frozen_at",
+        DateTime(timezone=True),
+        nullable=True,
+        comment="When problem membership became immutable after closure or snapshotting.",
     ),
     _created_at_column(),
     _updated_at_column(),

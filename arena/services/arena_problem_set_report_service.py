@@ -35,7 +35,9 @@ from arena.services.arena_problem_set_service import (
 )
 from shared.db_schema.arena import (
     arena_classes,
+    arena_problem_set_membership_snapshots,
     arena_problem_set_problems,
+    arena_problem_set_result_snapshots,
     arena_problem_sets,
     arena_problems,
     arena_submission_judgments,
@@ -138,6 +140,43 @@ async def list_users_best_verdicts(
     """List each submitting user's best verdict per set problem (assigned teacher/admin)."""
     _problem_set, arena_class = await _load_set_and_class(session, set_id)
     _assert_teacher(arena_class, actor_id=actor_id, actor_role=actor_role)
+    if _problem_set.membership_frozen_at is not None:
+        history_rows = await session.execute(
+            select(
+                arena_problem_set_result_snapshots.c.user_id,
+                arena_users.c.nome,
+                arena_problem_set_result_snapshots.c.snapshot_problem_key,
+                arena_problem_set_membership_snapshots.c.arena_number,
+                arena_problem_set_result_snapshots.c.best_verdict,
+            )
+            .select_from(
+                arena_problem_set_result_snapshots.join(
+                    arena_problem_set_membership_snapshots,
+                    (
+                        arena_problem_set_membership_snapshots.c.problem_set_id
+                        == arena_problem_set_result_snapshots.c.problem_set_id
+                    )
+                    & (
+                        arena_problem_set_membership_snapshots.c.snapshot_problem_key
+                        == arena_problem_set_result_snapshots.c.snapshot_problem_key
+                    ),
+                ).join(arena_users, arena_users.c.id == arena_problem_set_result_snapshots.c.user_id)
+            )
+            .where(arena_problem_set_result_snapshots.c.problem_set_id == set_id)
+            .order_by(arena_users.c.nome, arena_problem_set_membership_snapshots.c.arena_number)
+        )
+        historical = history_rows.all()
+        if historical:
+            return [
+                UserProblemVerdictRow(
+                    user_id=row.user_id,
+                    user_name=row.nome,
+                    problem_id=row.snapshot_problem_key,
+                    arena_number=row.arena_number,
+                    best_verdict=row.best_verdict,
+                )
+                for row in historical
+            ]
     grouped = await _set_tied_verdicts(session, set_id)
     user_ids = {user_id for user_id, _ in grouped}
     if not user_ids:

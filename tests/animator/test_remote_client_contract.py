@@ -30,6 +30,13 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
+from animator.models.client_version import (
+    CLIENT_VERSION_ERROR_CODE,
+    CLIENT_VERSION_HEADER,
+    CLIENT_VERSION_STATUS,
+    incompatibility_detail,
+    major_of,
+)
 from animator.models.command_receipt import IDEMPOTENCY_KEY_PATTERN
 from animator.models.control import JumpTeamRequest, StartRevealRequest
 from animator.models.responses import ContestMetaResponse, ProblemMeta, RevealProjectionResponse, SiteMeta
@@ -276,15 +283,89 @@ def test_kotlin_unusable_state_detail_matches_the_server() -> None:
 def test_kotlin_definitive_statuses_match_the_stated_refusals() -> None:
     """The client's "nothing was applied" set matches the documented statuses.
 
-    ``400/403/404/409/422`` are the refusals the server states; everything else,
-    including the store's ``503``, must stay ambiguous so a command whose outcome
-    is unknown can never be replayed into a double reveal.
+    ``400/403/404/409/422`` are the refusals the server states, joined by the
+    ``426`` it answers a control client whose major version it cannot accept --
+    raised in a dependency, before any handler or fenced save, so "nothing was
+    applied" holds there by construction. Everything else, including the store's
+    ``503``, must stay ambiguous so a command whose outcome is unknown can never
+    be replayed into a double reveal.
     """
     source = _kotlin("CommandClient.kt")
     match = re.search(r"DEFINITIVE_STATUSES\s*:\s*Set<Int>\s*=\s*setOf\(([^)]*)\)", source)
     assert match, "could not find DEFINITIVE_STATUSES in the Kotlin client"
-    statuses = {int(value.strip()) for value in match.group(1).split(",") if value.strip()}
-    assert statuses == {400, 403, 404, 409, 422}
+    members = {value.strip() for value in match.group(1).split(",") if value.strip()}
+    assert members == {"400", "403", "404", "409", "422", "UPGRADE_REQUIRED_STATUS"}
+
+
+def test_kotlin_client_version_contract_matches_the_server() -> None:
+    """Header, status, and diagnostic code are compared as exact literals.
+
+    All three are the wire: a renamed header makes every remote unverifiable and
+    therefore refused, the status drives the app's terminal "update required"
+    state, and the code identifies that refusal in diagnostics without parsing
+    its prose.
+    """
+    source = _kotlin("CommandClient.kt")
+    header = re.search(r'CLIENT_VERSION_HEADER\s*:\s*String\s*=\s*"([^"]+)"', source)
+    status = re.search(r"UPGRADE_REQUIRED_STATUS\s*:\s*Int\s*=\s*(\d+)", source)
+    code = re.search(r'CLIENT_VERSION_ERROR_CODE\s*:\s*String\s*=\s*"([^"]+)"', source)
+    assert header, "could not find CLIENT_VERSION_HEADER in the Kotlin client"
+    assert status, "could not find UPGRADE_REQUIRED_STATUS in the Kotlin client"
+    assert code, "could not find CLIENT_VERSION_ERROR_CODE in the Kotlin client"
+    assert header.group(1) == CLIENT_VERSION_HEADER
+    assert int(status.group(1)) == CLIENT_VERSION_STATUS
+    assert code.group(1) == CLIENT_VERSION_ERROR_CODE
+
+
+def test_kotlin_upgrade_required_model_names_every_response_field() -> None:
+    """The refusal fixture is the body the server's handler actually builds."""
+    payload = _fixture("upgrade-required.json")
+    assert payload["code"] == CLIENT_VERSION_ERROR_CODE
+    assert payload["required_major"] == major_of(payload["server_version"])
+    assert payload["detail"] == incompatibility_detail(payload["client_version"], payload["server_version"])
+
+    source = _kotlin("ApiModels.kt")
+    serial_names = _serial_names(source)
+    properties = _property_names(source)
+    missing = sorted(key for key in payload if key not in serial_names and _camel(key) not in properties)
+    assert not missing
+
+
+def test_update_required_is_wired_through_every_android_layer() -> None:
+    """The refusal reaches the operator as its own notice, not as a lease error.
+
+    Nothing fails loudly if a layer drops it: the app would simply present a
+    version mismatch as "control unavailable" and send the operator retrying,
+    which is precisely the on-stage confusion this contract removes. Each hop is
+    pinned instead.
+    """
+    assert "fun parseUpgradeRequired(body: String): UpgradeRequiredError?" in _kotlin("ApiModels.kt")
+    assert "leaseState = ControllerLeaseState.UPGRADE_REQUIRED" in _kotlin("CommandClient.kt")
+    assert "data class UpgradeRequired(" in _kotlin("CommandOutcome.kt")
+    assert "clientVersion = BuildConfig.VERSION_NAME" in _kotlin("../ui/RemoteViewModel.kt")
+    assert "data class UpdateRequiredNotice(" in _kotlin("../ui/RemoteViewModel.kt")
+    assert "UpdateRequiredBanner(state.updateRequired)" in _kotlin("../ui/RemoteScreen.kt")
+    assert '"Update required"' in _kotlin("../ui/RemoteScreen.kt")
+
+
+def test_the_browser_panel_states_its_version_too() -> None:
+    """Both shipped controllers are gated by the same rule, so both must comply.
+
+    The panel is served by the animator it talks to, so it can only mismatch on
+    a stale cached page -- but the server has no way to tell that apart from any
+    other unverifiable client, and exempting it would leave a bypass an old APK
+    could imitate.
+    """
+    static = _REPO_ROOT / "animator" / "static" / "js"
+    lease_js = (static / "control-lease.js").read_text(encoding="utf-8")
+    control_js = (static / "control.js").read_text(encoding="utf-8")
+    template = (_REPO_ROOT / "animator" / "template" / "control.html").read_text(encoding="utf-8")
+
+    assert f'CLIENT_VERSION_HEADER = "{CLIENT_VERSION_HEADER}"' in lease_js
+    assert f"UPGRADE_REQUIRED_STATUS = {CLIENT_VERSION_STATUS}" in lease_js
+    assert "leaseApi.CLIENT_VERSION_HEADER" in control_js
+    assert "leaseApi.UPGRADE_REQUIRED_STATUS" in control_js
+    assert 'data-client-version="{{ app_version }}"' in template
 
 
 def test_projector_count_is_wired_through_every_android_layer() -> None:

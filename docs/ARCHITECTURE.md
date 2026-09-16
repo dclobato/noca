@@ -29,7 +29,10 @@ NOCA is split into nine main runtime modules:
 - `web/`: the FastAPI application that serves HTML pages, handles authentication, enforces authorization, manages contests/problems/users, and creates judging work
 - `autojudge/`: the asynchronous judge worker that consumes queued judgments, compiles and runs submissions inside containers, and writes results back
 - `arena/`: the FastAPI application that serves the Arena platform, with its own user identity domain, OTP-protected accounts, and login history
-- `rating/`: the single-replica Arena rating worker that periodically recomputes problem difficulty, user scores, and affiliation ratings, and publishes the next-cycle timestamp to Valkey for the Arena footer
+- `rating/`: the single-replica Arena rating worker that snapshots newly closed
+  problem sets, periodically recomputes problem difficulty, user scores, and
+  affiliation ratings, and publishes the next-cycle timestamp to Valkey for the
+  Arena footer
 - `aiassistant/`: the Arena AI review worker that dequeues AI review jobs,
   uses the OpenAI Responses API for user-key reviews, uses the OpenAI Batch API
   for platform-key reviews, and stores feedback in the database
@@ -50,8 +53,9 @@ NOCA is split into nine main runtime modules:
 Those modules are intentionally separated. The web app owns contest-admin
 workflows; the autojudge owns untrusted-code execution and verdict production;
 the arena owns public participant registration and authentication; the rating
-worker owns periodic rating recomputation cycles so they run exactly once
-regardless of how many Arena replicas are deployed; the aiassistant worker owns
+worker owns closed-set snapshotting and periodic rating recomputation cycles so
+they run exactly once regardless of how many Arena replicas are deployed; the
+aiassistant worker owns
 external AI provider calls and cost recording; the mailer owns every
 conversation with the email provider, so no HTTP process blocks on SMTP and the
 deployment's sending rate is set in exactly one place; the health monitor owns
@@ -101,11 +105,18 @@ fail-open rule.
 
 That wording is deployment-changeable without a rebuild. Web and Arena read
 optional TOML overrides from `NOCA_EMAIL_TEMPLATE_OVERRIDE_DIR`, one namespace
-per module, mounted read-only into those two processes only -- the mailer
-receives messages that are already rendered and needs no such mount. The
-asymmetry that matters is between start and run: the tree is validated before a
-process serves traffic and any error refuses the start, because that is the one
-check every replica performs identically on the same tree, while an edit
+per module, mounted into those two processes only -- the mailer receives
+messages that are already rendered and needs no such mount. Neither process
+ever writes to that mount itself; the sample compose stack mounts it
+read-write only so `scripts/validate_email_templates.py --export`, baked into
+both images, can seed it from inside a running container with no repository
+checkout. An operator who wants that guaranteed at the filesystem level, not
+just by the code's own behavior, can mount it `:ro` instead and export from a
+host checkout.
+
+The asymmetry that matters is between start and run: the tree is validated
+before a process serves traffic and any error refuses the start, because that
+is the one check every replica performs identically on the same tree, while an edit
 published under a running process that does not validate is logged and the last
 valid version keeps sending. That retained version is per process, so replicas
 can disagree until the file is fixed -- which is why publication is an atomic
@@ -271,9 +282,16 @@ the reasoning behind them:
   clarification read state, problem-set release, contest backups, permanent
   contest removal, and the non-scoring solution-test tables) are in
   [ARCHITECTURE_WEB.md](ARCHITECTURE_WEB.md).
-- Arena identity, parental consent, the age shield, avatars, signup
-  reputation, Google identities, required announcements, and the worker
-  pause tables are in [ARCHITECTURE_ARENA.md](ARCHITECTURE_ARENA.md).
+- Rollback-safe destructive filesystem work in Web contest removal and Arena
+  problem deletion shares `shared/services/file_quarantine.py`. Domain services
+  discover and validate their own paths; the shared primitive only moves,
+  restores, or finalizes already-approved targets after the database outcome.
+- Arena identity, parental consent, the age shield, permanent account deletion,
+  avatars, signup reputation, Google identities, required announcements, and
+  the worker pause tables are in
+  [ARCHITECTURE_ARENA.md](ARCHITECTURE_ARENA.md). Deletion coordinates Arena,
+  rating, autojudge, and AI assistant database writes through the shared
+  account-lifecycle locks.
 - Badges, the difficulty histogram, and the author's difficulty estimate are
   in [ARCHITECTURE_RATING.md](ARCHITECTURE_RATING.md).
 - The animator gate, medal cutoffs, and operator secrets are in

@@ -55,6 +55,7 @@ from aiassistant.reviewer import ReviewResult, call_ai_review
 from shared.app_logging import configure_logging, log_settings
 from shared.db_schema.custom_types import init_encrypted_string
 from shared.enumerations import ARENA_AI_BATCH_JOB_TERMINAL_STATUSES, Environment
+from shared.services.arena_account_lifecycle import lock_arena_submission
 from shared.services.security_events import record_security_event
 from shared.services.startup_wait import wait_for_db, wait_for_valkey
 from shared.services.valkey_service import (
@@ -285,6 +286,9 @@ async def _process_job_online(
             exc,
         )
         async with db.begin() as conn:
+            if not await lock_arena_submission(conn, submission_id):
+                await complete_arena_ai_review_job(valkey_runtime, submission_id)
+                return
             await clear_submit_to_ai_flag(conn, submission_id)
             await store_ai_review_failed_notification(conn, submission, is_user_key=True)
         await complete_arena_ai_review_job(valkey_runtime, submission_id)
@@ -292,6 +296,9 @@ async def _process_job_online(
 
     cost_micros = round(result.total_cost * 1_000_000) if result.total_cost is not None else None
     async with db.begin() as conn:
+        if not await lock_arena_submission(conn, submission_id):
+            await complete_arena_ai_review_job(valkey_runtime, submission_id)
+            return
         await store_ai_review_result(
             conn,
             submission_id=submission_id,

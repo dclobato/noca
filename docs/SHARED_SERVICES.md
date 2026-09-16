@@ -269,6 +269,35 @@ Notes:
 
 ---
 
+## `arena_problem_set_snapshots.py`
+
+Purpose:
+- write self-contained membership and per-student result history when an Arena
+  problem set closes
+- provide one schema-only implementation shared by Arena's explicit **Stop
+  now** route and the standalone rating worker's natural-deadline pass
+
+Canonical location:
+- `shared/services/arena_problem_set_snapshots.py`
+
+Main entrypoints:
+- `snapshot_problem_set(session, *, set_id, now) -> int` — takes the
+  `arena:derived-data` advisory lock before the set-row lock, writes immutable
+  membership, best-verdict, accepted-rating, and total-rating rows, and returns
+  the number of submitting users captured
+- `snapshot_due_problem_sets(session, *, now) -> int` — snapshots elapsed sets
+  that still lack durable membership history, using each stored deadline as its
+  freeze timestamp
+
+Notes:
+- existing history is checked before the no-deadline validation, so migrated
+  legacy sets with a frozen snapshot and no deadline remain idempotent
+- functions flush but do not commit; the caller owns the transaction
+- the rating worker runs the due-set pass before recomputing problem ratings,
+  preserving the last completed rating state in newly closed sets
+
+---
+
 ## `arena_rating.py`
 
 Purpose:
@@ -2218,8 +2247,13 @@ Filesystem overrides (`NOCA_EMAIL_TEMPLATE_OVERRIDE_DIR`):
   file that cannot be stat-ed leaves the retained version sending
 - the retained version is in-memory and per process, so **replicas can disagree
   until the file is fixed**. Publication is therefore an atomic same-directory
-  rename, the same tree is mounted read-only into every replica, and per-container
-  edits are unsupported
+  rename, and the same tree is mounted into every replica
+- the mount need not be read-only for correctness -- Web and Arena never write
+  to it regardless of the permission the mount grants. The sample compose
+  stack mounts it read-write specifically so `--export` (below) can run inside
+  a container with no repository checkout; an operator who never does that and
+  wants the guarantee enforced at the filesystem level can mount it `:ro`
+  instead
 - an override may record `based_on`, the digest of the default it was written
   from (`default_digest`, over the default's subject and body rather than its raw
   bytes). Drift never refuses an override; it is reported by `describe()` and by
@@ -2227,7 +2261,11 @@ Filesystem overrides (`NOCA_EMAIL_TEMPLATE_OVERRIDE_DIR`):
 - `scripts/validate_email_templates.py <web|arena> <root>` runs the startup
   check offline and adds what only an author needs: `--list` (keys and their
   placeholder contracts), `--export` (packaged defaults, digest-stamped),
-  `--preview` (sample-value render, naming override or default), `--force`
+  `--preview` (sample-value render, naming override or default), `--force`.
+  The script is baked into both the `web` and `arena` images, so a field
+  deployment with no checkout runs it with `docker compose exec <web|arena>
+  python scripts/validate_email_templates.py <web|arena> /data/email_overrides
+  --export`, which writes straight into the read-write bind mount
 - the mailer receives rendered messages and needs no override mount; the setting
   therefore lives in the `webarena` env layer, not in `email`
 - `inspect_email_templates()` is read-only visibility for Web UberAdmins and
@@ -4217,10 +4255,15 @@ Key functions / constants:
 - `get_users_online_map(client, *, domain, user_ids) -> dict[str, bool]` — one batch `mget`; dedupes/caps ids; online means the key exists, whatever it holds
 - `get_users_presence_values(client, *, domain, user_ids) -> dict[str, str | None]` — the same `mget` path, returning the stored value (`None` = offline); for readers that want the address, not just yes/no
 - `count_online_users(client, *, domain, ttl_seconds) -> int | None` — `ZREMRANGEBYSCORE` to purge stale members, then `ZCARD`; returns `None` when unavailable (kept distinct from a real `0`)
+- `list_online_user_ids(client, *, domain, ttl_seconds) -> set[str] | None` — the same purge, then `ZRANGE` over the surviving members; answers "who is online at all" for a caller that must select or exclude the online population in one round-trip instead of one lookup per candidate. Returns `None` when unavailable, kept distinct from an empty set (nobody online), and is deliberately **uncapped** — a capped answer would report online users as offline, the one failure it exists to avoid. Being uncapped is a constraint on its callers: a caller that feeds the result into SQL must bind it as one array parameter rather than an `IN (...)` list (see `arena/services/admin_user_service.py::user_id_matches`), or a large population exhausts the driver's bind-parameter limit
 
 Notes:
-- accepts a `ValkeyRuntime` or a raw `valkey.asyncio.Valkey` client and never raises:
-  writes drop silently on outage, reads degrade to "everyone offline", and the count returns `None`
+- accepts a `ValkeyRuntime` or a raw `valkey.asyncio.Valkey` client and never raises, but the
+  degradations differ on purpose: writes drop silently; **batch status reads**
+  (`get_users_online_map`, `get_users_presence_values`) degrade to "everyone offline", which is the
+  right failure when decorating rows that render either way; **population reads**
+  (`count_online_users`, `list_online_user_ids`) return `None`, since their callers ask questions
+  *about* the population, where "cannot tell" and "nobody" must not be collapsed
 - model mirrors `valkey_service/worker_presence.py` (live key + TTL + batch read); the online
   sorted set adds global counting without enumerating keys (no `SCAN`/set ops needed)
 - **readers key "online" on the key's existence, never on its literal value.** Both
@@ -4228,6 +4271,7 @@ Notes:
   disagree on which ids were asked for; the Web writer
   (`web/services/contest_presence.py`) stores the client address so the team
   status map can show where a team is, and Arena keeps the historical `"1"`
+- the Arena admin user list (`GET /admin/users`) reads `list_online_user_ids` **once per render** and uses that one population for both its Presence column and its `online` filter, so the two can never disagree about a row. `None` there is not rendered as "everybody offline": the filter is dropped and the page says presence is unavailable
 - the Arena footer counter reads a cached value refreshed by the `_online_users_count_poller`
   background task (`arena/main.py`), so `count_online_users` is not called per request
 - Arena wiring: `arena/routes/presence.py` (heartbeat + status endpoints),
@@ -4402,6 +4446,62 @@ starts, so a later edit to the language registry's
 read. Rows that predate the column were backfilled from the registry's current
 default, which is the best available estimate rather than a reconstruction — the
 value an old run really used was never recorded.
+
+---
+
+## `arena_account_lifecycle.py`
+
+Purpose:
+- coordinate permanent Arena account deletion with every process that can add
+  or rebuild data tied to an Arena user
+
+Canonical location:
+- `shared/services/arena_account_lifecycle.py`
+
+Main entrypoints:
+- `lock_arena_user(database, user_id)` — `SELECT ... FOR UPDATE` on the user;
+  submission creation takes this before inserting, and judge/AI result writers
+  take it before changing submission descendants
+- `lock_arena_submission(database, submission_id)` — resolve the owning user,
+  lock the user first, then lock the submission; returns false when deletion won
+- `lock_arena_derived_data(database)` — transaction advisory lock shared by
+  ratings, problem/user statistics, user heatmaps, and account deletion
+- `lock_arena_username(database, username)` — transaction advisory lock shared
+  by rename and deleted-handle reservation; signup checks reservations and
+  relies on the user-table uniqueness constraint for concurrent signups, so it
+  never holds this lock while sending registration mail
+
+Lock order is derived-data lock, user row, submission/judgment. Account deletion
+sets `ativo=false` and bumps `session_version` before removing descendants, but
+keeps those writes in the deletion transaction: a failed delete rolls them back
+and leaves a usable account. An in-flight app writer that already locked the
+user finishes first and its rows are then deleted; a later writer waits and
+finds the account gone. No other transaction observes the temporary inactive
+row. The shared derived-data lock prevents a rating or
+statistics rebuild from committing a snapshot calculated across the deletion.
+PostgreSQL uses `pg_advisory_xact_lock`; SQLite test runs need no advisory lock.
+
+---
+
+## `file_quarantine.py`
+
+Purpose:
+
+- coordinate destructive filesystem changes with a database transaction
+- restore moved artifacts when the transaction rolls back
+- erase quarantined artifacts only after commit, retaining diagnostic paths if
+  final cleanup fails
+
+Canonical location:
+
+- `shared/services/file_quarantine.py`
+
+`FileQuarantine.move()` moves an already-validated target into a hidden
+same-root directory. `restore()` reverses moves in last-in-first-out order.
+`discard()` removes quarantine directories after commit and raises
+`FileQuarantineFinalizationError` with every path that requires operator cleanup.
+Path discovery and containment remain domain responsibilities: Web contest
+removal and Arena problem lifecycle services pass only guarded paths.
 
 ---
 

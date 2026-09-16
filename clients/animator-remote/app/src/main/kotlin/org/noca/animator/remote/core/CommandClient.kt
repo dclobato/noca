@@ -42,14 +42,40 @@ import kotlinx.serialization.encodeToString
 // that for free from its event loop; here it is a precondition. The `busy` flag
 // is single-flight protection against overlapping operator taps, not a lock.
 
-/** Status codes that mean "the server refused and applied nothing". */
-val DEFINITIVE_STATUSES: Set<Int> = setOf(400, 403, 404, 409, 422)
+/**
+ * Status codes that mean "the server refused and applied nothing".
+ *
+ * [UPGRADE_REQUIRED_STATUS] belongs here for the same structural reason the
+ * others do: the version refusal is raised in a FastAPI dependency, before any
+ * route handler, mutation lock, or fenced save runs, so "nothing was applied"
+ * is true by construction. Classing it as ambiguous instead would lock the pad
+ * over an incompatible app -- taking away the operator's recovery actions to
+ * tell them something an *update* fixes.
+ */
+val DEFINITIVE_STATUSES: Set<Int> = setOf(400, 403, 404, 409, 422, UPGRADE_REQUIRED_STATUS)
 
 /** The server's own `Idempotency-Key` contract; a v4 UUID satisfies it. */
 val IDEMPOTENCY_KEY_PATTERN: Regex = Regex("^[A-Za-z0-9_-]{8,128}$")
 
 /** Header carrying this in-memory controller process's identity. */
 const val CONTROLLER_ID_HEADER: String = "X-Animator-Controller-Id"
+
+/**
+ * Header carrying this app's own release version.
+ *
+ * The app and the animator derive their versions from the same workspace
+ * `pyproject.toml`, so they share one vocabulary. The server accepts a client
+ * whose **major** matches its own and refuses everything else when command
+ * authority is acquired, which is what turns the README's lockstep prose into
+ * something enforced instead of hoped for.
+ */
+const val CLIENT_VERSION_HEADER: String = "X-Animator-Client-Version"
+
+/** The server's answer to a client whose major version it cannot accept. */
+const val UPGRADE_REQUIRED_STATUS: Int = 426
+
+/** Machine-readable diagnostic code carried by the version-refusal body. */
+const val CLIENT_VERSION_ERROR_CODE: String = "client_version_unsupported"
 
 /** The server's controller-id contract; a UUID satisfies it. */
 val CONTROLLER_ID_PATTERN: Regex = Regex("^[A-Za-z0-9_-]{8,128}$")
@@ -108,12 +134,18 @@ internal data class Attempt(
  *
  * @param transport The HTTP port; see [HttpTransport].
  * @param endpoints The seven control endpoints, from [controlEndpoints].
+ * @param clientVersion This app's own release version, stated on every request
+ *   through [CLIENT_VERSION_HEADER]. Deliberately has no default: the caller
+ *   passes `BuildConfig.VERSION_NAME`, and a default would let the header go
+ *   missing silently -- which the server reads as an unverifiable client and
+ *   refuses, exactly where it is hardest to diagnose.
  * @param newKey Generates one `Idempotency-Key` per attempt. Injectable so a
  *   test can assert key behavior deterministically.
  */
 class CommandClient(
     private val transport: HttpTransport,
     private val endpoints: ControlEndpoints,
+    private val clientVersion: String,
     controllerId: String = UUID.randomUUID().toString(),
     private val newKey: () -> String = { UUID.randomUUID().toString() },
 ) {
@@ -122,6 +154,10 @@ class CommandClient(
     private var lastAttempt: Attempt? = null
     private val controllerId: String = controllerId.also {
         require(CONTROLLER_ID_PATTERN.matches(it)) { "controller id does not satisfy the server's pattern" }
+    }
+
+    init {
+        require(clientVersion.isNotBlank()) { "client version must be stated" }
     }
 
     /** Current controller ownership. The id itself is intentionally never exposed. */
@@ -228,7 +264,9 @@ class CommandClient(
      * Whether the ticker still has something to renew: ownership is held, or
      * held-but-unverified after a blip. A stated `LOST`/`READ_ONLY`, or a
      * released `UNCLAIMED`, means renewal is over — the loop must stop rather
-     * than tick against a scope it no longer holds.
+     * than tick against a scope it no longer holds. `UPGRADE_REQUIRED` is
+     * terminal for the same reason and one more: the server will refuse this
+     * app's version every time it is asked.
      */
     val leaseRenewable: Boolean
         get() = leaseState == ControllerLeaseState.ACTIVE || leaseState == ControllerLeaseState.UNAVAILABLE
@@ -634,6 +672,11 @@ class CommandClient(
     ): Map<String, String> = buildMap {
         put("Accept", "application/json")
         put("Authorization", "Bearer $token")
+        // Unconditional, on the state read and the media cues as much as on the
+        // commands. Only lease acquisition is gated on it today; stating it
+        // everywhere means a later gate costs the app no change at all, and it
+        // puts the app's version in the server's audit trail for support.
+        put(CLIENT_VERSION_HEADER, clientVersion)
         if (withBody) {
             put("Content-Type", "application/json")
         }
@@ -686,6 +729,19 @@ class CommandClient(
                 heartbeatIntervalSeconds = lease.heartbeatIntervalSeconds
                 leaseState = ControllerLeaseState.ACTIVE
                 return LeaseOutcome.Active(lease)
+            }
+            if (response.status == UPGRADE_REQUIRED_STATUS) {
+                // Checked before every other refusal, and terminal. The
+                // credential is fine, so it is deliberately not forgotten, and
+                // `isBlocked` is deliberately untouched: the refusal happened
+                // in a dependency, nothing was applied, and the operator keeps
+                // Reload state and Disconnect.
+                leaseState = ControllerLeaseState.UPGRADE_REQUIRED
+                val refusal = parseUpgradeRequired(response.body)
+                return LeaseOutcome.UpgradeRequired(
+                    detail = refusal?.detail ?: parseErrorDetail(response.body),
+                    serverVersion = refusal?.serverVersion,
+                )
             }
             if (response.status == 403) {
                 forgetSecret()

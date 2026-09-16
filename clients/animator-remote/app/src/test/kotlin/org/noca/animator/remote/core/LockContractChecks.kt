@@ -84,7 +84,12 @@ internal fun forbiddenOnStateLoadForgetsCredential() = runBlocking {
 
 internal fun claimConflictIsReadOnly() = runBlocking {
     val transport = FakeTransport()
-    val client = CommandClient(transport, ENDPOINTS, controllerId = "controller-00000001")
+    val client = CommandClient(
+        transport,
+        ENDPOINTS,
+        clientVersion = TEST_CLIENT_VERSION,
+        controllerId = "controller-00000001",
+    )
     client.setSecret("operator-token")
     transport.responder = { HttpResponse(409, """{"detail":"Another controller is active."}""") }
 
@@ -115,9 +120,93 @@ internal fun leaseUnavailableFailsClosed() = runBlocking {
     assertIs<CommandOutcome.Suppressed>(client.step())
 }
 
+/**
+ * A refused version is terminal, keeps the credential, and does not lock the pad.
+ *
+ * Three separate traps in one check. Falling through to `Unavailable` would put
+ * a "Retry lease" button on a problem retrying cannot fix; forgetting the secret
+ * would make the operator retype a credential that was never the issue; and
+ * setting `isBlocked` would take away Reload state on a refusal that provably
+ * applied nothing.
+ */
+internal fun upgradeRequiredIsTerminalAndKeepsTheCredential() = runBlocking {
+    val transport = FakeTransport()
+    val client = unlockedClient(transport)
+    transport.responder = { HttpResponse(UPGRADE_REQUIRED_STATUS, upgradeRequiredJson()) }
+
+    val outcome = assertIs<LeaseOutcome.UpgradeRequired>(client.claimLease())
+    assertEquals("22.0.1", outcome.serverVersion)
+    assertNotNull(outcome.detail)
+    assertEquals(ControllerLeaseState.UPGRADE_REQUIRED, client.leaseState)
+    assertTrue(client.hasSecret, "the credential is fine; only the app is out of date")
+    assertFalse(client.isBlocked, "a refusal that applied nothing must not lock the pad")
+    assertFalse(client.leaseRenewable, "the heartbeat ticker has nothing left to renew")
+    assertEquals(HeartbeatStep.TERMINATE, heartbeatStep(outcome, missedHeartbeats = 0))
+}
+
+/**
+ * A damaged refusal body is still a refusal.
+ *
+ * The status alone carries the decision. If an unparseable body demoted the
+ * outcome to a retryable `Unavailable`, a proxy that truncated the response
+ * would quietly restore the endless-retry behavior this replaces.
+ */
+internal fun upgradeRequiredSurvivesAMangledBody() = runBlocking {
+    for (body in listOf("", "{", "null", """{"code":"client_version_unsupported"}""")) {
+        val transport = FakeTransport()
+        val client = unlockedClient(transport)
+        transport.responder = { HttpResponse(UPGRADE_REQUIRED_STATUS, body) }
+
+        assertIs<LeaseOutcome.UpgradeRequired>(client.claimLease())
+        assertEquals(ControllerLeaseState.UPGRADE_REQUIRED, client.leaseState)
+        assertFalse(client.isBlocked)
+    }
+}
+
+/**
+ * The ceremony stays readable behind the notice, and cues stay suppressed.
+ *
+ * The read is what keeps an operator on stage looking at standings instead of a
+ * dead screen, and it is reachable because the server does not gate
+ * `GET /control/state`. The cue is suppressed for want of a lease -- which is
+ * correct -- and specifically *not* for the ambiguity lock.
+ */
+internal fun upgradeRequiredLeavesTheCeremonyReadable() = runBlocking {
+    val transport = FakeTransport()
+    val client = unlockedClient(transport)
+    transport.responder = { HttpResponse(UPGRADE_REQUIRED_STATUS, upgradeRequiredJson()) }
+    client.claimLease()
+
+    transport.responder = { HttpResponse(200, projectionJson()) }
+    assertIs<CommandOutcome.Confirmed>(client.loadState())
+    assertFalse(client.isBlocked)
+    assertIs<MediaCueOutcome.Suppressed>(client.hideMedia())
+}
+
+/**
+ * A `426` answering a command is stated, not ambiguous.
+ *
+ * The server does not gate the commands today, so this is a guard against a
+ * later one arriving and silently locking the pad instead of explaining itself.
+ */
+internal fun upgradeRequiredCommandIsAStatedRefusal() = runBlocking {
+    val transport = FakeTransport()
+    val client = unlockedClient(transport)
+    transport.responder = { HttpResponse(UPGRADE_REQUIRED_STATUS, upgradeRequiredJson()) }
+
+    val outcome = assertIs<CommandOutcome.StatedRefusal>(client.step())
+    assertEquals(UPGRADE_REQUIRED_STATUS, outcome.status)
+    assertFalse(client.isBlocked)
+}
+
 internal fun takeoverRestoresAuthority() = runBlocking {
     val transport = FakeTransport()
-    val client = CommandClient(transport, ENDPOINTS, controllerId = "controller-00000001")
+    val client = CommandClient(
+        transport,
+        ENDPOINTS,
+        clientVersion = TEST_CLIENT_VERSION,
+        controllerId = "controller-00000001",
+    )
     client.setSecret("operator-token")
     transport.responder = { HttpResponse(409, """{"detail":"Another controller is active."}""") }
     client.claimLease()

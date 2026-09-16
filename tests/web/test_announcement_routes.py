@@ -223,7 +223,12 @@ async def test_management_pages_render_the_editor_and_the_confirmed_delete(sessi
     assert form.status_code == 200
     assert 'id="announcement-body-editor"' in form.text
     assert 'action="http://testserver/uberadmin/announcements"' in form.text
-    for asset in ("easymde.min.js", "problem-statement-editor-core.js", "announcement-editor.js"):
+    for asset in (
+        "easymde.min.js",
+        "mermaid.tiny.min.js",
+        "problem-statement-editor-core.js",
+        "announcement-editor.js",
+    ):
         assert asset in form.text
 
 

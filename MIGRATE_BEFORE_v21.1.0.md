@@ -1,4 +1,4 @@
-# Arena solver reconciliation, after v21.0.0
+# Arena solver reconciliation, before v21.1.0
 
 This runbook corrects `arena_problem_solvers` once, after upgrading past
 v21.0.0. Until this release the table was written on first solve and deleted

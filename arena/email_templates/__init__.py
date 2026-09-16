@@ -17,6 +17,7 @@ from __future__ import annotations
 from functools import cache
 
 from arena.email_templates.catalogue_classes import CLASS_EMAIL_TEMPLATE_DEFINITIONS
+from arena.email_templates.catalogue_problem_lifecycle import PROBLEM_LIFECYCLE_EMAIL_TEMPLATE_DEFINITIONS
 from arena.email_templates.catalogue_registration import REGISTRATION_EMAIL_TEMPLATE_DEFINITIONS
 from arena.email_templates.catalogue_security import SECURITY_EMAIL_TEMPLATE_DEFINITIONS
 from shared.services.email_templates import (
@@ -29,6 +30,7 @@ from shared.services.email_templates import (
 ARENA_EMAIL_TEMPLATE_DEFINITIONS = (
     *REGISTRATION_EMAIL_TEMPLATE_DEFINITIONS,
     *CLASS_EMAIL_TEMPLATE_DEFINITIONS,
+    *PROBLEM_LIFECYCLE_EMAIL_TEMPLATE_DEFINITIONS,
     *SECURITY_EMAIL_TEMPLATE_DEFINITIONS,
 )
 ARENA_EMAIL_NAMESPACE = "arena"

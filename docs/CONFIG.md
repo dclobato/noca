@@ -510,10 +510,19 @@ That retained version lives in each process's memory, so **replicas can disagree
 until the file is fixed**: a replica that never read the broken version keeps
 sending the old one, and a replica that restarts during the bad window will not
 start at all. Publish atomically (write a sibling file in the same directory,
-then rename it into place) and mount the same directory, read-only, into every
-replica. Per-container edits are not supported. The directory is host state:
-keep it in Git for review, history, and rollback, and note that
-`scripts/backup_noca.sh` archives `email_overrides` when it is present.
+then rename it into place) and mount the same directory into every replica.
+The directory is host state: keep it in Git for review, history, and rollback,
+and note that `scripts/backup_noca.sh` archives `email_overrides` when it is
+present.
+
+The mount does not need to be read-only for correctness -- Web and Arena only
+ever read it, regardless of what the mount permits -- and
+`docker-compose.yml.sample` mounts it read-write by default so
+`scripts/validate_email_templates.py --export` can be run inside the container
+(see below) without a separate copy-out step. An operator who never runs
+`--export` in-container, and wants the extra assurance that the app process
+cannot write what it reads, can append `:ro` to that mount in their own compose
+file.
 
 Use `scripts/validate_email_templates.py` to list keys and their placeholder
 contracts, export the packaged defaults as a starting point, validate a tree
@@ -529,6 +538,18 @@ uv run python scripts/validate_email_templates.py arena /srv/noca/email_override
 uv run python scripts/validate_email_templates.py arena /srv/noca/email_overrides
 uv run python scripts/validate_email_templates.py arena /srv/noca/email_overrides --preview reset_password
 ```
+
+A field deployment running only `docker-compose.yml.sample` -- published
+images, no repository checkout, no `uv` -- runs the same script inside the
+running container instead, since the script is baked into both the `web` and
+`arena` images:
+
+```bash
+docker compose exec arena python scripts/validate_email_templates.py arena /data/email_overrides --export
+```
+
+That writes directly into the read-write bind mount, landing in
+`./email_overrides/arena/` on the host ready to edit and commit.
 
 An override may record the default it was written from as `based_on = "<digest>"`
 (the `--export` output fills this in). Nothing enforces it, but validation warns

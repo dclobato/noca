@@ -5,23 +5,57 @@
   but WITHOUT ANY WARRANTY; without even the implied warranty of
   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-  Arena problem danger zone: permanent deletion and a full rejudge, both behind a
-  password confirmation modal. Kept out of the tab strip on purpose -- these are
-  not edits to the problem, they are actions on it, and they must not be one
-  mis-click away from a pane an author works in.
+  Arena problem lifecycle actions and a full rejudge. Kept out of the tab strip
+  because these are actions on the problem rather than edits to its definition.
 #}
 {% from "_macros.html" import render_icon with context %}
+{% set delete_has_submissions = deletion_blockers and deletion_blockers.submission_count %}
+{% set delete_has_assignments = deletion_blockers and deletion_blockers.sets %}
+{% set delete_is_blocked = problem.enabled or problem.retired_at or delete_has_submissions or delete_has_assignments %}
 <div class="arena-card mb-3 border-danger">
     <h2 class="arena-card-title text-danger">
         {{ render_icon(icon="warning") }}
         Danger zone
     </h2>
+    {% if problem.retired_at %}
+        <p class="small text-muted">This problem is retired. Existing assignments and historical links remain available.</p>
+    {% endif %}
     <div class="d-flex flex-wrap gap-2">
-        <button type="button"
-                class="btn btn-outline-danger btn-sm arena-icon-button"
-                data-problem-delete-button
-                data-action="{{ request.url_for('arena_admin_problem_delete', problem_id=problem.id) }}"
-                data-problem-number="{{ problem.arena_number }}">{{ render_icon("delete") }} Delete problem</button>
+        {% if problem.retired_at %}
+            {% if current_user.role.value == 'ARENA_ADMIN' %}
+                <form method="post"
+                      action="{{ request.url_for('arena_admin_problem_unretire', problem_id=problem.id) }}">
+                    <button type="submit"
+                            class="btn btn-outline-primary btn-sm arena-icon-button">
+                        {{ render_icon("restore") }} Restore as draft
+                    </button>
+                </form>
+            {% endif %}
+        {% else %}
+            <button type="button"
+                    class="btn btn-outline-warning btn-sm arena-icon-button"
+                    data-bs-toggle="modal"
+                    data-bs-target="#problem-retire-modal">{{ render_icon("archive") }} Retire problem</button>
+        {% endif %}
+        {% if delete_is_blocked %}
+            <button type="button"
+                    class="btn btn-outline-danger btn-sm arena-icon-button"
+                    disabled>{{ render_icon("delete") }} Delete unused draft</button>
+        {% else %}
+            <button type="button"
+                    class="btn btn-outline-danger btn-sm arena-icon-button"
+                    data-problem-delete-button
+                    data-action="{{ request.url_for('arena_admin_problem_delete', problem_id=problem.id) }}"
+                    data-problem-number="{{ problem.arena_number }}">
+                {{ render_icon("delete") }} Delete unused draft
+            </button>
+        {% endif %}
+        {% if current_user.role.value == 'ARENA_ADMIN' %}
+            <a class="btn btn-danger btn-sm arena-icon-button"
+               href="{{ request.url_for('arena_admin_problem_purge_preview', problem_id=problem.id) }}">
+                {{ render_icon("delete_forever") }} Review purge
+            </a>
+        {% endif %}
         <button type="button"
                 class="btn btn-outline-warning btn-sm arena-icon-button"
                 data-problem-rejudge-button
@@ -30,7 +64,66 @@
             {{ render_icon("replay") }} Rejudge all submissions
         </button>
     </div>
+    {% if delete_is_blocked %}
+        <div class="alert alert-warning mt-3 mb-0" id="problem-delete-blockers">
+            <h3 class="h6">Why this problem cannot be deleted</h3>
+            {% if problem.enabled and not delete_has_submissions and not delete_has_assignments %}
+                <p>Disable this problem before deleting it as an unused draft.</p>
+            {% elif problem.retired_at %}
+                <p>This problem is retired. Ordinary deletion is available only for an unretired draft.</p>
+            {% endif %}
+            {% if delete_has_submissions or delete_has_assignments %}
+                <p>{{ deletion_blockers.retired_message if problem.retired_at else deletion_blockers.conflict_message }}</p>
+            {% endif %}
+            {% if delete_has_assignments %}
+                {% with problem_set_impacts = deletion_blockers.sets %}
+                    {% include "_partials/problem_set_impact_table.html" %}
+                {% endwith %}
+            {% endif %}
+        </div>
+    {% endif %}
 </div>
+{% if not problem.retired_at %}
+    <div class="modal fade"
+         id="problem-retire-modal"
+         tabindex="-1"
+         aria-labelledby="problem-retire-modal-title"
+         aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <form method="post"
+                      action="{{ request.url_for('arena_admin_problem_retire', problem_id=problem.id) }}">
+                    <div class="modal-header">
+                        <h2 class="modal-title fs-5" id="problem-retire-modal-title">Retire problem</h2>
+                        <button type="button"
+                                class="btn-close"
+                                data-bs-dismiss="modal"
+                                aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <p>
+                            Retire problem <strong>#{{ problem.arena_number }}</strong>?
+                        </p>
+                        <p>
+                            Existing assignments and historical links remain usable. The problem leaves discovery
+                            and assignment pickers.
+                        </p>
+                        <p class="text-muted small mb-0">
+                            Managers of active and future problem sets that use this problem will be notified.
+                            Only an Arena administrator can restore it.
+                        </p>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button"
+                                class="btn btn-outline-secondary"
+                                data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-warning arena-icon-button">{{ render_icon("archive") }} Retire problem</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+{% endif %}
 <div class="modal fade" id="problem-delete-modal" tabindex="-1">
     <div class="modal-dialog">
         <div class="modal-content">
@@ -44,11 +137,11 @@
                 </div>
                 <div class="modal-body">
                     <p>
-                        Permanently delete problem <strong data-problem-delete-number></strong>?
+                        Permanently delete unused draft <strong data-problem-delete-number></strong>?
                     </p>
                     <p class="text-muted small">
-                        All test cases, submissions, judgments, and solve/attempt/favourite records
-                        will be removed. This action cannot be undone.
+                        This succeeds only when the problem is disabled and has no submissions or assignments.
+                        Its test cases and cached exports will also be removed. This action cannot be undone.
                     </p>
                     <div class="mb-3">
                         <label class="form-label" for="delete_password">Current password</label>

@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from shared.db_datetime import utc_day
 from shared.db_schema.arena.arena_heatmap import arena_user_submission_heatmap
 from shared.db_schema.arena.arena_submissions import arena_submissions
+from shared.services.arena_account_lifecycle import lock_arena_derived_data
 
 
 async def compute_all_user_heatmaps(session: AsyncSession) -> int:
@@ -47,6 +48,7 @@ async def compute_all_user_heatmaps(session: AsyncSession) -> int:
     Returns:
         int: Number of user heatmaps written.
     """
+    await lock_arena_derived_data(session)
     range_end = datetime.now(UTC).date()
     range_start = range_end - timedelta(days=363)  # 364 days inclusive
 

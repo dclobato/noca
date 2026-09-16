@@ -10,17 +10,19 @@ Drawing a handle is not this module's job -- that is
 ``shared.services.random_username_service.generate_username``, which knows the
 word lists. This module owns the Arena-specific policy around it: what a handle
 may look like, which handles are refused, and how one is made unique against
-the ``arena_users`` table.
+active users and the deleted-handle reservation table.
 
 Two rules are worth stating outright because they are easy to get wrong later:
 
 - **The username is not a login identifier.** Email remains the only way to log
   in. Accepting a handle at ``/auth/login`` would make the pseudonym an account
   enumeration vector, which is precisely what the handle exists to prevent.
-- **Uniqueness is guaranteed by the database, not by this module.**
+- **Active-user uniqueness is guaranteed by the database, and deleted handles
+  are permanently reserved.**
   :func:`is_username_available` is a TOCTOU: another transaction may take the
-  name between the check and the insert. The ``UNIQUE`` constraint is the real
-  guarantee, so every caller must be prepared to catch ``IntegrityError``.
+  name between the check and the insert. The ``UNIQUE`` constraint handles
+  concurrent signup, while rename and deleted-handle reservation share a
+  transaction lock. Callers still handle ``IntegrityError`` defensively.
 
 Residual homoglyph confusability is deliberately out of scope. NFKC folding plus
 the ``[a-z0-9_-]`` charset rules out cross-script impersonation (Cyrillic ``а``,
@@ -52,7 +54,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.config import settings
-from shared.db_schema.arena import arena_users
+from shared.db_schema.arena import arena_username_reservations, arena_users
+from shared.services.arena_account_lifecycle import lock_arena_username
 from shared.services.random_username_service import generate_username
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle guard
@@ -219,8 +222,12 @@ async def is_username_available(
             so that re-submitting an unchanged handle is not a conflict.
 
     Returns:
-        bool: True when no other user holds the handle.
+        bool: True when no user holds and no deleted account reserved the handle.
     """
+    if await session.scalar(
+        select(arena_username_reservations.c.username).where(arena_username_reservations.c.username == username)
+    ):
+        return False
     query = select(func.count()).select_from(arena_users).where(arena_users.c.username == username)
     if exclude_user_id is not None:
         query = query.where(arena_users.c.id != exclude_user_id)
@@ -344,6 +351,7 @@ async def change_username(
         remaining = username_cooldown_remaining(user)
         if remaining > 0:
             raise UsernameCooldownError(remaining)
+    await lock_arena_username(session, username)
     if not await is_username_available(session, username, exclude_user_id=user.id):
         raise UsernameTakenError
     user.username = username

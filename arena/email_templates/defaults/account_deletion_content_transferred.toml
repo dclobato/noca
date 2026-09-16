@@ -1,0 +1,14 @@
+#  NOCA -- Next Online Contest Administrator
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+subject = "Arena content was transferred to you"
+body = """
+Hello {nome},
+
+After the account for {deleted_name} was deleted, {problem_count} problem(s) and {class_count} class(es) were transferred to you in {brand_name} Arena.
+
+Review the transferred content and update its ownership if needed.
+"""

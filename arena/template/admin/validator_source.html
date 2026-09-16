@@ -1,10 +1,25 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
 <!DOCTYPE html>
 <html lang="en">
+    {% from "_macros.html" import render_icon with context %}
     <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>{{ brand_name }} - Problem {{ problem_label }} validator source</title>
         <link rel="icon" type="image/x-icon" href="/favicon.ico">
+        {# Set the theme before stylesheets load so there is no light flash. #}
+        <script>
+        (function () {
+            var theme = localStorage.getItem('noca-theme') || 'light';
+            document.documentElement.setAttribute('data-bs-theme', theme);
+        })();
+        </script>
         <link rel="stylesheet"
               href="{{ request.url_for('static_vendor', path='bootstrap.min.css') }}">
         <link href="{{ request.url_for('static_vendor', path='noca-fonts.css') }}"
@@ -13,6 +28,7 @@
               rel="stylesheet">
         <link rel="stylesheet"
               href="{{ request.url_for('static_vendor', path=highlight_theme_path) }}">
+        <script src="{{ request.url_for('static_shared_js', path='theme-toggle.js') }}?v={{ app_version }}"></script>
     </head>
     <body class="arena-validator-source-viewer">
         <header class="border-bottom bg-body">
@@ -31,6 +47,10 @@
                         <div class="fw-semibold">Problem {{ problem_label }}: {{ problem.title }}</div>
                         <div class="text-body-secondary small">Custom validator source code</div>
                     </div>
+                    <button type="button"
+                            class="btn btn-outline-secondary btn-sm ms-auto d-inline-flex align-items-center gap-1"
+                            id="theme-toggle-btn"
+                            aria-label="Toggle theme">{{ render_icon(icon="dark_mode") }}</button>
                 </div>
             </div>
         </header>

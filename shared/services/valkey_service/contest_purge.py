@@ -24,6 +24,7 @@ from shared.services.scoreboard_cache import (
 from shared.services.valkey_service.constants import (
     QUEUE_INFLIGHT_TIMES_KEY,
     QUEUE_JOB_HASH_PREFIX,
+    QUEUE_JUDGE_LOCK_PREFIX,
     QUEUE_KEYS,
 )
 
@@ -69,7 +70,7 @@ def contest_runtime_keys(targets: ContestValkeyTargets) -> tuple[str, ...]:
         scoreboard_final_key(targets.contest_id),
     }
     keys.update(f"{QUEUE_JOB_HASH_PREFIX}:{job_id}" for job_id in targets.job_ids)
-    keys.update(f"judge:lock:{job_id}" for job_id in targets.job_ids)
+    keys.update(f"{QUEUE_JUDGE_LOCK_PREFIX}:{job_id}" for job_id in targets.job_ids)
     keys.update(f"lock:review:{targets.contest_id}:{judgment_id}" for judgment_id in targets.judgment_ids)
     keys.update(f"lock:task:{targets.contest_id}:{task_id}" for task_id in targets.task_ids)
     keys.update(

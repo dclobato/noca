@@ -39,6 +39,7 @@ _PRIVATE_TEMPLATES: dict[str, str] = {
     "admin/user_profile.html": "admin moderation of a named account",
     "admin/_user_parental_consent_modal.html": "admin confirms consent action on a named account",
     "admin/_user_google_unlink_modal.html": "admin confirms unlinking Google from a named account",
+    "admin/_user_delete_modal.html": "admin confirms permanent deletion of a named account",
     "admin/_user_unlock_modal.html": "admin confirms lifting the sign-in lockout of a named account",
     "admin/user_list.html": "admin moderation of named accounts",
     "admin/problem_list.html": "admin sees the problem owner",

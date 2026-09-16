@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shared.services.arena_badges import compute_badge_awards
 from shared.services.arena_heatmap import compute_all_user_heatmaps
+from shared.services.arena_problem_set_snapshots import snapshot_due_problem_sets
 from shared.services.arena_problem_stats import compute_all_problem_statistics
 from shared.services.arena_rating import (
     NextRatingUpdateCallback,
@@ -86,9 +87,14 @@ async def run_problem_rating_loop(
         success = False
         try:
             async with session_factory() as session:
+                snapshot_count = await snapshot_due_problem_sets(session, now=datetime.now(UTC))
                 count = await rate_all_problems(session)
                 await session.commit()
-            logger.info("Problem rating cycle complete (%d problems updated)", count)
+            logger.info(
+                "Problem rating cycle complete (%d problem sets snapshotted, %d problems updated)",
+                snapshot_count,
+                count,
+            )
             success = True
         except OSError as exc:
             logger.warning("Problem rating cycle skipped — DB unreachable: %s", exc)

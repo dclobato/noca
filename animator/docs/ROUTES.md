@@ -41,7 +41,13 @@ the module-only container without importing or linking to Web.
 
 | Method | URL | Name | Description |
 |--------|-----|------|-------------|
-| `GET` | `/health` | `animator_health` | Readiness probe. Runs a live `SELECT 1` and reads Valkey availability; reports booleans and an aggregate status only. Public, rate-limited per client IP with trusted-CIDR bypass. |
+| `GET` | `/health` | `animator_health` | Readiness probe. Runs a live `SELECT 1` and reads Valkey availability; reports booleans, an aggregate status, and this animator's `version`. Public, rate-limited per client IP with trusted-CIDR bypass. |
+
+`version` is the animator's own release string (`animator/version.py`), reported
+so support can establish from one request which animator an operator's control
+client is talking to — the question a control-client version refusal raises. It
+discloses nothing new: every animator page already carries it in its asset query
+strings.
 
 ---
 
@@ -945,6 +951,23 @@ panel (a UUID), lives only in that panel's memory, and never appears in a URL,
 the DOM, storage, or a log. Lease values in Valkey hold nothing but this id — no
 tokens, digests, or addresses.
 
+Both shipped controllers also state their own release version in
+`X-Animator-Client-Version` (`animator/models/client_version.py`), and
+**`claim` and `takeover` refuse a client whose major component differs from the
+server's** — or that states nothing this server can parse. Minor and patch drift
+is accepted: the workspace version bumps for changes anywhere in the monorepo
+that have nothing to do with the control API, so requiring equality would brick
+every installed remote on every release, while a breaking control-API change
+ships with a major bump by the release rule in
+[ARCHITECTURE_ANIMATOR.md](../../docs/ARCHITECTURE_ANIMATOR.md). The header
+carries no declarative constraint, deliberately: a `Header(...)` constraint
+fails as `422` before the dependency runs, and `422` is exactly the answer this
+gate exists to stop conflating with a genuine ownership failure. The credential
+resolves first (the operator scope is a sub-dependency of the version check), so
+the refusal can never be used as an unauthenticated version probe. A server with
+no parseable version of its own — a source checkout reporting `dev` — does not
+enforce at all, rather than locking a developer out of their own panel.
+
 ### Operations
 
 | Method | URL | Name | Description |
@@ -982,6 +1005,47 @@ that cadence with no extra request.
 | Another controller owns the scope, or the caller lost ownership | `409`, **no** `Retry-After` |
 | A reveal mutation is in progress (takeover), or the store is unavailable | `503` with `Retry-After: 1` — fail closed; ownership is never granted from stale local state |
 | Missing or malformed controller-id header | `422` |
+| Control client's major version differs from the server's, or is missing/unparseable (`claim` and `takeover` only) | `426`, no `Retry-After` |
+
+`heartbeat`, `release`, and `GET /control/state` are **not** version-gated, and
+each omission is load-bearing. A rolling deploy can put a new server in front of
+a remote that already legitimately owns a lease; refusing its renewal would drop
+command authority in the middle of a live reveal, which is the on-stage failure
+the gate exists to prevent, so the next `claim` is where the refusal lands.
+Refusing a `release` would strand the lease for its full TTL and block the
+operator's replacement panel. And `/control/state` stays open so a refused
+remote renders the ceremony read-only under an "update required" notice instead
+of presenting a dead screen to an operator who is on stage.
+
+The `426` body is the one control refusal a handler builds
+(`client_version_exception_handler` in `animator/error_handlers.py`) rather than
+the route, because `HTTPException` alone cannot carry a sibling key beside
+`detail`:
+
+```json
+{
+  "detail": "This control client is version 21.2.0; the animator is version 22.0.1. …",
+  "code": "client_version_unsupported",
+  "server_version": "22.0.1",
+  "required_major": 22,
+  "client_version": "21.2.0"
+}
+```
+
+`detail` stays a plain string because both clients render it. Clients dispatch
+on the unique `426` status, which keeps the refusal terminal even if a proxy
+damages its body; `code` remains the stable machine-readable identifier for
+diagnostics and contract checks. The `detail` is direction-aware: compatibility
+is symmetric, so a client *newer* than the server is told to upgrade the
+animator rather than sent hunting for an APK that does not exist.
+
+Using `426` here is a deliberate deviation. RFC 9110 §15.5.22 scopes it to
+*protocol* upgrades and expects an `Upgrade` header naming the protocol; an
+application major is not a protocol token, so **no `Upgrade` header is sent** —
+inventing one would be worse than the deviation. The alternatives were weighed:
+`409` already means "another controller owns this" on this exact route, and
+overloading it would restore the ambiguity being removed. Being unique to this
+refusal is what makes `426` readable in a log.
 
 ### Client contract
 
@@ -994,3 +1058,15 @@ lease-lost panels keep receiving authoritative state through the lease-free
 `GET /control/state` and offer **Take over control…** behind a modal warning
 that the other panel immediately loses command authority. There is no automatic
 takeover.
+
+A `426` is handled apart from all of that, in both controllers. The Android
+remote enters a terminal `UPGRADE_REQUIRED` ownership state, keeps its
+credential (the token was never the problem), never sets its ambiguity lock (the
+refusal provably applied nothing, so **Reload state** and **Disconnect** stay
+live), stops the heartbeat ticker, and shows an "Update required" banner naming
+both versions — with no **Retry lease** and no **Take over control…**, because
+both are dead ends that would frame an out-of-date app as a controller conflict.
+It also issues no fresh claim on foregrounding while that notice stands. The
+browser panel renders the same refusal as "Page out of date — reload it": served
+by the animator it talks to, it can only reach this state from a stale cached
+page.

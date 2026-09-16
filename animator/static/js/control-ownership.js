@@ -39,6 +39,16 @@
       detail: "This panel no longer has command authority. No further commands will be sent.",
       badge: "text-bg-danger",
     },
+    // The server refused this panel's version. It is served by the animator it
+    // talks to, so the only way to reach this state is a stale cached page —
+    // which is why the remedy is a reload and not an install. Neither the
+    // takeover nor the retry button is offered: both are dead ends here, and
+    // showing them would frame an out-of-date page as a rival controller.
+    "upgrade-required": {
+      label: "Page out of date",
+      detail: "This control page is older than the animator. Reload it to continue.",
+      badge: "text-bg-danger",
+    },
     unavailable: {
       label: "Control unavailable",
       detail: "Ownership could not be verified. Commands are disabled until you retry successfully.",

@@ -470,7 +470,11 @@ async def admin_problem_update(
         field_errors: dict[str, str] | None = None,
         error_tab: str | None = None,
     ) -> HTMLResponse:
-        all_categories, all_collections, problem_owner = await edit_form_extras(problem, current_user, session)
+        all_categories, all_collections, problem_owner, deletion_blockers = await edit_form_extras(
+            problem,
+            current_user,
+            session,
+        )
         return render_problem_form(
             request,
             mode="edit",
@@ -482,6 +486,7 @@ async def admin_problem_update(
             next_url=safe_next,
             state=state,
             problem_owner=problem_owner,
+            deletion_blockers=deletion_blockers,
             current_user=current_user,
             language_conflict=language_conflict,
             save_action=save_action,

@@ -29,6 +29,21 @@ def _user_notice(key: str) -> EmailTemplateDefinition:
 
 
 SECURITY_EMAIL_TEMPLATE_DEFINITIONS = (
+    _user_notice("account_deleted_by_admin"),
+    _user_notice("minor_account_deleted_by_admin"),
+    EmailTemplateDefinition(
+        key="account_deletion_content_transferred",
+        default_path=_DEFAULTS / "account_deletion_content_transferred.toml",
+        subject_placeholders=frozenset(),
+        body_placeholders=frozenset({"nome", "deleted_name", "problem_count", "class_count"}),
+        required_placeholders=frozenset({"deleted_name", "problem_count", "class_count"}),
+        sample_values={
+            "nome": "Grace Hopper",
+            "deleted_name": "Ada Lovelace",
+            "problem_count": "3",
+            "class_count": "1",
+        },
+    ),
     _user_notice("password_changed"),
     _user_notice("google_account_linked"),
     _user_notice("google_account_unlinked"),

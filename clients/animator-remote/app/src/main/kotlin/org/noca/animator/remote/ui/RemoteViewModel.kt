@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.noca.animator.remote.BuildConfig
 import org.noca.animator.remote.core.CommandClient
 import org.noca.animator.remote.core.CommandOutcome
 import org.noca.animator.remote.core.ControlVisibility
@@ -96,6 +97,17 @@ data class RemoteUiState(
      * be wrong.
      */
     val mediaShown: Boolean = false,
+    /**
+     * Set when the animator refused this app's version.
+     *
+     * Kept apart from [error] and from the lease banner on purpose: an operator
+     * shown "control lost" goes looking for whoever took it, and an operator
+     * shown "unavailable" taps Retry. Neither is what an out-of-date app needs,
+     * and both cost time on stage. The remote stays readable throughout --
+     * `GET /control/state` is not gated -- so the ceremony keeps rendering
+     * behind the notice.
+     */
+    val updateRequired: UpdateRequiredNotice? = null,
 ) {
     /** Whether any command may be issued right now. */
     val commandsEnabled: Boolean
@@ -121,6 +133,24 @@ data class RemoteUiState(
 
 /** One reported projector count; `count == null` means the server could not tell. */
 data class ProjectorReadout(val count: Int?)
+
+/**
+ * What the operator is told when the animator refuses this app's version.
+ *
+ * Both versions are carried so the notice can name them: "server 22.0.1, this
+ * app 21.2.0" is the line that turns a support conversation into one message.
+ * [serverVersion] is nullable because a damaged response body still produces a
+ * valid refusal -- the status alone decides.
+ *
+ * @property detail The animator's own explanation, when it arrived intact.
+ * @property serverVersion The animator's version, when it arrived intact.
+ * @property clientVersion This app's version, always known locally.
+ */
+data class UpdateRequiredNotice(
+    val detail: String?,
+    val serverVersion: String?,
+    val clientVersion: String,
+)
 
 /**
  * Drives one ceremony from the UI.
@@ -213,6 +243,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                     contestName = "",
                     leaseState = ControllerLeaseState.UNCLAIMED,
                     projectors = null,
+                    // A different animator may well accept this app, so the
+                    // previous one's refusal says nothing about the new target.
+                    updateRequired = null,
                 )
             }
             if (updated.isComplete) {
@@ -310,6 +343,10 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                     error = null,
                     leaseState = ControllerLeaseState.UNCLAIMED,
                     projectors = null,
+                    // Nothing about a forgotten token says the versions now
+                    // agree, but leaving the notice up over the setup form
+                    // would be noise on a screen that has no lease at all.
+                    updateRequired = null,
                 )
             }
         }
@@ -318,6 +355,10 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     /** Claims an empty lease again; this never takes control from another panel. */
     fun retryControllerLease() {
         val active = client ?: return
+        // A refused version is refused every time. Retrying spends a request to
+        // redraw the same notice, and leaves the operator believing the problem
+        // might clear on its own.
+        if (_state.value.updateRequired != null) return
         viewModelScope.launch {
             _state.update { it.copy(inFlight = true, error = null) }
             val outcome = active.claimLease()
@@ -329,6 +370,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     /** Explicit takeover after the UI's warning has been confirmed. */
     fun takeoverControllerLease() {
         val active = client ?: return
+        // Takeover is gated on the version exactly as claim is, so this can only
+        // produce a second refusal.
+        if (_state.value.updateRequired != null) return
         viewModelScope.launch {
             _state.update { it.copy(inFlight = true, error = null) }
             val outcome = active.takeoverLease()
@@ -342,6 +386,10 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         foreground = true
         val active = client ?: return
         if (!active.hasSecret) return
+        // Without this, every background/foreground cycle fires another doomed
+        // claim behind the notice the operator is already reading. Changing the
+        // server is what clears this, and that goes through saveSettings.
+        if (_state.value.updateRequired != null) return
         viewModelScope.launch {
             val outcome = if (active.leaseState == ControllerLeaseState.ACTIVE) {
                 active.heartbeatLease()
@@ -433,7 +481,11 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun rebuildClient() {
         client = runCatching {
-            CommandClient(transport, controlEndpoints(settings.baseUrl, settings.slug))
+            CommandClient(
+                transport,
+                controlEndpoints(settings.baseUrl, settings.slug),
+                clientVersion = BuildConfig.VERSION_NAME,
+            )
         }.getOrElse { error ->
             _state.update { it.copy(error = error.message ?: "The contest slug or URL is not usable.") }
             null
@@ -602,6 +654,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         when (outcome) {
             is LeaseOutcome.Active -> ProjectorReadout(outcome.lease.projectorCount)
             LeaseOutcome.ReadOnly, LeaseOutcome.Lost, LeaseOutcome.AuthFailure, LeaseOutcome.Released -> null
+            // A refused version ends ownership for good, so the last count is a
+            // claim about projectors this remote no longer drives.
+            is LeaseOutcome.UpgradeRequired -> null
             is LeaseOutcome.Unavailable, LeaseOutcome.Suppressed -> current
         }
 
@@ -614,17 +669,33 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             LeaseOutcome.Lost -> "Controller lease lost. Control moved or expired."
             is LeaseOutcome.Unavailable -> outcome.cause
             LeaseOutcome.AuthFailure -> "Invalid or expired operator token. Enter it again."
+            // Carried by its own notice, not as an error line: the banner says
+            // more than one sentence can, and an error string here would be
+            // overwritten by the next status the operator triggers.
+            is LeaseOutcome.UpgradeRequired -> null
             LeaseOutcome.Released, LeaseOutcome.Suppressed -> null
         }
         if (outcome is LeaseOutcome.AuthFailure) {
             vault.clear()
             streamJob?.cancel()
         }
+        val notice = when (outcome) {
+            is LeaseOutcome.UpgradeRequired -> UpdateRequiredNotice(
+                detail = outcome.detail,
+                serverVersion = outcome.serverVersion,
+                clientVersion = BuildConfig.VERSION_NAME,
+            )
+            // Any lease the server did grant proves the versions agree, so a
+            // notice left over from an older server must not outlive it.
+            is LeaseOutcome.Active -> null
+            else -> null
+        }
         _state.update {
             it.copy(
                 hasToken = active.hasSecret,
                 leaseState = active.leaseState,
                 projectors = projectorsAfter(outcome, it.projectors),
+                updateRequired = if (outcome is LeaseOutcome.Active) null else notice ?: it.updateRequired,
                 // Success and no-op outcomes keep any visible command error:
                 // a heartbeat landing mid-banner must not erase what the
                 // operator is reading.

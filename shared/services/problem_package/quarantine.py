@@ -11,7 +11,7 @@ whatever it finds at its target, which is correct for an import because nothing
 was there before. An edit must instead be able to put the previous content back,
 so promotion here renames it to a hidden same-filesystem sibling and rollback
 renames it home again — the shape of
-:class:`web.services.contest_removal_files.ContestFileQuarantine`.
+:class:`shared.services.file_quarantine.FileQuarantine`.
 
 Two ordering rules carry the safety of this module, and both exist because a
 process can die between any two lines:

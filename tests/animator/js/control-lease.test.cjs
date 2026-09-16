@@ -64,6 +64,7 @@ function harness(plan) {
     pageTarget: page,
     getVisibility: () => visibility.visibilityState,
     randomUUID: () => "controller-test-id",
+    clientVersion: "21.2.0",
     onState: (state) => states.push(state),
   });
   return { client, calls, states, timers, visibility, page };
@@ -198,6 +199,40 @@ async function testNonJsonSuccessFallsBackToDefaultTimings() {
   assert.strictEqual(h.client.timings().heartbeatIntervalSeconds, leaseApi.DEFAULT_HEARTBEAT_SECONDS);
 }
 
+async function testEveryLeaseRequestStatesTheClientVersion() {
+  const h = harness({
+    [URLS.claim]: [response(200, TIMING)],
+    [URLS.heartbeat]: [response(200, { ...TIMING, status: "renewed" })],
+  });
+  await h.client.claim("secret");
+  await h.client.heartbeat();
+  assert.ok(h.calls.length >= 2);
+  h.calls.forEach((call) => {
+    assert.strictEqual(
+      call.init.headers[leaseApi.CLIENT_VERSION_HEADER],
+      "21.2.0",
+      "every lease request states this panel's version",
+    );
+  });
+}
+
+async function testUpgradeRequiredIsTerminalAndDistinct() {
+  // The server refused this panel's version. Rendering it as "unavailable"
+  // would offer a Retry button that can only fail again, and framing it as a
+  // conflict would send the operator looking for a rival controller.
+  const h = harness({
+    [URLS.claim]: [response(leaseApi.UPGRADE_REQUIRED_STATUS, { detail: "too old", code: "client_version_unsupported" })],
+  });
+  await h.client.claim("secret");
+  assert.strictEqual(h.states[h.states.length - 1], "upgrade-required");
+  assert.strictEqual(h.client.isActive(), false);
+  assert.strictEqual(
+    h.timers.filter((timer) => !timer.cleared).length,
+    0,
+    "a refused version schedules no heartbeat",
+  );
+}
+
 function testNoPersistentIdentityStorage() {
   const source = fs.readFileSync(
     path.join(__dirname, "..", "..", "..", "animator", "static", "js", "control-lease.js"),
@@ -218,6 +253,8 @@ function testNoPersistentIdentityStorage() {
   await testConsecutiveBlipsEventuallySurfaceUnavailability();
   await testBfcacheRestoreReclaimsAfterPagehideRelease();
   await testNonJsonSuccessFallsBackToDefaultTimings();
+  await testEveryLeaseRequestStatesTheClientVersion();
+  await testUpgradeRequiredIsTerminalAndDistinct();
   testNoPersistentIdentityStorage();
   console.log("control lease contract: OK");
 })().catch((error) => {

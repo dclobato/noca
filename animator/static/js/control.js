@@ -17,11 +17,11 @@
 //      the intended cost.
 //
 //   2. **An unknown outcome must never let the ceremony advance twice.** A
-//      refusal the server *stated* (400/403/404/409/422) changed nothing, so the
-//      controls re-enable at once. But a network failure or any 5xx — including
-//      the 503 the store raises, which may arrive after a fenced save already
-//      committed — is ambiguous. There the controls stay disabled until the
-//      operator explicitly reloads authoritative state. Re-enabling
+//      refusal the server *stated* (400/403/404/409/422/426) changed nothing,
+//      so the controls re-enable at once. But a network failure or any 5xx —
+//      including the 503 the store raises, which may arrive after a fenced save
+//      already committed — is ambiguous. There the controls stay disabled
+//      until the operator explicitly reloads authoritative state. Re-enabling
 //      optimistically would let an operator press "step" again and silently
 //      reveal two teams in front of an audience.
 //
@@ -58,6 +58,14 @@
       ? require("./ceremony-media-cue.js")
       : (typeof window !== "undefined" ? window : {}).CeremonyMediaCue;
 
+  // The lease transport owns the control-client version wire constants. The
+  // command client consumes those exports instead of carrying a second copy
+  // that could drift while both clients still appeared internally consistent.
+  var leaseApi =
+    typeof module !== "undefined" && module.exports
+      ? require("./control-lease.js")
+      : (typeof window !== "undefined" ? window : {}).AnimatorControlLease;
+
   var UNKNOWN_OUTCOME =
     "Command outcome unknown — controls are locked until the ceremony state is reloaded.";
   var RELOAD_REQUIRED =
@@ -67,7 +75,10 @@
     "The ceremony state could not be reloaded. Reload it before issuing another command.";
   var RELOADING_STATE = "Reloading authoritative ceremony state…";
   var UNUSABLE_STATE_DETAIL = "The stored reveal session is unusable.";
-  var DEFINITIVE_STATUSES = [400, 403, 404, 409, 422];
+  // 426 is the server's answer to a control client whose major version differs
+  // from its own. It belongs here because the refusal happens in a dependency,
+  // before any handler or fenced save runs, so nothing was applied.
+  var DEFINITIVE_STATUSES = [400, 403, 404, 409, 422, leaseApi.UPGRADE_REQUIRED_STATUS];
   // The one authored `409` that means controller ownership specifically ended.
   // Must match animator/routes/controller_lease.py verbatim; the Android client
   // pins the same string.
@@ -190,6 +201,12 @@
       var result = { Accept: "application/json", Authorization: "Bearer " + secret };
       if (withBody) {
         result["Content-Type"] = "application/json";
+      }
+      // Sent on every control request, the read included, even though only
+      // lease acquisition is gated on it today: a uniform header means a later
+      // gate needs no client change.
+      if (deps.clientVersion) {
+        result[leaseApi.CLIENT_VERSION_HEADER] = deps.clientVersion;
       }
       if (idempotencyKey) {
         result["Idempotency-Key"] = idempotencyKey;
@@ -679,10 +696,15 @@
       }
     }
 
+    // Read once here rather than inside either client: both are pure closures
+    // with injected dependencies, and neither should reach into the DOM.
+    var clientVersion = root.getAttribute("data-client-version");
+
     var lease = window.AnimatorControlLease.createLeaseClient({
       fetchImpl: function (url, init) {
         return window.fetch(url, init);
       },
+      clientVersion: clientVersion,
       urls: {
         claim: root.getAttribute("data-lease-claim-url"),
         heartbeat: root.getAttribute("data-lease-heartbeat-url"),
@@ -727,6 +749,7 @@
       fetchImpl: function (url, init) {
         return window.fetch(url, init);
       },
+      clientVersion: clientVersion,
       urls: {
         state: root.getAttribute("data-state-url"),
         start: root.getAttribute("data-start-url"),

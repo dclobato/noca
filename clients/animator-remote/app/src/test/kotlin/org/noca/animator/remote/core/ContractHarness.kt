@@ -36,6 +36,9 @@ private class HarnessMarker
 
 internal val ENDPOINTS = controlEndpoints("https://animator.example.com", "maratona-2026")
 
+/** The version every test client states; the real app passes `BuildConfig.VERSION_NAME`. */
+internal const val TEST_CLIENT_VERSION: String = "21.2.0"
+
 /**
  * Reads a fixture from the classpath when present, else from the source tree.
  *
@@ -57,13 +60,20 @@ internal fun projectionJson(): String = fixture("projection.json")
 
 internal fun leaseJson(): String = fixture("controller-lease.json")
 
+internal fun upgradeRequiredJson(): String = fixture("upgrade-required.json")
+
 /** A client with a deterministic key generator, already holding a credential. */
 internal fun unlockedClient(
     transport: FakeTransport,
     keys: MutableList<String> = mutableListOf(),
 ): CommandClient {
     var counter = 0
-    val client = CommandClient(transport, ENDPOINTS, controllerId = "controller-00000001") {
+    val client = CommandClient(
+        transport,
+        ENDPOINTS,
+        clientVersion = TEST_CLIENT_VERSION,
+        controllerId = "controller-00000001",
+    ) {
         counter += 1
         "key-000000$counter".also { keys += it }
     }

@@ -75,6 +75,7 @@ async def _make_problem(session: AsyncSession, author: ArenaUser) -> ArenaProble
         arena_number=int(uuid.uuid4().int % 1_000_000_000) + 1,
         title=f"Problem {uuid.uuid4().hex[:8]}",
         owner_id=author.id,
+        enabled=True,
         problem_statement="<p>Echo.</p>",
         validator_type=ProblemValidatorType.STANDARD,
     )

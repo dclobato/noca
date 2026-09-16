@@ -32,6 +32,7 @@ from arena.models.arena_users import ArenaUser
 from arena.routes.admin_problem_api import router as arena_admin_problem_api_router
 from arena.routes.admin_problem_io import router as arena_admin_problem_io_router
 from arena.routes.admin_problem_judgment import router as arena_admin_problem_judgment_router
+from arena.routes.admin_problem_lifecycle import router as arena_admin_problem_lifecycle_router
 from arena.routes.admin_problem_new import router as arena_admin_problem_new_router
 from arena.routes.admin_problem_save import router as arena_admin_problem_save_router
 from arena.routes.admin_problem_tc import router as arena_admin_problem_tc_router
@@ -41,6 +42,7 @@ from arena.routes.legal import router as arena_legal_router
 from arena.routes.ranking import router as arena_ranking_router
 from arena.services.token_service import ArenaTokenAction
 from shared.enumerations import ArenaRole
+from shared.services.email_service import EmailConfig, EmailService
 from tests.arena.conftest import install_arena_templates, mount_arena_base_routes
 from web.models.language import Language
 
@@ -81,6 +83,23 @@ def build_admin_app(session: AsyncSession) -> FastAPI:
         ),
         logger=logging.getLogger(__name__),
         action_enum=ArenaTokenAction,
+    )
+
+    # The lifecycle routes mail the managers of affected problem sets after the
+    # commit, so the app needs a provider that records instead of sending.
+    app.state.email_service = EmailService(
+        config=EmailConfig(
+            send_email=False,
+            provider_type="mock",
+            default_from_email="noreply@test.example",
+            default_from_name="NOCA Arena",
+            smtp_server=None,
+            smtp_port=587,
+            smtp_username=None,
+            smtp_password=None,
+            smtp_use_tls=True,
+        ),
+        logger=logging.getLogger(__name__),
     )
 
     @app.get("/", name="arena_dashboard")
@@ -174,6 +193,7 @@ def build_admin_app(session: AsyncSession) -> FastAPI:
 
     app.include_router(arena_admin_problem_new_router)
     app.include_router(arena_admin_problems_router)
+    app.include_router(arena_admin_problem_lifecycle_router)
     app.include_router(arena_admin_problem_save_router)
     app.include_router(arena_admin_problem_judgment_router)
     app.include_router(arena_admin_problem_io_router)

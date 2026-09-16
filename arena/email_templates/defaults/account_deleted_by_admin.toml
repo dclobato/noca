@@ -1,0 +1,14 @@
+#  NOCA -- Next Online Contest Administrator
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+subject = "Your Arena account was deleted"
+body = """
+Hello {nome},
+
+An administrator permanently deleted your {brand_name} Arena account and its personal data. Your former username remains unavailable for reuse.
+
+Security audit records, delivered-email logs, and backups follow the platform's existing retention policies.
+"""

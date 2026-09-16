@@ -38,7 +38,9 @@ from arena.services.arena_problem_set_service import (
 )
 from arena.services.pagination_service import Pagination, PaginationParams, clamp_page
 from shared.db_schema.arena import (
+    arena_problem_set_membership_snapshots,
     arena_problem_set_problems,
+    arena_problem_set_result_snapshots,
     arena_problem_set_user_snapshots,
     arena_problems,
     arena_submission_judgments,
@@ -75,6 +77,7 @@ class StudentProblemRow:
     title: str
     best_verdict: str | None
     best_verdict_at: datetime | None
+    purged: bool = False
 
 
 @dataclass(frozen=True)
@@ -196,6 +199,17 @@ async def list_student_problem_sets_paginated(
         for ps_id, prob_id in problem_rows.all():
             set_problem_ids.setdefault(str(ps_id), set()).add(str(prob_id))
 
+    historical_problem_ids: dict[str, set[str]] = {}
+    if set_ids:
+        historical_rows = await session.execute(
+            select(
+                arena_problem_set_membership_snapshots.c.problem_set_id,
+                arena_problem_set_membership_snapshots.c.snapshot_problem_key,
+            ).where(arena_problem_set_membership_snapshots.c.problem_set_id.in_(set_ids))
+        )
+        for ps_id, problem_key in historical_rows:
+            historical_problem_ids.setdefault(str(ps_id), set()).add(str(problem_key))
+
     # Map (set_id, problem_id) → list of verdicts for this user's set-tied submissions
     user_verdicts: dict[tuple[str, str], list[str | None]] = {}
     if set_ids:
@@ -220,13 +234,36 @@ async def list_student_problem_sets_paginated(
             key = (str(r.problem_set_id), str(r.problem_id))
             user_verdicts.setdefault(key, []).append(r.final_verdict)
 
+    historical_verdicts: dict[tuple[str, str], str | None] = {}
+    if set_ids:
+        historical_verdict_rows = await session.execute(
+            select(
+                arena_problem_set_result_snapshots.c.problem_set_id,
+                arena_problem_set_result_snapshots.c.snapshot_problem_key,
+                arena_problem_set_result_snapshots.c.best_verdict,
+            ).where(
+                arena_problem_set_result_snapshots.c.problem_set_id.in_(set_ids),
+                arena_problem_set_result_snapshots.c.user_id == actor_id,
+            )
+        )
+        historical_verdicts = {
+            (str(row.problem_set_id), str(row.snapshot_problem_key)): row.best_verdict
+            for row in historical_verdict_rows
+        }
+
     items: list[StudentProblemSetRow] = []
     for ps in problem_sets:
-        ps_problems = set_problem_ids.get(ps.id, set())
+        use_history = ps.membership_frozen_at is not None and ps.id in historical_problem_ids
+        ps_problems = historical_problem_ids.get(ps.id, set()) if use_history else set_problem_ids.get(ps.id, set())
         ac_count = 0
         no_sub_count = 0
         for prob_id in ps_problems:
-            verdicts = user_verdicts.get((ps.id, prob_id), [])
+            verdicts: list[str | None]
+            if use_history:
+                frozen_verdict = historical_verdicts.get((ps.id, prob_id))
+                verdicts = [frozen_verdict] if frozen_verdict is not None else []
+            else:
+                verdicts = user_verdicts.get((ps.id, prob_id), [])
             if Verdict.AC.value in verdicts:
                 ac_count += 1
             if not verdicts:
@@ -246,6 +283,46 @@ async def list_student_problem_sets_paginated(
             )
         )
     return Pagination(items=items, page=page, per_page=params.per_page, total=total)
+
+
+async def _historical_problem_rows(session: AsyncSession, *, set_id: str, actor_id: str) -> list[Any]:
+    """Read a closed set's frozen membership with this user's frozen verdicts."""
+    rows = await session.execute(
+        select(
+            arena_problem_set_membership_snapshots.c.snapshot_problem_key.label("id"),
+            arena_problem_set_membership_snapshots.c.problem_id,
+            arena_problem_set_membership_snapshots.c.arena_number,
+            arena_problem_set_membership_snapshots.c.title,
+            arena_problem_set_result_snapshots.c.best_verdict,
+        )
+        .outerjoin(
+            arena_problem_set_result_snapshots,
+            (arena_problem_set_result_snapshots.c.problem_set_id == set_id)
+            & (
+                arena_problem_set_result_snapshots.c.snapshot_problem_key
+                == arena_problem_set_membership_snapshots.c.snapshot_problem_key
+            )
+            & (arena_problem_set_result_snapshots.c.user_id == actor_id),
+        )
+        .where(arena_problem_set_membership_snapshots.c.problem_set_id == set_id)
+        .order_by(arena_problem_set_membership_snapshots.c.arena_number)
+    )
+    return list(rows.all())
+
+
+async def _live_problem_rows(session: AsyncSession, *, set_id: str) -> list[Any]:
+    """Read a set's current membership from the live problem table."""
+    rows = await session.execute(
+        select(arena_problems.c.id, arena_problems.c.arena_number, arena_problems.c.title)
+        .select_from(
+            arena_problem_set_problems.join(
+                arena_problems, arena_problem_set_problems.c.problem_id == arena_problems.c.id
+            )
+        )
+        .where(arena_problem_set_problems.c.problem_set_id == set_id)
+        .order_by(arena_problems.c.arena_number)
+    )
+    return list(rows.all())
 
 
 async def get_student_problem_set_detail(
@@ -275,21 +352,16 @@ async def get_student_problem_set_detail(
     problem_set, arena_class = await _load_set_and_class(session, set_id)
     await _assert_can_view(session, arena_class, actor_id=actor_id, actor_role=actor_role)
 
-    # Load problems ordered by arena number
-    problem_rows = list(
-        (
-            await session.execute(
-                select(arena_problems.c.id, arena_problems.c.arena_number, arena_problems.c.title)
-                .select_from(
-                    arena_problem_set_problems.join(
-                        arena_problems, arena_problem_set_problems.c.problem_id == arena_problems.c.id
-                    )
-                )
-                .where(arena_problem_set_problems.c.problem_set_id == set_id)
-                .order_by(arena_problems.c.arena_number)
-            )
-        ).all()
-    )
+    # A set can be frozen before its history is written: closure stamps
+    # ``membership_frozen_at`` on paths that do not snapshot (an edit to an
+    # elapsed set's details, for one). Falling back to live membership keeps the
+    # page whole until the snapshot exists, as the teacher-facing readers do.
+    problem_rows: list[Any] = []
+    if problem_set.membership_frozen_at is not None:
+        problem_rows = await _historical_problem_rows(session, set_id=set_id, actor_id=actor_id)
+    historical = bool(problem_rows)
+    if not historical:
+        problem_rows = await _live_problem_rows(session, set_id=set_id)
 
     # Load this user's set-tied verdicts for this specific set
     verdict_rows = await session.execute(
@@ -318,9 +390,12 @@ async def get_student_problem_set_detail(
         StudentProblemRow(
             problem_id=str(r.id),
             arena_number=r.arena_number,
-            title=r.title,
-            best_verdict=best_verdict(v for v, _ in user_verdicts.get(str(r.id), [])),
-            best_verdict_at=_best_verdict_at(user_verdicts.get(str(r.id), [])),
+            title=r.title if getattr(r, "problem_id", r.id) is not None else f"{r.title} (purged)",
+            best_verdict=(
+                r.best_verdict if historical else best_verdict(v for v, _ in user_verdicts.get(str(r.id), []))
+            ),
+            best_verdict_at=None if historical else _best_verdict_at(user_verdicts.get(str(r.id), [])),
+            purged=historical and r.problem_id is None,
         )
         for r in problem_rows
     )

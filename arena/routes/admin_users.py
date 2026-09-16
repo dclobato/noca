@@ -27,6 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
+from arena.config import settings
 from arena.database import get_db
 from arena.dependencies.admin import require_arena_admin
 from arena.dependencies.user_read_rate_limit import arena_user_read_rate_limit
@@ -41,6 +42,7 @@ from arena.routes.admin_user_route_support import (
     _get_target_or_404,
     _html,
 )
+from arena.routes.presence import ARENA_PRESENCE_DOMAIN
 from arena.services import (
     admin_login_history_service,
     admin_user_service,
@@ -48,6 +50,7 @@ from arena.services import (
     google_signup_service,
     lockout_admin_service,
 )
+from arena.services.admin_user_transfer_service import deletion_preview
 from arena.services.pagination_service import Pagination, build_pagination_params, clamp_page, parse_page
 from arena.services.submission_list_service import (
     ARENA_SUBMISSIONS_PER_PAGE,
@@ -67,6 +70,7 @@ from shared.enumerations import (
 from shared.services.arena_notification_service import paginate_arena_notifications
 from shared.services.auth_lockout_admin import ActiveLockout
 from shared.services.auth_lockout_flow import format_remaining, lockout_store
+from shared.services.user_presence import list_online_user_ids
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +83,25 @@ _LOGIN_HISTORY_ALLOWED_PER_PAGE: set[int] = {10, 25, 50, 100, 500}
 _LOGIN_HISTORY_DEFAULT_PER_PAGE = 25
 
 
+async def _online_user_ids(request: Request) -> set[str] | None:
+    """Return the ids currently online, or ``None`` when presence cannot answer.
+
+    ``None`` is the honest answer for both ways presence can be missing — the
+    feature switched off, and Valkey unreachable — and is kept distinct from the
+    empty set, which means nobody is online right now.
+    """
+    if not settings.PRESENCE_ENABLED:
+        return None
+    valkey = getattr(request.app.state, "valkey_runtime", None)
+    if valkey is None:
+        return None
+    return await list_online_user_ids(
+        valkey,
+        domain=ARENA_PRESENCE_DOMAIN,
+        ttl_seconds=settings.PRESENCE_TTL_SECONDS,
+    )
+
+
 @router.get("/users", response_class=HTMLResponse, name="arena_admin_user_list")
 async def admin_user_list(
     request: Request,
@@ -88,10 +111,20 @@ async def admin_user_list(
     search: str | None = None,
     role: str | None = None,
     can_edit: str | None = None,
+    google: str | None = None,
+    online: str | None = None,
     admin: ArenaUser = Depends(require_arena_admin),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Render the paginated Arena admin user list with optional search and role filtering."""
+    """Render the paginated Arena admin user list with optional search, role, Google and presence filtering.
+
+    Presence is Valkey state rather than a column, so the live online population
+    is read once per render and then used for both the Online column and the
+    ``online`` filter — one source, so the column and the filter can never
+    disagree about a row. When presence is switched off or Valkey cannot answer,
+    the filter is *not* applied: silently listing every user as offline would be
+    a confident wrong answer, so the page says the filter is unavailable instead.
+    """
     try:
         effective_per_page = int(per_page) if per_page else _DEFAULT_PER_PAGE
     except TypeError, ValueError:
@@ -105,6 +138,14 @@ async def admin_user_list(
         role_filter = None
 
     can_edit_only = can_edit == "1"
+    # Tri-state on purpose: an operator looks either for the accounts that have a
+    # Google door or for the ones that do not, and any other value means neither.
+    google_linked = {"1": True, "0": False}.get(google or "")
+    online_requested = {"1": True, "0": False}.get(online or "")
+
+    online_user_ids = await _online_user_ids(request)
+    presence_available = online_user_ids is not None
+    online_filter = online_requested if presence_available else None
 
     pagination = await admin_user_service.list_users_paginated(
         session,
@@ -113,6 +154,9 @@ async def admin_user_list(
         search=search or "",
         role_filter=role_filter,
         can_edit_only=can_edit_only,
+        google_linked=google_linked,
+        online=online_filter,
+        online_user_ids=online_user_ids,
     )
 
     templates = request.app.state.arena_templates
@@ -126,6 +170,10 @@ async def admin_user_list(
                 "per_page": effective_per_page,
                 "role_filter": role_filter,
                 "can_edit_filter": can_edit_only,
+                "google_filter": "" if google_linked is None else google or "",
+                "online_filter": "" if online_requested is None else online or "",
+                "online_user_ids": online_user_ids or set(),
+                "presence_available": presence_available,
                 "ArenaRole": ArenaRole,
                 "current_user": admin,
             },
@@ -257,11 +305,14 @@ async def admin_user_profile(
     google_identity = None
     google_unlink_refusal = None
     lockouts: list[ActiveLockout] | None = []
+    delete_preview = None
     if active_tab == "personal-security":
         google_identity = await google_identity_service.get_identity_for_user(session, target.id)
         if google_identity is not None:
             google_unlink_refusal = google_signup_service.admin_unlink_refusal(target)
         lockouts = await lockout_admin_service.describe_user_lockouts(lockout_store(request), target)
+        if target.id != admin.id and target.role != ArenaRole.ARENA_ADMIN:
+            delete_preview = await deletion_preview(session, target.id)
 
     reputation = None
     if active_tab == "reputation":
@@ -273,6 +324,9 @@ async def admin_user_profile(
     back_page = request.query_params.get("page", "1")
     back_per_page = request.query_params.get("per_page", str(_DEFAULT_PER_PAGE))
     back_role = request.query_params.get("role", "")
+    back_can_edit = request.query_params.get("can_edit", "")
+    back_google = request.query_params.get("google", "")
+    back_online = request.query_params.get("online", "")
 
     back_params: dict[str, str] = {}
     if back_search:
@@ -287,6 +341,12 @@ async def admin_user_profile(
         back_params["per_page"] = str(eff_per_page)
     if back_role:
         back_params["role"] = back_role
+    if back_can_edit == "1":
+        back_params["can_edit"] = back_can_edit
+    if back_google in {"0", "1"}:
+        back_params["google"] = back_google
+    if back_online in {"0", "1"}:
+        back_params["online"] = back_online
 
     back_base = str(request.url_for("arena_admin_user_list"))
     back_url = f"{back_base}?{'&'.join(f'{k}={v}' for k, v in back_params.items())}" if back_params else back_base
@@ -317,6 +377,7 @@ async def admin_user_profile(
                 "google_unlink_refusal": google_unlink_refusal,
                 "lockouts": lockouts or [],
                 "lockouts_unavailable": lockouts is None,
+                "deletion_preview": delete_preview,
                 "format_remaining": format_remaining,
                 "active_tab": active_tab,
                 "back_url": back_url,

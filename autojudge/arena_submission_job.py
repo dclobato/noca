@@ -35,6 +35,7 @@ from shared.services.valkey_service.constants import (
     QUEUE_INFLIGHT_KEY,
     QUEUE_INFLIGHT_TIMES_KEY,
     QUEUE_JOB_HASH_PREFIX,
+    QUEUE_JUDGE_LOCK_PREFIX,
     QUEUE_PENDING_KEY,
     QUEUE_PRIORITY_KEY,
 )
@@ -159,7 +160,7 @@ async def process_arena_submission_job(
                     pipe.lrem(QUEUE_PRIORITY_KEY, 0, queued_id)
                     pipe.lrem(QUEUE_INFLIGHT_KEY, 0, queued_id)
                     pipe.delete(f"{QUEUE_JOB_HASH_PREFIX}:{queued_id}")
-                    pipe.delete(f"judge:lock:{queued_id}")
+                    pipe.delete(f"{QUEUE_JUDGE_LOCK_PREFIX}:{queued_id}")
                     pipe.zrem(QUEUE_INFLIGHT_TIMES_KEY, queued_id)
                     await pipe.execute()
             await db.set_arena_judgment_failed(

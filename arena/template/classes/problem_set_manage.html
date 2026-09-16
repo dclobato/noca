@@ -128,7 +128,11 @@
                             {% for row in problem_rows %}
                                 <tr id="problem-{{ row.problem_id }}">
                                     <td class="arena-problem-number" data-label="#">
-                                        <a href="{{ request.url_for('arena_problem_detail', arena_number=row.arena_number) }}">{{ row.arena_number }}</a>
+                                        {% if row.purged %}
+                                            {{ row.arena_number }}
+                                        {% else %}
+                                            <a href="{{ request.url_for('arena_problem_detail', arena_number=row.arena_number) }}">{{ row.arena_number }}</a>
+                                        {% endif %}
                                     </td>
                                     <td class="arena-problem-feedback" data-label="Feedback">
                                         {% set n = non_ac_counts.get(row.problem_id, 0) %}
@@ -147,7 +151,11 @@
                                         {% endif %}
                                     </td>
                                     <td class="arena-problem-set-title" data-label="Problem">
-                                        <a href="{{ request.url_for('arena_problem_detail', arena_number=row.arena_number) }}">{{ row.title }}</a>
+                                        {% if row.purged %}
+                                            {{ row.title }} <span class="text-muted">(purged)</span>
+                                        {% else %}
+                                            <a href="{{ request.url_for('arena_problem_detail', arena_number=row.arena_number) }}">{{ row.title }}</a>
+                                        {% endif %}
                                     </td>
                                     <td class="arena-problem-set-categories" data-label="Categories">
                                         {{ row.categories | join(", ") if row.categories else '—' }}
@@ -161,18 +169,23 @@
                                         <div class="arena-problem-set-problem-actions"
                                              role="group"
                                              aria-label="Manage {{ row.title }}">
-                                            <button type="button"
-                                                    class="btn arena-icon-button btn-sm text-danger"
-                                                    data-problem-remove-button
-                                                    data-name="{{ row.title }}"
-                                                    data-action="{{ request.url_for('arena_class_problem_set_problem_remove', class_id=class_detail.class_id, set_id=problem_set.id, problem_id=row.problem_id) }}"
-                                                    data-bs-toggle="tooltip"
-                                                    data-bs-container="body"
-                                                    title="Remove problem"
-                                                    aria-label="Remove problem">
-                                                {{ render_icon(icon="delete") }}
-                                                <span class="arena-problem-set-problem-action-label">Remove</span>
-                                            </button>
+                                            {% if not row.purged %}
+                                                <button type="button"
+                                                        class="btn arena-icon-button btn-sm text-danger"
+                                                        data-problem-remove-button
+                                                        data-name="{{ row.title }}"
+                                                        data-affected-students="{{ row.affected_student_count }}"
+                                                        data-action="{{ request.url_for('arena_class_problem_set_problem_remove', class_id=class_detail.class_id, set_id=problem_set.id, problem_id=row.problem_id) }}"
+                                                        data-bs-toggle="tooltip"
+                                                        data-bs-container="body"
+                                                        title="Remove problem"
+                                                        aria-label="Remove problem">
+                                                    {{ render_icon(icon="delete") }}
+                                                    <span class="arena-problem-set-problem-action-label">Remove</span>
+                                                </button>
+                                            {% else %}
+                                                <span class="text-muted">—</span>
+                                            {% endif %}
                                         </div>
                                     </td>
                                 </tr>
@@ -262,6 +275,7 @@
                     <p class="mb-0">
                         Remove <strong data-problem-remove-name></strong> from this problem set?
                     </p>
+                    <p class="text-muted small mb-0" data-problem-remove-impact></p>
                 </div>
                 <div class="modal-footer">
                     <button type="button"

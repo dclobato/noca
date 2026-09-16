@@ -77,8 +77,7 @@
                         </thead>
                         <tbody>
                             {% for row in detail.problems %}
-                                <tr class="arena-clickable-row"
-                                    data-href="{{ request.url_for('arena_problem_detail', arena_number=row.arena_number) }}">
+                                <tr {% if not row.purged %}class="arena-clickable-row" data-href="{{ request.url_for('arena_problem_detail', arena_number=row.arena_number) }}"{% endif %}>
                                     <td class="arena-problem-number arena-student-problem-set-number"
                                         data-label="Problem number">{{ row.arena_number }}</td>
                                     <td class="arena-student-problem-set-problem" data-label="Problem">

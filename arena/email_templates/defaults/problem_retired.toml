@@ -1,0 +1,12 @@
+subject = "Problem #{arena_number} was retired"
+body = """
+Hello {manager_name},
+
+Problem #{arena_number}, “{problem_title}”, was retired by its editor.
+
+Your affected problem sets:
+{sets}
+
+Existing assignments remain usable, but the problem cannot be added to new sets.
+Open the problem: {problem_url}
+"""

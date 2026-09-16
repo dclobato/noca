@@ -1,4 +1,4 @@
-# Production test-case storage migration
+# Test-case storage move to the shared filesystem, before v12.0.0
 
 This runbook moves Web test cases into the `contest/` namespace, writes Arena
 test-case content from PostgreSQL to the `arena/` namespace, and removes the

@@ -34,6 +34,7 @@ from arena.models.arena_classes import ArenaClass
 from arena.models.arena_problem_sets import ArenaProblemSet
 from arena.services.arena_class_service import _active_members_subquery
 from shared.db_schema.arena import (
+    arena_problem_set_membership_snapshots,
     arena_problem_set_problems,
     arena_problems,
     arena_submission_judgments,
@@ -80,6 +81,7 @@ class ProblemRow:
     problem_id: str
     arena_number: int
     title: str
+    purged: bool = False
 
 
 @dataclass(frozen=True)
@@ -178,6 +180,28 @@ async def _set_problem_ids(session: AsyncSession, set_id: str) -> set[str]:
         select(arena_problem_set_problems.c.problem_id).where(arena_problem_set_problems.c.problem_set_id == set_id)
     )
     return {row[0] for row in rows.all()}
+
+
+async def _lock_editable_membership(
+    session: AsyncSession,
+    set_id: str,
+    *,
+    now: datetime | None,
+) -> ArenaProblemSet:
+    """Lock a set and reject membership edits after closure or snapshotting."""
+    problem_set = await session.scalar(select(ArenaProblemSet).where(ArenaProblemSet.id == set_id).with_for_update())
+    if problem_set is None:
+        raise ArenaProblemSetNotFoundError("Problem set does not exist.")
+    if (
+        now is not None
+        and problem_set.membership_frozen_at is None
+        and problem_set.deadline is not None
+        and _as_utc(problem_set.deadline) <= _as_utc(now)
+    ):
+        problem_set.membership_frozen_at = problem_set.deadline
+    if problem_set.membership_frozen_at is not None:
+        raise ArenaProblemSetValidationError("Problem-set membership is frozen after closure.")
+    return problem_set
 
 
 async def _resolve_problem_refs(session: AsyncSession, refs: Sequence[str | int]) -> list[str]:
@@ -302,6 +326,23 @@ async def update_problem_set_schedule(
     new_deadline = _as_utc(deadline) if deadline is not None else None
     current_starts = _as_utc(problem_set.starts_on) if problem_set.starts_on is not None else None
     current_deadline = _as_utc(problem_set.deadline) if problem_set.deadline is not None else None
+    if problem_set.membership_frozen_at is None and current_deadline is not None and current_deadline <= now_utc:
+        problem_set.membership_frozen_at = problem_set.deadline
+    if problem_set.membership_frozen_at is not None and (
+        (new_starts is None) != (current_starts is None)
+        or (new_deadline is None) != (current_deadline is None)
+        or (
+            new_starts is not None
+            and current_starts is not None
+            and _truncate_to_minutes(new_starts) != _truncate_to_minutes(current_starts)
+        )
+        or (
+            new_deadline is not None
+            and current_deadline is not None
+            and _truncate_to_minutes(new_deadline) != _truncate_to_minutes(current_deadline)
+        )
+    ):
+        raise ArenaProblemSetValidationError("A closed problem set cannot be rescheduled.")
 
     if new_starts is not None:
         starts_changed = current_starts is None or (
@@ -372,6 +413,7 @@ async def stop_problem_set_now(
     if not _is_accepting(problem_set, now):
         raise ArenaProblemSetValidationError("Problem set is not currently accepting submissions.")
     problem_set.deadline = now
+    problem_set.membership_frozen_at = now
     await session.flush()
     return problem_set
 
@@ -442,6 +484,28 @@ async def list_problems_in_set(
     """List the problems belonging to a set (teacher/admin or active member)."""
     _problem_set, arena_class = await _load_set_and_class(session, set_id)
     await _assert_can_view(session, arena_class, actor_id=actor_id, actor_role=actor_role)
+    if _problem_set.membership_frozen_at is not None:
+        history = await session.execute(
+            select(
+                arena_problem_set_membership_snapshots.c.snapshot_problem_key,
+                arena_problem_set_membership_snapshots.c.problem_id,
+                arena_problem_set_membership_snapshots.c.arena_number,
+                arena_problem_set_membership_snapshots.c.title,
+            )
+            .where(arena_problem_set_membership_snapshots.c.problem_set_id == set_id)
+            .order_by(arena_problem_set_membership_snapshots.c.arena_number)
+        )
+        historical_rows = history.all()
+        if historical_rows:
+            return [
+                ProblemRow(
+                    problem_id=row.snapshot_problem_key,
+                    arena_number=row.arena_number,
+                    title=row.title if row.problem_id is not None else f"{row.title} (purged)",
+                    purged=row.problem_id is None,
+                )
+                for row in historical_rows
+            ]
     rows = await session.execute(
         select(arena_problems.c.id, arena_problems.c.arena_number, arena_problems.c.title)
         .select_from(
@@ -462,6 +526,7 @@ async def add_problems_to_set(
     actor_role: ArenaRole,
     set_id: str,
     refs: Sequence[str | int],
+    now: datetime | None = None,
 ) -> int:
     """Add problems (by id or arena_number) to a set; idempotent (assigned teacher/admin).
 
@@ -471,6 +536,33 @@ async def add_problems_to_set(
     _problem_set, arena_class = await _load_set_and_class(session, set_id)
     _assert_teacher(arena_class, actor_id=actor_id, actor_role=actor_role)
     problem_ids = await _resolve_problem_refs(session, refs)
+    locked_problems = (
+        await session.execute(
+            select(arena_problems.c.id, arena_problems.c.enabled, arena_problems.c.retired_at)
+            .where(arena_problems.c.id.in_(problem_ids))
+            .order_by(arena_problems.c.id)
+            .with_for_update()
+        )
+    ).all()
+    if len(locked_problems) != len(set(problem_ids)):
+        raise ArenaProblemSetValidationError("A selected problem no longer exists.")
+    unavailable = next(
+        (row.id for row in locked_problems if not row.enabled or row.retired_at is not None),
+        None,
+    )
+    if unavailable is not None:
+        raise ArenaProblemSetValidationError("Only enabled, non-retired problems can be newly assigned.")
+    await _lock_editable_membership(session, set_id, now=now)
+    unavailable_after_set_lock = await session.scalar(
+        select(arena_problems.c.id)
+        .where(
+            arena_problems.c.id.in_(problem_ids),
+            (arena_problems.c.enabled.is_(False) | arena_problems.c.retired_at.is_not(None)),
+        )
+        .limit(1)
+    )
+    if unavailable_after_set_lock is not None:
+        raise ArenaProblemSetValidationError("Only enabled, non-retired problems can be newly assigned.")
     existing = await _set_problem_ids(session, set_id)
     added = 0
     for problem_id in problem_ids:
@@ -490,6 +582,7 @@ async def remove_problems_from_set(
     actor_role: ArenaRole,
     set_id: str,
     refs: Sequence[str | int],
+    now: datetime | None = None,
 ) -> int:
     """Remove problems from a set; related submissions become private (assigned teacher/admin).
 
@@ -498,6 +591,7 @@ async def remove_problems_from_set(
     """
     _problem_set, arena_class = await _load_set_and_class(session, set_id)
     _assert_teacher(arena_class, actor_id=actor_id, actor_role=actor_role)
+    await _lock_editable_membership(session, set_id, now=now)
     problem_ids = await _resolve_problem_refs(session, refs)
     present = (await _set_problem_ids(session, set_id)) & set(problem_ids)
     await session.execute(

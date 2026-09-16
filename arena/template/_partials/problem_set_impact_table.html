@@ -1,0 +1,38 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  Shared problem-set impact inventory for deletion blockers and purge review.
+#}
+<div class="table-responsive">
+    <table class="table table-sm align-middle mb-0">
+        <caption class="visually-hidden">Problem sets affected by this problem</caption>
+        <thead>
+            <tr>
+                <th scope="col">Class</th>
+                <th scope="col">Problem set</th>
+                <th scope="col">Starts</th>
+                <th scope="col">Deadline</th>
+                <th scope="col">Managing teacher</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for item in problem_set_impacts %}
+                <tr>
+                    <th scope="row">{{ item.class_name }}</th>
+                    <td>{{ item.set_name }}</td>
+                    <td class="text-nowrap">
+                        {{ arena_format_datetime(item.starts_on, current_user) if item.starts_on else "No start date" }}
+                    </td>
+                    <td class="text-nowrap">
+                        {{ arena_format_datetime(item.deadline, current_user) if item.deadline else "No deadline" }}
+                    </td>
+                    <td>{{ item.manager_name }}</td>
+                </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>

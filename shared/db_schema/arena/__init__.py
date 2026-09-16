@@ -22,7 +22,9 @@ from .arena_notifications import arena_notifications
 from .arena_problem_favorites import arena_problem_favorites
 from .arena_problem_set_feedback import arena_problem_set_student_feedback
 from .arena_problem_set_snapshots import (
+    arena_problem_set_membership_snapshots,
     arena_problem_set_problem_snapshots,
+    arena_problem_set_result_snapshots,
     arena_problem_set_user_snapshots,
 )
 from .arena_problems import (
@@ -56,6 +58,7 @@ from .arena_submissions import (
 from .arena_user_google_identities import arena_user_google_identities
 from .arena_user_reputation import arena_user_reputation
 from .arena_user_statistics import arena_user_statistics
+from .arena_username_reservations import arena_username_reservations
 from .arena_users import (
     arena_affiliations,
     arena_backup_2fa,
@@ -77,6 +80,8 @@ __all__ = [
     "arena_classes",
     "arena_problem_favorites",
     "arena_problem_set_problem_snapshots",
+    "arena_problem_set_membership_snapshots",
+    "arena_problem_set_result_snapshots",
     "arena_problem_set_student_feedback",
     "arena_problem_set_problems",
     "arena_problem_set_user_snapshots",
@@ -113,6 +118,7 @@ __all__ = [
     "arena_throttle_secret_versions",
     "arena_user_throttle_hashes",
     "arena_users",
+    "arena_username_reservations",
     "arena_worker_command_audit",
     "arena_worker_pause_state",
 ]

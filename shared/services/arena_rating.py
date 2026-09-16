@@ -61,6 +61,7 @@ from shared.db_schema.arena import arena_problems as _arena_problems
 from shared.db_schema.arena import arena_submissions as _arena_submissions
 from shared.db_schema.arena import arena_user_rating_history as _arena_user_rating_history
 from shared.db_schema.arena import arena_users as _arena_users
+from shared.services.arena_account_lifecycle import lock_arena_derived_data
 from shared.services.arena_difficulty_display import MIN_ATTEMPTS_FOR_DISPLAY
 from shared.services.arena_difficulty_histogram import persist_difficulty_histogram
 from shared.services.arena_query_helpers import counts_toward_problem_rating
@@ -600,6 +601,7 @@ async def rate_all_problems(session: AsyncSession) -> int:
     Returns:
         int: Number of problems rated.
     """
+    await lock_arena_derived_data(session)
     problem_ids = list(await session.scalars(select(_arena_problems.c.id)))
 
     raws: dict[str, float] = {}
@@ -710,6 +712,7 @@ async def rate_all_users(session: AsyncSession) -> int:
     Returns:
         int: Number of users rated.
     """
+    await lock_arena_derived_data(session)
     user_ids = list(await session.scalars(select(_arena_users.c.id)))
     for uid in user_ids:
         await rate_user(session=session, user_id=uid)
@@ -810,6 +813,7 @@ async def rate_all_affiliations(session: AsyncSession, f: float) -> int:
     Returns:
         int: Number of affiliations rated.
     """
+    await lock_arena_derived_data(session)
     affiliation_ids = list(
         await session.scalars(
             select(_arena_affiliations.c.id).where(_arena_affiliations.c.exclude_from_ranking.is_(False))

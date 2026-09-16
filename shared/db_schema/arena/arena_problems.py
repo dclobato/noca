@@ -198,6 +198,13 @@ arena_problems = Table(
         server_default=text("false"),
         comment="Whether the problem is available for arena use.",
     ),
+    Column(
+        "retired_at",
+        DateTime(timezone=True),
+        nullable=True,
+        index=True,
+        comment="When the problem was retired from discovery and new assignments.",
+    ),
     Column("problem_statement", Text, nullable=False),
     Column("editorial", Text, nullable=True, comment="Optional editor-only Markdown solution guide."),
     Column(
@@ -277,6 +284,7 @@ arena_problems = Table(
     _updated_at_column(),
     UniqueConstraint("arena_number", name="uq_arena_problems_arena_number"),
     CheckConstraint("arena_number >= 1", name="ck_arena_problems_arena_number_positive"),
+    CheckConstraint("retired_at IS NULL OR NOT enabled", name="ck_arena_problems_retired_disabled"),
     CheckConstraint(
         "(author_is_owner AND author IS NULL) OR "
         "(NOT author_is_owner AND author IS NOT NULL AND length(trim(author)) BETWEEN 1 AND 256)",

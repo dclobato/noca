@@ -184,6 +184,24 @@ data class ControllerLeaseResponse(
 )
 
 /**
+ * The animator's refusal of a control client whose major version differs.
+ *
+ * Mirrors the body built by `client_version_exception_handler` in
+ * `animator/error_handlers.py`. Every field but [code] is optional because this
+ * is an *error* path: a proxy can truncate or reshape the body, and the status
+ * alone already carries the decision -- this model only improves what the
+ * banner can tell the operator.
+ */
+@Serializable
+data class UpgradeRequiredError(
+    val code: String,
+    val detail: String? = null,
+    @SerialName("server_version") val serverVersion: String? = null,
+    @SerialName("required_major") val requiredMajor: Int? = null,
+    @SerialName("client_version") val clientVersion: String? = null,
+)
+
+/**
  * How a team is named on screen.
  *
  * Mirrors `teamLabel` in `animator/static/js/cell-format.js`: the feeds carry
@@ -241,3 +259,13 @@ fun parseContestMeta(body: String): ContestMeta? =
 /** Decodes a controller-lease response, or `null` when the payload is not one. */
 fun parseControllerLeaseResponse(body: String): ControllerLeaseResponse? =
     runCatching { AnimatorJson.decodeFromString<ControllerLeaseResponse>(body) }.getOrNull()
+
+/**
+ * Decodes a version refusal, or `null` when the body is not one.
+ *
+ * A `null` here must never be read as "not a version refusal": the caller has
+ * already decided that from the status, and a body damaged in transit only
+ * costs the banner its detail text.
+ */
+fun parseUpgradeRequired(body: String): UpgradeRequiredError? =
+    runCatching { AnimatorJson.decodeFromString<UpgradeRequiredError>(body) }.getOrNull()

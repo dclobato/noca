@@ -56,6 +56,13 @@ function setupProblemRemoveModal() {
       removeTrigger = button;
       form.setAttribute("action", button.dataset.action || "");
       setText("[data-problem-remove-name]", button.dataset.name || "this problem");
+      const affected = Number.parseInt(button.dataset.affectedStudents || "0", 10);
+      setText(
+        "[data-problem-remove-impact]",
+        affected > 0
+          ? `${affected} student${affected === 1 ? "" : "s"} submitted this problem. Their submissions will become private.`
+          : "No student submissions are tied to this problem set.",
+      );
       bsModal.show(button);
     });
   });

@@ -21,6 +21,14 @@
   var DEFAULT_TTL_SECONDS = 45;
   var DEFAULT_HEARTBEAT_SECONDS = 10;
   var CONTROLLER_HEADER = "X-Animator-Controller-Id";
+  // This panel's own version. The server refuses a control client whose major
+  // differs from its own when command authority is acquired, so both shipped
+  // controllers state theirs; a panel served by that same server can only
+  // mismatch when the page is a stale cached copy.
+  var CLIENT_VERSION_HEADER = "X-Animator-Client-Version";
+  // The server's answer to an incompatible control client. Stated rather than
+  // ambiguous: it is refused in a dependency, so nothing was applied.
+  var UPGRADE_REQUIRED_STATUS = 426;
   // A failed heartbeat that carries no stated ownership answer (a network
   // blip, a 503) is retried inside the lease's remaining TTL instead of
   // dropping command authority on the first miss — this is what makes the
@@ -53,6 +61,7 @@
     };
     var randomUUID = deps.randomUUID;
     var controllerId = makeControllerId(randomUUID);
+    var clientVersion = deps.clientVersion || null;
     var authorization = null;
     var timer = null;
     var active = false;
@@ -93,6 +102,18 @@
       }, heartbeatSeconds * 1000);
     }
 
+    function buildHeaders() {
+      var headers = {
+        Accept: "application/json",
+        Authorization: "Bearer " + authorization,
+      };
+      headers[CONTROLLER_HEADER] = controllerId;
+      if (clientVersion) {
+        headers[CLIENT_VERSION_HEADER] = clientVersion;
+      }
+      return headers;
+    }
+
     function errorFrom(response, payload) {
       var error = new Error("controller lease failed with status " + response.status);
       error.status = response.status;
@@ -106,11 +127,7 @@
       }
       return fetchImpl(deps.urls[name], {
         method: "POST",
-        headers: {
-          Accept: "application/json",
-          Authorization: "Bearer " + authorization,
-          [CONTROLLER_HEADER]: controllerId,
-        },
+        headers: buildHeaders(),
         keepalive: !!keepalive,
       }).then(function (response) {
         return response
@@ -169,7 +186,12 @@
 
     function fail(error, conflictState) {
       stopHeartbeat();
-      if (error && error.status === 409) {
+      if (error && error.status === UPGRADE_REQUIRED_STATUS) {
+        // Terminal and distinct: neither a retry nor a takeover can help, and
+        // presenting it as a lease problem sends the operator hunting for a
+        // rival controller that does not exist.
+        emit("upgrade-required", error);
+      } else if (error && error.status === 409) {
         emit(conflictState, error);
       } else {
         emit("unavailable", error);
@@ -294,6 +316,8 @@
 
   return {
     CONTROLLER_HEADER: CONTROLLER_HEADER,
+    CLIENT_VERSION_HEADER: CLIENT_VERSION_HEADER,
+    UPGRADE_REQUIRED_STATUS: UPGRADE_REQUIRED_STATUS,
     DEFAULT_TTL_SECONDS: DEFAULT_TTL_SECONDS,
     DEFAULT_HEARTBEAT_SECONDS: DEFAULT_HEARTBEAT_SECONDS,
     createLeaseClient: createLeaseClient,

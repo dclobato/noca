@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -8,11 +8,10 @@
 
 from __future__ import annotations
 
-import shutil
 import uuid
-from dataclasses import dataclass, field
 from pathlib import Path
 
+from shared.services.file_quarantine import FileQuarantine, FileQuarantineFinalizationError
 from shared.services.testcase_files import get_problem_testcase_dir
 from web.services.problem_service import get_md_statement_path, get_statement_path
 
@@ -21,50 +20,8 @@ class ContestRemovalPathError(RuntimeError):
     """Raised when a target artifact path is unsafe."""
 
 
-class ContestRemovalFinalizationError(RuntimeError):
-    """Raised when committed removal leaves a quarantine directory behind."""
-
-
-@dataclass(slots=True)
-class ContestFileQuarantine:
-    """Track artifact moves so a pre-commit failure can restore them."""
-
-    moves: list[tuple[Path, Path]] = field(default_factory=list)
-    directories: list[Path] = field(default_factory=list)
-
-    def move(self, source: Path, quarantine_directory: Path) -> None:
-        """Move one existing artifact into its guarded quarantine."""
-        if not source.exists():
-            return
-        quarantine_directory.mkdir(parents=True, exist_ok=True)
-        if quarantine_directory not in self.directories:
-            self.directories.append(quarantine_directory)
-        destination = quarantine_directory / source.name
-        source.replace(destination)
-        self.moves.append((source, destination))
-
-    def restore(self) -> None:
-        """Restore every quarantined artifact in reverse move order."""
-        for source, destination in reversed(self.moves):
-            if destination.exists():
-                destination.replace(source)
-        for directory in reversed(self.directories):
-            shutil.rmtree(directory, ignore_errors=True)
-        self.moves.clear()
-        self.directories.clear()
-
-    def discard(self) -> None:
-        """Permanently erase quarantined artifacts after database commit."""
-        failed_directories: list[Path] = []
-        for directory in reversed(self.directories):
-            try:
-                shutil.rmtree(directory)
-            except OSError:
-                failed_directories.append(directory)
-        if failed_directories:
-            raise ContestRemovalFinalizationError("Contest data committed, but filesystem quarantine cleanup failed.")
-        self.moves.clear()
-        self.directories.clear()
+ContestFileQuarantine = FileQuarantine
+ContestRemovalFinalizationError = FileQuarantineFinalizationError
 
 
 def _guarded_statement_paths(problem_id: str, statement_dir: Path) -> tuple[Path, Path]:

@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -78,6 +78,7 @@ async def _make_problem(session: AsyncSession, author: ArenaUser, *, with_case: 
         arena_number=int(uuid.uuid4().int % 1_000_000_000) + 1,
         title=f"Arena Service Problem {uuid.uuid4().hex[:8]}",
         owner_id=author.id,
+        enabled=True,
         problem_statement="<p>Echo.</p>",
         validator_type=ProblemValidatorType.STANDARD,
     )

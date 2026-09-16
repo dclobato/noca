@@ -494,6 +494,7 @@ internal fun leaseOperationsUseDedicatedEndpoints() = runBlocking {
     val client = CommandClient(
         transport,
         ENDPOINTS,
+        clientVersion = TEST_CLIENT_VERSION,
         controllerId = "controller-00000001",
         newKey = { "key-00000001" },
     )
@@ -519,6 +520,37 @@ internal fun leaseOperationsUseDedicatedEndpoints() = runBlocking {
         assertEquals("Bearer operator-token", request.headers["Authorization"])
         assertTrue("Idempotency-Key" !in request.headers)
         assertNull(request.body)
+    }
+}
+
+/** The version refusal fixture decodes, including the code the client dispatches on. */
+internal fun upgradeRequiredFixtureParses() {
+    val refusal = assertNotNull(parseUpgradeRequired(upgradeRequiredJson()), "fixture must parse")
+    assertEquals(CLIENT_VERSION_ERROR_CODE, refusal.code)
+    assertEquals("22.0.1", refusal.serverVersion)
+    assertEquals(22, refusal.requiredMajor)
+    assertEquals("21.2.0", refusal.clientVersion)
+    assertNotNull(refusal.detail)
+}
+
+/**
+ * Every request states this app's version, the credential-free reads included.
+ *
+ * Only lease acquisition is gated on it server-side today. Sending it uniformly
+ * is what keeps a later gate from needing an app release of its own -- and an
+ * app release is the expensive half of this whole contract.
+ */
+internal fun clientVersionHeaderCoversEveryRequest() = runBlocking {
+    val transport = FakeTransport()
+    val client = unlockedClient(transport)
+    transport.responder = { HttpResponse(200, projectionJson()) }
+
+    client.loadState()
+    client.step()
+
+    assertTrue(transport.sent.isNotEmpty())
+    for (request in transport.sent) {
+        assertEquals(TEST_CLIENT_VERSION, request.headers[CLIENT_VERSION_HEADER])
     }
 }
 

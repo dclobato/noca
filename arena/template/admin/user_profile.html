@@ -401,6 +401,24 @@
                                 <dd>
                                     {{ arena_format_datetime(target_user.updated_at, current_user) }}
                                 </dd>
+                                <dt>Account deletion</dt>
+                                <dd>
+                                    {% if target_user.id == current_user.id %}
+                                        <button type="button" class="btn btn-outline-danger btn-sm" disabled>Delete account</button>
+                                        <p class="arena-admin-field-note">You cannot delete your own account.</p>
+                                    {% elif target_user.role == ArenaRole.ARENA_ADMIN %}
+                                        <button type="button" class="btn btn-outline-danger btn-sm" disabled>Delete account</button>
+                                        <p class="arena-admin-field-note">Demote this administrator before deleting the account.</p>
+                                    {% else %}
+                                        <button type="button"
+                                                class="btn btn-outline-danger arena-icon-button btn-sm"
+                                                data-bs-toggle="modal"
+                                                data-bs-target="#confirmDeleteAccountModal">
+                                            {{ render_icon(icon="delete_forever") }}
+                                            <span>Delete account</span>
+                                        </button>
+                                    {% endif %}
+                                </dd>
                             </dl>
                         </section>
                         <section class="col-12 col-lg-5 arena-profile-settings-column arena-profile-settings-column--security"
@@ -903,6 +921,9 @@
     {% endif %}
     {% if active_tab == 'personal-security' %}
         {% include "admin/_user_unlock_modal.html" %}
+        {% if target_user.id != current_user.id and target_user.role != ArenaRole.ARENA_ADMIN %}
+            {% include "admin/_user_delete_modal.html" %}
+        {% endif %}
     {% endif %}
     {% if target_user.usa_2fa %}
         <div class="modal fade"

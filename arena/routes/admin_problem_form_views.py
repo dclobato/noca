@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from arena.models.arena_problems import ArenaProblem, ArenaSampleInteraction
 from arena.models.arena_users import ArenaUser
 from arena.routes.admin_problem_judgment_urls import with_query
-from arena.services import admin_collection_service, admin_problem_service
+from arena.services import admin_collection_service, admin_problem_lifecycle_service, admin_problem_service
 from arena.services.admin_problem_tc_service import TestCaseView
 from shared.enumerations import (
     ArenaEditorialReleasePolicy,
@@ -595,12 +595,13 @@ def render_problem_form(
     errors: tuple[str, ...] = (),
     field_errors: dict[str, str] | None = None,
     reselect_uploads: tuple[str, ...] = (),
+    deletion_blockers: admin_problem_lifecycle_service.ProblemDraftDeletionBlockers | None = None,
     status_code: int = 200,
 ) -> HTMLResponse:
     """Render ``problem_form.html`` with the shared create/edit context.
 
-    Edit-only context keys (``next_url``, ``problem_owner``, ``rating_history_url``)
-    are added only when ``mode == "edit"``.
+    Edit-only context keys (``next_url``, ``problem_owner``, ``rating_history_url``,
+    and ``deletion_blockers``) are added only when ``mode == "edit"``.
 
     ``validator_type`` is required in create mode: it is part of the create POST
     path, so the template's form action cannot be built without it. In edit mode
@@ -615,6 +616,8 @@ def render_problem_form(
     Judgment relationships are deliberately absent. Test cases, validator state,
     and sample interactions are loaded only by their dedicated pages.
     """
+    if mode == "edit" and (problem is None or deletion_blockers is None):
+        raise ValueError("Edit mode requires a problem and its draft-deletion blockers.")
     effective_validator_type = problem.validator_type if problem is not None else validator_type
     if effective_validator_type is None:
         raise ValueError("A problem form needs a validation strategy: pass validator_type when creating.")
@@ -655,6 +658,7 @@ def render_problem_form(
     context["next_url"] = next_url or ""
     if mode == "edit" and problem is not None:
         context["problem_owner"] = problem_owner
+        context["deletion_blockers"] = deletion_blockers
         context["rating_history_url"] = str(
             request.url_for("arena_admin_problem_rating_history", problem_id=problem.id)
         )
@@ -668,8 +672,13 @@ async def edit_form_extras(
     problem: ArenaProblem,
     current_user: ArenaUser,
     session: AsyncSession,
-) -> tuple[list[Any], list[Any], ArenaUser | None]:
-    """Load categories, collections, and admin-only owner data for the editor.
+) -> tuple[
+    list[Any],
+    list[Any],
+    ArenaUser | None,
+    admin_problem_lifecycle_service.ProblemDraftDeletionBlockers,
+]:
+    """Load taxonomy, owner, and deletion-preflight data for the editor.
 
     Args:
         problem: The problem being edited.
@@ -677,10 +686,14 @@ async def edit_form_extras(
         session: Active async database session.
 
     Returns:
-        tuple[list[Any], list[Any], ArenaUser | None]: All categories, all
-        collections, and the problem's owner when the caller is an admin.
+        tuple: All categories, all collections, the problem's owner when the
+        caller is an admin, and the lightweight draft-deletion blockers.
     """
     all_categories = await admin_problem_service.search_categories(session, query="", limit=200)
     all_collections = await admin_collection_service.list_collections(session)
     problem_owner = await session.get(ArenaUser, problem.owner_id) if is_admin(current_user) else None
-    return all_categories, all_collections, problem_owner
+    deletion_blockers = await admin_problem_lifecycle_service.inspect_problem_draft_deletion_blockers(
+        session,
+        problem.id,
+    )
+    return all_categories, all_collections, problem_owner, deletion_blockers

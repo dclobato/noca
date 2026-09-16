@@ -4,6 +4,43 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [22.0.0] - 2026-09-16
+
+### ⚠ Breaking Changes
+
+- **animator:** Enforce client version compatibility
+
+  Existing animator remotes must be reinstalled because unversioned clients can no longer claim control.
+
+### Features
+
+- **skills:** Add sync-github for replaying releases into the public replica
+- **arena:** Show and filter linked Google accounts in the admin user list
+- **arena:** Filter the admin user list by online presence
+- **arena:** Add permanent account deletion
+- **[BREAKING]** **animator:** Enforce client version compatibility
+- **arena:** Freeze problem-set history at closure
+- **arena:** Add audited permanent problem purge
+- **skills:** Build the animator client APK during bump-version
+
+### Bug Fixes
+
+- **docker:** Stop copying the deleted scripts/web/__init__.py
+- **deploy:** Make email_overrides mount read-write by default
+- **skills:** Tag annotated and publish releases from sync-github
+- **arena:** Respect dark mode on standalone pages
+- **editor:** Render mermaid diagrams in markdown preview
+- **arena:** Preserve problem history on retirement
+- **arena:** Report problem deletion blockers
+- **arena:** Confirm problem retirement
+
+### Documentation
+
+- Name migration runbooks for the release that requires them
+- **agents:** Restructure AGENTS.md into task-oriented sections
+
+
+
 ## [21.2.0] - 2026-09-10
 
 ### ⚠ Breaking Changes

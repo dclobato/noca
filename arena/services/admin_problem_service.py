@@ -43,7 +43,6 @@ from arena.services.problem_search_service import (
 from arena.services.text_search_primitives import query_is_trigram_searchable
 from shared.db_schema.arena import arena_problem_category_map as _cat_map_table
 from shared.db_schema.arena import arena_problem_custom_validators as _custom_validator_table
-from shared.db_schema.arena import arena_submissions as _arena_submissions
 from shared.db_schema.arena import arena_users as _users_table
 from shared.enumerations import (
     ArenaEditorialReleasePolicy,
@@ -705,6 +704,8 @@ async def toggle_enabled(session: AsyncSession, problem: ArenaProblem) -> ArenaP
     Returns:
         ArenaProblem: The updated instance (pending flush).
     """
+    if not problem.enabled and problem.retired_at is not None:
+        raise ValueError("Retired problems must be restored before they can be enabled.")
     if not problem.enabled:
         validator = (
             await session.execute(
@@ -837,25 +838,3 @@ async def search_problem_suggestions(
 
     result = await session.execute(stmt)
     return list(result.scalars())
-
-
-async def delete_problem(session: AsyncSession, problem: ArenaProblem) -> int:
-    """Delete a problem and all its dependent data, returning the arena number.
-
-    Deletion order is required because ``arena_submissions.problem_id`` uses
-    ``ondelete=RESTRICT``.  Deleting submissions first cascades to judgments,
-    test results, AI reviews, and batch jobs; the subsequent problem delete
-    cascades to test cases, category map, ratings, solvers, tried, favorites,
-    rating history, statistics, and problem-set snapshots.
-
-    Args:
-        session: Active async database session (caller commits).
-        problem: The ``ArenaProblem`` instance to delete.
-
-    Returns:
-        int: The ``arena_number`` of the deleted problem (for flash messages).
-    """
-    number = problem.arena_number
-    await session.execute(_arena_submissions.delete().where(_arena_submissions.c.problem_id == problem.id))
-    await session.delete(problem)
-    return number

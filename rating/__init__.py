@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -8,7 +8,8 @@
 
 Runs several independent ``asyncio`` loops (see ``rating.loops``):
 
-- the problem → user → affiliation rating recomputation chain
+- the due problem-set snapshot pass followed by the problem → user →
+  affiliation rating recomputation chain
   (``run_problem_rating_loop`` / ``run_user_rating_loop`` /
   ``run_affiliation_rating_loop``), with the user loop also rebuilding submission
   heatmaps;

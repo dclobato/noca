@@ -38,6 +38,7 @@ from arena.routes.admin_users import router as arena_admin_users_router
 from arena.routes.admin_users_actions import admin_user_topup_credits
 from arena.routes.admin_users_actions import router as arena_admin_users_actions_router
 from arena.routes.admin_users_consent import router as arena_admin_users_consent_router
+from arena.routes.admin_users_delete import router as arena_admin_users_delete_router
 from arena.routes.admin_users_google import router as arena_admin_users_google_router
 from arena.routes.admin_users_lockout import router as arena_admin_users_lockout_router
 from arena.routes.admin_users_username import router as arena_admin_users_username_router
@@ -212,6 +213,7 @@ def _build_admin_app(session: AsyncSession) -> FastAPI:
     app.include_router(arena_admin_users_actions_router)
     app.include_router(arena_admin_users_username_router)
     app.include_router(arena_admin_users_consent_router)
+    app.include_router(arena_admin_users_delete_router)
     app.include_router(arena_admin_users_google_router)
     app.include_router(arena_admin_users_lockout_router)
     app.include_router(arena_ranking_router)
@@ -471,6 +473,9 @@ async def test_admin_user_profile_renders_target_user(session: AsyncSession) -> 
     assert 'id="confirmToggleRankingVisibleModal"' in response.text
     assert "Hide user from ranking" in response.text
     assert "Hide from ranking" in response.text
+    assert 'data-bs-target="#confirmDeleteAccountModal"' in response.text
+    assert f'action="http://testserver/admin/users/{target.id}/delete"' in response.text
+    assert "This cannot be undone." in response.text
 
 
 @pytest.mark.asyncio
@@ -1111,6 +1116,60 @@ async def test_admin_user_profile_unknown_id_returns_404(session: AsyncSession) 
         response = await client.get("/admin/users/does-not-exist")
 
     assert response.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# POST /admin/users/{id}/delete
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_admin_user_delete_rejects_wrong_admin_password(session: AsyncSession) -> None:
+    """The irreversible route must not reach deletion after a bad password."""
+    app = _build_admin_app(session)
+    admin = await _create_arena_user(
+        session, name="Delete Admin", email="delete-admin@test.example", role=ArenaRole.ARENA_ADMIN
+    )
+    target = await _create_arena_user(session, name="Delete Target", email="delete-target@test.example")
+    target_id = target.id
+    token = _login_token(app, admin)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", cookies={"arena_access_token": token}
+    ) as client:
+        response = await client.post(
+            f"/admin/users/{target_id}/delete",
+            data={"confirm_password": "WrongPass1!"},
+            follow_redirects=False,
+        )
+
+    assert response.status_code == 303
+    assert response.headers["location"].endswith(f"/admin/users/{target_id}?tab=personal-security")
+    assert await session.scalar(select(ArenaUser.id).where(ArenaUser.id == target_id)) == target_id
+
+
+@pytest.mark.asyncio
+async def test_admin_user_delete_rejects_self_deletion(session: AsyncSession) -> None:
+    """An admin cannot delete their own row even with the correct password."""
+    app = _build_admin_app(session)
+    admin = await _create_arena_user(
+        session, name="Self Delete Admin", email="self-delete-admin@test.example", role=ArenaRole.ARENA_ADMIN
+    )
+    admin_id = admin.id
+    token = _login_token(app, admin)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", cookies={"arena_access_token": token}
+    ) as client:
+        response = await client.post(
+            f"/admin/users/{admin_id}/delete",
+            data={"confirm_password": _TEST_PASSWORD},
+            follow_redirects=False,
+        )
+
+    assert response.status_code == 303
+    assert response.headers["location"].endswith(f"/admin/users/{admin_id}?tab=personal-security")
+    assert await session.scalar(select(ArenaUser.id).where(ArenaUser.id == admin_id)) == admin_id
 
 
 # ---------------------------------------------------------------------------

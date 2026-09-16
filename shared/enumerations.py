@@ -334,6 +334,8 @@ class ArenaNotificationKind(StrEnum):
     CLASS_MEMBERSHIP_ADDED = "CLASS_MEMBERSHIP_ADDED"
     CLASS_MEMBERSHIP_REMOVED = "CLASS_MEMBERSHIP_REMOVED"
     PROBLEM_REMOVAL_REQUEST = "PROBLEM_REMOVAL_REQUEST"
+    PROBLEM_RETIRED = "PROBLEM_RETIRED"
+    PROBLEM_PURGED = "PROBLEM_PURGED"
     CUSTOM_VALIDATOR_DISABLED = "CUSTOM_VALIDATOR_DISABLED"
     TEACHER_FEEDBACK_POSTED = "TEACHER_FEEDBACK_POSTED"
     PROBLEM_SET_FEEDBACK_POSTED = "PROBLEM_SET_FEEDBACK_POSTED"
@@ -380,6 +382,8 @@ ARENA_NOTIFICATION_ICONS: dict[ArenaNotificationKind, str] = {
     ArenaNotificationKind.CLASS_MEMBERSHIP_ADDED: "person_add",
     ArenaNotificationKind.CLASS_MEMBERSHIP_REMOVED: "person_remove",
     ArenaNotificationKind.PROBLEM_REMOVAL_REQUEST: "delete_forever",
+    ArenaNotificationKind.PROBLEM_RETIRED: "archive",
+    ArenaNotificationKind.PROBLEM_PURGED: "delete_forever",
     ArenaNotificationKind.CUSTOM_VALIDATOR_DISABLED: "code_off",
     ArenaNotificationKind.TEACHER_FEEDBACK_POSTED: "rate_review",
     ArenaNotificationKind.PROBLEM_SET_FEEDBACK_POSTED: "rate_review",

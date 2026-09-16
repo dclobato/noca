@@ -3,7 +3,9 @@
 This document describes the `rating/` module: the single-replica worker that
 recomputes Arena problem difficulty, user scores, and affiliation ratings,
 precomputes the statistics snapshots Arena reads, and awards gamification
-badges. It covers what the worker owns, the badge ledger, and how difficulty is
+badges. Before each problem-rating pass, it snapshots newly elapsed Arena
+problem sets so their membership and results use the last completed rating
+state. It covers what the worker owns, the badge ledger, and how difficulty is
 stored, displayed, and seeded from the author's estimate. Read
 [ARCHITECTURE.md](ARCHITECTURE.md) first for why these cycles run in exactly
 one process.
@@ -19,6 +21,11 @@ Related references:
 The rating module is a standalone single-replica worker. It owns Arena problem,
 user, and affiliation rating recomputation cycles. The affiliation cycle also
 stores the sum of ranking-visible members' precomputed solved-problem counts.
+At the start of the problem cycle, `snapshot_due_problem_sets` takes the shared
+`arena:derived-data` advisory lock and freezes every elapsed set that lacks
+durable membership history. It records the set's deadline as the freeze time,
+then the same transaction recomputes problem ratings. This ordering prevents a
+later rating change from altering closed assignment totals.
 The worker publishes scheduler metadata to Valkey so all Arena replicas can show
 consistent footer and help-page timing.
 It also runs an independent per-problem statistics loop (`run_problem_stats_loop`,

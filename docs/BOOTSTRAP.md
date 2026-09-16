@@ -61,9 +61,9 @@ directly below the project directory. Keep `NOCA_DATA_ROOT=.` so
 
 `email_overrides` is optional host state: it holds a deployment's own email
 subjects and bodies (`web/` and `arena/` namespaces), it is never seeded, and an
-empty directory changes nothing. Web and Arena mount it read-only and **refuse to
-start if a file in their own namespace is invalid**, so validate a tree before
-publishing it:
+empty directory changes nothing. Web and Arena **refuse to start if a file in
+their own namespace is invalid**, so validate a tree before publishing it. With
+a repository checkout and `uv`:
 
 ```bash
 # The module and the root are positional and come first; options follow them.
@@ -71,9 +71,20 @@ uv run python scripts/validate_email_templates.py arena email_overrides --export
 uv run python scripts/validate_email_templates.py arena email_overrides
 ```
 
-Keep the directory in Git for review and rollback, publish each file with an
-atomic same-directory rename, and mount the same tree into every replica. See
-[CONFIG.md](CONFIG.md) for the full contract.
+A field deployment running only `docker-compose.yml.sample` -- published images,
+no checkout, no `uv` -- runs the same script inside the container instead, since
+`scripts/validate_email_templates.py` is baked into both the `web` and `arena`
+images and the sample mount is read-write for exactly this reason:
+
+```bash
+docker compose exec web python scripts/validate_email_templates.py web /data/email_overrides --export
+```
+
+That writes straight into the bind-mounted directory on the host, so the files
+land in `./email_overrides/web/` ready to edit and commit -- no `docker compose
+cp` step needed. Keep the directory in Git for review and rollback, publish each
+file with an atomic same-directory rename, and mount the same tree into every
+replica. See [CONFIG.md](CONFIG.md) for the full contract.
 
 Set the required database, Valkey, and storage variables in `.env`, plus the
 public URL variables needed by your environment. Also set

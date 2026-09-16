@@ -171,6 +171,15 @@ Admins can inspect these rows on the Arena admin security-events page. Use these
 events to tune prompts, investigate repeated abuse, or decide whether stricter
 review controls are needed.
 
+## Arena account deletion
+
+Every online-result, batch-result, failure, and stale-expiry transaction locks
+the submission's Arena user before writing. This shares the lock order defined
+in `shared/services/arena_account_lifecycle.py` with permanent account deletion.
+A worker that loses the race skips the database write and completes/discards its
+queue work; a worker that already holds the user lock finishes first and the
+deletion subsequently removes its review, credit, and notification rows.
+
 ## File lifecycle
 
 OpenAI upload cleanup differs by path.

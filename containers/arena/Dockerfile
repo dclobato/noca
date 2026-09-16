@@ -45,6 +45,7 @@ COPY scripts/bootstrap_languages.py             /app/scripts/bootstrap_languages
 COPY scripts/migrate_arena_tc_to_fs.py          /app/scripts/migrate_arena_tc_to_fs.py
 COPY scripts/run_migrations.py                  /app/scripts/run_migrations.py
 COPY scripts/secrets_config.py                  /app/scripts/secrets_config.py
+COPY scripts/validate_email_templates.py        /app/scripts/validate_email_templates.py
 COPY containers/arena/entrypoint.sh /app/entrypoint.sh
 
 RUN python /app/scripts/arena/copy_legal_docs.py

@@ -28,6 +28,7 @@ from shared.db_schema import languages as _languages
 from shared.db_schema.arena import arena_submission_judgments as _judgments
 from shared.db_schema.arena import arena_submissions as _submissions
 from shared.db_schema.arena import arena_user_statistics as _arena_user_statistics
+from shared.services.arena_account_lifecycle import lock_arena_derived_data
 from shared.services.arena_query_helpers import active_arena_judgment_subquery
 
 __all__ = ["compute_all_user_statistics"]
@@ -84,6 +85,7 @@ async def compute_all_user_statistics(session: AsyncSession) -> int:
     Returns:
         int: Number of users with a statistics snapshot written.
     """
+    await lock_arena_derived_data(session)
     lang_names = {row.id: row.name for row in (await session.execute(select(_languages.c.id, _languages.c.name))).all()}
 
     active = active_arena_judgment_subquery()

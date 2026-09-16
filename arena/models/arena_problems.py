@@ -73,6 +73,7 @@ class ArenaProblem(ArenaBase):
     source: Mapped[str | None]
     hide_author_show_source: Mapped[bool]
     enabled: Mapped[bool]
+    retired_at: Mapped[datetime | None]
     problem_statement: Mapped[str]
     editorial: Mapped[str | None]
     editorial_release_policy: Mapped[ArenaEditorialReleasePolicy]

@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -16,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from animator.config import settings
+from animator.version import SERVER_VERSION
 from shared.services.health_rate_limit import (
     HealthRateLimitSettings,
     InMemoryHealthRateLimiter,
@@ -48,7 +49,13 @@ async def health(request: Request) -> JSONResponse:
 
     Performs a live ``SELECT 1`` against PostgreSQL and reads the Valkey runtime
     availability. Backend errors are logged but never surfaced in the response
-    body, which reports only booleans and an aggregate status.
+    body, which reports only booleans, an aggregate status, and this animator's
+    own release version.
+
+    The version is reported so support can tell, from one request, which
+    animator an operator's control client is actually talking to -- the
+    question a control-client compatibility refusal raises. It discloses
+    nothing new: every page already carries it in its asset query strings.
     """
     session_factory = getattr(request.app.state, "db_session", None)
     engine = getattr(request.app.state, "db_engine", None)
@@ -87,6 +94,7 @@ async def health(request: Request) -> JSONResponse:
     return JSONResponse(
         {
             "status": status,
+            "version": SERVER_VERSION,
             "services": services,
         },
         status_code=200 if status == "ok" else 503,

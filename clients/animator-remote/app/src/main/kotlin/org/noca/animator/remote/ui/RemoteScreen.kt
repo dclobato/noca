@@ -77,6 +77,10 @@ fun RemoteScreen(
         StatusHeader(state)
 
         when {
+            // First, above even the ambiguity lock: an app the animator has
+            // refused explains every other symptom on this screen, and showing
+            // any of them instead sends the operator after the wrong problem.
+            state.updateRequired != null -> UpdateRequiredBanner(state.updateRequired)
             state.blocked -> AmbiguousBanner(state = state, viewModel = viewModel)
             state.leaseState != ControllerLeaseState.ACTIVE -> LeaseBanner(
                 state = state,
@@ -162,6 +166,51 @@ fun RemoteScreen(
     }
 }
 
+/**
+ * Says the animator refused this app's version, and nothing else.
+ *
+ * Deliberately button-free. "Take over control…" and "Retry lease" are the two
+ * actions an operator reaches for when the pad goes dead, and both are dead ends
+ * here -- the server gates claim and takeover on the same rule, so either one
+ * only redraws this banner a request later. Offering them would also frame an
+ * out-of-date app as a controller conflict, which is the exact confusion this
+ * whole change exists to remove.
+ *
+ * The versions are named because the operator is usually on stage and the
+ * fastest route out is quoting both to whoever runs the contest.
+ */
+@Composable
+private fun UpdateRequiredBanner(notice: UpdateRequiredNotice) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(
+                "Update required",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                notice.detail ?: "This remote is not compatible with this animator.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                "Server ${notice.serverVersion ?: "unknown"} · this app ${notice.clientVersion}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                "Ask the contest organizer for the app that matches this animator. " +
+                    "The ceremony below stays readable meanwhile.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+        }
+    }
+}
+
 /** Shows command authority independently from the last readable projection. */
 @Composable
 private fun LeaseBanner(
@@ -175,6 +224,10 @@ private fun LeaseBanner(
         ControllerLeaseState.UNAVAILABLE -> "Controller lease unavailable. Commands remain disabled."
         ControllerLeaseState.UNCLAIMED -> "Controller authority has not been claimed."
         ControllerLeaseState.ACTIVE -> return
+        // Rendered by UpdateRequiredBanner above, which reaches the `when` in
+        // RemoteScreen first. Restating it here as a lease problem is the one
+        // thing this state must never be called.
+        ControllerLeaseState.UPGRADE_REQUIRED -> return
     }
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
         Column(modifier = Modifier.padding(12.dp)) {

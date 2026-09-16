@@ -47,7 +47,9 @@ from arena.services.arena_problem_set_service import (
     set_tied_verdicts_for_sets,
 )
 from shared.db_schema.arena import (
+    arena_problem_set_membership_snapshots,
     arena_problem_set_problems,
+    arena_problem_set_result_snapshots,
     arena_users,
 )
 from shared.enumerations import ArenaRole, Verdict
@@ -172,10 +174,14 @@ async def _load_closed_sets(
     return list(rows.scalars())
 
 
-async def _problem_counts(session: AsyncSession, set_ids: list[str]) -> dict[str, int]:
-    """Map each problem-set id to how many problems it holds."""
+async def _problem_counts(
+    session: AsyncSession,
+    problem_sets: list[ArenaProblemSet],
+) -> tuple[dict[str, int], set[str]]:
+    """Map set ids to frozen-or-live problem counts and identify frozen history."""
+    set_ids = [problem_set.id for problem_set in problem_sets]
     if not set_ids:
-        return {}
+        return {}, set()
     rows = await session.execute(
         select(
             arena_problem_set_problems.c.problem_set_id,
@@ -184,7 +190,23 @@ async def _problem_counts(session: AsyncSession, set_ids: list[str]) -> dict[str
         .where(arena_problem_set_problems.c.problem_set_id.in_(set_ids))
         .group_by(arena_problem_set_problems.c.problem_set_id)
     )
-    return {set_id: int(count) for set_id, count in rows.all()}
+    counts = {set_id: int(count) for set_id, count in rows.all()}
+    historical_rows = await session.execute(
+        select(
+            arena_problem_set_membership_snapshots.c.problem_set_id,
+            func.count(arena_problem_set_membership_snapshots.c.snapshot_problem_key),
+        )
+        .where(arena_problem_set_membership_snapshots.c.problem_set_id.in_(set_ids))
+        .group_by(arena_problem_set_membership_snapshots.c.problem_set_id)
+    )
+    historical_counts = {set_id: int(count) for set_id, count in historical_rows.all()}
+    historical_set_ids = {
+        problem_set.id
+        for problem_set in problem_sets
+        if problem_set.membership_frozen_at is not None and problem_set.id in historical_counts
+    }
+    counts.update({set_id: historical_counts[set_id] for set_id in historical_set_ids})
+    return counts, historical_set_ids
 
 
 async def _active_students(session: AsyncSession, class_id: str) -> list[tuple[str, str, int]]:
@@ -205,18 +227,37 @@ async def _active_students(session: AsyncSession, class_id: str) -> list[tuple[s
 async def _accepted_problem_counts(
     session: AsyncSession,
     set_ids: list[str],
+    historical_set_ids: set[str],
 ) -> dict[tuple[str, str], int]:
-    """Map ``(user_id, problem_set_id)`` to the number of problems accepted.
+    """Map ``(user_id, problem_set_id)`` to frozen-or-live accepted counts.
 
     Delegates to the shared set-verdict aggregation so this report and the
     per-set report agree on what counts: one verdict per submission, from its
     active judgment, and only for problems the set currently contains.
     """
-    grouped = await set_tied_verdicts_for_sets(session, set_ids)
+    live_set_ids = [set_id for set_id in set_ids if set_id not in historical_set_ids]
+    grouped = await set_tied_verdicts_for_sets(session, live_set_ids)
     counts: dict[tuple[str, str], int] = {}
     for (set_id, user_id, _problem_id), verdicts in grouped.items():
         if best_verdict(verdicts) == Verdict.AC.value:
             counts[(user_id, set_id)] = counts.get((user_id, set_id), 0) + 1
+    if historical_set_ids:
+        historical_rows = await session.execute(
+            select(
+                arena_problem_set_result_snapshots.c.user_id,
+                arena_problem_set_result_snapshots.c.problem_set_id,
+                func.count(arena_problem_set_result_snapshots.c.snapshot_problem_key),
+            )
+            .where(
+                arena_problem_set_result_snapshots.c.problem_set_id.in_(historical_set_ids),
+                arena_problem_set_result_snapshots.c.best_verdict == Verdict.AC.value,
+            )
+            .group_by(
+                arena_problem_set_result_snapshots.c.user_id,
+                arena_problem_set_result_snapshots.c.problem_set_id,
+            )
+        )
+        counts.update({(row.user_id, row.problem_set_id): int(row[2]) for row in historical_rows})
     return counts
 
 
@@ -254,9 +295,9 @@ async def build_class_full_report(
 
     problem_sets = await _load_closed_sets(session, class_id=class_id, now=now)
     set_ids = [problem_set.id for problem_set in problem_sets]
-    counts = await _problem_counts(session, set_ids)
+    counts, historical_set_ids = await _problem_counts(session, problem_sets)
     students = await _active_students(session, class_id)
-    accepted = await _accepted_problem_counts(session, set_ids)
+    accepted = await _accepted_problem_counts(session, set_ids, historical_set_ids)
 
     columns = tuple(
         FullReportSetColumn(

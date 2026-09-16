@@ -32,6 +32,7 @@ from aiassistant.db.queries import (
     store_ai_review_stale_notification,
 )
 from aiassistant.guardrails import sanitize_ai_review_response
+from shared.services.arena_account_lifecycle import lock_arena_submission
 from shared.services.security_events import record_security_event
 
 if TYPE_CHECKING:
@@ -183,6 +184,9 @@ async def _store_output_line(
     input_tokens, output_tokens, cost_micros = _compute_cost(body)
 
     async with engine.begin() as conn:
+        if not await lock_arena_submission(conn, submission_id):
+            log.warning("Submission %s was deleted during batch processing", submission_id)
+            return
         sub = await get_submission_for_review(conn, submission_id)
         if sub is None:
             log.warning("Submission %s not found in DB during batch processing", submission_id)
@@ -277,6 +281,8 @@ async def _fail_submission(engine: AsyncEngine, submission_id: str) -> None:
         submission_id: Arena submission identifier.
     """
     async with engine.begin() as conn:
+        if not await lock_arena_submission(conn, submission_id):
+            return
         sub = await get_submission_for_review(conn, submission_id)
         if sub is not None:
             await clear_submit_to_ai_flag(conn, submission_id)
@@ -320,6 +326,10 @@ async def handle_stale_batch(
                     "Submission %s already terminal/claimed; skipping stale expiry",
                     job.submission_id,
                 )
+                continue
+            if not await lock_arena_submission(conn, job.submission_id):
+                await finalize_expired_batch_job(conn, job.submission_id, now)
+                claimed_jobs.append(job)
                 continue
             sub = await get_submission_for_review(conn, job.submission_id)
             await clear_submit_to_ai_flag(conn, job.submission_id)

@@ -337,3 +337,107 @@ async def test_the_profile_page_states_the_refusal_instead_of_offering_the_contr
     assert "was never finished" in page.text
     assert "Unlink Google" not in page.text
     assert 'id="confirmUnlinkGoogleModal"' not in page.text
+
+
+async def _get_user_list(app: FastAPI, admin: ArenaUser, query: str = "") -> Response:
+    token = _login_token(app, admin)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", cookies={"arena_access_token": token}
+    ) as client:
+        return await client.get(f"/admin/users{query}")
+
+
+@pytest.mark.asyncio
+async def test_the_user_list_marks_the_accounts_with_a_linked_google_account(session: AsyncSession) -> None:
+    app = _build_admin_app(session)
+    admin, linked = await _admin_and_target(session)
+    await _create_arena_user(session, name="Unlinked", email="no-google@test.example")
+    await link_google(session, linked)
+    await session.commit()
+
+    response = await _get_user_list(app, admin)
+
+    assert response.status_code == 200
+    assert "google.svg" in response.text
+    # One logo, for the one linked account among the three listed.
+    assert response.text.count("google.svg") == 1
+    assert f"Google account linked — {GOOGLE_EMAIL}" in response.text
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("", {"admin", "with-google", "no-google"}),
+        ("?google=1", {"with-google"}),
+        ("?google=0", {"admin", "no-google"}),
+        # Anything but the two documented values filters nothing, like the role filter.
+        ("?google=maybe", {"admin", "with-google", "no-google"}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_google_filter_selects_linked_or_unlinked_accounts(
+    session: AsyncSession, query: str, expected: set[str]
+) -> None:
+    app = _build_admin_app(session)
+    admin = await _create_arena_user(session, name="Admin", email="admin@test.example", role=ArenaRole.ARENA_ADMIN)
+    linked = await _create_arena_user(session, name="Linked", email="with-google@test.example")
+    await _create_arena_user(session, name="Unlinked", email="no-google@test.example")
+    await link_google(session, linked)
+    await session.commit()
+
+    response = await _get_user_list(app, admin, query)
+
+    assert response.status_code == 200
+    # The account email is printed under every listed name, and is unique per row.
+    listed = {who for who in ("admin", "with-google", "no-google") if f"{who}@test.example" in response.text}
+    assert listed == expected
+
+
+@pytest.mark.asyncio
+async def test_the_profile_row_link_and_the_back_link_carry_every_list_filter(session: AsyncSession) -> None:
+    """Round-tripping through a profile must land on the same list, not a broader one.
+
+    The row link writes the filters into the profile URL and the profile rebuilds
+    the "← Back" href from them, so both halves are asserted together: dropping
+    either one silently widens the list the admin returns to.
+    """
+    app = _build_admin_app(session)
+    admin, target = await _admin_and_target(session)
+    target.can_edit = True
+    await link_google(session, target)
+    await session.commit()
+    token = _login_token(app, admin)
+    filters = "search=Target&role=ARENA_USER&can_edit=1&google=1"
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", cookies={"arena_access_token": token}
+    ) as client:
+        listing = await client.get(f"/admin/users?{filters}&per_page=50")
+        profile = await client.get(f"/admin/users/{target.id}?{filters}&per_page=50")
+
+    assert listing.status_code == 200
+    assert "?search=Target&page=1&per_page=50&role=ARENA_USER&can_edit=1&google=1" in listing.text
+
+    assert profile.status_code == 200
+    assert "search=Target" in profile.text
+    assert "role=ARENA_USER" in profile.text
+    assert "per_page=50" in profile.text
+    assert "can_edit=1" in profile.text
+    assert "google=1" in profile.text
+
+
+@pytest.mark.parametrize("query", ["", "?can_edit=0&google=", "?can_edit=&google=maybe"])
+@pytest.mark.asyncio
+async def test_the_back_link_omits_the_filters_that_are_not_set(session: AsyncSession, query: str) -> None:
+    app = _build_admin_app(session)
+    admin, target = await _admin_and_target(session)
+    token = _login_token(app, admin)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", cookies={"arena_access_token": token}
+    ) as client:
+        profile = await client.get(f"/admin/users/{target.id}{query}")
+
+    assert profile.status_code == 200
+    assert "can_edit=" not in profile.text
+    assert "google=" not in profile.text

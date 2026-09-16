@@ -17,9 +17,28 @@ same control surface on a phone: enter the animator URL, the contest slug, the
 ceremony scope, and an operator token, then drive `step`, `back`, jump-to-team,
 and jump-to-pending from large buttons.
 
-It talks to the control API, including its controller lease. The app and animator
-server must be upgraded in lockstep: a server that requires controller ownership
-rejects mutations from an older remote with `422`.
+It talks to the control API, including its controller lease. The app and the
+animator must share a **major** version, and the server enforces it: the app
+states its own version in `X-Animator-Client-Version` on every control request,
+and `claim` and `takeover` refuse a client whose major differs — or that states
+nothing the server can parse — with `426` and the machine-readable code
+`client_version_unsupported`. Minor and patch differences are accepted, because
+the version bumps for changes anywhere in the monorepo (see
+[Versions](#versions)); a breaking control-API change ships with a major bump.
+
+A refused remote is **not** left with a dead screen. `GET /control/state` is not
+gated, so the ceremony keeps rendering read-only, and the app shows an *Update
+required* banner naming both versions instead of a lease error — no **Retry
+lease**, no **Take over control…**, because the server gates takeover on the
+same rule and both would only redraw the banner a request later. Ask the contest
+organizer for the app that matches the animator you are pointed at;
+`GET /health` reports the animator's version if you need to check.
+
+An APK built before this contract sends no version header at all, which the
+server treats as unverifiable and refuses. Those builds cannot render the banner
+either, so they show the generic lease-unavailable message: **every remote in
+the field needs one re-install** when its animator is upgraded to a release
+carrying this check.
 
 ## What it does
 
@@ -482,10 +501,20 @@ identical to semver ordering.
 
 So `/bump-version <x.y.z>` covers this client automatically: it edits the root
 `pyproject.toml`, and the next APK build picks the new version up. There is no
-Android-specific bump step, and nothing to keep in sync by hand.
+Android-specific bump step, and nothing to keep in sync by hand. The bump then
+builds a **debug** APK itself, leaving `animator-client-<x.y.z>.apk` in the
+repository root (gitignored), and aborts the release if that build fails — so a
+version Android would reject is caught before anything is tagged. The signed
+release APK operators install is still cut by hand, as below.
 
 Consequences worth knowing:
 
+- The major component is a **compatibility contract with the server**, not just a
+  label: the animator refuses a control client whose major differs from its own.
+  So a `21.x` APK works against any `21.x` animator and against no other, and a
+  major bump anywhere in the monorepo obliges every operator to re-install before
+  the next ceremony. See the compatibility section at the top of this README and
+  `docs/ARCHITECTURE_ANIMATOR.md`.
 - A non-semver version (`15.1.0rc1`, or a minor/patch past 99) **fails the Android
   build** with an explanation rather than shipping a version code that sorts
   wrongly and leaves users unable to update.

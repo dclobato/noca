@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -30,6 +30,7 @@ from shared.db_schema.arena import arena_problems as _arena_problem
 from shared.db_schema.arena import arena_test_cases as _arena_test_case
 from shared.enumerations import CustomValidatorActiveState, JudgmentStatus, ProblemValidatorType
 from shared.queue_schema import ArenaSubmissionJob
+from shared.services.arena_account_lifecycle import lock_arena_user
 from shared.services.arena_query_helpers import is_excluded_from_problem_rating
 from shared.services.problem_judgeability import ProblemJudgeabilityFacts, judgeability_error
 
@@ -129,11 +130,27 @@ async def create_arena_submission(
     if "\x00" in source_code:
         raise ArenaSubmissionServiceError("Source code must be a text source file.")
 
-    await _validate_problem_language_and_cases(session, problem_id, language_id)
-
     now = datetime.now(UTC)
+    problem_state = (
+        (
+            await session.execute(
+                select(_arena_problem.c.enabled, _arena_problem.c.retired_at)
+                .where(_arena_problem.c.id == problem_id)
+                .with_for_update()
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if problem_state is None:
+        raise ArenaSubmissionServiceError("Problem does not exist.")
+    if await lock_arena_user(session, user_id) is None:
+        raise ArenaSubmissionServiceError("Your account no longer exists.")
+    if problem_set_id is None and (not problem_state["enabled"] or problem_state["retired_at"] is not None):
+        raise ArenaSubmissionServiceError("This problem only accepts submissions through an existing assignment.")
     if problem_set_id is not None:
         await _validate_problem_set_tie(session, user_id, problem_id, problem_set_id, now)
+    await _validate_problem_language_and_cases(session, problem_id, language_id)
     first_attempt = await _is_first_attempt(session, user_id, problem_id)
     is_rating_participant = await _counts_as_rating_attempt(session, user_id, problem_id)
     await _ensure_rating_row(session, problem_id)
@@ -243,7 +260,9 @@ async def _validate_problem_set_tie(
     Raises:
         ArenaSubmissionServiceError: When any of those conditions does not hold.
     """
-    problem_set = await session.get(ArenaProblemSet, problem_set_id)
+    problem_set = await session.scalar(
+        select(ArenaProblemSet).where(ArenaProblemSet.id == problem_set_id).with_for_update()
+    )
     if problem_set is None:
         raise ArenaSubmissionServiceError("Problem set not found.")
     if not _is_accepting(problem_set, now):

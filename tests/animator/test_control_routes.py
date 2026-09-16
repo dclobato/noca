@@ -35,10 +35,13 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from animator.config import settings
+from animator.error_handlers import register_error_handlers
+from animator.models.client_version import CLIENT_VERSION_HEADER
 from animator.models.reveal_session import RevealSessionState
 from animator.routes.control import router as control_router
 from animator.routes.controller_lease import router as controller_lease_router
 from animator.services.feed_cache import AnimatorFeedCache
+from animator.version import SERVER_VERSION
 from shared.app_logging import MainConsoleFormatter
 from shared.reveal_schema import GLOBAL_SCOPE
 from shared.services.animator_access_service import create_global_secret, create_site_secret, digest_token
@@ -83,11 +86,18 @@ def _records() -> Iterator[list[logging.LogRecord]]:
 
 
 def _build_app(engine: AsyncEngine, valkey: FakeValkey) -> FastAPI:
-    """Wire a minimal app around the control router."""
+    """Wire a minimal app around the control router.
+
+    The production exception handlers are registered because one control refusal
+    -- an unsupported client version -- is rendered by a handler rather than by
+    the route, so an app without them would answer a plain ``{"detail": ...}``
+    and every assertion about that body would pass against nothing.
+    """
     app = FastAPI()
     app.state.feed_cache = AnimatorFeedCache()
     app.state.db_session = async_sessionmaker(engine, expire_on_commit=False)
     app.state.valkey_runtime = valkey
+    register_error_handlers(app)
     app.include_router(controller_lease_router)
     app.include_router(control_router)
     return app
@@ -98,12 +108,21 @@ def _client(app: FastAPI) -> AsyncClient:
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
-def _auth(token: str) -> dict[str, str]:
-    """Build the operator authorization header."""
-    return {
+def _auth(token: str, client_version: str | None = SERVER_VERSION) -> dict[str, str]:
+    """Build the operator headers a shipped control client would send.
+
+    The client version defaults to this server's own, because lease acquisition
+    refuses a client whose major differs -- or that states no version at all --
+    so every case that is not *about* compatibility has to look compatible.
+    Pass ``None`` to omit the header, or a literal to state a specific version.
+    """
+    headers = {
         "Authorization": f"Bearer {token}",
         "X-Animator-Controller-Id": "controller-test-0001",
     }
+    if client_version is not None:
+        headers[CLIENT_VERSION_HEADER] = client_version
+    return headers
 
 
 class Fixture:

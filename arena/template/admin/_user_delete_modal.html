@@ -1,0 +1,104 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{# Permanent account deletion is isolated because it has conditional transfer fields. #}
+{% from "_macros.html" import render_icon with context %}
+<div class="modal fade"
+     id="confirmDeleteAccountModal"
+     tabindex="-1"
+     aria-labelledby="confirmDeleteAccountLabel"
+     aria-hidden="true">
+    <div class="modal-dialog modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="confirmDeleteAccountLabel">Delete account permanently</h5>
+                <button type="button"
+                        class="btn-close"
+                        data-bs-dismiss="modal"
+                        aria-label="Close"></button>
+            </div>
+            <form method="post"
+                  action="{{ request.url_for('arena_admin_user_delete', user_id=target_user.id) }}"
+                  data-account-delete-form>
+                {{ back_fields() }}
+                <div class="modal-body">
+                    <div class="alert alert-danger" role="alert">
+                        {{ render_icon(icon="warning") }}
+                        <strong>This cannot be undone.</strong>
+                        <span>
+                            Deleting <strong>{{ target_user.nome }}</strong> removes their submissions,
+                            credentials, profile, ratings, class memberships, received feedback, and report history.
+                        </span>
+                    </div>
+                    <p class="small text-arena-muted">
+                        Security and worker audit records, delivered-email logs, and the problem author credit are
+                        retained. The username stays reserved; the email address can be used for a new account.
+                    </p>
+                    {% if deletion_preview.problem_count %}
+                        <label class="form-label" for="replacement-problem-owner">
+                            Replacement owner for {{ deletion_preview.problem_count }}
+                            problem{{ '' if deletion_preview.problem_count == 1 else 's' }}
+                        </label>
+                        {% if deletion_preview.problem_owners %}
+                            <select class="form-select mb-3"
+                                    id="replacement-problem-owner"
+                                    name="replacement_problem_owner_id"
+                                    required>
+                                <option value="" selected disabled>Select an owner</option>
+                                {% for recipient in deletion_preview.problem_owners %}
+                                    <option value="{{ recipient.id }}">{{ recipient.name }} ({{ recipient.email }})</option>
+                                {% endfor %}
+                            </select>
+                        {% else %}
+                            <div class="alert alert-warning small" role="alert">
+                                No replacement owner is available. Grant problem-edit permission to another active
+                                account before deleting this user.
+                            </div>
+                        {% endif %}
+                    {% endif %}
+                    {% if deletion_preview.class_count %}
+                        <label class="form-label" for="replacement-class-teacher">
+                            Replacement teacher for {{ deletion_preview.class_count }}
+                            class{{ '' if deletion_preview.class_count == 1 else 'es' }}
+                        </label>
+                        {% if deletion_preview.teachers %}
+                            <select class="form-select mb-3"
+                                    id="replacement-class-teacher"
+                                    name="replacement_class_teacher_id"
+                                    required>
+                                <option value="" selected disabled>Select a teacher</option>
+                                {% for recipient in deletion_preview.teachers %}
+                                    <option value="{{ recipient.id }}">{{ recipient.name }} ({{ recipient.email }})</option>
+                                {% endfor %}
+                            </select>
+                        {% else %}
+                            <div class="alert alert-warning small" role="alert">
+                                No replacement teacher is available. Assign the Arena Judge role to another active
+                                account before deleting this user.
+                            </div>
+                        {% endif %}
+                    {% endif %}
+                    <label class="form-label" for="confirm-pw-delete-account">Your password</label>
+                    <input type="password"
+                           class="form-control"
+                           id="confirm-pw-delete-account"
+                           name="confirm_password"
+                           autocomplete="current-password"
+                           required>
+                </div>
+                <div class="modal-footer">
+                    <button type="button"
+                            class="btn btn-secondary btn-sm"
+                            data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit"
+                            class="btn btn-danger btn-sm"
+                            {% if deletion_preview.missing_recipients %}disabled{% endif %}>Delete account</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>

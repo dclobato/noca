@@ -66,6 +66,7 @@ function makeHarness(plan) {
       return Promise.resolve(next);
     },
     urls: URLS,
+    clientVersion: "21.2.0",
     ownership: {
       canCommand: () => true,
       controllerHeader: () => "controller-test-id",
@@ -257,6 +258,10 @@ async function testInitialStateLoadAndMissingSession() {
 async function testDefinitiveRefusalsReEnable() {
   assert.strictEqual(controlApi.isDefinitive(409), true);
   assert.strictEqual(controlApi.isDefinitive(422), true);
+  // A refused client version is stated, not ambiguous: it is refused in a
+  // dependency, before any handler or fenced save runs, so nothing was applied
+  // and the pad must not lock over it.
+  assert.strictEqual(controlApi.isDefinitive(426), true);
   assert.strictEqual(controlApi.isDefinitive(503), false);
   assert.strictEqual(controlApi.isDefinitive(undefined), false);
 
@@ -610,6 +615,12 @@ async function testMutatingCommandsCarryAFreshIdempotencyKey() {
     "a read carries no key: there is nothing to apply twice",
   );
   assert.strictEqual(read.init.headers["X-Animator-Controller-Id"], undefined);
+
+  // The version rides every request, the read included: only lease acquisition
+  // is gated on it today, and a uniform header keeps a later gate free.
+  h.calls.forEach((call) => {
+    assert.strictEqual(call.init.headers["X-Animator-Client-Version"], "21.2.0");
+  });
 
   const keys = h.calls.slice(1).map((call) => call.init.headers["Idempotency-Key"]);
   assert.strictEqual(keys.length, 6, "all six mutating commands were sent");

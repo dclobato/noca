@@ -21,6 +21,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from animator.config import settings
 from animator.database import get_db
+from animator.models.client_version import (
+    CLIENT_VERSION_ERROR_CODE,
+    CLIENT_VERSION_HEADER,
+    ClientVersionUnsupportedError,
+    client_is_compatible,
+)
 from animator.models.command_receipt import IDEMPOTENCY_KEY_PATTERN
 from animator.models.controller_lease import CONTROLLER_ID_HEADER, CONTROLLER_ID_PATTERN
 from animator.models.query_records import ContestRecord
@@ -32,6 +38,7 @@ from animator.services.projector_presence import ProjectorPresence
 from animator.services.public_scope_service import PublicScope, resolve_public_scope
 from animator.services.reveal_session_store import RevealSessionStore, RevealStoreClient
 from animator.services.sse_capacity import SseCapacity
+from animator.version import SERVER_VERSION
 from shared.reveal_schema import GLOBAL_SCOPE
 from shared.services.animator_access_service import ResolvedScope, resolve_scope
 from shared.services.auth_rate_limit import (
@@ -551,3 +558,50 @@ def get_controller_id(
 
 
 ControllerId = Annotated[str, Depends(get_controller_id)]
+
+
+def require_supported_client_version(
+    request: Request,
+    _scope: OperatorScope,
+    client_version: Annotated[
+        str | None,
+        Header(
+            alias=CLIENT_VERSION_HEADER,
+            description="The control client's own release version, for example 21.2.0.",
+        ),
+    ] = None,
+) -> str | None:
+    """Refuse a control client whose major version this server cannot accept.
+
+    The credential is taken as a *sub-dependency* rather than declared beside
+    this one on the route, so the contest gate, kill switch, per-IP lockout, and
+    bearer token all answer first. An unauthenticated caller therefore never
+    reaches this body and can never read the server's version out of the
+    refusal, which keeps the animator's rule that its refusals are
+    indistinguishable to anyone without a credential.
+
+    The header carries no declarative constraint on purpose. Any ``Header``
+    constraint fails as a ``422`` *before* this body runs, which is the status
+    this gate exists to stop conflating with a genuine ownership failure; an
+    over-long or malformed value must reach here and become the authored
+    refusal like every other unverifiable claim.
+
+    Args:
+        request: Current request, for the audit context.
+        _scope: The resolved operator scope, depended on for ordering only.
+        client_version: The version the client stated, when it stated one.
+
+    Returns:
+        The accepted version header, or ``None`` when the gate is not enforcing.
+
+    Raises:
+        ClientVersionUnsupportedError: ``426`` when the majors differ, or when
+            the client stated nothing this server can verify.
+    """
+    if client_is_compatible(client_version, SERVER_VERSION):
+        return client_version
+    note_control_outcome(request, outcome=CLIENT_VERSION_ERROR_CODE)
+    raise ClientVersionUnsupportedError(client_version=client_version, server_version=SERVER_VERSION)
+
+
+SupportedClientVersion = Annotated[str | None, Depends(require_supported_client_version)]

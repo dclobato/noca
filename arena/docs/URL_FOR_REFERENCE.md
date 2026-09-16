@@ -280,15 +280,16 @@ and summarizes the recent Valkey turnaround statistics above its filters.
 
 ## Arena Admin – User Management Routes
 
-GET routes: `arena/routes/admin_users.py` · POST routes: `arena/routes/admin_users_actions.py` · Helpers: `arena/routes/admin_user_route_support.py`
+GET routes: `arena/routes/admin_users.py` · POST routes: `arena/routes/admin_users_actions.py`, `arena/routes/admin_users_delete.py` · Helpers: `arena/routes/admin_user_route_support.py`
 
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
-| `GET /admin/users` | `arena_admin_user_list` | `search=` (name, username, account email, guardian email), `role=`, `can_edit=`, `per_page=`, `page=` | `admin_users.py` |
-| `GET /admin/users/{user_id}` | `arena_admin_user_profile` | `user_id=`, query: `tab`, `credits_page`, `notifications_page`, `submissions_page`, `submissions_search`, `submissions_verdict`, `login_page`, `login_per_page`, `login_sort_dir`, `login_date_from`, `login_date_to` | `admin_users.py` |
+| `GET /admin/users` | `arena_admin_user_list` | `search=` (name, username, account email, guardian email), `role=`, `can_edit=`, `google=` (`1` linked / `0` not linked), `online=` (`1` online / `0` offline), `per_page=`, `page=` | `admin_users.py` |
+| `GET /admin/users/{user_id}` | `arena_admin_user_profile` | `user_id=`, query: list filters (`search`, `page`, `per_page`, `role`, `can_edit`, `google`, `online`) for the back link, `tab`, `credits_page`, `notifications_page`, `submissions_page`, `submissions_search`, `submissions_verdict`, `login_page`, `login_per_page`, `login_sort_dir`, `login_date_from`, `login_date_to` | `admin_users.py` |
 | `GET /admin/users/{user_id}/rating-history` | `arena_admin_user_rating_history` | `user_id=` | `admin_users.py` |
 | `GET /admin/users/{user_id}/submission-heatmap` | `arena_admin_user_submission_heatmap` | `user_id=` | `admin_users.py` |
 | `GET /admin/users/{user_id}/statistics` | `arena_admin_user_statistics` | `user_id=` | `admin_users.py` |
+| `POST /admin/users/{user_id}/delete` | `arena_admin_user_delete` | `user_id=`; form `confirm_password`, optional transfer ids `replacement_problem_owner_id`, `replacement_class_teacher_id`, plus `NavState` fields | `admin_users_delete.py` |
 | `POST /admin/users/{user_id}/role` | `arena_admin_user_change_role` | `user_id=` | `admin_users_actions.py` |
 | `POST /admin/users/{user_id}/toggle-active` | `arena_admin_user_toggle_active` | `user_id=` | `admin_users_actions.py` |
 | `POST /admin/users/{user_id}/force-password-change` | `arena_admin_user_force_pw_change` | `user_id=` | `admin_users_actions.py` |
@@ -350,11 +351,15 @@ GET routes: `arena/routes/admin_users.py` · POST routes: `arena/routes/admin_us
 | `GET /admin/problems/new` | `arena_admin_problem_new_choose` | Optional query: list-return state | `admin_problem_new.py` |
 | `GET /admin/problems/new/{validator_type}` | `arena_admin_problem_new` | `validator_type=`; optional query: list-return state, `tab=` | `admin_problems.py` |
 | `POST /admin/problems/new/{validator_type}` | `arena_admin_problem_create` | `validator_type=`; form `active_tab`. Definition only; HTML 422 on invalid fields, otherwise redirects to judgment | `admin_problem_save.py` |
-| `GET /admin/problems/{problem_id}/edit` | `arena_admin_problem_edit` | `problem_id=`, optional query: list-return state, `tab=` | `admin_problems.py` |
+| `GET /admin/problems/{problem_id}/edit` | `arena_admin_problem_edit` | `problem_id=`, optional query: list-return state, `tab=`; renders draft-deletion blockers and the retirement confirmation | `admin_problems.py` |
 | `POST /admin/problems/{problem_id}/edit` | `arena_admin_problem_update` | `problem_id=`; form `active_tab`, required `save_action` (`keep_editing`/`enable`/`disable`). Saves the definition and targets the publication state atomically; HTML 422 opens the first invalid field or reports a failed enablement gate | `admin_problem_save.py` |
 | `POST /admin/problems/{problem_id}/toggle-enabled` | `arena_admin_problem_toggle_enabled` | `problem_id=`, Query: `page`, `per_page`, `search`, `sort_by`, `owner_id`, `category_slugs`, `language`, `enabled`, `editorial` | `admin_problems.py` |
 | `POST /admin/problems/{problem_id}/set-enabled` | `arena_admin_problem_set_enabled` | `problem_id=`, Form: `save_action`, `next_url` | `admin_problems.py` |
-| `POST /admin/problems/{problem_id}/delete` | `arena_admin_problem_delete` | `problem_id=`, Form: `password`, list-return state | `admin_problems.py` |
+| `POST /admin/problems/{problem_id}/delete` | `arena_admin_problem_delete` | `problem_id=`, Form: `password`, list-return state; dependency conflicts redirect to the blocker inventory | `admin_problems.py` |
+| `POST /admin/problems/{problem_id}/retire` | `arena_admin_problem_retire` | `problem_id=`; editor-owner/admin; submitted after the editor confirms retirement consequences | `admin_problem_lifecycle.py` |
+| `POST /admin/problems/{problem_id}/unretire` | `arena_admin_problem_unretire` | `problem_id=`; Arena admin only | `admin_problem_lifecycle.py` |
+| `GET /admin/problems/{problem_id}/purge` | `arena_admin_problem_purge_preview` | `problem_id=`; Arena admin only | `admin_problem_lifecycle.py` |
+| `POST /admin/problems/{problem_id}/purge` | `arena_admin_problem_purge` | `problem_id=`; form `password`, `confirmation_number`, `confirmation_token`, `reason`; Arena admin only | `admin_problem_lifecycle.py` |
 | `POST /admin/problems/{problem_id}/rejudge-all` | `arena_admin_problem_rejudge_all` | `problem_id=`, Form: `password`, optional safe local `next_url` | `admin_problems.py` |
 | `GET /admin/problems/suggestions` | `arena_admin_problem_suggestions` | Required query: `field` (`author`, `license`, or `source`), literal `q` (3–256 characters) whose whitespace-separated terms are matched independently as substrings, each needing three letters or digits (a shorter term is declined, not scanned for); admins see all problems, while editors see enabled problems plus their own disabled drafts | `admin_problem_api.py` |
 | `POST /admin/problems/detect-language` | `arena_admin_problem_detect_language` | JSON body: `statement`, `title` | `admin_problem_api.py` |

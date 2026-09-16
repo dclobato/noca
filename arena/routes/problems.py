@@ -47,6 +47,7 @@ from arena.database import get_db
 from arena.dependencies.auth import get_current_arena_user, require_arena_user
 from arena.dependencies.problem_export_rate_limit import arena_problem_export_rate_limit
 from arena.dependencies.user_read_rate_limit import arena_user_read_rate_limit
+from arena.models.arena_problems import ArenaProblem
 from arena.models.arena_users import ArenaUser
 from arena.services import (
     admin_collection_service,
@@ -98,6 +99,21 @@ logger = logging.getLogger(__name__)
 UNCACHED_IN_PRODUCTION_DETAIL = "Problem export cache is not configured."
 
 router = APIRouter(tags=["arena-problems"], dependencies=[Depends(arena_user_read_rate_limit)])
+
+
+async def _accessible_problem(
+    session: AsyncSession,
+    arena_number: int,
+    current_user: ArenaUser,
+) -> tuple[ArenaProblem, problem_browse_service.AuthorInfo] | None:
+    """Load a public problem or an assignment/history-visible problem."""
+    return await problem_browse_service.get_enabled_problem_by_number(
+        session,
+        arena_number,
+        viewer_id=current_user.id,
+        viewer_role=current_user.role,
+        viewer_can_edit=current_user.can_edit,
+    )
 
 
 def _html(response: Any) -> HTMLResponse:
@@ -373,7 +389,7 @@ async def arena_problem_detail(
         current_user: The authenticated Arena user (login required).
         session: Async database session.
     """
-    result = await problem_browse_service.get_enabled_problem_by_number(session, arena_number)
+    result = await _accessible_problem(session, arena_number, current_user)
     if result is None:
         raise HTTPException(status_code=404, detail="Problem not found")
     problem, author_info = result
@@ -597,7 +613,7 @@ async def arena_problem_print(
         current_user: The authenticated Arena user (login required).
         session: Async database session.
     """
-    result = await problem_browse_service.get_enabled_problem_by_number(session, arena_number)
+    result = await _accessible_problem(session, arena_number, current_user)
     if result is None:
         raise HTTPException(status_code=404, detail="Problem not found")
     problem, author_info = result
@@ -660,7 +676,7 @@ async def arena_problem_rating_history_public(
     Returns:
         JSONResponse: ``{"history": [{"ts": "<ISO8601>", "rating": <float>}, ...]}``
     """
-    result = await problem_browse_service.get_enabled_problem_by_number(session, arena_number)
+    result = await _accessible_problem(session, arena_number, current_user)
     if result is None:
         raise HTTPException(status_code=404, detail="Problem not found")
     problem, _ = result
@@ -699,7 +715,7 @@ async def arena_problem_statistics(
     Returns:
         HTMLResponse: The rendered statistics page.
     """
-    result = await problem_browse_service.get_enabled_problem_by_number(session, arena_number)
+    result = await _accessible_problem(session, arena_number, current_user)
     if result is None:
         raise HTTPException(status_code=404, detail="Problem not found")
     problem, _ = result
@@ -751,7 +767,7 @@ async def arena_problem_statistics_data(
     Returns:
         JSONResponse: The decorated statistics payload, or ``{}``.
     """
-    result = await problem_browse_service.get_enabled_problem_by_number(session, arena_number)
+    result = await _accessible_problem(session, arena_number, current_user)
     if result is None:
         raise HTTPException(status_code=404, detail="Problem not found")
     problem, _ = result
@@ -771,6 +787,7 @@ async def arena_problem_statistics_data(
 )
 async def arena_problem_sample_testcases_zip(
     arena_number: DbId,
+    current_user: ArenaUser = Depends(require_arena_user),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
     """Download a ZIP archive of the sample test cases for a problem.
@@ -789,7 +806,7 @@ async def arena_problem_sample_testcases_zip(
     cache_dir = settings.PUBLIC_PROBLEM_PACK_PATH
     if cache_dir is None and settings.ENVIRONMENT == Environment.PRODUCTION:
         raise HTTPException(status_code=503, detail=UNCACHED_IN_PRODUCTION_DETAIL)
-    result = await problem_browse_service.get_enabled_problem_by_number(session, arena_number)
+    result = await _accessible_problem(session, arena_number, current_user)
     if result is None:
         raise HTTPException(status_code=404, detail="Problem not found")
     problem, _ = result
@@ -857,11 +874,10 @@ async def arena_problem_export(
         Response: application/zip attachment, or 404 when the problem is
             disabled or missing.
     """
-    del current_user
     cache_dir = settings.PUBLIC_PROBLEM_PACK_PATH
     if cache_dir is None and settings.ENVIRONMENT == Environment.PRODUCTION:
         raise HTTPException(status_code=503, detail=UNCACHED_IN_PRODUCTION_DETAIL)
-    result = await problem_browse_service.get_enabled_problem_by_number(session, arena_number)
+    result = await _accessible_problem(session, arena_number, current_user)
     if result is None:
         raise HTTPException(status_code=404, detail="Problem not found")
     problem, author_info = result
@@ -940,7 +956,7 @@ async def arena_problem_submit(
         Response: 303 redirect to submissions tab on success, or back to the
             problem detail page with a flash error on failure.
     """
-    result = await problem_browse_service.get_enabled_problem_by_number(session, arena_number)
+    result = await _accessible_problem(session, arena_number, current_user)
     if result is None:
         raise HTTPException(status_code=404, detail="Problem not found")
     problem, _ = result
@@ -1006,7 +1022,7 @@ async def arena_problem_toggle_favorite(
     Returns:
         JSONResponse: ``{"is_favorite": <bool>}`` on success.
     """
-    result = await problem_browse_service.get_enabled_problem_by_number(session, arena_number)
+    result = await _accessible_problem(session, arena_number, current_user)
     if result is None:
         raise HTTPException(status_code=404, detail="Problem not found")
     problem, _ = result
@@ -1045,7 +1061,7 @@ async def arena_problem_request_removal(
     Returns:
         Response: 303 redirect to the problem detail page.
     """
-    result = await problem_browse_service.get_enabled_problem_by_number(session, arena_number)
+    result = await _accessible_problem(session, arena_number, current_user)
     if result is None:
         raise HTTPException(status_code=404, detail="Problem not found")
     problem, _ = result

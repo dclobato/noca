@@ -57,6 +57,7 @@ from arena.routes.admin_problem_api import router as arena_admin_problem_api_rou
 from arena.routes.admin_problem_interaction import router as arena_admin_problem_interaction_router
 from arena.routes.admin_problem_io import router as arena_admin_problem_io_router
 from arena.routes.admin_problem_judgment import router as arena_admin_problem_judgment_router
+from arena.routes.admin_problem_lifecycle import router as arena_admin_problem_lifecycle_router
 from arena.routes.admin_problem_new import router as arena_admin_problem_new_router
 from arena.routes.admin_problem_save import router as arena_admin_problem_save_router
 from arena.routes.admin_problem_tc import router as arena_admin_problem_tc_router
@@ -65,6 +66,7 @@ from arena.routes.admin_problems import router as arena_admin_problems_router
 from arena.routes.admin_users import router as arena_admin_users_router
 from arena.routes.admin_users_actions import router as arena_admin_users_actions_router
 from arena.routes.admin_users_consent import router as arena_admin_users_consent_router
+from arena.routes.admin_users_delete import router as arena_admin_users_delete_router
 from arena.routes.admin_users_google import router as arena_admin_users_google_router
 from arena.routes.admin_users_lockout import router as arena_admin_users_lockout_router
 from arena.routes.admin_users_username import router as arena_admin_users_username_router
@@ -682,10 +684,12 @@ app.include_router(arena_admin_users_router)
 app.include_router(arena_admin_users_actions_router)
 app.include_router(arena_admin_users_username_router)
 app.include_router(arena_admin_users_consent_router)
+app.include_router(arena_admin_users_delete_router)
 app.include_router(arena_admin_users_google_router)
 app.include_router(arena_admin_users_lockout_router)
 app.include_router(arena_admin_problem_new_router)
 app.include_router(arena_admin_problems_router)
+app.include_router(arena_admin_problem_lifecycle_router)
 app.include_router(arena_admin_problem_save_router)
 app.include_router(arena_admin_problem_judgment_router)
 app.include_router(arena_admin_problem_io_router)

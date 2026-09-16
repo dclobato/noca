@@ -12,6 +12,7 @@ import uuid
 from datetime import date
 
 import pytest
+from sqlalchemy import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from werkzeug.security import generate_password_hash
@@ -27,6 +28,7 @@ from arena.services.username_service import (
     normalize_username,
     validate_username,
 )
+from shared.db_schema.arena import arena_username_reservations
 from shared.enumerations import ArenaRole
 
 _TEST_PASSWORD = "TestPass1!"
@@ -173,6 +175,15 @@ async def test_is_username_available_reports_taken_handles(session: AsyncSession
     assert await is_username_available(session, "free-handle-001") is True
     assert await is_username_available(session, "taken-handle-001") is False
     assert await is_username_available(session, "taken-handle-001", exclude_user_id=user.id) is True
+
+
+@pytest.mark.asyncio
+async def test_is_username_available_rejects_a_deleted_accounts_reserved_handle(session: AsyncSession) -> None:
+    """A deleted identity cannot be confused with a later account using its handle."""
+    await session.execute(insert(arena_username_reservations).values(username="deleted-handle-001"))
+    await session.commit()
+
+    assert await is_username_available(session, "deleted-handle-001") is False
 
 
 @pytest.mark.asyncio

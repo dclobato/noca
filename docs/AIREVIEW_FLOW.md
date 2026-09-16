@@ -566,6 +566,20 @@ the submission detail page.
 
 ---
 
+## Account deletion coordination
+
+Online and batch result transactions call
+`shared.services.arena_account_lifecycle.lock_arena_submission()` before they
+store a review, clear its request flag, refund credit, or create the user
+notification. The helper locks the owning Arena user before the submission. If
+an account deletion already won, the worker treats the missing submission as a
+completed queue item and writes no replacement user data. If the worker won,
+deletion waits for that transaction and then removes the newly written rows.
+The admin route separately removes any remaining Valkey job records after the
+database deletion commits; a missed cleanup is harmless because the worker's
+database check is authoritative and normal completion/reaper handling removes
+the stale queue state.
+
 ## 10. UI states
 
 The submission detail page (`arena/template/submissions/submission_detail.html`)

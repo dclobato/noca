@@ -32,6 +32,7 @@ from shared.services.valkey_service import (
     _publish_arena_verdict_with_client,
     _publish_verdict_with_client,
 )
+from shared.services.valkey_service.constants import QUEUE_JUDGE_LOCK_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -229,7 +230,7 @@ async def reconcile_job_state(
         settings.queue_inflight_key,
         settings.queue_inflight_times_key,
         f"{settings.queue_job_hash_prefix}:{job_id}",
-        f"judge:lock:{job_id}",
+        f"{QUEUE_JUDGE_LOCK_PREFIX}:{job_id}",
         target_queue_key,
         *argv,
     )
@@ -259,7 +260,7 @@ async def cleanup_claimed_job(
         settings.queue_inflight_key,
         settings.queue_inflight_times_key,
         f"{settings.queue_job_hash_prefix}:{job_id}",
-        f"judge:lock:{job_id}",
+        f"{QUEUE_JUDGE_LOCK_PREFIX}:{job_id}",
         job_id,
         lock_token,
     )
@@ -283,7 +284,7 @@ async def delete_job_state(valkey: Valkey_Client, job_id: str) -> None:
         settings.queue_inflight_key,
         settings.queue_inflight_times_key,
         f"{settings.queue_job_hash_prefix}:{job_id}",
-        f"judge:lock:{job_id}",
+        f"{QUEUE_JUDGE_LOCK_PREFIX}:{job_id}",
         job_id,
     )
 
@@ -320,7 +321,7 @@ async def reap_stale_job(
         settings.queue_inflight_times_key,
         settings.queue_inflight_key,
         f"{settings.queue_job_hash_prefix}:{job_id}",
-        f"judge:lock:{job_id}",
+        f"{QUEUE_JUDGE_LOCK_PREFIX}:{job_id}",
         settings.queue_pending_key,
         settings.queue_profiling_key,
         job_id,

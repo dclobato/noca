@@ -75,6 +75,8 @@ async def problem_enablement_error(
     Returns:
         str | None: An operator-facing reason, or ``None`` when enabling is safe.
     """
+    if problem.retired_at is not None:
+        return "Retired problems must be restored before they can be enabled."
     error = await admin_problem_tc_service.judgeability_error_for(session, problem)
     if error is None and problem.validator_type is ProblemValidatorType.INTERACTIVE:
         error = await admin_problem_interaction_service.interactive_testcase_error(

@@ -32,6 +32,25 @@
                         {% endfor %}
                     </select>
                 </div>
+                <div>
+                    <label class="form-label form-label-sm mb-1" for="google">Google</label>
+                    <select class="form-select form-select-sm" id="google" name="google">
+                        <option value="" {% if not google_filter %}selected{% endif %}>Any account</option>
+                        <option value="1" {% if google_filter == "1" %}selected{% endif %}>Google linked</option>
+                        <option value="0" {% if google_filter == "0" %}selected{% endif %}>Not linked</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="form-label form-label-sm mb-1" for="online">Presence</label>
+                    <select class="form-select form-select-sm"
+                            id="online"
+                            name="online"
+                            {% if not presence_available %}disabled{% endif %}>
+                        <option value="" {% if not online_filter %}selected{% endif %}>Any presence</option>
+                        <option value="1" {% if online_filter == "1" %}selected{% endif %}>Online now</option>
+                        <option value="0" {% if online_filter == "0" %}selected{% endif %}>Offline</option>
+                    </select>
+                </div>
                 <div class="form-check align-self-center mt-3">
                     <input class="form-check-input"
                            type="checkbox"
@@ -53,11 +72,18 @@
                     </select>
                 </div>
                 {% include "_partials/filter_submit_button.html" %}
-                {% set _filters_active = search or role_filter or can_edit_filter or per_page != 25 %}
+                {% set _filters_active = search or role_filter or can_edit_filter or google_filter or online_filter or per_page != 25 %}
                 {% with clear_url=request.url_for("arena_admin_user_list"), filters_active=_filters_active %}
                     {% include "_partials/filter_clear_link.html" %}
                 {% endwith %}
             </form>
+            {% if not presence_available %}
+                <div class="alert alert-info d-flex align-items-center gap-2 py-2 small"
+                     role="status">
+                    {{ render_icon(icon="info") }}
+                    <span>Presence tracking is unavailable, so nobody can be shown as online and the presence filter is off. Every other filter still applies.</span>
+                </div>
+            {% endif %}
             <p class="text-muted small mb-2">{{ pagination.total }} user{{ 's' if pagination.total != 1 else '' }}</p>
             {% with pagination=pagination, page_param="page", label="User list pagination", nav_margin="mb-2" %}
                 {% include "_partials/pagination.html" %}
@@ -70,7 +96,9 @@
                             <th>Role</th>
                             <th>Location</th>
                             <th>Last Login</th>
+                            <th>Presence</th>
                             <th>2FA</th>
+                            <th>Google</th>
                             <th>Email</th>
                             <th>Consent</th>
                             <th>Shield</th>
@@ -90,7 +118,7 @@
                                               title="Inactive account"
                                               aria-label="Inactive account">{{ render_icon(icon="block") }}</span>
                                     {% endif %}
-                                    <a href="{{ request.url_for('arena_admin_user_profile', user_id=user.id) }}?search={{ search }}&page={{ pagination.page }}&per_page={{ per_page }}&role={{ role_filter.value if role_filter else '' }}">
+                                    <a href="{{ request.url_for('arena_admin_user_profile', user_id=user.id) }}?search={{ search }}&page={{ pagination.page }}&per_page={{ per_page }}&role={{ role_filter.value if role_filter else '' }}&can_edit={{ '1' if can_edit_filter else '' }}&google={{ google_filter }}&online={{ online_filter }}">
                                         {{ user.nome }}
                                     </a>
                                     {% if user.precisa_trocar_senha %}<span class="badge bg-warning text-dark ms-1">PW Reset</span>{% endif %}
@@ -112,12 +140,40 @@
                                     {% endif %}
                                 </td>
                                 <td>
+                                    {# Read from the same live population the presence filter uses,
+                                       so the column and the filter can never disagree on a row. #}
+                                    {% if not presence_available %}
+                                        <span class="text-muted"
+                                              title="Presence tracking is unavailable"
+                                              aria-label="Presence unknown">?</span>
+                                    {% elif user.id in online_user_ids %}
+                                        <span class="text-success" title="Online now" aria-label="Online now">{{ render_icon(icon="circle") }}</span>
+                                    {% else %}
+                                        <span class="text-muted" title="Offline" aria-label="Offline">—</span>
+                                    {% endif %}
+                                </td>
+                                <td>
                                     {% if user.usa_2fa %}
                                         <span class="text-arena-primary"
                                               title="2FA enabled"
                                               aria-label="2FA enabled">{{ render_icon(icon="shield_lock") }}</span>
                                     {% else %}
                                         <span class="text-muted">—</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    {# The identity row is shown regardless of the Google sign-in
+                                       switch: it outlives the feature being turned off. #}
+                                    {% if user.google_identity %}
+                                        <img src="{{ request.url_for('arena_static_img', path='google.svg') }}"
+                                             width="16"
+                                             height="16"
+                                             title="Google account linked{% if user.google_identity.google_email %} — {{ user.google_identity.google_email }}{% endif %}"
+                                             alt="Google account linked">
+                                    {% else %}
+                                        <span class="text-muted"
+                                              title="No Google account linked"
+                                              aria-label="No Google account linked">—</span>
                                     {% endif %}
                                 </td>
                                 <td>
@@ -184,7 +240,7 @@
                             </tr>
                         {% else %}
                             <tr>
-                                <td colspan="8" class="arena-empty-state">No users found.</td>
+                                <td colspan="11" class="arena-empty-state">No users found.</td>
                             </tr>
                         {% endfor %}
                     </tbody>

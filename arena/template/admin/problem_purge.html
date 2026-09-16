@@ -1,0 +1,93 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{% extends "_base.html" %}
+{% from "_macros.html" import render_icon with context %}
+{% block title %}Purge problem #{{ impact.arena_number }}{% endblock %}
+{% block content %}
+    <div class="container py-4">
+        <h1 class="h3">Purge problem #{{ impact.arena_number }}</h1>
+        <p class="text-muted">{{ impact.title }}</p>
+        <div class="alert alert-danger">
+            This permanently deletes the live problem and student records. Closed-set history remains detached and readable.
+        </div>
+        <dl class="row">
+            <dt class="col-sm-4">Problem-set memberships</dt>
+            <dd class="col-sm-8">
+                {{ impact.sets | length }}
+            </dd>
+            <dt class="col-sm-4">Submissions</dt>
+            <dd class="col-sm-8">
+                {{ impact.submission_count }}
+            </dd>
+            <dt class="col-sm-4">Judgments</dt>
+            <dd class="col-sm-8">
+                {{ impact.judgment_count }}
+            </dd>
+            <dt class="col-sm-4">AI batch jobs</dt>
+            <dd class="col-sm-8">
+                {{ impact.ai_job_count }}
+            </dd>
+            <dt class="col-sm-4">Pending work</dt>
+            <dd class="col-sm-8">
+                {{ impact.nonterminal_judgment_count + impact.nonterminal_ai_job_count + (1 if impact.validation_pending else 0) }}
+            </dd>
+        </dl>
+        <h2 class="h5">Dependent rows</h2>
+        <dl class="row">
+            {% for label, count in impact.dependent_counts %}
+                <dt class="col-sm-4">{{ label }}</dt>
+                <dd class="col-sm-8">
+                    {{ count }}
+                </dd>
+            {% endfor %}
+        </dl>
+        {% if impact.sets %}
+            <h2 class="h5">Affected assignments</h2>
+            {% with problem_set_impacts = impact.sets %}
+                {% include "_partials/problem_set_impact_table.html" %}
+            {% endwith %}
+        {% endif %}
+        <p class="small text-muted">
+            Rankings, ratings, statistics, and heatmaps refresh during their next successful worker cycles.
+            The next badge cycle is forced to perform a full reconciliation.
+            Problem number {{ impact.arena_number }} will not be reused. No problem-specific Valkey state remains after
+            terminal work completes.
+        </p>
+        <form method="post"
+              action="{{ request.url_for('arena_admin_problem_purge', problem_id=impact.problem_id) }}">
+            <input type="hidden"
+                   name="confirmation_token"
+                   value="{{ impact.confirmation_token }}">
+            <div class="mb-3">
+                <label class="form-label" for="purge-reason">Reason</label>
+                <textarea class="form-control" id="purge-reason" name="reason" required></textarea>
+            </div>
+            <div class="mb-3">
+                <label class="form-label" for="purge-number">Type {{ impact.arena_number }}</label>
+                <input class="form-control"
+                       id="purge-number"
+                       name="confirmation_number"
+                       required>
+            </div>
+            <div class="mb-3">
+                <label class="form-label" for="purge-password">Current password</label>
+                <input type="password"
+                       class="form-control"
+                       id="purge-password"
+                       name="password"
+                       autocomplete="current-password"
+                       required>
+            </div>
+            <div class="d-flex gap-2">
+                <button class="btn btn-danger" type="submit">{{ render_icon("delete_forever") }} Purge permanently</button>
+                <a class="btn btn-outline-secondary"
+                   href="{{ request.url_for('arena_admin_problem_edit', problem_id=impact.problem_id) }}">Cancel</a>
+            </div>
+        </form>
+    </div>
+{% endblock %}

@@ -266,6 +266,16 @@ async def test_toggle_enabled_flips_flag(session: AsyncSession) -> None:
     assert problem.enabled is False
 
 
+@pytest.mark.asyncio
+async def test_toggle_enabled_rejects_retired_problem(session: AsyncSession) -> None:
+    author = await _make_user(session)
+    problem = await _make_problem(session, author.id)
+    problem.retired_at = datetime.now(UTC)
+
+    with pytest.raises(ValueError, match="must be restored"):
+        await admin_problem_service.toggle_enabled(session, problem)
+
+
 # ── get_problem access control ────────────────────────────────────────────────
 
 

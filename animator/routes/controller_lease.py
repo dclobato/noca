@@ -19,6 +19,7 @@ from animator.dependencies import (
     ControllerLease,
     OperatorScope,
     ProjectorPresenceDep,
+    SupportedClientVersion,
 )
 from animator.models.controller_lease import ControllerLeaseResponse
 from animator.routes.control_audit_route import ControlAuditRoute
@@ -108,9 +109,15 @@ async def claim(
     scope: OperatorScope,
     lease: ControllerLease,
     controller_id: ControllerId,
+    client_version: SupportedClientVersion,
     presence: ProjectorPresenceDep,
 ) -> ControllerLeaseResponse:
-    """Claim an empty lease or renew an idempotent same-owner claim."""
+    """Claim an empty lease or renew an idempotent same-owner claim.
+
+    ``client_version`` is present for its gate alone: acquiring command
+    authority is where an incompatible control client has to be stopped, and
+    the dependency refuses it with ``426`` before this body runs.
+    """
     return await _run(request, lease, contest, scope, controller_id, lease.claim, presence)
 
 
@@ -146,7 +153,13 @@ async def takeover(
     scope: OperatorScope,
     lease: ControllerLease,
     controller_id: ControllerId,
+    client_version: SupportedClientVersion,
     presence: ProjectorPresenceDep,
 ) -> ControllerLeaseResponse:
-    """Replace any current owner while the mutation lock is free."""
+    """Replace any current owner while the mutation lock is free.
+
+    Gated on ``client_version`` exactly as ``claim`` is: without it the version
+    check would be bypassable in two taps from the remote's own UI, and a
+    takeover additionally fences the controller that currently owns the scope.
+    """
     return await _run(request, lease, contest, scope, controller_id, lease.takeover, presence)

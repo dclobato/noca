@@ -1,0 +1,11 @@
+subject = "Problem #{arena_number} was permanently purged"
+body = """
+Hello {manager_name},
+
+Problem #{arena_number}, “{problem_title}”, was permanently purged by an Arena administrator.
+
+Your affected problem sets:
+{sets}
+
+The live problem and its submissions were removed. Frozen closed-set history remains available.
+"""

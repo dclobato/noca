@@ -1,163 +1,80 @@
-# Project Instructions
+# Project instructions
 
-## Commands
+NOCA is a competitive programming platform. Start with
+[the architecture overview](docs/ARCHITECTURE.md) when you need module context;
+read the linked module documentation relevant to your task.
+All paths below are relative to the repository root.
 
-- `uv run ruff format .`: format code
-- `uv run ruff check --fix .`: lint code
-- `uv run pytest`: run tests (full suite); use `uv run pytest tests/<module>` for one module's slice
-- `uv run pytest -n auto`: run tests in parallel via pytest-xdist (one Valkey logical DB per worker; supports up to 14 workers)
-- `uv run mypy web shared autojudge arena rating aiassistant healthmonitor animator mailer`: type check
-  (`uv run mypy .` now covers the same surface: `tests/`, `scripts/`, `sample_question/` and
-  `migrations/` are excluded in `pyproject.toml`, so a crawl cannot disagree with CI)
-- `uv run python scripts/fetch_assets.py`: after fresh install, fetch shared web/arena assets
-- `uv run noca-web`: run web server
-- `uv run noca-arena`: run arena server
-- `uv run noca-autojudge`: run autojudge worker
-- `uv run noca-rating`: run the Arena rating worker (single replica only)
-- `uv run noca-aiassistant`: run the Arena AI review worker
-- `uv run noca-mailer`: run the outbound-email worker (single replica only)
-- `uv run noca-healthmonitor`: run the health monitor server
-- `uv run noca-animator`: run the animator presentation server
-- `uv run djlint web/template --reformat`: format HTML templates
+## Development and commands
 
-NOTE: The full test suite takes over 14 minutes serially, so keep the timeout above this value
-for `uv run pytest`; `uv run pytest -n auto` (pytest-xdist) finishes in around 5 minutes but
-still needs a generous timeout.
+This Python 3.14+ uv workspace contains `shared`, `web`, `arena`, `autojudge`,
+`rating`, `aiassistant`, `healthmonitor`, `animator`, and `mailer`. Runtime
+dependencies belong in the owning module's `pyproject.toml`.
 
-The repo is a uv workspace with nine members: `shared`, `web`, `arena`, `autojudge`, `rating`,
-`aiassistant`, `healthmonitor`, `animator`, `mailer`. Each
-declares its own runtime deps in `<module>/pyproject.toml`. `uv sync --all-packages` installs
-the full developer environment; `uv sync --package noca-<module> --frozen --no-dev` installs
-just one module's slice (used by the per-module Docker images).
-The workspace packages are configured as live editable installs, so console-script entry points
-(`noca-autojudge`, `noca-arena`, `noca-web`, `noca-rating`, `noca-aiassistant`, `noca-mailer`, `noca-healthmonitor`,
-`noca-animator`) import source and templates directly from the
-workspace after a normal `uv sync --all-packages`.
+- Install the developer environment: `uv sync --all-packages`.
+- Install a deployment slice: `uv sync --package noca-<module> --frozen --no-dev`.
+- Fetch shared web/arena assets after a fresh install:
+  `uv run python scripts/fetch_assets.py`.
+- Run an application: `uv run noca-<module>` for any workspace member except
+  `shared`. Run only one replica each of `rating` and `mailer`.
 
-For development, do not use docker containers for web/arena layer and autojudge. Pgsql and Valkey are accessed via already running docker containers (credentials on .env), so no need to run those in development.
+Editable installs load source and templates directly from the workspace.
+Run web, arena, and autojudge locally during development. PostgreSQL and Valkey
+already run in Docker; use the credentials in `.env`, without starting new
+instances.
 
-## Writing code
+Use these checks for the affected files and behavior:
 
-Everytime we need a date/time picker on a HTML template, we must use Flatpickr. Check how we do in the arena/templates/auth/login.html and on arena/template/classes/problem_set_manage.html
+| Purpose | Command |
+| --- | --- |
+| Format Python | `uv run ruff format .` |
+| Lint and fix Python | `uv run ruff check --fix .` |
+| Type check application code | `uv run mypy .` |
+| Test a module | `uv run pytest tests/<module>` |
+| Test everything | `uv run pytest` |
+| Test in parallel | `uv run pytest -n auto` |
+| Format templates | `uv run djlint <template-path> --reformat` |
 
-In Python 3.14, "except X, Y:" is correct. There is no need to do "except (X, Y):"
+For focused changes, pass changed paths to Ruff and djlint to avoid unrelated
+formatting. Run relevant tests and type checks before committing code; broaden
+coverage for shared behavior or cross-module changes. Documentation-only edits
+need link, accuracy, and whitespace checks, not the application test suite.
+Fix errors introduced or exposed by your changes. Report unrelated failures
+with enough evidence to distinguish them from regressions.
 
-Each time you write new code, verify it for errors. If you identify any issue, correct it immediately. Do not leave errors in the code, regardless of severity or origin. Use the commands above to validate and format the code before committing.
+The serial test suite takes over 14 minutes; parallel runs take about five.
+Allow generous timeouts. Parallel tests use one Valkey logical database per
+worker and support at most 14 workers; use `-n 14` if auto-detection exceeds that.
+Mypy excludes `tests/`, `scripts/`, `sample_question/`, and `migrations/` in
+`pyproject.toml`; `uv run mypy .` covers the same application surface as listing
+all nine members explicitly.
 
-While writing code for frontend on web module (HTML, CSS or JavaScript), check for available styles in /web/static/css/contest.css (and styles shared with arena in /shared/static/css/common.css). Do not use inline styles. For JavaScript, check if any of the already available scripts can be reuse or repurposed (including shared scripts in /shared/static/js/). If a new script is required, no not store it inline in the HTML, but create a new file in /web/static/js/ and include it properly in the HTML template.
+## Code conventions
 
-While writing code for frontend on arena module (HTML, CSS or JavaScript), check for available styles in /arena/static/css/arena.css (and styles shared with web in /shared/static/css/common.css). Do not use inline styles. For JavaScript, check if any of the already available scripts can be reuse or repurposed (including shared scripts in /shared/static/js/). If a new script is required, no not store it inline in the HTML, but create a new file in /arena/static/js/ and include it properly in the HTML template.
+Reuse existing project utilities and dependencies before adding new ones.
+Before implementing substantial functionality that an external library could
+provide, check PyPI for a maintained option. Routine fixes, refactors, and
+frontend edits do not require a package search.
 
-### Rendering Markdown (single pipeline — never reimplement)
+- Follow PEP 8, use descriptive names, and add type hints to all function
+  parameters and return types.
+- Write Google-style docstrings for functions and classes.
+- Use four spaces for Python. Follow `pyproject.toml` for formatting: Ruff's
+  line length is 120; djlint uses two-space indentation and 100-character lines.
+- Python 3.14 permits `except X, Y:` without parentheses; do not flag it as
+  invalid syntax.
+- Keep source files focused, usually below 300 lines. Smaller files are fine;
+  do not pad them. Review files above 500 lines for cohesive extraction; avoid
+  files above 1,000 lines and do not create or grow files to 1,500+ lines.
+  See [the clean code guidelines](docs/CLEAN_CODE_SOURCE_CODE.md).
+- For every new table, assess its write pattern. High-churn tables and tables
+  pruned by retention/reaper loops need tightened per-table `autovacuum_*`
+  parameters in a migration. Low-churn/reference tables do not. See
+  `migrations/versions/202607180003_tune_autovacuum.py`.
 
-There is exactly ONE Markdown rendering pipeline in NOCA:
-`shared/static/js/noca-markdown.js`. It owns the whole sequence —
-`prepareMarkdown()` → `marked.parse()` → `DOMPurify.sanitize()` → DOM injection
-→ Mermaid → KaTeX → directives. **Never** write a new renderer, and never
-open-code any part of that sequence (no calling `marked.parse()`,
-`DOMPurify.sanitize()`, or `renderMathInElement()` from a page script).
-
-To render Markdown anywhere, bind declaratively — that is the entire contract:
-
-```html
-<!-- external source: entity-escaped inside a text/plain script blob -->
-<div class="noca-markdown" data-noca-markdown="statement-src"></div>
-<script id="statement-src" type="text/plain">{{ value | e }}</script>
-
-<!-- in place: the element already holds its own decoded source text -->
-<div class="noca-markdown" data-noca-markdown>{{ value | e }}</div>
-```
-
-The `noca-markdown` class is simultaneously the JS binding hook, the directive
-scope, and the CSS hook (`:is(.noca-markdown, .editor-preview)` in
-`shared/static/css/common.css`). Carrying the class is what gets a surface its
-table borders, cell padding, GFM column alignment, and heading/table spacing.
-That host is `:is()`, not `:where()`, and the table rules name the `tr` and
-`th`/`td` types explicitly: every editor page loads `easymde.min.css` after
-`common.css`, and EasyMDE's own `.editor-preview table td` rule otherwise ties
-these on specificity and wins on source order — which silently made
-`::: table-border off` a no-op in the live preview.
-
-Rules:
-
-- Both `_base.html` files already load the module; pages extending them need
-  only the container markup plus the vendor libs they use (`marked.min.js`,
-  `purify.min.js`, and `katex.min.js` + `auto-render.min.js` + `katex.min.css`
-  and/or `mermaid.tiny.min.js`). Standalone full-HTML pages must include
-  `noca-markdown.js` themselves.
-- Never add a container id to a selector list in CSS or JS. If you find yourself
-  enumerating containers, you are recreating the drift this pipeline replaced —
-  a surface silently lost KaTeX, table styling, and directives three separate
-  times because three hand-maintained lists disagreed.
-- Code that owns its own element (e.g. the EasyMDE preview) calls
-  `window.NocaMarkdown.toHtml()` / `.enhance()` / `.render()` / `.renderAll()`
-  instead of duplicating the pipeline.
-- Rendered-Markdown styling belongs in `shared/static/css/common.css` under the
-  shared selector, never in a per-module or per-page stylesheet.
-
-See `docs/SHARED_SERVICES.md` for the full contract.
-
-Before writing code, check PyPi for existing libraries that can be used to solve the problem at hand. Do not reinvent the wheel if a well-maintained library already exists for the functionality you need.
-
-Everytime you create/update/remove a route, update both ROUTES.md and URL_FOR_REFERENCE.md on arena/docs or web/docs
-
-Everytime you create/update/remove a service, update SERVICES.md on area/docs or web/docs, or docs/SHARED_SERVICES.md
-
-Check if your change requires updating the architecture documentation, and update it if required/relevant (changes in architecture or in how the app works): `docs/ARCHITECTURE.md` for how modules relate, or the module's own `docs/ARCHITECTURE_<MODULE>.md` for how one module works.
-
-A new, renamed, or removed configuration variable needs THREE edits in the same
-change, because each answers a different question and no one of them implies the
-others:
-
-1. `docs/CONFIG.md` — what the variable means, its range, and its default.
-2. The right environment template — `.env.<module>.full` when one module reads
-   it, or the shared layer matching its exact set of readers (`common`,
-   `database`, `http`, `webarena`, `email`, `storage`, `workers`, `aireview`).
-   Never define the same variable in two templates: a shared value has exactly
-   one home. If no existing layer matches the set of readers, add a layer to
-   `env_layers.toml` and to every stack that needs it rather than duplicating.
-3. `docker-compose.yml.sample` — only when the value must differ *because* the
-   process runs in a container (a bind address, a Compose service name, an
-   in-container mount path, a pinned port).
-
-NEVER reference an application variable as `${...}` in the compose file. Compose
-resolves interpolation from the shell and the project-root `.env`, never from an
-`env_file:`, so `${NOCA_WEB_PORT:-8000}` beside `env_file: .env.web.full` yields
-8000 whatever that file says — and then overrides the file's real value, since
-`environment:` outranks every `env_file`. Nothing warns. Only variables owned by
-`.env.compose.full` (which belongs in the project-root `.env`) may be
-interpolated; `tests/test_env_layers.py` enforces this.
-
-`docs/ENV_LAYERS.md` explains the layering; `tests/test_env_layers.py` enforces
-it and will fail if a setting exists in code with no template that supplies it.
-
-### Documentation impact requirements
-
-For every change, review its documentation impact and update every applicable
-document in the same change:
-
-- Architecture changes must update `docs/ARCHITECTURE.md` (cross-module
-  design) or the owning module's `docs/ARCHITECTURE_<MODULE>.md`
-  (`WEB`, `ARENA`, `AUTOJUDGE`, `RATING`, `AIASSISTANT`, `MAILER`,
-  `HEALTHMONITOR`, `ANIMATOR`, `LANDINGPAGE`, `SHARED`).
-- AI review flow changes must update `docs/AIREVIEW_FLOW.md` and
-  `docs/AIASSISTANT.md`.
-- Shared-service changes must update `docs/SHARED_SERVICES.md`.
-- Judge container Dockerfile or startup behavior changes must update
-  `docs/CONTAINER_STARTUP_OPTIONS.md`.
-- Submission lifecycle or autojudge flow changes must update
-  `docs/DATA_FLOW_FROM_SUBMISSION_TO_VERDICT.md`.
-
-These requirements overlap. A change must update every applicable document.
-Do not make no-op documentation edits merely to satisfy this rule; ensure the
-documentation accurately reflects the resulting behavior.
-
-Everytime you create a new table, analyze its write pattern and decide whether it needs a custom per-table autovacuum tuning migration (like `migrations/versions/202607180003_tune_autovacuum.py`). High-churn tables — those with heavy INSERT/UPDATE (e.g. the submission/judging pipeline) or append-then-bulk-delete tables pruned by a retention/reaper loop — should get tightened `autovacuum_*` storage parameters instead of relying on the server-wide defaults. Low-churn/reference tables do not need it.
-
-Every new source file must use the copyright header below. When modifying an
-existing source file, update its copyright header to this form as part of the
-same change. Do not modify otherwise unchanged files solely to replace their
-existing copyright header.
+Add this header to new source files and update it in source files you modify,
+using the language's comment syntax. Do not touch otherwise unchanged files
+solely to update a header.
 
 ```python
 #  NOCA -- Next Online Contest Administrator
@@ -167,75 +84,112 @@ existing copyright header.
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 ```
 
-## Code style
+## Frontend
 
-- Follow PEP 8 for Python code.
-- Use 4 spaces for indentation.
-- Use descriptive variable and function names.
-- Write docstrings for all functions and classes using the Google style.
-- Code format and linter should be enforced using `ruff` and `mypy` for type checking (see #Commands above).
-- HTML templates should be reformatted with `djlint` (see #Commands above).
-- Limit lines to 100 characters.
-- Use type hints for all function parameters and return types.
-- Web layer uses HTML + CSS + Vanilla JS + Bootstrap, follow standard web development best practices.
-- Detailed web UI patterns are defined in /docs/PADROES_UI.md, follow those patterns for consistency.
-- Keep each source file with 100 to 300 lines of code.
+Use HTML, CSS, vanilla JavaScript, and Bootstrap. Follow
+[the UI patterns](docs/PADROES_UI.md) and reuse existing assets before adding
+styles or scripts:
 
-## Why large source code files are discouraged
+| Module | Styles | Scripts |
+| --- | --- | --- |
+| Shared | `shared/static/css/common.css` | `shared/static/js/` |
+| Web | `web/static/css/contest.css` | `web/static/js/` |
+| Arena | `arena/static/css/arena.css` | `arena/static/js/` |
 
-Large files break readability:
+Do not use inline styles or executable inline JavaScript. Put new page scripts
+in the owning module's script directory and include them from the template.
+Non-executable data blobs, including the Markdown source below, are allowed.
+Use Flatpickr for every date/time picker; reuse `shared/static/js/flatpickr-init.js`.
+Examples: `arena/template/auth/login.html` and
+`arena/template/classes/problem_set_manage.html`.
 
-- They violate the Single Responsibility Principle
-- They make it harder to understand behavior without scrolling/searching
-- They increase coupling and the chance of unintended side effects
-- They discourage refactoring ("too big to touch" problem)
+### Markdown rendering
 
-So, we are aiming at, in KLOC terms:
+`shared/static/js/noca-markdown.js` is the only rendering pipeline. Never
+reimplement its parsing, sanitization, DOM injection, Mermaid, KaTeX, or
+directive steps. Page scripts must not call `marked.parse()`,
+`DOMPurify.sanitize()`, or `renderMathInElement()` directly.
 
-- 0.1 to 0.3 KLOC → very healthy range
-- 0.3 to 0.5KLOC → acceptable
-- 0.5 KLOC (~500 lines) → upper bound before suspicion
-- 1+ KLOC → usually a red flag
-- 1.5+ KLOC → almost certainly doing too much and is unacceptable
+Bind declaratively with the required `noca-markdown` class:
 
-Check for details at [clean code guidelines for source code](docs/CLEAN_CODE_SOURCE_CODE.md)
+```html
+<!-- External, entity-escaped source -->
+<div class="noca-markdown" data-noca-markdown="statement-src"></div>
+<script id="statement-src" type="text/plain">{{ value | e }}</script>
 
-## Arena reusable components
-
-### Admin List Page pattern
-
-All Arena admin list pages (`/admin/problems`, `/admin/categories`, `/admin/affiliations`, `/admin/users`)
-follow a standard layout defined in `docs/PADROES_UI.md` under **"Admin List Page"**. Key rules:
-
-- Header: `d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3` with `mb-0` on `<h1>`
-- Add-new button: `btn btn-primary btn-sm` + `add` icon + "Add new \<entity\>" (when applicable)
-- Search input wrapper: `flex-grow-1 arena-filter-search` CSS class (no inline styles)
-- Filter button: `btn btn-secondary btn-sm` + `filter_list` icon + "Filter"
-- Clear filters link: always present, conditional style based on `_filters_active`
-
-Reference template: `arena/template/admin/problem_list.html`
-
-### Rating history chart (`arena/static/js/arena-rating-history-chart.js`)
-
-A modular ECharts line chart for rating evolution (smoothed, time X-axis, Y from 0, dataZoom with 25% default window). To embed it on any page:
-
-1. Create a JSON endpoint returning `{"history": [{"ts": "<ISO8601>", "rating": <int>}, ...]}`.
-2. Include the partial, passing `chart_id` (unique DOM id) and `data_url` (endpoint URL):
-
-```jinja
-{% with chart_id="my-chart", data_url=request.url_for("my_endpoint") %}
-    {% include "users/_rating_history_chart.html" %}
-{% endwith %}
+<!-- In-place source -->
+<div class="noca-markdown" data-noca-markdown>{{ value | e }}</div>
 ```
 
-3. Add the ECharts CDN and the chart script to the page's `extra_script` block (already present on `profile.html`; copy those two `<script>` tags to any new page that needs the chart).
+- Both web/arena `_base.html` templates load the module. Include the vendor
+  libraries needed by the page: marked, DOMPurify, and, when used, KaTeX
+  (including auto-render and CSS) or Mermaid. Standalone pages must also load
+  `noca-markdown.js`.
+- Code that owns an element, such as EasyMDE previews, uses
+  `window.NocaMarkdown.toHtml()`, `.enhance()`, `.render()`, or `.renderAll()`.
+- Put rendered-Markdown styles in `shared/static/css/common.css` under
+  `:is(.noca-markdown, .editor-preview)`. Preserve `:is()` and explicit table
+  element selectors so EasyMDE does not override directive styling.
+- Never enumerate Markdown container IDs in CSS or JS selector lists.
 
-No JS changes are needed when reusing for problems, affiliations, or other entities — only a new endpoint and the include above.
+Read [the full Markdown contract](docs/SHARED_SERVICES.md) when changing this
+pipeline or its integrations.
 
-## The application
+### Arena reusable components
 
-The application is a web-based platform for competitive programming, allowing users to solve coding problems, submit solutions,
-and receive feedback. The backend is built with Python, while the frontend uses HTML, CSS, and JavaScript. The application
-includes features such as user authentication, problem browsing, code submission, and real-time feedback on solution correctness.
+For admin list pages, follow the **Admin List Page** section in
+`docs/PADROES_UI.md` and `arena/template/admin/problem_list.html`:
 
-See @docs/ARCHITECTURE.md for the system architecture and the links to each module's own architecture document (`docs/ARCHITECTURE_<MODULE>.md`).
+- Header: `d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3`;
+  use `mb-0` on the heading.
+- Add button: `btn btn-primary btn-sm`, `add` icon, "Add new <entity>".
+- Search wrapper: `flex-grow-1 arena-filter-search`.
+- Filter button: `btn btn-secondary btn-sm`, `filter_list` icon, "Filter".
+- Always show the clear-filters link; style it according to `_filters_active`.
+
+Reuse `arena/static/js/arena-rating-history-chart.js` for rating charts.
+Provide an endpoint returning
+`{"history": [{"ts": "<ISO8601>", "rating": <int>}, ...]}`, and include
+`users/_rating_history_chart.html` with a unique `chart_id` and endpoint
+`data_url`. Copy the ECharts and chart-script includes from
+`arena/template/users/profile.html` into the page's `extra_script` block.
+Reusing the chart for other entities requires no new chart JavaScript.
+
+## Configuration
+
+For each new, renamed, or removed configuration variable, update all applicable
+locations in the same change:
+
+1. `docs/CONFIG.md`: meaning, range, and default.
+2. The environment template: `.env.<module>.full` for one reader, otherwise the
+   shared layer matching the exact set of readers (`common`, `database`,
+   `http`, `webarena`, `email`, `storage`, `workers`, or `aireview`). Define each
+   variable in exactly one template. If no layer matches, add one to
+   `env_layers.toml` and every stack that needs it.
+3. `docker-compose.yml.sample` only when the container requires a different
+   value, such as a bind address, service hostname, mount path, or pinned port.
+
+Never interpolate application variables with `${...}` in Compose. Only
+variables owned by `.env.compose.full` may be interpolated. Compose reads
+interpolation from the shell/project-root `.env`, not `env_file`, and
+`environment` overrides `env_file` values.
+Read [environment layering](docs/ENV_LAYERS.md) and run
+`uv run pytest tests/test_env_layers.py` for configuration changes.
+
+## Documentation impact
+
+Review documentation impact for every change. Update every applicable document
+in the same change; requirements overlap. Avoid edits that do not change the
+meaning merely to satisfy this checklist.
+
+| Change | Required documentation |
+| --- | --- |
+| Web/arena route created, updated, or removed | Both `<module>/docs/ROUTES.md` and `<module>/docs/URL_FOR_REFERENCE.md` |
+| Service created, updated, or removed | Owning module's `docs/SERVICES.md`, or `docs/SHARED_SERVICES.md` for shared services |
+| Cross-module architecture | `docs/ARCHITECTURE.md` |
+| Internal module architecture | `docs/ARCHITECTURE_<MODULE>.md` |
+| AI review flow | `docs/AIREVIEW_FLOW.md` and `docs/AIASSISTANT.md` |
+| Shared service | `docs/SHARED_SERVICES.md` |
+| Judge Dockerfile or startup behavior | `docs/CONTAINER_STARTUP_OPTIONS.md` |
+| Submission lifecycle or autojudge flow | `docs/DATA_FLOW_FROM_SUBMISSION_TO_VERDICT.md` |
+| Configuration variable | Locations in the configuration section above |

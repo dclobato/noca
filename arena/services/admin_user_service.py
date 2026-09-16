@@ -24,7 +24,8 @@ bypasses the change cooldown and is audited.
 import logging
 from dataclasses import dataclass
 
-from sqlalchemy import ColumnElement, func, or_, select
+from sqlalchemy import ColumnElement, String, any_, func, literal, or_, select
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -60,6 +61,30 @@ ARENA_ROLE_DISPLAY: dict[ArenaRole, str] = {
 }
 
 
+def user_id_matches(user_ids: set[str], *, dialect: str) -> ColumnElement[bool]:
+    """Return "this row is one of ``user_ids``", bound so a large set still works.
+
+    ``IN (...)`` spends one bind parameter per id, and the set this is used for --
+    the live online population -- is uncapped by design. A large enough deployment
+    would therefore push the statement past the driver's parameter limit and turn
+    the page into a 500 exactly when the most people are using it. On PostgreSQL
+    the whole set rides as a single array parameter instead, so the statement has
+    a fixed shape whatever the population; other dialects keep the portable
+    ``IN``, which is what the SQLite test database needs.
+
+    Args:
+        user_ids: The ids to match. An empty set matches no row, on either path.
+        dialect: The bind's dialect name, as in ``session.get_bind().dialect.name``.
+
+    Returns:
+        A boolean expression that is true for the rows whose id is in the set.
+    """
+    ordered_ids = sorted(user_ids)
+    if dialect == "postgresql":
+        return ArenaUser.id == any_(literal(ordered_ids, ARRAY(String)))
+    return ArenaUser.id.in_(ordered_ids)
+
+
 async def list_users_paginated(
     session: AsyncSession,
     *,
@@ -68,6 +93,9 @@ async def list_users_paginated(
     search: str = "",
     role_filter: ArenaRole | None = None,
     can_edit_only: bool = False,
+    google_linked: bool | None = None,
+    online: bool | None = None,
+    online_user_ids: set[str] | None = None,
 ) -> Pagination[ArenaUser]:
     """Return a paginated list of Arena users with optional filtering.
 
@@ -80,9 +108,20 @@ async def list_users_paginated(
         role_filter: When set, restricts results to users with this role.
         can_edit_only: When ``True``, restricts results to users with problem-edit
             permission — ``ARENA_ADMIN`` (always allowed) or ``can_edit=True``.
+        google_linked: When ``True``, restricts results to accounts with a linked
+            Google identity; when ``False``, to accounts without one; when ``None``,
+            does not filter on the link at all.
+        online: When ``True``, restricts results to the accounts in
+            ``online_user_ids``; when ``False``, to the accounts outside it; when
+            ``None``, does not filter on presence at all.
+        online_user_ids: The ids currently online, as read from the presence
+            service. Required when ``online`` is set, and ignored otherwise —
+            presence lives in Valkey rather than in the database, so the caller
+            resolves the population and this function only intersects with it.
 
     Returns:
-        Pagination[ArenaUser]: Paginated result of matching Arena users.
+        Pagination[ArenaUser]: Paginated result of matching Arena users, each with
+            its Google identity (or the absence of one) already loaded.
     """
     params = PaginationParams(page=page, per_page=per_page)
 
@@ -106,12 +145,29 @@ async def list_users_paginated(
         conditions.append(ArenaUser.role == role_filter)
     if can_edit_only:
         conditions.append(or_(ArenaUser.role == ArenaRole.ARENA_ADMIN, ArenaUser.can_edit.is_(True)))
+    if google_linked is not None:
+        # The identity row is the whole answer: at most one exists per account,
+        # and it outlives the Google sign-in switch being turned off.
+        has_identity = ArenaUser.google_identity.has()
+        conditions.append(has_identity if google_linked else ~has_identity)
+    if online is not None:
+        # Presence is Valkey state, so it cannot be joined: the caller hands in
+        # the live population and the filter is a plain membership test. An empty
+        # set is a real answer -- nobody online -- not a missing one, and it
+        # correctly yields no rows for "online" and every row for "offline".
+        is_online = user_id_matches(online_user_ids or set(), dialect=session.get_bind().dialect.name)
+        conditions.append(is_online if online else ~is_online)
 
     count_query = select(func.count()).select_from(ArenaUser).where(*conditions)
     total: int = (await session.execute(count_query)).scalar() or 0
 
     data_query = (
-        select(ArenaUser).where(*conditions).order_by(ArenaUser.nome.asc()).offset(params.offset).limit(params.per_page)
+        select(ArenaUser)
+        .options(selectinload(ArenaUser.google_identity))
+        .where(*conditions)
+        .order_by(ArenaUser.nome.asc())
+        .offset(params.offset)
+        .limit(params.per_page)
     )
     users = list((await session.execute(data_query)).scalars().all())
 

@@ -50,6 +50,7 @@ from shared.db_schema.arena import arena_submission_judgments as _judgments
 from shared.db_schema.arena import arena_submissions as _submissions
 from shared.db_schema.arena import arena_users as _users
 from shared.enumerations import Verdict
+from shared.services.arena_account_lifecycle import lock_arena_derived_data
 from shared.services.arena_problem_stats_payload import (
     HISTOGRAM_BINS,
     ProblemSolverRow,
@@ -282,6 +283,7 @@ async def compute_all_problem_statistics(session: AsyncSession) -> int:
     Returns:
         int: Number of problem snapshots written.
     """
+    await lock_arena_derived_data(session)
     time_limits = {
         row.id: row.time_limit_ms
         for row in (await session.execute(select(_problems.c.id, _problems.c.time_limit_ms))).all()

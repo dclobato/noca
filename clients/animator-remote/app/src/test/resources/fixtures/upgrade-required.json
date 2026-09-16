@@ -1,0 +1,7 @@
+{
+  "detail": "This control client is version 21.2.0; the animator is version 22.0.1. They must share the same major version. Install the current control app.",
+  "code": "client_version_unsupported",
+  "server_version": "22.0.1",
+  "required_major": 22,
+  "client_version": "21.2.0"
+}

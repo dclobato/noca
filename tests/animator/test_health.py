@@ -17,6 +17,7 @@ from sqlalchemy.exc import OperationalError
 
 from animator.config import settings as animator_settings
 from animator.routes.health import router as health_router
+from animator.version import SERVER_VERSION
 
 _SECRET_MARKER = "super-secret-dsn-detail"
 
@@ -168,3 +169,25 @@ async def test_rate_limit_bypasses_trusted_probe(monkeypatch: pytest.MonkeyPatch
     codes = await _get_codes(app, client=("127.0.0.1", 5000), count=4)
 
     assert codes == [200, 200, 200, 200]
+
+
+@pytest.mark.asyncio
+async def test_health_reports_this_animator_version() -> None:
+    """Support can tell which animator a control client is talking to.
+
+    A control-client compatibility refusal names the server version in its own
+    body, but only to the operator who hit it. Reporting it here means anyone
+    diagnosing a mismatched remote can establish the other half of the pair from
+    one unauthenticated request, and it discloses nothing new: every animator
+    page already carries the version in its asset query strings.
+    """
+    healthy = _build_app(session_factory=_FakeSessionFactory(fail=False), valkey=_FakeValkey(available=True))
+    degraded = _build_app(session_factory=_FakeSessionFactory(fail=True), valkey=_FakeValkey(available=True))
+
+    ok_status, ok_body = await _get_health(healthy)
+    bad_status, bad_body = await _get_health(degraded)
+
+    assert ok_status == 200
+    assert bad_status == 503
+    assert ok_body["version"] == SERVER_VERSION
+    assert bad_body["version"] == SERVER_VERSION

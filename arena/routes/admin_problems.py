@@ -13,6 +13,8 @@ Presentation helpers (URL/context builders, form rendering) live in
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi_flash import FlashCategory, FlashDep
@@ -52,19 +54,26 @@ from arena.routes.auth_throttle import (
     reset_verification_throttle,
     throttled_response,
 )
-from arena.services import admin_collection_service, admin_problem_service, rejudge_service
+from arena.services import (
+    admin_collection_service,
+    admin_problem_lifecycle_service,
+    admin_problem_service,
+    rejudge_service,
+)
 from arena.services.pagination_service import parse_page
 from arena.services.statement_language_service import (
     safe_statement_language,
 )
 from shared.enumerations import ArenaEditorialReleasePolicy, StatementLanguage
 from shared.services.admin_audit import record_admin_action
+from shared.services.file_quarantine import FileQuarantineFinalizationError
 from shared.services.problem_definition_view import MOVED_TO_JUDGMENT
 from shared.services.problem_export_cache import SAMPLE_CASES_SUFFIX, discard_cached_export, export_cache_dir
 from shared.services.rejudge_cooldown import acquire_rejudge_cooldown, release_rejudge_cooldown
 from shared.services.valkey_service.queue_ops import enqueue_arena_submission_job
 
 router = APIRouter(prefix="/admin", tags=["arena-admin"])
+logger = logging.getLogger(__name__)
 
 
 def _effective_problem_sort(sort_by: str | None, search: str) -> str:
@@ -283,7 +292,8 @@ async def admin_problem_edit(
 
     A ``?tab=`` naming a pane that moved to the judgment-data editor is redirected
     there rather than falling back to Metadata: an old link asking for test cases
-    should land on test cases.
+    should land on test cases. The danger zone receives a lightweight dependency
+    preflight so it can explain unavailable draft deletion before confirmation.
     """
     problem = await get_problem_definition_or_403(problem_id, current_user, session)
     moved = MOVED_TO_JUDGMENT.get(tab)
@@ -291,7 +301,11 @@ async def admin_problem_edit(
         # The stale "?tab=" that named the moved pane has nothing to say on the
         # judgment page it moved to, so it is dropped rather than carried forward.
         return RedirectResponse(url=judgment_page_url(request, problem_id, moved, query=""), status_code=303)
-    all_categories, all_collections, problem_owner = await edit_form_extras(problem, current_user, session)
+    all_categories, all_collections, problem_owner, deletion_blockers = await edit_form_extras(
+        problem,
+        current_user,
+        session,
+    )
     selected_ids = [cat.id for cat in problem.categories]
     safe_next = safe_next_path(next)
     back_url = safe_next or problem_list_url(
@@ -349,6 +363,7 @@ async def admin_problem_edit(
             editorial=editorial,
         ),
         problem_owner=problem_owner,
+        deletion_blockers=deletion_blockers,
         current_user=current_user,
         active_tab=tab or None,
     )
@@ -497,27 +512,50 @@ async def admin_problem_delete(
         return RedirectResponse(url=edit_url, status_code=303)
     await reset_verification_throttle(request, identity)
 
-    problem_id_deleted = problem.id
-    arena_number = await admin_problem_service.delete_problem(session, problem)
-    await record_admin_action(
-        session,
-        request,
-        module="arena",
-        actor_user_id=current_user.id,
-        actor_label=current_user.email_normalizado,
-        action="delete",
-        target_type="arena_problem",
-        target_id=problem_id,
-        detail=f"arena_number={arena_number}",
-    )
-    await session.commit()
+    prepared: admin_problem_lifecycle_service.PreparedProblemRemoval | None = None
+    try:
+        prepared = await admin_problem_lifecycle_service.prepare_draft_deletion(
+            session,
+            problem.id,
+            testcase_dir=settings.PROBLEM_TESTCASE_DIR,
+        )
+        await record_admin_action(
+            session,
+            request,
+            module="arena",
+            actor_user_id=current_user.id,
+            actor_label=current_user.email_normalizado,
+            action="delete_unused_draft",
+            target_type="arena_problem",
+            target_id=problem_id,
+            detail=f"arena_number={prepared.impact.arena_number}",
+        )
+        await session.commit()
+    except admin_problem_lifecycle_service.ProblemLifecycleConflictError as exc:
+        await session.rollback()
+        flash(str(exc), FlashCategory.WARNING)
+        return RedirectResponse(url=edit_url, status_code=303)
+    except Exception:
+        await session.rollback()
+        if prepared is not None:
+            prepared.quarantine.restore()
+        raise
+    cleanup_warning = False
+    try:
+        prepared.quarantine.discard()
+    except FileQuarantineFinalizationError:
+        cleanup_warning = True
+        logger.exception("Problem draft deletion left quarantined files behind")
     if settings.PUBLIC_PROBLEM_PACK_PATH is not None:
         # Derived data: dropped after the commit so a failed deletion keeps a
         # cache that is still correct. Both artifacts of the problem go.
         cache_dir = export_cache_dir(settings.PUBLIC_PROBLEM_PACK_PATH)
-        await discard_cached_export(cache_dir, problem_id_deleted)
-        await discard_cached_export(cache_dir, problem_id_deleted, suffix=SAMPLE_CASES_SUFFIX)
-    flash(f"Problem #{arena_number} deleted.", FlashCategory.SUCCESS)
+        await discard_cached_export(cache_dir, problem_id)
+        await discard_cached_export(cache_dir, problem_id, suffix=SAMPLE_CASES_SUFFIX)
+    if cleanup_warning:
+        flash("Problem deleted; quarantined files require administrator cleanup.", FlashCategory.WARNING)
+    else:
+        flash(f"Problem #{prepared.impact.arena_number} deleted.", FlashCategory.SUCCESS)
     return RedirectResponse(
         url=problem_list_url(
             request,

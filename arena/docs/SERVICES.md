@@ -848,9 +848,17 @@ Admin-only service containing the paginated user list query, role display labels
 
 Registered as the `arena_role_labels` Jinja2 global in `arena/main.py`.
 
-**`list_users_paginated(session, *, page, per_page, search, role_filter) → Pagination[ArenaUser]`**
+**`list_users_paginated(session, *, page, per_page, search, role_filter, can_edit_only, google_linked, online, online_user_ids) → Pagination[ArenaUser]`**
 
-Two-query paginated list (count + data). Uses `selectinload(ArenaUser.affiliation)` to avoid N+1. Searches the legal name, the **public handle** (`username`), the account email, and the legal-guardian email with `ilike`. Orders by `nome ASC`.
+Two-query paginated list (count + data). Uses `selectinload(ArenaUser.google_identity)` so the list's Google column costs one extra query rather than one per row. Searches the legal name, the **public handle** (`username`), the account email, and the legal-guardian email with `ilike`. Orders by `nome ASC`.
+
+`online` is tri-state the same way, but its population is **not** in the database: presence is Valkey state, so the caller reads the live online ids (`shared.services.user_presence.list_online_user_ids`) and passes them as `online_user_ids`, and this function only intersects with them. An empty set is a real answer — nobody online — and correctly yields no rows for `online=True` and every row for `online=False`. A caller that cannot read presence must pass `online=None` rather than an empty set, so an outage never renders as "everybody is offline".
+
+**`user_id_matches(user_ids, *, dialect) → ColumnElement[bool]`**
+
+The membership predicate behind the `online` filter. The online population is uncapped by design, and `IN (...)` spends one bind parameter per id, so a large enough deployment would push the list query past the driver's parameter limit and 500 the page exactly when the most users are online. On PostgreSQL the whole set is bound as a **single array parameter** (`id = ANY(:ids::VARCHAR[])`), giving the statement a fixed shape whatever the population; every other dialect keeps the portable `IN`, which is what the SQLite test database needs. An empty set matches no row on either path, so the `online=False` negation still returns everybody.
+
+`google_linked` is tri-state: `True` keeps only accounts that have a linked Google identity, `False` only those that have none, and `None` (the default) does not filter on the link. The predicate is the existence of the identity row itself, which is independent of `NOCA_ARENA_GOOGLE_OAUTH_ENABLED` — the row outlives the switch being turned off, and so must the operator's view of it.
 
 The handle is searchable, and the list renders it and the unmasked address, because the age shield is a *public* read-path rule: it governs what anonymous and peer surfaces publish, not what an operator may see. An admin acting on a report has only the handle to go on, since that is the only name the reporter could have seen. The corresponding public search stays shielded through `identity_search_service.prepare_public_user_search()`.
 
@@ -1011,12 +1019,53 @@ exception: it can reuse values from any enabled problem and from the caller's ow
 | `get_problem_definition(session, problem_id, *, caller_id, is_admin)` | Fetch the definition-editor profile with categories only, applying the same owner scope while deliberately excluding test cases, validator, and sample interactions. |
 | `create_problem(session, *, caller_id, author, author_is_owner, license, statement_language, editorial=None, editorial_release_policy=ArenaEditorialReleasePolicy.NEVER, expected_difficulty=None, validator_type, ...)` | Validate and create a disabled problem owned by `caller_id`. Stores owner-backed or free-text authorship, optional license and editorial metadata, an optional `StatementLanguage`, the editorial release policy (defaulting to `never`), the optional author `expected_difficulty` (internal 1–100, validated in range; the rating worker uses it as the solve-rate prior), category links, and an optional `collection_id`. Blank editorial content becomes `None`; nonblank content uses the statement Markdown restrictions. `validator_type` is required and immutable. |
 | `update_problem(session, problem, *, author, author_is_owner, license, statement_language, editorial=None, editorial_release_policy=ArenaEditorialReleasePolicy.NEVER, expected_difficulty=None, validator_type=None, ...)` | Validate and update mutable fields without transferring ownership. `expected_difficulty` is stored as given (`None` clears the estimate). Owner-backed authorship clears the free-text author; blank license and editorial values become `None`; `statement_language` is already resolved by `statement_language_service`; the editorial release policy (defaulting to `never`) is stored as given. A differing `validator_type` is rejected. An optional `collection_id` files the problem under a collection (blank or `None` unfiles it). |
-| `toggle_enabled(session, problem)` | Flip the problem `enabled` flag and refresh `updated_at`. |
+| `toggle_enabled(session, problem)` | Flip `enabled` and refresh `updated_at`; refuses to enable a retired problem. |
 | `_resolve_collection_id(session, collection_id)` | Validate a submitted `collection_id` before assignment. Blank normalizes to `None`; an ID matching no collection raises `ValueError` so a stale form becomes an ordinary field error rather than a database integrity error. Used by both `create_problem` and `update_problem`. |
-| `delete_problem(session, problem)` | Delete a problem and all its dependent data. Deletes submissions first (cascading to judgments, test results, AI reviews, batch jobs) then the problem itself (cascading to test cases, category map, ratings, solvers, tried, favourites, rating history). Returns the `arena_number` for flash messages. Caller commits. |
 | `list_owners(session)` | Return administrators and users with `can_edit=True`, ordered by display name, for the owner filter. |
 | `search_categories(session, *, query, limit=15)` | Case-insensitive category search; consumed by both the JSON autocomplete API (`GET /admin/problems/categories/search`) and server-side `selected_cats_data` pre-population. |
 | `search_problem_suggestions(session, *, field, query, caller_id, is_admin)` | Return at most 15 distinct, trimmed source, free-text-author, or license strings for the create and edit problem forms, in field-specific relevance/name order. Each whitespace-separated term of the query (at most 8) is matched independently as a substring, so a term the author has not finished typing, terms in the wrong order, and terms beginning mid-word all match; a query is declined outright (returning `[]`) unless every term carries three letters or digits, since neither the `ILIKE` branch nor the `%` similarity branch can be served from `ix_arena_problems_*_trgm` below that and both would degrade to a sequential scan. Admins search all enabled and disabled problems; other editors search all enabled problems plus caller-owned disabled drafts. Null and blank values are omitted, owner-backed authors never appear, and the service always caps results at 15. |
+
+---
+
+### `admin_problem_lifecycle_service.py`
+
+Owns safe problem retirement, restoration, unused-draft deletion, and the
+exceptional administrator purge. Retirement forces `enabled = false`; restore
+returns to a disabled draft. Existing assignments, previous submitters, set
+managers, and active students retain access to disabled or retired problems,
+while public catalogue access, new assignment, and private practice submissions
+require an enabled, non-retired problem.
+
+Normal deletion refuses any submission or set membership. Purge requires a
+fresh dependency token and refuses non-terminal judgment, AI-review, or pending
+validator compilation work. A completed invalid validator candidate does not
+block removal. Its lock order is the global `arena:derived-data` advisory lock,
+then problem, problem-set, user, submission, and judgment rows. Before deletion
+it materializes any missing closed-set snapshot. It deletes live submissions,
+sets the historical membership's live `problem_id` to `NULL`, then deletes the
+problem. Frozen number, title, verdict, rating, and user total remain readable.
+Derived ratings, statistics, heatmaps, histories, and rankings converge during
+their next successful worker cycles; purge does not force a synchronous rebuild.
+It clears the badge cycle's last-reconciled timestamp so the next badge pass is
+a full reconciliation. Arena numbers come from a sequence and are never reused.
+
+`inspect_problem_draft_deletion_blockers` is the lightweight editor preflight.
+It returns `ProblemDraftDeletionBlockers`, containing the submission count and
+the existing `ProblemSetImpact` records without loading the purge-only dependent
+counts. The projection owns the display-ready submission-only, assignment-only,
+and combined explanations used by both the deletion guard and the editor, so
+their pluralization and recovery guidance cannot drift. The editor renders
+class, set, schedule, and manager name; it never renders the manager email
+stored for lifecycle notifications.
+
+`admin_problem_lifecycle_notification_service.py` sends best-effort post-commit
+email summaries. The route writes durable in-app manager notifications in the
+same transaction as retirement or purge. Retirement targets active/future sets;
+purge reports every affected set.
+
+`problem_access_service.py` owns the cross-route access predicate for disabled
+and retired problems. Keeping it separate prevents public browsing from
+depending on an administrator mutation service.
 
 ---
 
@@ -1458,6 +1507,45 @@ Uses the following services:
 - **`admin_user_service.list_users_paginated()`** — Paginated user list for `GET /admin/users`
 - **`admin_user_service.get_credit_transactions_paginated()`** — Credits tab for `GET /admin/users/{id}`
 - **`admin_login_history_service.list_login_history_paginated()`** — Filtered Login History tab for `GET /admin/users/{id}`
+- **`admin_user_transfer_service.deletion_preview()`** — Counts owned problems/classes and lists eligible active transfer recipients for the deletion modal
+
+### `arena/routes/admin_users_delete.py` (POST route)
+
+`POST /admin/users/{id}/delete` verifies the acting admin's password, then calls
+`admin_user_deletion_service.delete_account()` and records the admin audit row
+in the same transaction. The service independently refuses self-deletion and
+admin targets, locks the target and recipients, deactivates the target and bumps
+its session version, transfers owned problems and classes, reserves the old
+username, invalidates problem-statistics snapshots, explicitly deletes
+submissions, and deletes the user. The caller commits once; validation or a
+database error rolls back the deactivation with every other write.
+
+`admin_user_transfer_service` converts owner-backed problem attribution to the
+deleted user's display name before assigning an eligible owner. Classes require
+an active `ARENA_JUDGE`; problems accept an active admin or `can_edit` user. A
+missing eligible recipient is exposed in the GET preview and revalidated on
+POST.
+
+After commit, `account_deletion_notification_service` best-effort queues mail to
+the deleted address, the guardian address when the user was a minor, and each
+replacement recipient. Queue acceptance is not a durable outbox coordinated
+with the deletion transaction, so mail failure is reported to the admin and
+never rolls back the deletion. The route also best-effort removes the user's
+presence, queued judge/AI jobs, and Arena account lockout keys from Valkey; TTLs
+bound lockout residue when Valkey is unavailable, while queue consumers discard
+jobs whose database rows no longer exist.
+
+Most direct references cascade away, including class memberships, student
+feedback received by the user, and problem-set rating/report snapshots. This
+means teachers lose the deleted student's roster and graded-history rows.
+Feedback the user authored for other students keeps its content and clears the
+teacher FK. Problems and classes are transferred. Security events,
+`arena_worker_command_audit` rows, and external/mbox mail logs are intentionally
+retained; their snapshot fields may still contain an email, username, actor
+label, or other identifying metadata. The deleted throttle-hash mapping is
+removed, so retained one-way `identifier_hash` values may no longer resolve.
+The username reservation contains only the handle and timestamp: handles cannot
+be reused, while the deleted email address can be registered again.
 
 ### `arena/routes/admin_dashboard_security.py`
 
@@ -2562,9 +2650,12 @@ kept; the current status is the row with the latest `event_date`.
 Problem-set lifecycle, scheduling, problem membership, and membership-aware
 lookups. A problem set belongs to one class and is created only by the assigned
 teacher (`ARENA_ADMIN` may act on any class). A set "accepts submissions" only
-while `starts_on <= now <= deadline` (both set). Removing a problem from a set, or
-deleting the set, resets the related submissions to private
-(`arena_submissions.problem_set_id = NULL`).
+while `starts_on <= now <= deadline` (both set). Open-set membership remains
+editable even after submissions exist. Removing a problem, or deleting the set,
+resets related submissions to private (`arena_submissions.problem_set_id =
+NULL`). Closure or snapshot sets `membership_frozen_at`; membership is immutable
+after that point. A set with no deadline remains open and editable until a
+manager gives it a deadline or closes it explicitly.
 
 **Exceptions:** `ArenaProblemSetServiceError` (base), `ArenaProblemSetNotFoundError`,
 `ArenaProblemSetPermissionError`, `ArenaProblemSetValidationError`.
@@ -2580,14 +2671,14 @@ banner/checkbox.
 | `create_problem_set(session, *, actor_id, actor_role, class_id, name, description=None)` | Teacher/admin only. Validates non-empty name and trims optional teacher-facing notes/description to `None` when blank. |
 | `delete_problem_set(session, *, actor_id, actor_role, set_id)` | Teacher/admin only. Resets related submissions to private, then deletes the set. |
 | `set_problem_set_schedule(session, *, actor_id, actor_role, set_id, starts_on, deadline, now)` | Teacher/admin only. Used at creation time; rejects any date in the past; validates `deadline > starts_on` when both present. |
-| `update_problem_set_schedule(session, *, actor_id, actor_role, set_id, starts_on, deadline, now)` | Teacher/admin only. Used for post-creation edits; allows existing past values to be kept unchanged (minute-precision comparison); rejects a new `starts_on` in the past; validates `deadline > starts_on` when both present; when only deadline changes and no `starts_on` is set, deadline must be in the future. |
+| `update_problem_set_schedule(session, *, actor_id, actor_role, set_id, starts_on, deadline, now)` | Teacher/admin only. Applies the existing date validation while open. Once the deadline passes or membership is frozen, the stored schedule may be resubmitted unchanged but cannot be changed to reopen the set. |
 | `update_problem_set_details(session, *, actor_id, actor_role, set_id, description, starts_on, deadline, now)` | Teacher/admin only. Updates trimmed notes/description and the validated schedule together. Blank notes become `None`. |
-| `stop_problem_set_now(session, *, actor_id, actor_role, set_id, now)` | Teacher/admin only. Sets `deadline = now` unconditionally, immediately closing the problem set to new submissions. |
+| `stop_problem_set_now(session, *, actor_id, actor_role, set_id, now)` | Teacher/admin only. Sets `deadline` and `membership_frozen_at` to `now`; the route snapshots membership and results in the same transaction. |
 | `list_problem_sets_for_class(session, *, actor_id, actor_role, class_id, now)` | Teacher/admin or active member. All sets with accepting flag and problem count. |
 | `list_accepting_problem_sets_for_class(session, *, actor_id, actor_role, class_id, now)` | Same auth, filtered to sets currently accepting submissions. |
-| `list_problems_in_set(session, *, actor_id, actor_role, set_id)` | Teacher/admin or active member. Problems ordered by `arena_number`. |
-| `add_problems_to_set(session, *, actor_id, actor_role, set_id, refs)` | Teacher/admin only. `refs` resolve by `arena_number` (digits) or UUID `id`; idempotent. Unknown refs raise validation. |
-| `remove_problems_from_set(session, *, actor_id, actor_role, set_id, refs)` | Teacher/admin only. Removes junction rows and resets related submissions to private. |
+| `list_problems_in_set(session, *, actor_id, actor_role, set_id)` | Teacher/admin or active member. Uses self-contained membership history after freeze, including a non-linkable purged placeholder. |
+| `add_problems_to_set(session, *, actor_id, actor_role, set_id, refs, now=None)` | Teacher/admin only. Adds only enabled, non-retired problems while membership is unfrozen. |
+| `remove_problems_from_set(session, *, actor_id, actor_role, set_id, refs, now=None)` | Teacher/admin only. While unfrozen, removes junction rows and resets related submissions to private. |
 | `set_tied_verdicts_for_sets(session, set_ids)` | Single source of truth for set-tied results, batched over any number of sets. Maps `(set_id, user_id, problem_id)` to that pair's verdicts, taking exactly one verdict per submission (from its active, non-superseded judgment) and joining `arena_problem_set_problems` so a problem removed from the set stops counting. Used by both the per-set report and the class-wide report so the two cannot diverge. |
 | `problem_accepting_set_for_user(session, *, problem_id, user_id, now)` | The most urgent (earliest deadline) accepting set containing the problem in a class the user is active in, or None. |
 | `problem_in_any_set_for_user(session, *, problem_id, user_id)` | True when the problem is in any set (any window) of a class the user is active in. |
@@ -2628,13 +2719,16 @@ agree.
 
 ### `arena_problem_set_snapshot_service.py`
 
-Freezing and reading the post-deadline rating snapshot.
+Arena authorization and read wrappers for immutable post-closure membership and
+result history. The schema-only writer lives in
+`shared.services.arena_problem_set_snapshots`, which lets the rating worker
+snapshot naturally elapsed sets without importing Arena.
 
 **Dataclasses:** `SnapshotUserTotal`, `SnapshotProblemRating`.
 
 | Function | Description |
 |----------|-------------|
-| `snapshot_problem_set(session, *, set_id, now)` | Idempotent per set (delete-then-insert). Per user with a set-tied submission, stores `total_rating` = sum of current ratings of AC'd set problems (0 if none) and a per-problem row for each AC. Requires the set to have a deadline. No authz (worker/admin caller). |
+| `snapshot_problem_set(session, *, set_id, now)` | Takes the derived-data advisory lock before the set-row lock, then freezes membership number/title and every submitting user's best verdict and accepted rating, plus the legacy user totals and AC rows. Once historical membership exists, later calls are read-only, including migrated frozen sets without a deadline. New snapshots require a deadline. |
 | `list_snapshot_user_totals(session, *, actor_id, actor_role, set_id)` | Teacher/admin only. Per-user frozen totals. |
 | `list_snapshot_ratings(session, *, actor_id, actor_role, set_id)` | Teacher/admin only. Per (user, problem) frozen AC ratings. |
 
@@ -2666,10 +2760,10 @@ pages.
 |----------|-------------|
 | `normalize_problem_set_sort(value, default='deadline')` | Normalizes the teacher list sort field to `deadline`, `name`, or `starts_on`. |
 | `normalize_sort_dir(value, default='desc')` | Normalizes the teacher list sort direction. |
-| `list_problem_sets_paginated(session, *, actor_id, actor_role, class_id, now, params, sort='deadline', direction='desc')` | Teacher/admin only. Returns the paginated list page rows with problem count and `is_accepting`. |
-| `list_problem_set_problems(session, *, actor_id, actor_role, set_id)` | Teacher/admin only. Returns the problem rows for the manage-problems page with Arena number, title, plain-text categories, and an evidence-gated `difficulty: DifficultyDisplay`. `ProblemAutocompleteRow` carries the same field; the autocomplete route appends its `text` to the label only when the state is not unknown. |
+| `list_problem_sets_paginated(session, *, actor_id, actor_role, class_id, now, params, sort='deadline', direction='desc')` | Teacher/admin only. Returns the paginated list page rows with problem count and `is_accepting`; frozen sets use durable membership counts. |
+| `list_problem_set_problems(session, *, actor_id, actor_role, set_id)` | Teacher/admin only. Returns the problem rows for the manage-problems page with Arena number, title, plain-text categories, and an evidence-gated `difficulty: DifficultyDisplay`. When a frozen set contains a purged problem, it reads the complete historical membership and marks detached rows as non-linkable placeholders. `ProblemAutocompleteRow` carries the same difficulty field; the autocomplete route appends its `text` to the label only when the state is not unknown. |
 | `search_set_candidate_problems(session, *, actor_id, actor_role, set_id, query, limit=10)` | Teacher/admin only. Autocomplete source for adding enabled problems not already in the set. Delegates to `prepare_problem_picker_search` for indexed, escaped, and typo-tolerant number/title matching. Relevance ordering puts an exact Arena number before other number-substring/title matches; blank queries remain ordered by Arena number. |
-| `build_teacher_problem_set_report(session, *, actor_id, actor_role, set_id, now)` | Teacher/admin only. Builds the UI-ready report matrix over active class members and set problems, with best verdict per cell and an optional snapshot rating column when a due-set snapshot already exists. |
+| `build_teacher_problem_set_report(session, *, actor_id, actor_role, set_id, now)` | Teacher/admin only. Builds the UI-ready report matrix over active class members and set problems, with best verdict per cell and an optional snapshot rating column. Frozen sets read durable membership and result rows, including detached purged problems. |
 
 ---
 
@@ -2686,7 +2780,8 @@ problems accepted through the submission's active (non-superseded) judgment, so
 a re-judged or repeatedly accepted problem still counts once, and it is clamped
 to the set's problem count. The total weights each set by its problem count,
 which reduces to the student's accepted problems over every problem in the
-report.
+report. Frozen sets read membership and Accepted counts from durable snapshots,
+so a later problem purge does not change the matrix.
 
 Each column also carries a `histogram`: `HISTOGRAM_BINS` (10) counts binning the
 class's AC rates for that set across 0-100% in equal steps, with a perfect 100%
@@ -2716,8 +2811,8 @@ not across the whole class.
 |----------|-------------|
 | `normalize_student_ps_sort(value, default='deadline')` | Normalizes the student list sort field to `deadline` or `name`. |
 | `normalize_sort_dir(value, default='desc')` | Normalizes a sort direction; correctly accepts both `"asc"` and `"desc"`. |
-| `list_student_problem_sets_paginated(session, *, actor_id, actor_role, class_id, now, params, sort='deadline', direction='desc')` | Active member/teacher/admin. Returns the paginated student list rows with problem count, per-user AC count, and per-user no-submission count. |
-| `get_student_problem_set_detail(session, *, actor_id, actor_role, set_id, now)` | Active member/teacher/admin. Returns problem-set metadata, the ordered problem list with the student's best verdict per problem, and snapshot data (availability flag and the student's frozen total rating if the snapshot has been computed). |
+| `list_student_problem_sets_paginated(session, *, actor_id, actor_role, class_id, now, params, sort='deadline', direction='desc')` | Active member/teacher/admin. Returns the paginated student list rows with problem count, per-user AC count, and per-user no-submission count. Frozen sets use durable membership and per-user result snapshots. |
+| `get_student_problem_set_detail(session, *, actor_id, actor_role, set_id, now)` | Active member/teacher/admin. Returns problem-set metadata, the ordered problem list with the student's best verdict per problem, and snapshot data (availability flag and the student's frozen total rating if the snapshot has been computed). A frozen set is read from the membership and result snapshots, marking a purged problem's row `purged`; when the set is frozen but its history has not been written yet, live membership and live verdicts are returned instead, as `list_problems_in_set` and `list_users_best_verdicts` also do. |
 
 ---
 
@@ -2734,10 +2829,12 @@ Two rules govern every caller:
 - **The username is not a login identifier.** Email remains the only way to log
   in. Accepting a handle at `/auth/login` would turn the pseudonym into an
   account-enumeration vector, which is the thing it exists to prevent.
-- **Uniqueness is guaranteed by the database, not by this module.**
+- **Active-user uniqueness is guaranteed by the database, and deleted handles
+  are denied by `arena_username_reservations`.**
   `is_username_available()` is a TOCTOU: another transaction may take the name
-  between the check and the insert. The `UNIQUE` constraint is the real
-  guarantee, so every caller must catch `IntegrityError` — see
+  between the check and the insert. The `UNIQUE` constraint handles concurrent
+  signup, while rename and deleted-handle reservation share a transaction
+  advisory lock. Every caller must still catch `IntegrityError` — see
   `user_registration_service._insert_with_unique_username`, which redraws and
   retries rather than failing the signup.
 
@@ -2745,7 +2842,7 @@ Two rules govern every caller:
 |----------|-------------|
 | `normalize_username(raw)` | NFKC → strip → casefold. The stored form *is* the display form: there is no separate canonical column and no functional `lower()` index, so a handle has no display casing. |
 | `validate_username(raw)` | Normalizes, then enforces length (3–64), `USERNAME_PATTERN`, `RESERVED_USERNAMES`, and UUID-shape rejection. Raises `UsernameError`. |
-| `is_username_available(session, username, *, exclude_user_id=None)` | Advisory availability check. `exclude_user_id` keeps a user's own handle from counting as a clash. |
+| `is_username_available(session, username, *, exclude_user_id=None)` | Advisory availability check across active accounts and permanently reserved deleted handles. `exclude_user_id` keeps a user's own handle from counting as a clash. |
 | `generate_unique_username(session, *, max_attempts=8)` | Draws until unclaimed; the final attempt appends a four-digit suffix, which makes termination unconditional. |
 | `username_cooldown_remaining(user, *, now=None)` | Whole days left against `dta_troca_username`, rounded up. `0` when the cooldown is disabled, when the user has never renamed, or when the window has elapsed. Tolerates a naive timestamp, which is what SQLite hands back. |
 | `change_username(session, user, raw, *, bypass_cooldown=False, clear_cooldown=False)` | Validate → cooldown → advisory availability → assign, then stamp `dta_troca_username` (or clear it when `clear_cooldown`). Returns the canonical handle. Raises `UsernameError` (malformed/reserved), `UsernameTakenError` (a well-formed handle another account holds), or `UsernameCooldownError` (carrying `remaining_days`). |

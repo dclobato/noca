@@ -19,9 +19,23 @@ structures atomically:
 The service is identity-domain aware (``arena`` now, ``contest`` later) so the
 Web module can reuse it without colliding with Arena keys.  All functions accept
 either a :class:`~shared.services.valkey_service.runtime.ValkeyRuntime` or a raw
-``valkey.asyncio.Valkey`` client and never raise on a Valkey outage: writes are
-dropped silently, reads degrade to "everyone offline", and the count returns
-``None`` (kept distinct from a genuine count of ``0``).
+``valkey.asyncio.Valkey`` client and never raise on a Valkey outage, but they do
+not all degrade the same way, and the difference is deliberate:
+
+* **writes** are dropped silently;
+* **batch status reads** (:func:`get_users_online_map`,
+  :func:`get_users_presence_values`) degrade to "everyone offline", because their
+  caller is decorating rows it is going to render either way -- a missing dot is
+  the right failure there;
+* **population reads** (:func:`count_online_users`, :func:`list_online_user_ids`)
+  return ``None``, kept distinct from a genuine count of ``0`` or an empty set.
+  Their callers answer questions *about* the online population -- how many are
+  online, who is online -- and for those "we cannot tell" and "nobody" are
+  different answers that must not be collapsed.
+
+So a caller that selects or excludes users by presence must use a population read
+and honour its ``None``; reaching for a status read instead would silently turn an
+outage into the confident claim that every user is offline.
 
 The live key holds a small **value** as well as a TTL. A writer that has nothing
 to say stores the literal ``"1"``; a writer that knows *where* the user is -- the
@@ -69,6 +83,13 @@ return 1
 _COUNT_SCRIPT = """
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
 return redis.call('ZCARD', KEYS[1])
+"""
+
+# Purge stale members (score <= cutoff) then return the surviving member ids.
+# KEYS[1]=online set; ARGV[1]=cutoff epoch seconds.
+_LIST_SCRIPT = """
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+return redis.call('ZRANGE', KEYS[1], 0, -1)
 """
 
 
@@ -194,6 +215,48 @@ async def count_online_users(
         return int(result)
     except TypeError, ValueError:
         return None
+
+
+async def list_online_user_ids(
+    client: Any,
+    *,
+    domain: str,
+    ttl_seconds: int,
+) -> set[str] | None:
+    """Return the ids of every user seen within the last ``ttl_seconds``.
+
+    Where :func:`get_users_online_map` answers "are *these* users online", this
+    answers "who is online at all", so a caller that must select or exclude the
+    online population — an admin list filtering by presence — can do it in one
+    round-trip instead of one lookup per candidate row.
+
+    Purges members whose last-seen score has aged past the TTL before reading,
+    so the answer never includes a user whose live key has already expired.
+    Like :func:`count_online_users`, unavailability is reported as ``None`` so
+    the caller can keep "nobody is online" (an empty set) distinct from "the
+    online population is unknown" and refuse to filter on a guess.
+
+    The result is the whole live online population and is deliberately uncapped:
+    a capped answer would silently report online users as offline, which is the
+    one failure this function exists to avoid.
+
+    Args:
+        client: Connected raw Valkey client or ``ValkeyRuntime``.
+        domain: Identity domain namespace.
+        ttl_seconds: Freshness window; mirrors the live-marker TTL.
+
+    Returns:
+        The ids currently online, or ``None`` when unavailable.
+    """
+    cutoff = int(time.time()) - max(1, ttl_seconds)
+    try:
+        members = await client.eval(_LIST_SCRIPT, 1, online_set_key(domain), str(cutoff))
+    except Exception as exc:
+        logger.warning(f"Presence list_online_user_ids failed for domain {domain}: {str(exc)}")
+        return None
+    if members is None:
+        return None
+    return {decoded for decoded in (_decode_value(member) for member in members) if decoded}
 
 
 def _distinct_ids(user_ids: list[str]) -> list[str]:

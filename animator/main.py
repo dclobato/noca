@@ -17,7 +17,6 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import uvicorn
@@ -42,6 +41,7 @@ from animator.routes.team_media import router as team_media_router
 from animator.services.event_stream_service import AnimatorEventStream
 from animator.services.feed_cache import AnimatorFeedCache
 from animator.services.sse_capacity import SseCapacity
+from animator.version import SERVER_VERSION as APP_VERSION
 from shared.app_logging import configure_logging
 from shared.enumerations import Environment
 from shared.services.security_headers import SecurityHeaderSettings, SecurityHeadersMiddleware
@@ -55,11 +55,6 @@ from shared.services.valkey_service import (
     worker_presence_loop,
 )
 from shared.static_files import RevalidatedStaticFiles
-
-try:
-    APP_VERSION = version("noca-animator")
-except PackageNotFoundError:
-    APP_VERSION = "dev"
 
 logger = logging.getLogger(__name__)
 

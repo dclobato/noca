@@ -42,6 +42,44 @@ student-facing problem-set detail renders it through the shared Markdown
 pipeline. Each save creates an Arena notification that links back to that detail
 page; deletion withdraws the current message without creating a notification.
 
+## Problem lifecycle and assignment history
+
+Arena separates three lifecycle operations. Ordinary delete is limited to an
+unretired disabled draft that has never been submitted to or assigned. Retire
+is reversible, forces the problem disabled, removes it from discovery and new
+assignment, and preserves existing assignments and submissions. An Arena
+administrator may unretire it to disabled draft state. Purge is the exceptional,
+password-reconfirmed destructive path; it shows an exact dependency review,
+refuses in-flight work, records an audit reason, and notifies set managers.
+The definition editor disables ordinary deletion when these conditions are not
+met. It distinguishes submission history from problem-set membership and names
+every blocking set, its schedule, and its managing teacher before confirmation.
+
+Open problem sets remain editable after students submit. Removing a problem
+nulls those submissions' `problem_set_id`, making them private. Membership
+freezes only when the set closes or its snapshot is created. Explicit closure
+writes the snapshot in the request transaction. Natural deadline closure is
+captured at the start of the next single-replica rating cycle, before problem
+ratings are recomputed. The snapshot owns the historical Arena number and title
+and every submitting student's best verdict and accepted rating. Its nullable
+live-problem foreign key uses `ON DELETE SET NULL`, so purge renders a
+non-linkable placeholder without changing the problems students faced, report
+columns, accepted counts, or frozen totals.
+
+Disabled and retired problems use one access predicate across detail, print,
+editorial, statistics, exports, samples, favourites, and submission routes.
+Administrators, the editor-owner, prior submitters, managers of referencing
+sets, and active students in those sets retain access. New private submissions
+and new assignments require an enabled, non-retired problem; a retired problem
+continues to accept submissions through an existing open assignment.
+
+Purge shares `arena:derived-data` with the rating worker and acquires it before
+problem, set, user, submission, and judgment row locks. It intentionally leaves
+derived ratings, rankings, statistics, heatmaps, and histories for their next
+successful worker cycles rather than rebuilding them inside the request. It
+forces the next badge pass to be a full reconciliation. Public Arena numbers are
+sequence-backed and never reused.
+
 When `NOCA_ARENA_GOOGLE_OAUTH_ENABLED` is set, Arena additionally serves Google
 sign-in under `/auth/google` (`arena/routes/auth_google.py` for start, callback,
 link and unlink; `arena/routes/auth_google_complete.py` for the step that collects
@@ -508,16 +546,69 @@ consent on a guardian's behalf. The grant `POST` carries the `token_redeem` thro
 old `GET` held, and refuses an account that has since dropped into the under-13 blocked
 band, so a stale link cannot restore consent that a date-of-birth change cleared.
 
+## Permanent account deletion
+
+An Arena administrator can permanently delete a non-admin account from its
+Personal & Security tab after re-entering the administrator password. An
+explicit id comparison rejects self-deletion regardless of the target's current
+role, so demoting the acting admin cannot bypass the guard. The modal names all
+losses and requires an eligible replacement for every owned problem and class;
+when no candidate exists, it explains the prerequisite and disables deletion.
+
+Deletion is one PostgreSQL transaction. It locks the target, sets `ativo=false`
+and increments `session_version`, transfers owned content, snapshots notification
+recipients, reserves the username, removes submissions before the RESTRICT user
+FK, and deletes the account. A rollback restores the active/session state too,
+so retrying never starts from a deliberately disabled partial account. Every
+application path that creates a submission or writes a judge/AI result locks the
+user row first. An earlier writer therefore finishes before the deletion removes
+its result; a later writer waits and finds no user. A shared transaction advisory
+lock also serializes deletion against rating, statistics, and heatmap rebuilds.
+
+Deletion removes class memberships and the deleted student's problem-set
+snapshots and received feedback, so other teachers lose that roster and graded
+history. Problems and classes survive under their selected replacements;
+owner-backed problem credit becomes a text author before transfer. Feedback the
+user wrote for another student survives with its teacher reference cleared.
+Problem-statistics snapshots touched by the account are deleted immediately.
+Problem difficulty, solver counters, user ratings/history, affiliation history,
+user statistics, and heatmaps converge through their normal rating-worker
+cycles. `NOCA_RATING_INTERVAL` and `NOCA_RATING_STATS_INTERVAL` both default to
+24 hours, which is the default worst-case stale window; operators can shorten
+them within their documented ranges.
+
+The retained surface is deliberate. `security_events` and
+`arena_worker_command_audit` remain for audit history, including snapshot text
+such as actor labels, usernames, emails, and metadata. Delivered messages in an
+external mail system or the mbox log also remain under those systems' retention
+rules. The deleted `arena_user_throttle_hashes` rows no longer resolve retained
+one-way identifier hashes. Valkey presence, queue jobs, and account lockout keys
+are removed best-effort after commit. Queue workers/reapers discard jobs whose
+database rows disappeared, and lockout keys otherwise expire by TTL. Notification
+mail to the deleted user, a minor's guardian, and replacement recipients is also
+best-effort after commit; queue failure is visible to the admin but cannot undo
+the deletion.
+
+`arena_username_reservations` permanently keeps the deleted handle without an
+email or user FK. Signup and rename reject these rows, while the email becomes
+available for a new account. This prevents old public links and retained audit
+labels from silently naming a later person.
+
 ## Canonical usernames
 
 **The canonical form is the stored form.** `normalize_username()` (NFKC → strip → casefold)
-canonicalizes at every write path, backed by a plain `UNIQUE` — no functional `lower()`
+canonicalizes at every write path, backed by a plain `UNIQUE` plus the deleted-handle
+reservation table — no functional `lower()`
 index and no second canonical column. A functional index reflects poorly through Alembic
 autogenerate and adds SQLite test-path friction, while a `username_canonical` column would
 be one more place for an invariant to drift. The accepted cost is that a handle has no
-display casing. Uniqueness is guaranteed by the constraint, never by the availability
-pre-check, which is a TOCTOU: signup redraws and retries inside a savepoint on a clash and
-answers `409` only when the retries are exhausted.
+display casing. Active-account uniqueness is guaranteed by the constraint, never by the
+availability pre-check, which is a TOCTOU: signup redraws and retries inside a savepoint on
+a clash and answers `409` only when the retries are exhausted. Rename and deletion share a
+per-handle transaction advisory lock so reservation cannot race reassignment. Signup does
+not take that lock: a concurrent reservation implies an existing same-handle user that its
+availability check already rejects, while concurrent signups remain covered by `UNIQUE`.
+This keeps the registration transaction from holding an advisory lock across email queueing.
 
 The same migration installs `ck_arena_users_public_profile_requires_ranking`
 (`NOT (public_profile AND NOT ranking_visible)`), collapsing an invariant the

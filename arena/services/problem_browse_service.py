@@ -38,7 +38,7 @@ from shared.db_schema.arena import arena_problem_tried as _tried_table
 from shared.db_schema.arena import arena_problems as _problems_table
 from shared.db_schema.arena import arena_users as _users_table
 from shared.db_schema.arena.arena_rating_history import arena_problem_rating_history
-from shared.enumerations import ProblemValidatorType, StatementLanguage
+from shared.enumerations import ArenaRole, ProblemValidatorType, StatementLanguage
 from shared.services.arena_difficulty_display import DifficultyDisplay, difficulty_display
 from shared.services.arena_query_helpers import counts_toward_problem_rating
 
@@ -466,8 +466,12 @@ async def get_latest_problems(
 async def get_enabled_problem_by_number(
     session: AsyncSession,
     arena_number: int,
+    *,
+    viewer_id: str | None = None,
+    viewer_role: ArenaRole | None = None,
+    viewer_can_edit: bool = False,
 ) -> tuple[ArenaProblem, AuthorInfo] | None:
-    """Fetch a single enabled problem by its public arena_number.
+    """Fetch a public problem or one the viewer may access through history.
 
     Args:
         session: Active async database session.
@@ -497,7 +501,7 @@ async def get_enabled_problem_by_number(
             selectinload(ArenaProblem.test_cases),
             selectinload(ArenaProblem.custom_validator),
         )
-        .where(ArenaProblem.arena_number == arena_number, ArenaProblem.enabled == True)  # noqa: E712
+        .where(ArenaProblem.arena_number == arena_number)
     )
     row = (await session.execute(stmt)).unique().one_or_none()
     if row is None:
@@ -509,6 +513,19 @@ async def get_enabled_problem_by_number(
         affiliation_country_code,
         affiliation_subdivision_code,
     ) = row
+    if not problem.enabled or problem.retired_at is not None:
+        if viewer_id is None or viewer_role is None:
+            return None
+        from arena.services.problem_access_service import can_view_problem
+
+        if not await can_view_problem(
+            session,
+            problem,
+            viewer_id=viewer_id,
+            viewer_role=viewer_role,
+            viewer_can_edit=viewer_can_edit,
+        ):
+            return None
     if not problem.author_is_owner:
         return problem, AuthorInfo(
             name=problem.author,

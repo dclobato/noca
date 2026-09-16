@@ -41,6 +41,7 @@ from autojudge.solution_test_job import process_solution_test_job
 from autojudge.submission_job import process_submission_job
 from autojudge.types import JobNotDispatchable, JudgmentOwnershipLost
 from shared.queue_schema import JobKind
+from shared.services.valkey_service.constants import QUEUE_JUDGE_LOCK_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +78,7 @@ async def process_job(
         executor: ThreadPoolExecutor for Docker SDK calls (may be None in tests).
         worker_id: Stable worker identity string.
     """
-    lock_key = f"judge:lock:{submission.judgment_id}"
+    lock_key = f"{QUEUE_JUDGE_LOCK_PREFIX}:{submission.judgment_id}"
     lock_token = _new_lock_token(worker_id)
     acquired = await valkey.set(lock_key, lock_token, nx=True, ex=settings.LOCK_TTL_SECONDS)
     if not acquired:
@@ -220,7 +221,7 @@ async def dispatch_job(
         executor: ThreadPoolExecutor for Docker SDK calls.
         wid: Stable worker identity string.
     """
-    lock_key = f"judge:lock:{job_id}"
+    lock_key = f"{QUEUE_JUDGE_LOCK_PREFIX}:{job_id}"
     lock_token = _new_lock_token(wid)
     acquired = await valkey.set(lock_key, lock_token, nx=True, ex=settings.LOCK_TTL_SECONDS)
     if not acquired:

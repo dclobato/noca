@@ -146,6 +146,42 @@ leaving the counters untouched, so incrementing on the next AC for that pair
 would credit the same user twice. Rows written before this behavior existed are
 corrected once by `scripts/arena/reconcile_arena_solvers.py`.
 
+Arena account deletion coordinates with both ends of this flow through
+`shared.services.arena_account_lifecycle`. Submission creation locks and freshly
+checks the user immediately before inserting. The route's authentication gate
+has already required an active account. The autojudge locks the
+same user, then the submission, before it stores a completed judgment. If either
+writer acquired the user lock first, deletion waits and then removes what it
+wrote; if deletion acquired it first, the writer resumes to a missing account
+and writes nothing. Because deactivation and deletion are atomic, no other
+transaction observes the temporary inactive row. The delete transaction
+explicitly removes Arena submissions before deleting the user because that FK
+is RESTRICT. Post-commit Valkey queue cleanup is only an optimization: stale
+jobs cannot recreate rows because the database lock and existence checks remain
+authoritative.
+
+Arena problem purge uses the same concurrency boundary. Submission creation
+locks the problem row before the user row, while purge first takes the global
+`arena:derived-data` advisory lock and then locks problem, affected problem-set,
+user, submission, and judgment rows. Purge is refused while a judgment, AI job,
+or validator compilation is non-terminal, so it never removes inputs from an
+active worker. Once committed, stale Valkey notifications are harmless: their
+database rows no longer exist. Ratings, rankings, statistics, heatmaps, and
+rating history converge during their next worker cycles rather than in the
+purge request. Purge clears the badge cycle's reconciliation timestamp, forcing
+its next pass to re-derive badges from all remaining submissions.
+
+Retirement is non-destructive. It forces the problem disabled but existing open
+problem-set assignments may still create set-tied submissions; private practice
+submissions and new assignments are rejected. Removing a problem from an open
+set preserves the submission and clears only its `problem_set_id`. Closing a set
+freezes self-contained membership and result snapshots, allowing a later purge
+to delete live submissions without changing closed assignment history. A
+set-tied submission locks the problem-set row while validating the active window
+and membership, so it cannot commit behind a concurrent closure snapshot.
+Explicit closure snapshots immediately; the rating worker snapshots naturally
+elapsed sets before its next problem-rating recomputation.
+
 ## Contests requiring human review
 
 Judges and contest administrators can confirm an autojudge result. UberAdmins

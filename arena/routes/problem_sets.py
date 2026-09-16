@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -32,6 +32,7 @@ from arena.services import (
     arena_batch_feedback_service,
     arena_problem_set_management_service,
     arena_problem_set_service,
+    arena_problem_set_snapshot_service,
 )
 from arena.services.arena_problem_set_service import (
     ArenaProblemSetNotFoundError,
@@ -305,6 +306,7 @@ async def class_problem_set_problem_add(
             actor_role=user_or_redirect.role,
             set_id=set_id,
             refs=refs,
+            now=datetime.now(UTC),
         )
         await session.commit()
         flash("Problems added to the problem set.", FlashCategory.SUCCESS)
@@ -349,6 +351,7 @@ async def class_problem_set_problem_remove(
             actor_role=user_or_redirect.role,
             set_id=set_id,
             refs=[problem_id],
+            now=datetime.now(UTC),
         )
         await session.commit()
         flash("Problem removed from the problem set.", FlashCategory.SUCCESS)
@@ -435,12 +438,18 @@ async def class_problem_set_stop_now(
     if isinstance(user_or_redirect, RedirectResponse):
         return user_or_redirect
     try:
-        await stop_problem_set_now(
+        closed_at = datetime.now(UTC)
+        stopped = await stop_problem_set_now(
             session,
             actor_id=user_or_redirect.id,
             actor_role=user_or_redirect.role,
             set_id=set_id,
-            now=datetime.now(UTC),
+            now=closed_at,
+        )
+        await arena_problem_set_snapshot_service.snapshot_problem_set(
+            session,
+            set_id=stopped.id,
+            now=closed_at,
         )
         await session.commit()
         flash("Problem set closed — no longer accepting submissions.", FlashCategory.SUCCESS)

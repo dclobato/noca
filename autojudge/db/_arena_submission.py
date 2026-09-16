@@ -37,6 +37,7 @@ from shared.db_schema.arena import arena_submission_test_results as _arena_submi
 from shared.db_schema.arena import arena_submissions as _arena_submission
 from shared.db_schema.arena import arena_test_cases as _arena_test_case
 from shared.enumerations import ArenaNotificationKind, JudgmentStatus, ProblemValidatorType, Verdict
+from shared.services.arena_account_lifecycle import lock_arena_submission
 from shared.services.arena_notification_service import create_arena_notification
 from shared.services.testcase_files import get_testcase_path
 from shared.tc_zip import normalize_testcase_bytes
@@ -259,6 +260,9 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
         Raises:
             JudgmentOwnershipLost: If another attempt has claimed the judgment.
         """
+        if not await lock_arena_submission(self._conn, submission.submission_id):
+            await self._conn.rollback()
+            raise JudgmentOwnershipLost(f"Arena submission {submission.submission_id} was deleted")
         now = _utcnow()
         result = await self._conn.execute(
             update(_arena_submission_judgment)

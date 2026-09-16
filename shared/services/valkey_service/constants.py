@@ -33,6 +33,7 @@ QUEUE_SUBMISSIONS_CHANNEL = _channel_name("judge:submissions")
 # never receive contest (web) verdict events and vice versa.
 ARENA_RESULTS_CHANNEL = _channel_name("arena:results")
 QUEUE_JOB_HASH_PREFIX = "judge:job"
+QUEUE_JUDGE_LOCK_PREFIX = "judge:lock"
 QUEUE_KEYS = (
     QUEUE_PRIORITY_KEY,
     QUEUE_PROFILING_KEY,

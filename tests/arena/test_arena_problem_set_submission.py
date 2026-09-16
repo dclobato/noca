@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -130,6 +130,49 @@ async def test_submission_private_by_default(session: AsyncSession) -> None:
     stored = await session.get(ArenaSubmission, result.submission.id)
     assert stored is not None
     assert stored.problem_set_id is None
+
+
+@pytest.mark.asyncio
+async def test_retired_problem_accepts_only_existing_assignment_submission(session: AsyncSession) -> None:
+    from shared.enumerations import ArenaRole
+
+    teacher = await _make_user(session, role=ArenaRole.ARENA_JUDGE)
+    student = await _make_user(session)
+    language = await _make_language(session)
+    arena_class = await _make_class(session, teacher)
+    await _enroll(session, arena_class, student)
+    problem = await _make_problem(session, teacher)
+    set_id = await _scheduled_set(
+        session,
+        teacher,
+        arena_class,
+        problem,
+        start=NOW - timedelta(days=1),
+        deadline=NOW + timedelta(days=1),
+        now=NOW - timedelta(days=2),
+    )
+    problem.enabled = False
+    problem.retired_at = NOW
+    await session.flush()
+
+    assigned = await create_arena_submission(
+        session=session,
+        user_id=student.id,
+        problem_id=problem.id,
+        language_id=language.id,
+        source_code="print(1)\n",
+        problem_set_id=set_id,
+    )
+    assert assigned.submission.problem_set_id == set_id
+
+    with pytest.raises(ArenaSubmissionServiceError, match="existing assignment"):
+        await create_arena_submission(
+            session=session,
+            user_id=student.id,
+            problem_id=problem.id,
+            language_id=language.id,
+            source_code="print(2)\n",
+        )
 
 
 @pytest.mark.asyncio

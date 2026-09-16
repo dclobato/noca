@@ -26,7 +26,7 @@ from arena.services.arena_problem_set_service import (
     _assert_teacher,
     _is_accepting,
     _load_set_and_class,
-    _set_tied_verdicts,
+    list_problems_in_set,
 )
 from arena.services.pagination_service import Pagination, PaginationParams, clamp_page
 from arena.services.problem_search_service import prepare_problem_picker_search
@@ -34,9 +34,11 @@ from shared.db_schema.arena import (
     arena_problem_categories,
     arena_problem_category_map,
     arena_problem_ratings,
+    arena_problem_set_membership_snapshots,
     arena_problem_set_problems,
     arena_problem_set_user_snapshots,
     arena_problems,
+    arena_submissions,
     arena_users,
 )
 from shared.enumerations import ArenaRole
@@ -69,6 +71,8 @@ class ProblemSetProblemManagementRow:
     title: str
     categories: tuple[str, ...]
     difficulty: DifficultyDisplay
+    affected_student_count: int
+    purged: bool = False
 
 
 @dataclass
@@ -204,6 +208,18 @@ async def list_problem_sets_paginated(
             .group_by(arena_problem_set_problems.c.problem_set_id)
         )
         problem_counts = {set_id: int(count) for set_id, count in problem_count_rows.all()}
+        historical_count_rows = await session.execute(
+            select(
+                arena_problem_set_membership_snapshots.c.problem_set_id,
+                func.count(arena_problem_set_membership_snapshots.c.snapshot_problem_key),
+            )
+            .where(arena_problem_set_membership_snapshots.c.problem_set_id.in_(set_ids))
+            .group_by(arena_problem_set_membership_snapshots.c.problem_set_id)
+        )
+        historical_counts = {set_id: int(count) for set_id, count in historical_count_rows.all()}
+        for problem_set in problem_sets:
+            if problem_set.membership_frozen_at is not None and problem_set.id in historical_counts:
+                problem_counts[problem_set.id] = historical_counts[problem_set.id]
 
     items = [
         ProblemSetManagementRow(
@@ -231,6 +247,32 @@ async def list_problem_set_problems(
     """Return teacher-facing problem rows for one problem set."""
     _problem_set, arena_class = await _load_set_and_class(session, set_id)
     _assert_teacher(arena_class, actor_id=actor_id, actor_role=actor_role)
+    if _problem_set.membership_frozen_at is not None:
+        historical_rows = list(
+            await session.execute(
+                select(
+                    arena_problem_set_membership_snapshots.c.snapshot_problem_key,
+                    arena_problem_set_membership_snapshots.c.problem_id,
+                    arena_problem_set_membership_snapshots.c.arena_number,
+                    arena_problem_set_membership_snapshots.c.title,
+                )
+                .where(arena_problem_set_membership_snapshots.c.problem_set_id == set_id)
+                .order_by(arena_problem_set_membership_snapshots.c.arena_number)
+            )
+        )
+        if any(row.problem_id is None for row in historical_rows):
+            return [
+                ProblemSetProblemManagementRow(
+                    problem_id=row.snapshot_problem_key,
+                    arena_number=row.arena_number,
+                    title=row.title,
+                    categories=(),
+                    difficulty=difficulty_display(None, None),
+                    affected_student_count=0,
+                    purged=row.problem_id is None,
+                )
+                for row in historical_rows
+            ]
     rows = await session.execute(
         select(
             arena_problems.c.id,
@@ -273,6 +315,15 @@ async def list_problem_set_problems(
         )
         if row.category_name and row.category_name not in item.categories:
             item.categories.append(row.category_name)
+    affected_rows = await session.execute(
+        select(arena_submissions.c.problem_id, func.count(func.distinct(arena_submissions.c.user_id)))
+        .where(
+            arena_submissions.c.problem_set_id == set_id,
+            arena_submissions.c.problem_id.in_(items),
+        )
+        .group_by(arena_submissions.c.problem_id)
+    )
+    affected_counts = {problem_id: int(count) for problem_id, count in affected_rows}
     return [
         ProblemSetProblemManagementRow(
             problem_id=item.problem_id,
@@ -280,6 +331,7 @@ async def list_problem_set_problems(
             title=item.title,
             categories=tuple(item.categories),
             difficulty=item.difficulty,
+            affected_student_count=affected_counts.get(item.problem_id, 0),
         )
         for item in items.values()
     ]
@@ -313,7 +365,11 @@ async def search_set_candidate_problems(
         .select_from(
             arena_problems.outerjoin(arena_problem_ratings, arena_problem_ratings.c.problem_id == arena_problems.c.id)
         )
-        .where(arena_problems.c.enabled.is_(True), arena_problems.c.id.not_in(existing))
+        .where(
+            arena_problems.c.enabled.is_(True),
+            arena_problems.c.retired_at.is_(None),
+            arena_problems.c.id.not_in(existing),
+        )
     )
     if clean_query:
         expressions = await prepare_problem_picker_search(session, clean_query)
@@ -370,14 +426,20 @@ async def build_teacher_problem_set_report(
     )
     problems = tuple(
         ReportProblemColumn(problem_id=row.problem_id, arena_number=row.arena_number)
-        for row in await list_problem_set_problems(
+        for row in await list_problems_in_set(
             session,
             actor_id=actor_id,
             actor_role=actor_role,
             set_id=set_id,
         )
     )
-    grouped = await _set_tied_verdicts(session, set_id)
+    verdict_rows = await arena_problem_set_report_service.list_users_best_verdicts(
+        session,
+        actor_id=actor_id,
+        actor_role=actor_role,
+        set_id=set_id,
+    )
+    grouped = {(row.user_id, row.problem_id): row.best_verdict for row in verdict_rows}
     snapshot_available = False
     snapshot_totals: dict[str, int] = {}
     if problem_set.deadline is not None and _as_utc(problem_set.deadline) <= _as_utc(now):
@@ -400,10 +462,7 @@ async def build_teacher_problem_set_report(
 
     students = []
     for user_id, user_name, avatar_revision in user_rows.all():
-        verdicts = tuple(
-            arena_problem_set_report_service.best_verdict(grouped.get((user_id, problem.problem_id), []))
-            for problem in problems
-        )
+        verdicts = tuple(grouped.get((user_id, problem.problem_id)) for problem in problems)
         students.append(
             ReportStudentRow(
                 user_id=user_id,

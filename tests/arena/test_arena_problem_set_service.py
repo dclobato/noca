@@ -23,6 +23,7 @@ import arena.models.arena_problems  # noqa: F401
 import arena.models.arena_submissions  # noqa: F401
 import arena.models.arena_users  # noqa: F401
 from arena.models.arena_classes import ArenaClass, ArenaClassMembership
+from arena.models.arena_problem_sets import ArenaProblemSet
 from arena.models.arena_problems import ArenaProblem
 from arena.models.arena_submissions import ArenaSubmission, ArenaSubmissionJudgment
 from arena.models.arena_users import ArenaUser
@@ -41,6 +42,7 @@ from shared.enumerations import (
     ProblemValidatorType,
     Verdict,
 )
+from shared.services.arena_problem_set_snapshots import snapshot_due_problem_sets
 from web.models.language import Language
 
 NOW = datetime(2026, 6, 4, 12, 0, tzinfo=UTC)
@@ -93,6 +95,7 @@ async def _make_problem(
         arena_number=arena_number or int(uuid.uuid4().int % 1_000_000_000) + 1,
         title=title or f"Problem {uuid.uuid4().hex[:8]}",
         owner_id=author.id,
+        enabled=True,
         problem_statement="<p>Echo.</p>",
         validator_type=ProblemValidatorType.STANDARD,
     )
@@ -681,6 +684,60 @@ async def test_add_remove_problems_by_id_and_number(session: AsyncSession) -> No
 
 
 @pytest.mark.asyncio
+async def test_closed_set_membership_is_frozen(session: AsyncSession) -> None:
+    teacher = await _make_user(session, role=ArenaRole.ARENA_JUDGE)
+    arena_class = await _make_class(session, teacher)
+    problem = await _make_problem(session, teacher)
+    set_id = await _accepting_set(session, teacher, arena_class, problems=[problem])
+
+    with pytest.raises(svc.ArenaProblemSetValidationError, match="membership is frozen"):
+        await svc.remove_problems_from_set(
+            session,
+            actor_id=teacher.id,
+            actor_role=teacher.role,
+            set_id=set_id,
+            refs=[problem.id],
+            now=NOW + timedelta(days=2),
+        )
+
+    with pytest.raises(svc.ArenaProblemSetValidationError, match="cannot be rescheduled"):
+        await svc.update_problem_set_schedule(
+            session,
+            actor_id=teacher.id,
+            actor_role=teacher.role,
+            set_id=set_id,
+            starts_on=NOW - timedelta(days=1),
+            deadline=NOW + timedelta(days=3),
+            now=NOW + timedelta(days=2),
+        )
+
+
+@pytest.mark.asyncio
+async def test_new_assignment_rejects_disabled_and_retired_problems(session: AsyncSession) -> None:
+    teacher = await _make_user(session, role=ArenaRole.ARENA_JUDGE)
+    arena_class = await _make_class(session, teacher)
+    problem_set = await svc.create_problem_set(
+        session, actor_id=teacher.id, actor_role=teacher.role, class_id=arena_class.id, name="x"
+    )
+    disabled = await _make_problem(session, teacher)
+    disabled.enabled = False
+    retired = await _make_problem(session, teacher)
+    retired.enabled = False
+    retired.retired_at = NOW
+    await session.flush()
+
+    for problem in (disabled, retired):
+        with pytest.raises(svc.ArenaProblemSetValidationError, match="enabled, non-retired"):
+            await svc.add_problems_to_set(
+                session,
+                actor_id=teacher.id,
+                actor_role=teacher.role,
+                set_id=problem_set.id,
+                refs=[problem.id],
+            )
+
+
+@pytest.mark.asyncio
 async def test_add_unknown_ref_and_empty(session: AsyncSession) -> None:
     teacher = await _make_user(session, role=ArenaRole.ARENA_JUDGE)
     arena_class = await _make_class(session, teacher)
@@ -887,6 +944,53 @@ async def test_student_detail_uses_earliest_time_for_best_verdict(session: Async
 
 
 @pytest.mark.asyncio
+async def test_student_detail_falls_back_to_live_membership_before_history_exists(
+    session: AsyncSession,
+) -> None:
+    """A freeze without a snapshot must not blank the student's problem list.
+
+    Editing an elapsed set's details stamps ``membership_frozen_at`` on a path
+    that writes no history, so the historical read finds nothing. The page has
+    to keep showing live membership and live verdicts until the snapshot runs.
+    """
+    teacher = await _make_user(session, role=ArenaRole.ARENA_JUDGE)
+    student = await _make_user(session)
+    language = await _make_language(session)
+    arena_class = await _make_class(session, teacher)
+    await _enroll(session, arena_class, student)
+    problem = await _make_problem(session, teacher)
+    set_id = await _accepting_set(session, teacher, arena_class, problems=[problem])
+    await _submit(session, user=student, problem=problem, language=language, set_id=set_id, verdict=Verdict.AC)
+    problem_set = await session.get(svc.ArenaProblemSet, set_id)
+    assert problem_set is not None
+
+    after_deadline = NOW + timedelta(days=2)
+    await svc.update_problem_set_details(
+        session,
+        actor_id=teacher.id,
+        actor_role=teacher.role,
+        set_id=set_id,
+        description="closing notes",
+        starts_on=problem_set.starts_on,
+        deadline=problem_set.deadline,
+        now=after_deadline,
+    )
+    assert problem_set.membership_frozen_at is not None, "the elapsed set froze without writing history"
+
+    detail = await student_svc.get_student_problem_set_detail(
+        session,
+        actor_id=student.id,
+        actor_role=student.role,
+        set_id=set_id,
+        now=after_deadline,
+    )
+
+    assert [row.problem_id for row in detail.problems] == [problem.id]
+    assert detail.problems[0].best_verdict == Verdict.AC.value
+    assert detail.problems[0].purged is False
+
+
+@pytest.mark.asyncio
 async def test_list_set_submissions_and_best_verdicts(session: AsyncSession) -> None:
     teacher = await _make_user(session, role=ArenaRole.ARENA_JUDGE)
     student = await _make_user(session)
@@ -1003,6 +1107,32 @@ async def test_snapshot_sums_ac_ratings_idempotently(session: AsyncSession) -> N
     await snap.snapshot_problem_set(session, set_id=set_id, now=NOW)
     again = await snap.list_snapshot_ratings(session, actor_id=teacher.id, actor_role=teacher.role, set_id=set_id)
     assert len(again) == 2
+
+
+@pytest.mark.asyncio
+async def test_due_snapshot_pass_freezes_a_naturally_elapsed_set(session: AsyncSession) -> None:
+    teacher = await _make_user(session, role=ArenaRole.ARENA_JUDGE)
+    student = await _make_user(session)
+    language = await _make_language(session)
+    arena_class = await _make_class(session, teacher)
+    await _enroll(session, arena_class, student)
+    problem = await _make_problem(session, teacher, rating=55)
+    set_id = await _accepting_set(session, teacher, arena_class, problems=[problem])
+    await _submit(session, user=student, problem=problem, language=language, set_id=set_id, verdict=Verdict.AC)
+
+    captured = await snapshot_due_problem_sets(session, now=NOW + timedelta(days=2))
+    problem_set = await session.get(ArenaProblemSet, set_id)
+    totals = await snap.list_snapshot_user_totals(
+        session,
+        actor_id=teacher.id,
+        actor_role=teacher.role,
+        set_id=set_id,
+    )
+
+    assert captured == 1
+    assert problem_set is not None
+    assert problem_set.membership_frozen_at == problem_set.deadline
+    assert [(row.user_id, row.total_rating) for row in totals] == [(student.id, 55)]
 
 
 @pytest.mark.asyncio

@@ -29,7 +29,7 @@ def test_every_arena_packaged_email_renders_with_its_sample_context() -> None:
     """Keep all Arena defaults synchronized with their declared contracts."""
     rendered = arena_email_templates().render_samples(brand_name="NOCA")
 
-    assert len(rendered) == 26
+    assert len(rendered) == 31
     assert all(email.subject and email.body for email in rendered.values())
 
 

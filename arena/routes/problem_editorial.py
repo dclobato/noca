@@ -44,7 +44,13 @@ async def arena_problem_editorial_view(
     whether the problem detail page happened to show a link: a direct GET
     must not be able to bypass the gate.
     """
-    result = await problem_browse_service.get_enabled_problem_by_number(session, arena_number)
+    result = await problem_browse_service.get_enabled_problem_by_number(
+        session,
+        arena_number,
+        viewer_id=current_user.id,
+        viewer_role=current_user.role,
+        viewer_can_edit=current_user.can_edit,
+    )
     if result is None:
         raise HTTPException(status_code=404, detail="Problem not found")
     problem, _author_info = result

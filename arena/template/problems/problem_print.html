@@ -13,6 +13,13 @@
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>{{ brand_name }} - Problem #{{ problem.arena_number }}: {{ problem.title }}</title>
         <link rel="icon" type="image/x-icon" href="/favicon.ico">
+        {# Set the theme before stylesheets load so there is no light flash. #}
+        <script>
+        (function () {
+            var theme = localStorage.getItem('noca-theme') || 'light';
+            document.documentElement.setAttribute('data-bs-theme', theme);
+        })();
+        </script>
         <link rel="stylesheet"
               href="{{ request.url_for('static_vendor', path='bootstrap.min.css') }}">
         <link href="{{ request.url_for('static_vendor', path='noca-fonts.css') }}"
@@ -21,6 +28,7 @@
               rel="stylesheet">
         <link rel="stylesheet"
               href="{{ request.url_for('static_vendor', path='katex.min.css') }}">
+        <script src="{{ request.url_for('static_shared_js', path='theme-toggle.js') }}?v={{ app_version }}"></script>
     </head>
     <body>
         <header class="border-bottom bg-body">
@@ -38,9 +46,15 @@
                     <div class="lh-sm">
                         <div class="fw-semibold">Problem #{{ problem.arena_number }}: {{ problem.title }}</div>
                     </div>
-                    <button type="button"
-                            class="btn btn-outline-secondary btn-sm ms-auto d-print-none"
-                            data-print-page>{{ render_icon(icon="print", classes="me-1") }}Print</button>
+                    <div class="ms-auto d-flex gap-2 d-print-none">
+                        <button type="button"
+                                class="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1"
+                                id="theme-toggle-btn"
+                                aria-label="Toggle theme">{{ render_icon(icon="dark_mode") }}</button>
+                        <button type="button"
+                                class="btn btn-outline-secondary btn-sm"
+                                data-print-page>{{ render_icon(icon="print", classes="me-1") }}Print</button>
+                    </div>
                 </div>
             </div>
         </header>

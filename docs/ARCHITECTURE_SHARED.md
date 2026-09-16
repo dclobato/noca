@@ -23,7 +23,19 @@ Related references:
 The shared module defines cross-runtime contracts: SQLAlchemy Core schema, enums,
 queue payloads, language registry helpers, logging, Valkey services, locks,
 scoreboard cache support, email delivery, safe outbound network helpers, image
-processing, and other services reused by more than one runtime module.
+processing, Arena problem-set snapshot writing, and other services reused by
+more than one runtime module.
+
+## Arena problem-set snapshot boundary
+
+Arena's explicit closure route and the standalone rating worker both need to
+freeze the same self-contained assignment history. The schema-only writer lives
+in `shared.services.arena_problem_set_snapshots`, so the rating package does not
+import Arena. It takes the global `arena:derived-data` advisory lock before the
+problem-set row lock and writes membership, best-verdict, accepted-rating, and
+total-rating rows in the caller's transaction. The single-replica rating worker
+runs the due-set pass before each problem-rating recomputation; Arena retains
+the authorization and presentation wrappers.
 
 ## Platform announcement board
 

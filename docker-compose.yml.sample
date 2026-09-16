@@ -103,8 +103,8 @@ services:
       NOCA_WEB_PROBLEM_STATEMENT_DIR: /data/problem_statements
       NOCA_PROBLEM_TESTCASE_DIR: /data/problem_test_cases
       NOCA_WEB_PUBLIC_PROBLEM_PACK_PATH: /data/problem_packs
-      # Must match the read-only mount below. Overrides are opt-in per file: an
-      # empty directory changes nothing, and Web refuses to start if a file in
+      # Must match the mount below. Overrides are opt-in per file: an empty
+      # directory changes nothing, and Web refuses to start if a file in
       # `web/` is invalid.
       NOCA_EMAIL_TEMPLATE_OVERRIDE_DIR: /data/email_overrides
       NOCA_SEED_LANGUAGES: ${NOCA_SEED_LANGUAGES:-false}
@@ -131,10 +131,14 @@ services:
       - ${NOCA_DATA_ROOT:-.}/problem_statements:/data/problem_statements
       - ${NOCA_DATA_ROOT:-.}/problem_testcases:/data/problem_test_cases
       - ${NOCA_DATA_ROOT:-.}/problem_packs_web:/data/problem_packs
-      # Read-only, and the same host directory on every replica: a process holds
-      # the last valid version it read in memory, so replicas that mount
-      # different trees send different wording. See docs/CONFIG.md.
-      - ${NOCA_DATA_ROOT:-.}/email_overrides:/data/email_overrides:ro
+      # Read-write, so `docker compose exec web python
+      # scripts/validate_email_templates.py web /data/email_overrides --export`
+      # can seed this directory without a checkout. Must be the same host
+      # directory on every replica regardless: a process holds the last valid
+      # version it read in memory, so replicas that mount different trees send
+      # different wording. See docs/CONFIG.md. An operator who never runs
+      # `--export` in-container can append `:ro` here instead.
+      - ${NOCA_DATA_ROOT:-.}/email_overrides:/data/email_overrides
     networks:
       - noca-network
     restart: unless-stopped
@@ -171,8 +175,8 @@ services:
       NOCA_CRYPTO_ENV_FILE: /app/.env.crypto
       NOCA_PROBLEM_TESTCASE_DIR: /data/problem_test_cases
       NOCA_ARENA_PUBLIC_PROBLEM_PACK_PATH: /data/problem_packs
-      # Must match the read-only mount below. Overrides are opt-in per file: an
-      # empty directory changes nothing, and Arena refuses to start if a file in
+      # Must match the mount below. Overrides are opt-in per file: an empty
+      # directory changes nothing, and Arena refuses to start if a file in
       # `arena/` is invalid.
       NOCA_EMAIL_TEMPLATE_OVERRIDE_DIR: /data/email_overrides
       NOCA_SEED_LANGUAGES: ${NOCA_SEED_LANGUAGES:-false}
@@ -198,9 +202,10 @@ services:
       # setting is a DirectoryPath: without the mount Arena refuses to start.
       - ${NOCA_DATA_ROOT:-.}/problem_testcases:/data/problem_test_cases
       - ${NOCA_DATA_ROOT:-.}/problem_packs_arena:/data/problem_packs
-      # Read-only, and the same host directory Web mounts: each module reads only
+      # Read-write, for the same in-container `--export` reason as Web's mount
+      # above, and the same host directory Web mounts: each module reads only
       # its own namespace under it. See docs/CONFIG.md.
-      - ${NOCA_DATA_ROOT:-.}/email_overrides:/data/email_overrides:ro
+      - ${NOCA_DATA_ROOT:-.}/email_overrides:/data/email_overrides
     networks:
       - noca-network
     restart: unless-stopped

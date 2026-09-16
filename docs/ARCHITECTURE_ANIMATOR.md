@@ -480,3 +480,53 @@ replica drops an unknown event nudge; after the first idempotency-keyed
 cannot validate the receipt. After a rollback, the operator uses **Rebuild
 state**, whose `start-reveal` request with `restart=true` deliberately replaces
 the payload without reading it.
+
+## Client/server compatibility
+
+The animator has two shipped controllers, and only one of them is deployed with
+it. The browser panel is served by the process it drives, so it cannot drift; the
+Android remote in `clients/animator-remote` is hand-distributed as an APK and
+lives on an operator's phone, where it drifts freely. Before this contract
+existed, an out-of-date remote simply failed somewhere in the lease flow with a
+`422` indistinguishable from a genuine ownership failure — so on stage,
+mid-ceremony, the operator read *you lost control* when the real problem was the
+app in their hand.
+
+Both artifacts derive their version from the **same** workspace
+`pyproject.toml`: the nine Python members through Hatchling's regex source, the
+APK through the same regex in `app/build.gradle.kts`. That shared vocabulary is
+what makes a comparison possible at all, and the **major** component is the unit
+of it. Equality would be useless — the workspace version bumps for changes in
+web, arena, or autojudge that never touch the control API, and every release
+would brick every installed remote. Ignoring the version entirely is what the
+old `422` amounted to.
+
+The consequence is a release rule, not a convention: **a breaking control-API
+change obliges a major bump.** Its cost is the other direction of the same
+coin — a major bump taken for reasons that have nothing to do with the control
+API forces every operator to sideload a new APK before the next ceremony. That
+is inherent to a single workspace version, and it is the price of the guarantee
+being enforced rather than merely documented.
+
+Enforcement sits at the two operations that *acquire* command authority,
+`claim` and `takeover`, and nowhere else. Gating every request would put a
+version comparison on the hottest path for no extra guarantee, since the
+commands already require a lease the gate denied. Gating `heartbeat` would let a
+rolling deploy drop authority from a remote mid-reveal — the exact failure being
+prevented. Gating `release` would strand a lease for its full TTL. And
+`GET /control/state` is deliberately outside the gate entirely, for the same
+reason it is lease-independent: a refused remote must keep rendering the ceremony
+read-only under an "update required" notice, never go dark in front of an
+audience. The refusal is `426` with a machine-readable `client_version_unsupported`
+code (see [animator/docs/ROUTES.md](../animator/docs/ROUTES.md) for the body and
+for why that status is a deliberate deviation), and both clients treat it as a
+*stated* refusal — it is raised in a dependency, before any handler or fenced
+save, so nothing was applied and the operator keeps every recovery action.
+
+The enforcement is one-directional by design: a server carrying this contract
+refuses a stale or unverifiable client. A *newer* remote pointed at an older
+animator still sends the header, is ignored, and is granted the lease as before.
+Closing that would mean the app preflighting `GET /health` — which now reports
+`version` for exactly this reason — before every claim, buying a guarantee for a
+case that is not the one operators actually hit, at the cost of an extra request
+and a new failure mode on the critical path.
