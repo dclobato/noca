@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from arena.models.arena_problem_sets import ArenaProblemSet
 from arena.models.arena_submissions import ArenaSubmission, ArenaSubmissionJudgment
 from arena.services.arena_problem_set_service import _is_accepting, _is_active_member
+from arena.services.problem_access_service import accepts_free_practice
 from arena.services.rate_limit_service import check_submission_rate_limit
 from shared.db_schema import languages as _language
 from shared.db_schema.arena import arena_problem_custom_validators as _arena_problem_custom_validator
@@ -146,7 +147,9 @@ async def create_arena_submission(
         raise ArenaSubmissionServiceError("Problem does not exist.")
     if await lock_arena_user(session, user_id) is None:
         raise ArenaSubmissionServiceError("Your account no longer exists.")
-    if problem_set_id is None and (not problem_state["enabled"] or problem_state["retired_at"] is not None):
+    if problem_set_id is None and not accepts_free_practice(
+        enabled=problem_state["enabled"], retired_at=problem_state["retired_at"]
+    ):
         raise ArenaSubmissionServiceError("This problem only accepts submissions through an existing assignment.")
     if problem_set_id is not None:
         await _validate_problem_set_tie(session, user_id, problem_id, problem_set_id, now)

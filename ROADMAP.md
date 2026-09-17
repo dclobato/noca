@@ -138,8 +138,15 @@ for authoring a problem package, with JSON staying canonical.
 
 ## Autojudge
 
-Beyond the checker work above, one idea is recorded: adding APL as a judge
-language.
+Beyond the checker work above, one accepted item and one idea. The accepted one
+came out of a production incident: an unexpected exception anywhere in the Arena
+judging job is persisted as that submission's outcome, with the traceback as its
+log. A judge that cannot reach its own database therefore looks to the
+contestant like a failed submission, and one systemic outage is filed as a
+failure per submission rather than as a broken judge. Separating *this
+submission could not be judged* from *this judge is broken* is the open work,
+along with auditing the sibling failure paths against the same distinction. The
+idea is adding APL as a judge language.
 
 [Open `autojudge` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=48&state=open)
 

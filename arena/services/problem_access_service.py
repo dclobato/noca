@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +22,24 @@ from shared.db_schema.arena import (
     arena_submissions,
 )
 from shared.enumerations import ArenaRole
+
+
+def accepts_free_practice(*, enabled: bool, retired_at: datetime | None) -> bool:
+    """Report whether a problem still accepts submissions outside an assignment.
+
+    Retirement and disablement both close free practice while leaving existing
+    problem-set assignments usable.  The submission service enforces this rule
+    and the problem detail page renders from it, so both read it from here
+    rather than restating it.
+
+    Args:
+        enabled: The problem's ``enabled`` flag.
+        retired_at: When the problem was retired, or ``None`` if it is not.
+
+    Returns:
+        bool: ``True`` when a submission with no problem set would be accepted.
+    """
+    return enabled and retired_at is None
 
 
 async def can_view_problem(

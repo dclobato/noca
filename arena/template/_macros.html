@@ -151,3 +151,28 @@
         <span class="arena-rank-number">{{ rank }}</span>
     </span>
 {% endmacro %}
+{% macro filter_more_toggle(panel_id="filter-more", expanded=False) %}
+    {# Disclosure control for the secondary filter tier. Bootstrap's own collapse
+       handles the toggle, so the tier opens with no page script at all. #}
+    <button type="button"
+            class="btn btn-outline-secondary btn-sm"
+            data-bs-toggle="collapse"
+            data-bs-target="#{{ panel_id }}"
+            data-filter-more-toggle
+            aria-expanded="{{ 'true' if expanded else 'false' }}"
+            aria-controls="{{ panel_id }}">
+        {{ render_icon(icon="tune") }}
+        More filters
+        <span class="badge text-bg-secondary ms-1{% if not expanded %} d-none{% endif %}"
+              data-filter-more-count></span>
+    </button>
+{% endmacro %}
+{% macro filter_more_panel(panel_id="filter-more", expanded=False) %}
+    {# The tier starts open whenever one of its filters is active, so its state is
+       legible without JavaScript; the chip row is the enhancement on top. #}
+    <div class="collapse arena-filter-more{% if expanded %} show{% endif %}"
+         id="{{ panel_id }}"
+         data-filter-more-panel>
+        <div class="arena-filter-more-grid">{{ caller() }}</div>
+    </div>
+{% endmacro %}

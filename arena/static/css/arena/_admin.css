@@ -340,3 +340,104 @@
     flex: 1 1 8ch;
     min-width: 8ch;
 }
+
+/* ── Two-tier admin filter bar ──────────────────────────────────────────── */
+
+/* The primary row carries the task instrument (search) and the one filter the
+   page is most often scanned by. Refinements live one tier down, so adding a
+   filter no longer widens the row every operator reads first. */
+.arena-filter-bar {
+    display: flex;
+    flex-direction: column;
+    gap: var(--noca-space-sm);
+}
+
+.arena-filter-more {
+    margin-top: 0.25rem;
+}
+
+/* A grid, not another wrap: six controls in ragged flex order read as debris,
+   while fixed columns give the tier its own rhythm and a stable scan path. */
+.arena-filter-more-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+    gap: var(--noca-space-sm) var(--noca-space-md);
+    align-items: end;
+    padding: var(--noca-space-md);
+    background: var(--arena-surface-container-low);
+    border: 1px solid var(--arena-outline-variant);
+    border-radius: var(--arena-radius);
+}
+
+/* The categories dropdown and per-page selector size themselves; inside the
+   grid they must fill their column so the columns stay true. */
+.arena-filter-more-grid .form-select,
+.arena-filter-more-grid .dropdown-toggle {
+    width: 100%;
+}
+
+.arena-filter-more-grid .arena-filter-narrow {
+    width: auto;
+}
+
+/* Active refinements stay visible while their tier is closed. Without this the
+   disclosure would hide state, and an operator would read a filtered list as
+   the whole list. */
+.arena-filter-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+    align-items: center;
+}
+
+.arena-filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.125rem 0.25rem 0.125rem 0.625rem;
+    background: var(--arena-surface-container-high);
+    border: 1px solid var(--arena-outline-variant);
+    border-radius: 999px;
+    color: var(--arena-on-surface);
+    font-size: var(--noca-type-micro);
+    line-height: 1.6;
+}
+
+.arena-filter-chip-label {
+    color: var(--arena-on-surface-variant);
+}
+
+.arena-filter-chip-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.25rem;
+    height: 1.25rem;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--arena-on-surface-variant);
+    line-height: 1;
+}
+
+.arena-filter-chip-remove .material-symbols-outlined {
+    font-size: 0.875rem;
+}
+
+.arena-filter-chip-remove:hover,
+.arena-filter-chip-remove:focus-visible {
+    background: var(--arena-surface-container-highest);
+    color: var(--arena-on-surface);
+    outline: none;
+}
+
+/* A retired problem is still listed for history, but it must not compete with
+   live rows while scanning. Muted, not hidden. */
+.arena-row-retired > td {
+    color: var(--arena-on-surface-variant);
+}
+
+.arena-row-retired .arena-problem-number a {
+    color: inherit;
+}

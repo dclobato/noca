@@ -6,7 +6,7 @@
   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 #}
 {% extends "_base.html" %}
-{% from "_macros.html" import render_icon, render_location with context %}
+{% from "_macros.html" import filter_more_panel, filter_more_toggle, render_icon, render_location with context %}
 {% block title_suffix %}&mdash; User Management{% endblock %}
 {% block nav_admin_dashboard %}active{% endblock %}
 {% block nav_admin_users %}active{% endblock %}
@@ -19,63 +19,71 @@
                     User Management
                 </h1>
             </div>
-            <form method="get" class="d-flex flex-wrap gap-2 align-items-end mb-3">
-                {% with label="Search", input_type="text", value=search, placeholder="Name, username or email" %}
-                    {% include "_partials/filter_search_field.html" %}
-                {% endwith %}
-                <div>
-                    <label class="form-label form-label-sm mb-1" for="role">Role</label>
-                    <select class="form-select form-select-sm" id="role" name="role">
-                        <option value="" {% if role_filter is none %}selected{% endif %}>All roles</option>
-                        {% for r in ArenaRole %}
-                            <option value="{{ r.value }}" {% if role_filter == r %}selected{% endif %}>{{ arena_role_labels[r] }}</option>
-                        {% endfor %}
-                    </select>
+            {% set _more_active = google_filter or online_filter or can_edit_filter or per_page != 25 %}
+            <form method="get" class="arena-filter-bar mb-3" data-filter-bar>
+                <div class="d-flex flex-wrap gap-2 align-items-end">
+                    {% with label="Search", input_type="text", value=search, placeholder="Name, username or email" %}
+                        {% include "_partials/filter_search_field.html" %}
+                    {% endwith %}
+                    <div>
+                        <label class="form-label form-label-sm mb-1" for="role">Role</label>
+                        <select class="form-select form-select-sm" id="role" name="role">
+                            <option value="" {% if role_filter is none %}selected{% endif %}>All roles</option>
+                            {% for r in ArenaRole %}
+                                <option value="{{ r.value }}" {% if role_filter == r %}selected{% endif %}>{{ arena_role_labels[r] }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    {% include "_partials/filter_submit_button.html" %}
+                    {{ filter_more_toggle("user-filter-more", _more_active) }}
+                    {% set _filters_active = search or role_filter or _more_active %}
+                    {% with clear_url=request.url_for("arena_admin_user_list"), filters_active=_filters_active %}
+                        {% include "_partials/filter_clear_link.html" %}
+                    {% endwith %}
                 </div>
-                <div>
-                    <label class="form-label form-label-sm mb-1" for="google">Google</label>
-                    <select class="form-select form-select-sm" id="google" name="google">
-                        <option value="" {% if not google_filter %}selected{% endif %}>Any account</option>
-                        <option value="1" {% if google_filter == "1" %}selected{% endif %}>Google linked</option>
-                        <option value="0" {% if google_filter == "0" %}selected{% endif %}>Not linked</option>
-                    </select>
-                </div>
-                <div>
-                    <label class="form-label form-label-sm mb-1" for="online">Presence</label>
-                    <select class="form-select form-select-sm"
-                            id="online"
-                            name="online"
-                            {% if not presence_available %}disabled{% endif %}>
-                        <option value="" {% if not online_filter %}selected{% endif %}>Any presence</option>
-                        <option value="1" {% if online_filter == "1" %}selected{% endif %}>Online now</option>
-                        <option value="0" {% if online_filter == "0" %}selected{% endif %}>Offline</option>
-                    </select>
-                </div>
-                <div class="form-check align-self-center mt-3">
-                    <input class="form-check-input"
-                           type="checkbox"
-                           value="1"
-                           id="can_edit"
-                           name="can_edit"
-                           {% if can_edit_filter %}checked{% endif %}>
-                    <label class="form-check-label form-label-sm" for="can_edit">Can edit problems</label>
-                </div>
-                <div>
-                    <label class="form-label form-label-sm mb-1" for="per_page">Per page</label>
-                    <select class="form-select form-select-sm"
-                            id="per_page"
-                            name="per_page"
-                            onchange="this.form.submit()">
-                        {% for n in [10, 25, 50, 100, 500] %}
-                            <option value="{{ n }}" {% if per_page == n %}selected{% endif %}>{{ n }}</option>
-                        {% endfor %}
-                    </select>
-                </div>
-                {% include "_partials/filter_submit_button.html" %}
-                {% set _filters_active = search or role_filter or can_edit_filter or google_filter or online_filter or per_page != 25 %}
-                {% with clear_url=request.url_for("arena_admin_user_list"), filters_active=_filters_active %}
-                    {% include "_partials/filter_clear_link.html" %}
-                {% endwith %}
+                <div class="arena-filter-chips" data-filter-chips></div>
+                {% call filter_more_panel("user-filter-more", _more_active) %}
+                    <div>
+                        <label class="form-label form-label-sm mb-1" for="google">Google</label>
+                        <select class="form-select form-select-sm" id="google" name="google">
+                            <option value="" {% if not google_filter %}selected{% endif %}>Any account</option>
+                            <option value="1" {% if google_filter == "1" %}selected{% endif %}>Google linked</option>
+                            <option value="0" {% if google_filter == "0" %}selected{% endif %}>Not linked</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="form-label form-label-sm mb-1" for="online">Presence</label>
+                        <select class="form-select form-select-sm"
+                                id="online"
+                                name="online"
+                                {% if not presence_available %}disabled{% endif %}>
+                            <option value="" {% if not online_filter %}selected{% endif %}>Any presence</option>
+                            <option value="1" {% if online_filter == "1" %}selected{% endif %}>Online now</option>
+                            <option value="0" {% if online_filter == "0" %}selected{% endif %}>Offline</option>
+                        </select>
+                    </div>
+                    <div class="form-check align-self-center mt-3">
+                        <input class="form-check-input"
+                               type="checkbox"
+                               value="1"
+                               id="can_edit"
+                               name="can_edit"
+                               {% if can_edit_filter %}checked{% endif %}>
+                        <label class="form-check-label form-label-sm" for="can_edit">Can edit problems</label>
+                    </div>
+                    <div>
+                        <label class="form-label form-label-sm mb-1" for="per_page">Per page</label>
+                        <select class="form-select form-select-sm"
+                                id="per_page"
+                                name="per_page"
+                                data-filter-default="25"
+                                data-filter-autosubmit>
+                            {% for n in [10, 25, 50, 100, 500] %}
+                                <option value="{{ n }}" {% if per_page == n %}selected{% endif %}>{{ n }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                {% endcall %}
             </form>
             {% if not presence_available %}
                 <div class="alert alert-info d-flex align-items-center gap-2 py-2 small"
@@ -253,5 +261,6 @@
     </div>
 {% endblock %}
 {% block extra_script %}
+    <script src="{{ request.url_for('arena_static_js', path='filter-bar.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('arena_static_js', path='admin-user-list.js') }}?v={{ app_version }}"></script>
 {% endblock %}

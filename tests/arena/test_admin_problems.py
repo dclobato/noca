@@ -1151,3 +1151,143 @@ async def test_admin_collection_scope_survives_the_trip_into_the_editor(session:
         assert any("collection=interif" in href for href in back_links), (
             "the editor's Back/Cancel must return to the scoped list"
         )
+
+
+@pytest.mark.asyncio
+async def test_problem_list_filters_by_retired_status_and_marks_the_row(session: AsyncSession) -> None:
+    """Retired is its own status, and a retired row says so instead of reading as a draft."""
+    app = _build_admin_app(session)
+    judge = await _create_user(
+        session,
+        email="jretired@test.example",
+        role=ArenaRole.ARENA_JUDGE,
+        can_edit=True,
+    )
+    common = {
+        "caller_id": judge.id,
+        "validator_type": ProblemValidatorType.STANDARD,
+        "source": None,
+        "hide_author_show_source": False,
+        "time_limit_ms": 1000,
+        "memory_limit_kb": 262144,
+        "pids_limit": 64,
+        "output_limit_in_bytes": 65536,
+        "problem_statement": "Statement",
+        "image_b64": None,
+        "image_mime": None,
+        "image_caption": None,
+        "notes": None,
+        "category_ids": [],
+    }
+    live = await admin_problem_service.create_problem(session, title="Live Problem", **common)
+    await admin_problem_service.create_problem(session, title="Draft Problem", **common)
+    retired = await admin_problem_service.create_problem(session, title="Retired Problem", **common)
+    live.enabled = True
+    retired.retired_at = datetime.now(UTC)
+    await session.commit()
+    token = _login_token(app, judge)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+        cookies={"arena_access_token": token},
+    ) as client:
+        retired_only = await client.get("/admin/problems", params={"status": "retired"})
+        disabled_only = await client.get("/admin/problems", params={"status": "disabled"})
+
+    assert "Retired Problem" in retired_only.text
+    assert "Draft Problem" not in retired_only.text
+    assert "Live Problem" not in retired_only.text
+
+    # Retirement implies disabled, so an unqualified "disabled" would swallow it.
+    assert "Draft Problem" in disabled_only.text
+    assert "Retired Problem" not in disabled_only.text
+
+    assert 'class="arena-row-retired"' in retired_only.text
+    assert '<span class="badge text-bg-secondary ms-1">Retired</span>' in retired_only.text
+    # toggle_enabled refuses a retired problem, so the control must not invite the click.
+    assert "Retired — restore it before publishing" in retired_only.text
+
+
+@pytest.mark.asyncio
+async def test_problem_list_legacy_enabled_param_still_filters(session: AsyncSession) -> None:
+    """Bookmarked ?enabled=1 admin URLs predate the status filter and must keep working."""
+    app = _build_admin_app(session)
+    judge = await _create_user(
+        session,
+        email="jlegacy@test.example",
+        role=ArenaRole.ARENA_JUDGE,
+        can_edit=True,
+    )
+    common = {
+        "caller_id": judge.id,
+        "validator_type": ProblemValidatorType.STANDARD,
+        "source": None,
+        "hide_author_show_source": False,
+        "time_limit_ms": 1000,
+        "memory_limit_kb": 262144,
+        "pids_limit": 64,
+        "output_limit_in_bytes": 65536,
+        "problem_statement": "Statement",
+        "image_b64": None,
+        "image_mime": None,
+        "image_caption": None,
+        "notes": None,
+        "category_ids": [],
+    }
+    live = await admin_problem_service.create_problem(session, title="Live Problem", **common)
+    await admin_problem_service.create_problem(session, title="Draft Problem", **common)
+    live.enabled = True
+    await session.commit()
+    token = _login_token(app, judge)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+        cookies={"arena_access_token": token},
+    ) as client:
+        legacy = await client.get("/admin/problems", params={"enabled": "1"})
+
+    assert "Live Problem" in legacy.text
+    assert "Draft Problem" not in legacy.text
+    # The select reflects the legacy value under its new name.
+    assert re.search(r'<option value="enabled"\s+selected>Enabled</option>', legacy.text)
+
+
+@pytest.mark.asyncio
+async def test_problem_list_renders_the_two_tier_filter_bar(session: AsyncSession) -> None:
+    """Secondary filters collapse, and the tier opens when one of them is active."""
+    app = _build_admin_app(session)
+    judge = await _create_user(
+        session,
+        email="jtiers@test.example",
+        role=ArenaRole.ARENA_JUDGE,
+        can_edit=True,
+    )
+    token = _login_token(app, judge)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+        cookies={"arena_access_token": token},
+    ) as client:
+        plain = await client.get("/admin/problems")
+        refined = await client.get("/admin/problems", params={"per_page": "50"})
+
+    assert "data-filter-bar" in plain.text
+    assert "data-filter-more-panel" in plain.text
+    assert "data-filter-chips" in plain.text
+    assert 'data-filter-group="Categories"' in plain.text
+    assert "filter-bar.js" in plain.text
+
+    # Search and Status stay in the always-visible row; the rest move one tier down.
+    primary, secondary = plain.text.split('id="problem-filter-more"', 1)
+    assert 'id="status"' in primary
+    assert 'id="search"' in primary
+    for secondary_field in ('id="collection"', 'id="language"', 'id="editorial"', 'id="per_page"'):
+        assert secondary_field in secondary, secondary_field
+
+    # Collapsed by default, open when it holds an active filter, so no JavaScript
+    # is needed for the state to be visible.
+    assert 'class="collapse arena-filter-more"' in plain.text
+    assert 'class="collapse arena-filter-more show"' in refined.text

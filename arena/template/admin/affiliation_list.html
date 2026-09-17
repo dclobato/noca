@@ -6,7 +6,7 @@
   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 #}
 {% extends "_base.html" %}
-{% from "_macros.html" import render_country_flag, render_decorative_state_flag, render_icon with context %}
+{% from "_macros.html" import filter_more_panel, filter_more_toggle, render_country_flag, render_decorative_state_flag, render_icon with context %}
 {% block title_suffix %}&mdash; Affiliation Management{% endblock %}
 {% block nav_admin_dashboard %}active{% endblock %}
 {% block nav_admin_affiliations %}active{% endblock %}
@@ -31,53 +31,62 @@
                 </button>
             </div>
             {# Filter form #}
+            {% set _more_active = subdivision_code or per_page != 25 %}
             <form method="get"
                   id="affiliation-filter-form"
-                  class="d-flex flex-wrap gap-2 align-items-end mb-3">
-                {% with label="Name", input_type="text", value=search, placeholder="Search affiliations…", autocomplete="off" %}
-                    {% include "_partials/filter_search_field.html" %}
-                {% endwith %}
-                <div>
-                    <label class="form-label form-label-sm mb-1" for="filter-country-code">Country</label>
-                    <select class="form-select form-select-sm"
-                            id="filter-country-code"
-                            name="country_code">
-                        <option value="">— All countries —</option>
-                        {% for c in countries %}
-                            <option value="{{ c.code }}"
-                                    {% if c.code == country_code %}selected{% endif %}>{{ c.name }}</option>
-                        {% endfor %}
-                    </select>
+                  class="arena-filter-bar mb-3"
+                  data-filter-bar>
+                <div class="d-flex flex-wrap gap-2 align-items-end">
+                    {% with label="Name", input_type="text", value=search, placeholder="Search affiliations…", autocomplete="off" %}
+                        {% include "_partials/filter_search_field.html" %}
+                    {% endwith %}
+                    <div>
+                        <label class="form-label form-label-sm mb-1" for="filter-country-code">Country</label>
+                        <select class="form-select form-select-sm"
+                                id="filter-country-code"
+                                name="country_code">
+                            <option value="">— All countries —</option>
+                            {% for c in countries %}
+                                <option value="{{ c.code }}"
+                                        {% if c.code == country_code %}selected{% endif %}>{{ c.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    {% include "_partials/filter_submit_button.html" %}
+                    {{ filter_more_toggle("affiliation-filter-more", _more_active) }}
+                    {% set _filters_active = search or country_code or _more_active %}
+                    {% with clear_url=request.url_for("arena_admin_affiliation_list"), filters_active=_filters_active %}
+                        {% include "_partials/filter_clear_link.html" %}
+                    {% endwith %}
                 </div>
-                <div>
-                    <label class="form-label form-label-sm mb-1" for="filter-subdivision-code">Subdivision</label>
-                    <select class="form-select form-select-sm"
-                            id="filter-subdivision-code"
-                            name="subdivision_code"
-                            {% if not country_code %}disabled{% endif %}>
-                        <option value="">— Subdivision —</option>
-                        {% for s in subdivisions %}
-                            <option value="{{ s.code }}"
-                                    {% if s.code == subdivision_code %}selected{% endif %}>{{ s.name }}</option>
-                        {% endfor %}
-                    </select>
-                </div>
-                <div>
-                    <label class="form-label form-label-sm mb-1" for="per_page">Per page</label>
-                    <select class="form-select form-select-sm"
-                            id="per_page"
-                            name="per_page"
-                            onchange="this.form.submit()">
-                        {% for n in [10, 25, 50, 100] %}
-                            <option value="{{ n }}" {% if per_page == n %}selected{% endif %}>{{ n }}</option>
-                        {% endfor %}
-                    </select>
-                </div>
-                {% include "_partials/filter_submit_button.html" %}
-                {% set _filters_active = search or country_code or subdivision_code or per_page != 25 %}
-                {% with clear_url=request.url_for("arena_admin_affiliation_list"), filters_active=_filters_active %}
-                    {% include "_partials/filter_clear_link.html" %}
-                {% endwith %}
+                <div class="arena-filter-chips" data-filter-chips></div>
+                {% call filter_more_panel("affiliation-filter-more", _more_active) %}
+                    <div>
+                        <label class="form-label form-label-sm mb-1" for="filter-subdivision-code">Subdivision</label>
+                        <select class="form-select form-select-sm"
+                                id="filter-subdivision-code"
+                                name="subdivision_code"
+                                {% if not country_code %}disabled{% endif %}>
+                            <option value="">— Subdivision —</option>
+                            {% for s in subdivisions %}
+                                <option value="{{ s.code }}"
+                                        {% if s.code == subdivision_code %}selected{% endif %}>{{ s.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="form-label form-label-sm mb-1" for="per_page">Per page</label>
+                        <select class="form-select form-select-sm"
+                                id="per_page"
+                                name="per_page"
+                                data-filter-default="25"
+                                data-filter-autosubmit>
+                            {% for n in [10, 25, 50, 100] %}
+                                <option value="{{ n }}" {% if per_page == n %}selected{% endif %}>{{ n }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                {% endcall %}
             </form>
             <p class="text-muted small mb-2">{{ pagination.total }} affiliation{{ 's' if pagination.total != 1 else '' }}</p>
             {% with pagination=pagination, page_param="page", label="Affiliation list pagination", nav_margin="mb-2" %}
@@ -511,6 +520,7 @@
     <script src="{{ request.url_for('static_vendor', path='echarts.min.js') }}"></script>
     <script src="{{ request.url_for('static_shared_js', path='noca-echarts-theme.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('static_shared_js', path='highlight-row.js') }}?v={{ app_version }}"></script>
+    <script src="{{ request.url_for('arena_static_js', path='filter-bar.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('arena_static_js', path='admin-affiliations.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('arena_static_js', path='admin-affiliations-logo.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('arena_static_js', path='arena-rating-history-chart.js') }}?v={{ app_version }}"></script>

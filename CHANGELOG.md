@@ -4,6 +4,20 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [22.1.0] - 2026-09-17
+
+### Features
+
+- **arena:** Mark retired problems and restructure the admin filter bar
+
+### Bug Fixes
+
+- **shared:** Add Ruby and Bash editor starter code
+- **arena:** Surface retirement on the problem detail page
+- **arena:** Keep encrypted account columns out of the lock helper
+
+
+
 ## [22.0.0] - 2026-09-16
 
 ### ⚠ Breaking Changes

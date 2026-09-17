@@ -234,6 +234,16 @@ _DEFAULT_STUBS: dict[str, str] = {
         "end program main\n"
     ),
     "swift": ("while let line = readLine(strippingNewline: true) {\n    print(line)\n}\n"),
+    "ruby": ("while (line = $stdin.gets)\n  print line\nend\n"),
+    "bash": (
+        "#!/bin/bash\n"
+        "\n"
+        "# -r keeps backslashes literal; the trailing [[ -n ]] emits a final line\n"
+        "# that is not terminated by a newline.\n"
+        "while IFS= read -r line || [[ -n $line ]]; do\n"
+        '    printf "%s\\n" "$line"\n'
+        "done\n"
+    ),
     "perl": ("use strict;\nuse warnings;\n\nwhile (my $line = <STDIN>) {\n    print $line;\n}\n"),
     "scala": (
         "import scala.io.StdIn\n"

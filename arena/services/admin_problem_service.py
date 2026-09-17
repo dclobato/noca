@@ -103,6 +103,7 @@ class ProblemListItem:
     arena_number: int
     title: str
     enabled: bool
+    retired: bool
     public_tc_count: int
     private_tc_count: int
     difficulty: DifficultyDisplay
@@ -256,7 +257,7 @@ async def list_problems_paginated(
     collection_id: str | None = None,
     owner_id: str | None = None,
     language: StatementLanguage | None = None,
-    enabled: bool | None = None,
+    status: str = "",
     editorial: str | None = None,
     sort_by: str = "",
     caller_id: str,
@@ -274,7 +275,9 @@ async def list_problems_paginated(
         collection_id: Restrict to problems filed under this collection. None = no filter.
         owner_id: Restrict to a specific owner (admin-only filter). None = no filter.
         language: Restrict to problems whose statement is in this language. None = no filter.
-        enabled: Restrict to enabled (True) or disabled (False) problems. None = no filter.
+        status: Restrict by lifecycle state -- ``"enabled"``, ``"disabled"`` (disabled but
+            not retired), or ``"retired"``. ``""`` = no filter. Retirement implies disabled,
+            so the three values partition the problem base.
         editorial: Restrict by editorial state -- ``"none"`` for problems with no editorial
             text, or one of ``"never"``/``"always"``/``"after_ac"`` for problems that have
             editorial text under that release policy. None = no filter.
@@ -304,8 +307,16 @@ async def list_problems_paginated(
     if language is not None:
         filtered_problem_ids = filtered_problem_ids.where(ArenaProblem.statement_language == language)
 
-    if enabled is not None:
-        filtered_problem_ids = filtered_problem_ids.where(ArenaProblem.enabled == enabled)
+    if status == "enabled":
+        filtered_problem_ids = filtered_problem_ids.where(ArenaProblem.enabled.is_(True))
+    elif status == "disabled":
+        # ck_arena_problems_retired_disabled makes retired imply disabled, so an
+        # unqualified "disabled" would swallow the retired problems the third value names.
+        filtered_problem_ids = filtered_problem_ids.where(
+            ArenaProblem.enabled.is_(False), ArenaProblem.retired_at.is_(None)
+        )
+    elif status == "retired":
+        filtered_problem_ids = filtered_problem_ids.where(ArenaProblem.retired_at.is_not(None))
 
     if editorial == "none":
         filtered_problem_ids = filtered_problem_ids.where(ArenaProblem.editorial.is_(None))
@@ -371,6 +382,7 @@ async def list_problems_paginated(
             ArenaProblem.arena_number,
             ArenaProblem.title,
             ArenaProblem.enabled,
+            ArenaProblem.retired_at,
             ArenaProblem.validator_type,
             ArenaProblem.editorial,
             ArenaProblem.editorial_release_policy,
@@ -402,6 +414,7 @@ async def list_problems_paginated(
                 arena_number=row.arena_number,
                 title=row.title,
                 enabled=row.enabled,
+                retired=row.retired_at is not None,
                 public_tc_count=public_tc_count,
                 private_tc_count=private_tc_count,
                 difficulty=difficulty_display(row.rating_value, row.attempted_users, row.expected_difficulty),

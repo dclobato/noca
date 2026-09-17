@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from typing import cast
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -192,12 +193,15 @@ async def purge_preview(
         impact = await lifecycle.inspect_problem_impact(session, problem_id)
     except lifecycle.ProblemLifecycleNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Problem not found") from exc
-    return HTMLResponse(
-        request.app.state.arena_templates.get_template("admin/problem_purge.html").render(
-            request=request,
-            current_user=current_user,
-            impact=impact,
-        )
+    # TemplateResponse, not a bare get_template().render(): the flash helper is a
+    # Starlette context processor, so a direct render leaves _macros.html without it.
+    return cast(
+        HTMLResponse,
+        request.app.state.arena_templates.TemplateResponse(
+            request,
+            "admin/problem_purge.html",
+            {"current_user": current_user, "impact": impact},
+        ),
     )
 
 

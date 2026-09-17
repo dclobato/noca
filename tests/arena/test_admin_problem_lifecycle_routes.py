@@ -337,6 +337,25 @@ async def test_purge_is_closed_to_a_problem_editor(session: AsyncSession) -> Non
 
 
 @pytest.mark.asyncio
+async def test_purge_preview_renders_for_an_administrator(session: AsyncSession) -> None:
+    """The preview must actually render: it extends _base.html, flash macro included.
+
+    The other preview tests stop at 403 and 404, so a template-context gap in the
+    success path -- such as rendering outside TemplateResponse, which skips the
+    fastapi-flash context processor -- reached production unnoticed.
+    """
+    app = build_admin_app(session)
+    admin = await _actor(session, role=ArenaRole.ARENA_ADMIN)
+    problem_id = await _make_problem(session, admin.id)
+
+    async with _client(app, admin) as client:
+        preview = await client.get(f"/admin/problems/{problem_id}/purge")
+
+    assert preview.status_code == 200
+    assert "Purge problem #" in preview.text
+
+
+@pytest.mark.asyncio
 async def test_purge_reports_a_missing_problem_as_not_found(session: AsyncSession) -> None:
     """Both halves answer alike when the problem is already gone."""
     app = build_admin_app(session)

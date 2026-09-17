@@ -150,7 +150,10 @@ Arena account deletion coordinates with both ends of this flow through
 `shared.services.arena_account_lifecycle`. Submission creation locks and freshly
 checks the user immediately before inserting. The route's authentication gate
 has already required an active account. The autojudge locks the
-same user, then the submission, before it stores a completed judgment. If either
+same user, then the submission, before it stores a completed judgment. That user
+lock reads the primary key alone: the autojudge needs to know only whether the
+account still exists, and it runs without a `SecretsManager`, so it must not
+load the account's encrypted columns. If either
 writer acquired the user lock first, deletion waits and then removes what it
 wrote; if deletion acquired it first, the writer resumes to a missing account
 and writes nothing. Because deactivation and deletion are atomic, no other

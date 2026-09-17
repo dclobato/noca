@@ -581,7 +581,7 @@ async def test_category_slug_filter_uses_or_semantics(session: AsyncSession) -> 
 
 
 @pytest.mark.asyncio
-async def test_enabled_filter(session: AsyncSession) -> None:
+async def test_status_filter(session: AsyncSession) -> None:
     author = await _make_user(session)
     enabled_problem = await admin_problem_service.create_problem(
         session,
@@ -626,7 +626,7 @@ async def test_enabled_filter(session: AsyncSession) -> None:
         session,
         page=1,
         per_page=25,
-        enabled=True,
+        status="enabled",
         caller_id=author.id,
         is_admin=True,
     )
@@ -636,7 +636,7 @@ async def test_enabled_filter(session: AsyncSession) -> None:
         session,
         page=1,
         per_page=25,
-        enabled=False,
+        status="disabled",
         caller_id=author.id,
         is_admin=True,
     )
@@ -651,6 +651,50 @@ async def test_enabled_filter(session: AsyncSession) -> None:
     )
     titles = {item.title for item in pagination.items}
     assert titles == {"Enabled Problem", "Disabled Problem"}
+
+
+@pytest.mark.asyncio
+async def test_retired_is_its_own_status_and_leaves_disabled(session: AsyncSession) -> None:
+    """Retirement implies disabled, so "disabled" must not swallow retired problems."""
+    author = await _make_user(session)
+    common = {
+        "caller_id": author.id,
+        "validator_type": ProblemValidatorType.STANDARD,
+        "source": None,
+        "hide_author_show_source": False,
+        "time_limit_ms": 1000,
+        "memory_limit_kb": 262144,
+        "pids_limit": 64,
+        "output_limit_in_bytes": 65536,
+        "problem_statement": "Hello world",
+        "image_b64": None,
+        "image_mime": None,
+        "image_caption": None,
+        "notes": None,
+        "category_ids": [],
+    }
+    live = await admin_problem_service.create_problem(session, title="Live", **common)
+    await admin_problem_service.create_problem(session, title="Draft", **common)
+    retired = await admin_problem_service.create_problem(session, title="Retired", **common)
+    live.enabled = True
+    retired.retired_at = datetime.now(UTC)
+    await session.flush()
+
+    async def _titles(status: str) -> set[str]:
+        pagination = await admin_problem_service.list_problems_paginated(
+            session, page=1, per_page=25, status=status, caller_id=author.id, is_admin=True
+        )
+        return {item.title for item in pagination.items}
+
+    assert await _titles("enabled") == {"Live"}
+    assert await _titles("disabled") == {"Draft"}
+    assert await _titles("retired") == {"Retired"}
+    assert await _titles("") == {"Live", "Draft", "Retired"}
+
+    pagination = await admin_problem_service.list_problems_paginated(
+        session, page=1, per_page=25, status="retired", caller_id=author.id, is_admin=True
+    )
+    assert pagination.items[0].retired is True
 
 
 @pytest.mark.asyncio

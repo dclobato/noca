@@ -64,6 +64,7 @@ from arena.services.arena_problem_set_service import (
     problem_accepting_set_for_user,
 )
 from arena.services.pagination_service import parse_page
+from arena.services.problem_access_service import accepts_free_practice
 from arena.services.statement_language_service import safe_statement_language
 from arena.services.submission_service import (
     ArenaSubmissionRateLimitError,
@@ -551,6 +552,11 @@ async def arena_problem_detail(
             back_collection_slug=back_collection_slug,
         )
 
+    # A retired or disabled problem keeps serving its existing assignments, so the
+    # editor is offered only when create_arena_submission would actually accept it.
+    free_practice_open = accepts_free_practice(enabled=problem.enabled, retired_at=problem.retired_at)
+    can_submit = free_practice_open or accepting_set is not None
+
     templates = request.app.state.arena_templates
     return _html(
         templates.TemplateResponse(
@@ -558,6 +564,8 @@ async def arena_problem_detail(
             "problems/problem_detail.html",
             {
                 "current_user": current_user,
+                "free_practice_open": free_practice_open,
+                "can_submit": can_submit,
                 "problem": problem,
                 "author_info": author_info,
                 "sample_test_cases": sample_test_cases,

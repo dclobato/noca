@@ -6,7 +6,7 @@
   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 #}
 {% extends "_base.html" %}
-{% from "_macros.html" import render_icon with context %}
+{% from "_macros.html" import filter_more_panel, filter_more_toggle, render_icon with context %}
 {% block title_suffix %}&mdash; Category Management{% endblock %}
 {% block nav_admin_dashboard %}active{% endblock %}
 {% block nav_admin_categories %}active{% endblock %}
@@ -26,24 +26,34 @@
                     Add new category
                 </button>
             </div>
-            <form method="get" class="d-flex flex-wrap gap-2 align-items-end mb-3">
-                {% with label="Search", value=search, placeholder="Category name…" %}
-                    {% include "_partials/filter_search_field.html" %}
-                {% endwith %}
-                <div>
-                    <label class="form-label form-label-sm mb-1" for="per_page">Per page</label>
-                    <select class="form-select form-select-sm" id="per_page" name="per_page">
-                        {% for n in [10, 25, 50, 100] %}
-                            <option value="{{ n }}" {% if per_page == n %}selected{% endif %}>{{ n }}</option>
-                        {% endfor %}
-                    </select>
+            <form method="get" class="arena-filter-bar mb-3" data-filter-bar>
+                <div class="d-flex flex-wrap gap-2 align-items-end">
+                    {% set _more_active = per_page != 25 %}
+                    {% with label="Search", value=search, placeholder="Category name…" %}
+                        {% include "_partials/filter_search_field.html" %}
+                    {% endwith %}
+                    {% include "_partials/filter_submit_button.html" %}
+                    {{ filter_more_toggle("category-list-more", _more_active) }}
+                    {% set _filters_active = search or _more_active or sort_by != 'name_asc' %}
+                    {% with clear_url=request.url_for("arena_admin_category_list"), filters_active=_filters_active %}
+                        {% include "_partials/filter_clear_link.html" %}
+                    {% endwith %}
                 </div>
+                <div class="arena-filter-chips" data-filter-chips></div>
+                {% call filter_more_panel("category-list-more", _more_active) %}
+                    <div>
+                        <label class="form-label form-label-sm mb-1" for="per_page">Per page</label>
+                        <select class="form-select form-select-sm"
+                                id="per_page"
+                                name="per_page"
+                                data-filter-default="25">
+                            {% for n in [10, 25, 50, 100] %}
+                                <option value="{{ n }}" {% if per_page == n %}selected{% endif %}>{{ n }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                {% endcall %}
                 <input type="hidden" name="sort_by" value="{{ sort_by }}">
-                {% include "_partials/filter_submit_button.html" %}
-                {% set _filters_active = search or per_page != 25 or sort_by != 'name_asc' %}
-                {% with clear_url=request.url_for("arena_admin_category_list"), filters_active=_filters_active %}
-                    {% include "_partials/filter_clear_link.html" %}
-                {% endwith %}
             </form>
             <p class="text-muted small mb-2">{{ pagination.total }} categor{{ 'ies' if pagination.total != 1 else 'y' }}</p>
             {% with pagination=pagination, page_param="page", label="Category list pagination", nav_margin="mb-2" %}
@@ -353,5 +363,6 @@
     <script src="{{ request.url_for('static_shared_js', path='slugify.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('static_shared_js', path='swatch-color.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('arena_static_js', path='taxonomy-slug.js') }}?v={{ app_version }}"></script>
+    <script src="{{ request.url_for('arena_static_js', path='filter-bar.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('arena_static_js', path='admin-taxonomy-list.js') }}?v={{ app_version }}"></script>
 {% endblock %}

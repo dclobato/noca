@@ -87,30 +87,53 @@ controles de paginação.
 
 ### Estrutura da Barra de Filtros
 
+A barra tem **dois níveis**. O nível primário — sempre visível — carrega a busca e,
+no máximo, o filtro pelo qual a lista é lida com mais frequência. Os demais filtros
+ficam no nível secundário, recolhível. Sem essa separação, cada filtro novo alarga a
+única linha que todo operador lê primeiro, e nenhum controle se destaca.
+
 ```jinja2
-<form method="get" class="d-flex flex-wrap gap-2 align-items-end mb-3" id="<entity>-filter-form">
-    {% with label="Search", value=search, placeholder="…" %}
-        {% include "_partials/filter_search_field.html" %}
-    {% endwith %}
+{% set _more_active = <filtros_secundarios> or per_page != 25 %}
+<form method="get" class="arena-filter-bar mb-3" id="<entity>-filter-form" data-filter-bar>
+    <div class="d-flex flex-wrap gap-2 align-items-end">
+        {% with label="Search", value=search, placeholder="…" %}
+            {% include "_partials/filter_search_field.html" %}
+        {% endwith %}
 
-    {# Outros filtros opcionais (selects, dropdowns, etc.) #}
+        {# No máximo um filtro definidor da página (ex.: Status, Verdict, Role) #}
 
-    <div>
-        <label class="form-label form-label-sm mb-1" for="per_page">Per page</label>
-        <select class="form-select form-select-sm" id="per_page" name="per_page">
-            {% for n in [10, 25, 50, 100] %}
-                <option value="{{ n }}" {% if per_page == n %}selected{% endif %}>{{ n }}</option>
-            {% endfor %}
-        </select>
+        {% include "_partials/filter_submit_button.html" %}
+        {{ filter_more_toggle("<entity>-filter-more", _more_active) }}
+
+        {% set _filters_active = search or <filtro_primario> or _more_active %}
+        {% with clear_url=request.url_for("arena_admin_<entity>_list"), filters_active=_filters_active %}
+            {% include "_partials/filter_clear_link.html" %}
+        {% endwith %}
     </div>
 
-    {% include "_partials/filter_submit_button.html" %}
+    <div class="arena-filter-chips" data-filter-chips></div>
 
-    {% set _filters_active = search or <other_filters> or per_page != 25 %}
-    {% with clear_url=request.url_for("arena_admin_<entity>_list"), filters_active=_filters_active %}
-        {% include "_partials/filter_clear_link.html" %}
-    {% endwith %}
+    {% call filter_more_panel("<entity>-filter-more", _more_active) %}
+        {# Filtros de refinamento: selects, dropdowns, datas, per_page #}
+        <div>
+            <label class="form-label form-label-sm mb-1" for="per_page">Per page</label>
+            <select class="form-select form-select-sm"
+                    id="per_page"
+                    name="per_page"
+                    data-filter-default="25">
+                {% for n in [10, 25, 50, 100] %}
+                    <option value="{{ n }}" {% if per_page == n %}selected{% endif %}>{{ n }}</option>
+                {% endfor %}
+            </select>
+        </div>
+    {% endcall %}
 </form>
+```
+
+Importe os dois macros no topo do template:
+
+```jinja2
+{% from "_macros.html" import filter_more_panel, filter_more_toggle, render_icon with context %}
 ```
 
 **Regras:**
@@ -126,6 +149,26 @@ controles de paginação.
 - `_filters_active` deve incluir **todos** os filtros da página (search, selects, per_page se != 25, etc.)
 - O link "Clear filters" deve estar sempre presente (habilitado ou desabilitado)
 
+**Regras dos dois níveis:**
+- O `<form>` leva `arena-filter-bar` e `data-filter-bar`; a linha primária é um
+  `div.d-flex.flex-wrap.gap-2.align-items-end` dentro dele.
+- No nível primário ficam apenas a busca, **no máximo um** filtro definidor da página,
+  o botão Filter, o botão "More filters" e o link "Clear filters".
+- Páginas cujo eixo é um intervalo de datas (histórico, uso) mantêm `date_from`/`date_to`
+  no nível primário: é por eles que a lista é lida, e o Flatpickr não precisa posicionar
+  calendário dentro de um container recolhido.
+- O painel abre sozinho quando um de seus filtros está ativo (`_more_active`), portanto o
+  estado é legível **sem JavaScript**. A tira de chips é o aprimoramento por cima disso.
+- Controles cujo padrão não é vazio declaram `data-filter-default` (ex.: `per_page` = `"25"`,
+  `sort_dir` = `"desc"`). É assim que `filter-bar.js` distingue ativo de padrão.
+- Um conjunto de controles que significa **um** filtro (ex.: os checkboxes de categoria)
+  fica dentro de um wrapper `data-filter-group="<Rótulo>"` e vira um único chip.
+- Página com um único filtro secundário ainda usa o painel: a consistência entre as listas
+  vale mais que a economia de um clique.
+- Nunca use `onchange="this.form.submit()"` — as regras de frontend do projeto proíbem
+  JavaScript inline executável. Use `data-filter-autosubmit`, tratado por `filter-bar.js`.
+- Inclua `filter-bar.js` no bloco `extra_script` da página.
+
 ### Exemplos Reais
 
 | Template | Referência |
@@ -136,6 +179,8 @@ controles de paginação.
 | `arena/template/admin/affiliation_list.html` | Com filtros de country/subdivision |
 | `arena/template/admin/user_list.html` | Sem botão de criação |
 | `arena/template/problems/problem_list.html` | Versão pública (sem painel admin) |
+| `arena/template/admin/dashboard_submissions.html` | Maior conjunto de filtros (Verdict primário, oito secundários) |
+| `arena/template/admin/dashboard_login_history.html` | Intervalo de datas no nível primário |
 
 ### Checklist de Implementação
 
@@ -146,6 +191,15 @@ controles de paginação.
 - [ ] Botão de filtro com `btn btn-secondary btn-sm` + ícone `filter_list` + label "Filter"
 - [ ] Link "Clear filters" com lógica `_filters_active` cobrindo todos os filtros
 - [ ] `_filters_active` inclui todos os campos de filtro relevantes da página
+- [ ] `<form>` com `arena-filter-bar` + `data-filter-bar` e linha primária em `div.d-flex`
+- [ ] Nível primário com busca + no máximo um filtro definidor da página
+- [ ] `filter_more_toggle` / `filter_more_panel` importados e usados, com o mesmo `panel_id`
+- [ ] `_more_active` cobre todos os filtros do painel, para ele abrir sem JavaScript
+- [ ] `data-filter-default` em todo controle com padrão não vazio
+- [ ] `data-filter-group` em conjuntos que significam um único filtro
+- [ ] `<div class="arena-filter-chips" data-filter-chips></div>` presente
+- [ ] `filter-bar.js` incluído no `extra_script`
+- [ ] Nenhum `onchange` inline; auto-submit via `data-filter-autosubmit`
 
 ---
 

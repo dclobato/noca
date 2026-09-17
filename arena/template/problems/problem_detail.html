@@ -122,6 +122,26 @@
     {% endif %}
 </div>
 </div>
+{% if not free_practice_open %}
+    {# ────────────────── Lifecycle banner ────────────────── #}
+    <div class="alert alert-warning d-flex align-items-start gap-2 mb-3"
+         id="problem-lifecycle-banner"
+         role="alert">
+        {{ render_icon(icon="archive" if problem.retired_at else "visibility_off") }}
+        <span>
+            {% if problem.retired_at %}
+                This problem was retired on
+                {{ arena_format_datetime(problem.retired_at, current_user) }}.
+            {% else %}
+                This problem is disabled.
+            {% endif %}
+            It no longer appears in the problem list or in assignment pickers, and it
+            no longer accepts practice submissions. Existing problem-set assignments
+            keep working.
+            {% if problem.retired_at %}Only an administrator can restore it.{% endif %}
+        </span>
+    </div>
+{% endif %}
 {% if accepting_set %}
     {# ── Problem set banner ────────────────────────────────────────────── #}
     <div class="alert alert-info d-flex align-items-center gap-2 mb-3"
@@ -478,7 +498,18 @@
     </div>
     {# ── Right: submission panel ──────────────────────────────────── #}
     <div id="solution-panel" class="arena-problem-workspace-panel">
-        {% if current_user %}
+        {% if current_user and not can_submit %}
+            <div class="arena-card" id="problem-submission-closed">
+                <p class="mb-0 text-muted small d-flex align-items-start gap-2">
+                    {{ render_icon(icon="lock") }}
+                    <span>
+                        This problem no longer accepts submissions. It stays readable
+                        because of your earlier work on it or the class sets that
+                        reference it.
+                    </span>
+                </p>
+            </div>
+        {% elif current_user %}
             <form id="submit-form"
                   method="post"
                   action="{{ request.url_for('arena_problem_submit', arena_number=problem.arena_number) }}"
@@ -510,7 +541,20 @@
                             </div>
                         </div>
                     </div>
-                    {% if accepting_set %}
+                    {% if accepting_set and not free_practice_open %}
+                        {# The assignment is the only way in, so the tie is not optional. #}
+                        <input type="hidden"
+                               name="problem_set_id"
+                               value="{{ accepting_set.set_id }}">
+                        <p class="text-muted small mb-0 d-flex align-items-start gap-2">
+                            {{ render_icon(icon="assignment_turned_in") }}
+                            <span>
+                                This submission goes to problem set
+                                <strong>{{ accepting_set.name }}</strong> (your teacher will see it).
+                                The problem accepts submissions only through this assignment.
+                            </span>
+                        </p>
+                    {% elif accepting_set %}
                         {# Auto opt-in to share this submission with the problem set's teacher #}
                         <div class="form-check">
                             <input class="form-check-input"

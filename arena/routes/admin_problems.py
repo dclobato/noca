@@ -38,7 +38,7 @@ from arena.routes.admin_problem_form_views import (
     html_response,
     is_admin,
     parse_editorial_filter,
-    parse_enabled_filter,
+    parse_status_filter,
     problem_list_url,
     render_problem_form,
     return_state,
@@ -98,6 +98,7 @@ async def admin_problem_list(
     category_slugs: list[str] | None = Query(None),
     collection: str = "",
     language: str = "",
+    status: str = "",
     enabled: str = "",
     editorial: str = "",
     current_user: ArenaUser = Depends(require_arena_problem_editor),
@@ -108,7 +109,8 @@ async def admin_problem_list(
     is_adm = is_admin(current_user)
     effective_language = safe_statement_language(language)
     effective_sort = _effective_problem_sort(sort_by, search)
-    effective_enabled = parse_enabled_filter(enabled)
+    # `enabled` stays accepted so bookmarked ?enabled=1|0 admin URLs keep filtering.
+    effective_status = parse_status_filter(status or enabled)
     effective_editorial = parse_editorial_filter(editorial)
 
     # Unknown slug means "no such scope"; the admin list simply shows nothing
@@ -124,7 +126,7 @@ async def admin_problem_list(
         collection_id=scoped_collection.id if scoped_collection else None,
         owner_id=owner_id if (is_adm and owner_id) else None,
         language=effective_language,
-        enabled=effective_enabled,
+        status=effective_status,
         editorial=effective_editorial or None,
         sort_by=effective_sort,
         caller_id=current_user.id,
@@ -148,7 +150,7 @@ async def admin_problem_list(
                 "selected_category_slugs": set(category_slugs or []),
                 "language": effective_language.value if effective_language else "",
                 "statement_languages": list(StatementLanguage),
-                "selected_enabled": enabled if enabled in ("1", "0") else "",
+                "selected_status": effective_status,
                 "selected_editorial": effective_editorial,
                 "editorial_release_policies": list(ArenaEditorialReleasePolicy),
                 "editorial_policy_icons": EDITORIAL_POLICY_ICONS,
@@ -177,7 +179,7 @@ async def admin_problem_new(
     category_slugs: list[str] | None = Query(None),
     collection: str = "",
     language: str = "",
-    enabled: str = "",
+    status: str = "",
     editorial: str = "",
     next: str = Query(""),
     tab: str = Query(""),
@@ -202,7 +204,7 @@ async def admin_problem_new(
         category_slugs=category_slugs,
         collection=collection,
         language=language,
-        enabled=enabled,
+        status=status,
         editorial=editorial,
         next_path=safe_next,
     )
@@ -219,7 +221,7 @@ async def admin_problem_new(
         category_slugs=category_slugs,
         collection=collection,
         language=language,
-        enabled=enabled,
+        status=status,
         editorial=editorial,
     )
     return render_problem_form(
@@ -255,7 +257,7 @@ async def admin_problem_new(
             category_slugs=category_slugs,
             collection=collection,
             language=language,
-            enabled=enabled,
+            status=status,
             editorial=editorial,
         ),
         current_user=current_user,
@@ -281,7 +283,7 @@ async def admin_problem_edit(
     category_slugs: list[str] | None = Query(None),
     collection: str = "",
     language: str = "",
-    enabled: str = "",
+    status: str = "",
     editorial: str = "",
     next: str = Query(""),
     tab: str = Query(""),
@@ -318,7 +320,7 @@ async def admin_problem_edit(
         category_slugs=category_slugs,
         collection=collection,
         language=language,
-        enabled=enabled,
+        status=status,
         editorial=editorial,
     )
     return render_problem_form(
@@ -359,7 +361,7 @@ async def admin_problem_edit(
             category_slugs=category_slugs,
             collection=collection,
             language=language,
-            enabled=enabled,
+            status=status,
             editorial=editorial,
         ),
         problem_owner=problem_owner,
@@ -382,7 +384,7 @@ async def admin_problem_toggle_enabled(
     category_slugs: list[str] | None = Query(None),
     collection: str = Query(""),
     language: str = Query(""),
-    enabled: str = Query(""),
+    status: str = Query(""),
     editorial: str = Query(""),
     current_user: ArenaUser = Depends(require_arena_problem_editor),
     session: AsyncSession = Depends(get_db),
@@ -411,7 +413,7 @@ async def admin_problem_toggle_enabled(
             category_slugs=category_slugs,
             collection=collection,
             language=language,
-            enabled=enabled,
+            status=status,
             editorial=editorial,
             anchor=problem.id,
         ),
@@ -485,7 +487,7 @@ async def admin_problem_delete(
     category_slugs: list[str] = Form(default=[]),
     collection: str = Form(""),
     language: str = Form(""),
-    enabled: str = Form(""),
+    status: str = Form(""),
     editorial: str = Form(""),
     current_user: ArenaUser = Depends(require_arena_problem_editor),
     session: AsyncSession = Depends(get_db),
@@ -567,7 +569,7 @@ async def admin_problem_delete(
             category_slugs=category_slugs,
             collection=collection,
             language=language,
-            enabled=enabled,
+            status=status,
             editorial=editorial,
         ),
         status_code=303,

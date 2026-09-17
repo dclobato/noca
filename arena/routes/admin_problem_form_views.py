@@ -188,13 +188,25 @@ def effective_per_page(value: str | None) -> int:
     return effective if effective in ALLOWED_PER_PAGE else DEFAULT_PER_PAGE
 
 
-def parse_enabled_filter(value: str) -> bool | None:
-    """Return the tri-state enabled/disabled filter as ``bool | None`` (None = all)."""
-    if value == "1":
-        return True
-    if value == "0":
-        return False
-    return None
+_STATUS_FILTER_VALUES = frozenset({"enabled", "disabled", "retired"})
+
+# The filter was once ``enabled=1|0``. Bookmarked and shared admin URLs still carry
+# those, so they keep working; ``0`` maps to "disabled", which no longer includes
+# retired problems now that they have a value of their own.
+_LEGACY_STATUS_VALUES = {"1": "enabled", "0": "disabled"}
+
+
+def parse_status_filter(value: str) -> str:
+    """Return a valid lifecycle status filter, or ``""`` when unrecognized (= all).
+
+    Args:
+        value: Raw ``status`` query parameter, or a legacy ``enabled`` value.
+
+    Returns:
+        str: One of ``"enabled"``, ``"disabled"``, ``"retired"``, or ``""`` for no filter.
+    """
+    normalized = _LEGACY_STATUS_VALUES.get(value, value)
+    return normalized if normalized in _STATUS_FILTER_VALUES else ""
 
 
 _EDITORIAL_FILTER_VALUES = frozenset({"none", "never", "always", "after_ac"})
@@ -239,7 +251,7 @@ def problem_list_url(
     category_slugs: list[str] | None = None,
     collection: str = "",
     language: str = "",
-    enabled: str = "",
+    status: str = "",
     editorial: str = "",
     anchor: str | None = None,
 ) -> str:
@@ -259,8 +271,8 @@ def problem_list_url(
         params["collection"] = collection
     if language:
         params["language"] = language
-    if enabled:
-        params["enabled"] = enabled
+    if status:
+        params["status"] = status
     if editorial:
         params["editorial"] = editorial
     qs_parts = urlencode(params)
@@ -284,7 +296,7 @@ def problem_edit_url(
     category_slugs: list[str] | None = None,
     collection: str = "",
     language: str = "",
-    enabled: str = "",
+    status: str = "",
     editorial: str = "",
     next_url: str = "",
 ) -> str:
@@ -306,8 +318,8 @@ def problem_edit_url(
         params["collection"] = collection
     if language:
         params["language"] = language
-    if enabled:
-        params["enabled"] = enabled
+    if status:
+        params["status"] = status
     if editorial:
         params["editorial"] = editorial
     if next_url:
@@ -458,7 +470,7 @@ def return_state(
     category_slugs: list[str] | None,
     collection: str = "",
     language: str = "",
-    enabled: str = "",
+    status: str = "",
     editorial: str = "",
 ) -> dict[str, Any]:
     """Build the hidden return-state dict that preserves list filters across the form."""
@@ -471,7 +483,7 @@ def return_state(
         "category_slugs": category_slugs or [],
         "collection": collection,
         "language": language,
-        "enabled": enabled,
+        "status": status,
         "editorial": editorial,
     }
 

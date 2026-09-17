@@ -36,13 +36,44 @@ async def lock_arena_username(database: Database, username: str) -> None:
     await acquire_arena_transaction_lock(database, f"arena:username:{username}")
 
 
-async def lock_arena_user(database: Database, user_id: str) -> RowMapping | None:
-    """Lock and freshly read an account before writing any of its descendants."""
-    return (
-        (await database.execute(select(arena_users).where(arena_users.c.id == user_id).with_for_update()))
-        .mappings()
-        .first()
-    )
+async def lock_arena_user(database: Database, user_id: str) -> str | None:
+    """Lock an account before writing any of its descendants.
+
+    Reads the primary key and nothing else: the lock exists so a writer can find
+    out whether the account still exists, not to tell it anything about the
+    account. Selecting the whole row would also load the account's
+    ``EncryptedString`` columns, and decrypting those requires a SecretsManager
+    that background writers such as autojudge neither hold nor need in order to
+    take a row lock. A caller that does need the account's data reads it with
+    :func:`read_locked_arena_user` once this lock is held.
+
+    Args:
+        database: Connection or session running the caller's transaction.
+        user_id: Identifier of the account to lock.
+
+    Returns:
+        str | None: The locked account's id, or None when it no longer exists.
+    """
+    return await database.scalar(select(arena_users.c.id).where(arena_users.c.id == user_id).with_for_update())
+
+
+async def read_locked_arena_user(database: Database, user_id: str) -> RowMapping | None:
+    """Read every column of an account already locked in this transaction.
+
+    Separate from :func:`lock_arena_user` because the full row includes
+    ``EncryptedString`` columns: only a caller that initialised a SecretsManager
+    may read it. Takes no lock of its own, so the caller must have locked the
+    account first.
+
+    Args:
+        database: Connection or session running the caller's transaction.
+        user_id: Identifier of the account to read.
+
+    Returns:
+        RowMapping | None: Every column of the account, or None when the account
+        no longer exists.
+    """
+    return (await database.execute(select(arena_users).where(arena_users.c.id == user_id))).mappings().first()
 
 
 async def lock_arena_submission(database: Database, submission_id: str) -> bool:

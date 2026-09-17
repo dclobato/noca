@@ -26,7 +26,12 @@ from shared.db_schema.arena import (
     arena_worker_pause_state,
 )
 from shared.enumerations import ArenaRole
-from shared.services.arena_account_lifecycle import lock_arena_derived_data, lock_arena_user, lock_arena_username
+from shared.services.arena_account_lifecycle import (
+    lock_arena_derived_data,
+    lock_arena_user,
+    lock_arena_username,
+    read_locked_arena_user,
+)
 
 # Reviewed policy inventory, deliberately not derived from metadata. The guard
 # test fails when a new FK appears, even if it would happen to cascade safely.
@@ -129,7 +134,12 @@ async def delete_account(
     users = {}
     identifiers = {identifier for identifier in (admin_id, user_id, problem_owner_id, class_teacher_id) if identifier}
     for identifier in sorted(identifiers):
-        row = await lock_arena_user(session, identifier)
+        # The lock returns an id only. This flow also decides on the account's
+        # data, so it reads the full row -- encrypted columns included -- under
+        # the lock it has just taken.
+        if await lock_arena_user(session, identifier) is None:
+            continue
+        row = await read_locked_arena_user(session, identifier)
         if row is not None:
             users[identifier] = row
     admin, target = users.get(admin_id), users.get(user_id)

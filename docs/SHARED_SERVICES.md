@@ -4459,9 +4459,17 @@ Canonical location:
 - `shared/services/arena_account_lifecycle.py`
 
 Main entrypoints:
-- `lock_arena_user(database, user_id)` — `SELECT ... FOR UPDATE` on the user;
-  submission creation takes this before inserting, and judge/AI result writers
-  take it before changing submission descendants
+- `lock_arena_user(database, user_id)` — `SELECT id ... FOR UPDATE` on the user,
+  returning the id or `None`; submission creation takes this before inserting,
+  and judge/AI result writers take it before changing submission descendants.
+  It reads the primary key and nothing else, so a process that holds no
+  `SecretsManager` — autojudge — can take the lock without decrypting the
+  account's `EncryptedString` columns
+- `read_locked_arena_user(database, user_id)` — read every column of an account
+  already locked in this transaction. Takes no lock of its own, and decrypts the
+  encrypted columns, so only a caller that initialised a `SecretsManager` may
+  use it; account deletion does, to validate the actor, target, and ownership
+  replacements
 - `lock_arena_submission(database, submission_id)` — resolve the owning user,
   lock the user first, then lock the submission; returns false when deletion won
 - `lock_arena_derived_data(database)` — transaction advisory lock shared by

@@ -6,7 +6,7 @@
   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 #}
 {% extends "_base.html" %}
-{% from "_macros.html" import render_icon, render_avatar, render_country_flag with context %}
+{% from "_macros.html" import filter_more_panel, filter_more_toggle, render_icon, render_avatar, render_country_flag with context %}
 {% block title_suffix %}&mdash; Login History{% endblock %}
 {% block nav_admin_dashboard %}active{% endblock %}
 {% block nav_admin_dashboard_login_history %}active{% endblock %}
@@ -23,53 +23,67 @@
                     Login History
                 </h1>
             </div>
+            {% set _more_active = sort_dir != 'desc' or per_page != 25 %}
             <form method="get"
-                  class="d-flex flex-wrap gap-2 align-items-end mb-3"
-                  id="login-history-filter-form">
-                {% with label="Search user", value=search, placeholder="Full name, email or city…" %}
-                    {% include "_partials/filter_search_field.html" %}
-                {% endwith %}
-                <div>
-                    <label class="form-label form-label-sm mb-1" for="date_from">From</label>
-                    <input type="text"
-                           class="form-control form-control-sm arena-date-input"
-                           id="date_from"
-                           name="date_from"
-                           value="{{ date_from }}"
-                           placeholder="YYYY-MM-DD"
-                           data-fp-date
-                           data-fp-range-end="#date_to">
+                  class="arena-filter-bar mb-3"
+                  id="login-history-filter-form"
+                  data-filter-bar>
+                <div class="d-flex flex-wrap gap-2 align-items-end">
+                    {% with label="Search user", value=search, placeholder="Full name, email or city…" %}
+                        {% include "_partials/filter_search_field.html" %}
+                    {% endwith %}
+                    <div>
+                        <label class="form-label form-label-sm mb-1" for="date_from">From</label>
+                        <input type="text"
+                               class="form-control form-control-sm arena-date-input"
+                               id="date_from"
+                               name="date_from"
+                               value="{{ date_from }}"
+                               placeholder="YYYY-MM-DD"
+                               data-fp-date
+                               data-fp-range-end="#date_to">
+                    </div>
+                    <div>
+                        <label class="form-label form-label-sm mb-1" for="date_to">To</label>
+                        <input type="text"
+                               class="form-control form-control-sm arena-date-input"
+                               id="date_to"
+                               name="date_to"
+                               value="{{ date_to }}"
+                               placeholder="YYYY-MM-DD"
+                               data-fp-date>
+                    </div>
+                    {% include "_partials/filter_submit_button.html" %}
+                    {{ filter_more_toggle("login-history-filter-more", _more_active) }}
+                    {% set _filters_active = search or date_from or date_to or _more_active %}
+                    {% with clear_url=request.url_for("arena_admin_dashboard_login_history"), filters_active=_filters_active %}
+                        {% include "_partials/filter_clear_link.html" %}
+                    {% endwith %}
                 </div>
-                <div>
-                    <label class="form-label form-label-sm mb-1" for="date_to">To</label>
-                    <input type="text"
-                           class="form-control form-control-sm arena-date-input"
-                           id="date_to"
-                           name="date_to"
-                           value="{{ date_to }}"
-                           placeholder="YYYY-MM-DD"
-                           data-fp-date>
-                </div>
-                <div>
-                    <label class="form-label form-label-sm mb-1" for="sort_dir">Order</label>
-                    <select class="form-select form-select-sm" id="sort_dir" name="sort_dir">
-                        <option value="desc" {% if sort_dir == 'desc' %}selected{% endif %}>Newest first</option>
-                        <option value="asc" {% if sort_dir == 'asc' %}selected{% endif %}>Oldest first</option>
-                    </select>
-                </div>
-                <div>
-                    <label class="form-label form-label-sm mb-1" for="per_page">Per page</label>
-                    <select class="form-select form-select-sm" id="per_page" name="per_page">
-                        {% for n in [10, 25, 50, 100, 500] %}
-                            <option value="{{ n }}" {% if per_page == n %}selected{% endif %}>{{ n }}</option>
-                        {% endfor %}
-                    </select>
-                </div>
-                {% include "_partials/filter_submit_button.html" %}
-                {% set _filters_active = search or date_from or date_to or sort_dir != 'desc' or per_page != 25 %}
-                {% with clear_url=request.url_for("arena_admin_dashboard_login_history"), filters_active=_filters_active %}
-                    {% include "_partials/filter_clear_link.html" %}
-                {% endwith %}
+                <div class="arena-filter-chips" data-filter-chips></div>
+                {% call filter_more_panel("login-history-filter-more", _more_active) %}
+                    <div>
+                        <label class="form-label form-label-sm mb-1" for="sort_dir">Order</label>
+                        <select class="form-select form-select-sm"
+                                id="sort_dir"
+                                name="sort_dir"
+                                data-filter-default="desc">
+                            <option value="desc" {% if sort_dir == 'desc' %}selected{% endif %}>Newest first</option>
+                            <option value="asc" {% if sort_dir == 'asc' %}selected{% endif %}>Oldest first</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="form-label form-label-sm mb-1" for="per_page">Per page</label>
+                        <select class="form-select form-select-sm"
+                                id="per_page"
+                                name="per_page"
+                                data-filter-default="25">
+                            {% for n in [10, 25, 50, 100, 500] %}
+                                <option value="{{ n }}" {% if per_page == n %}selected{% endif %}>{{ n }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                {% endcall %}
             </form>
             <p class="text-muted small mb-2">{{ login_history.total }} login{{ 's' if login_history.total != 1 else '' }}</p>
             {% with pagination=login_history, page_param="page", label="Login history pagination", nav_margin="mb-2" %}
@@ -188,6 +202,7 @@
     <script src="{{ request.url_for('static_vendor', path='flatpickr/l10n/default.min.js') }}"></script>
     <script src="{{ request.url_for('static_vendor', path='flatpickr/plugins/rangePlugin.min.js') }}"></script>
     <script src="{{ request.url_for('static_shared_js', path='flatpickr-init.js') }}?v={{ app_version }}"></script>
+    <script src="{{ request.url_for('arena_static_js', path='filter-bar.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('arena_static_js', path='admin-login-history-modal.js') }}?v={{ app_version }}"
             defer></script>
 {% endblock %}

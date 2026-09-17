@@ -41,8 +41,14 @@ from arena.routes.problems import router as arena_problems_router
 from arena.services import admin_problem_interaction_service, admin_problem_service, admin_problem_tc_service
 from arena.services.token_service import ArenaTokenAction
 from arena.services.user_timezone_service import format_user_datetime
-from shared.db_schema.arena import arena_problem_category_map, arena_problem_set_problems, arena_problem_solvers
+from shared.db_schema.arena import (
+    arena_class_memberships,
+    arena_problem_category_map,
+    arena_problem_set_problems,
+    arena_problem_solvers,
+)
 from shared.enumerations import (
+    ArenaClassMembershipStatus,
     ArenaEditorialReleasePolicy,
     ArenaRole,
     CustomValidatorActiveState,
@@ -1399,3 +1405,161 @@ async def test_prev_next_respect_the_category_filter(session: AsyncSession) -> N
     assert scoped.status_code == 200
     assert f"/problems/{third.arena_number}" in scoped.text
     assert f"/problems/{outsider.arena_number}" not in scoped.text
+
+
+@pytest.mark.asyncio
+async def test_problem_detail_enabled_problem_has_no_lifecycle_banner(session: AsyncSession) -> None:
+    """An enabled problem keeps the editor and shows no retirement notice."""
+    app = _build_problem_detail_app(session)
+    author = await _create_user(
+        session,
+        name="Live Author",
+        email="live-author@test.example",
+        role=ArenaRole.ARENA_JUDGE,
+    )
+    await _create_language(session)
+    problem = await _create_enabled_problem(session, author, title="Still Open")
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+        cookies={"arena_access_token": _login_token(app, author)},
+    ) as client:
+        response = await client.get(f"/problems/{problem.arena_number}")
+
+    assert response.status_code == 200
+    assert 'id="problem-lifecycle-banner"' not in response.text
+    assert 'id="problem-submission-closed"' not in response.text
+    assert 'id="submit-form"' in response.text
+
+
+@pytest.mark.asyncio
+async def test_retired_problem_detail_warns_owner_and_drops_the_editor(session: AsyncSession) -> None:
+    """A retired problem tells its owner why, and offers no doomed Submit button."""
+    app = _build_problem_detail_app(session)
+    author = await _create_user(
+        session,
+        name="Retiring Author",
+        email="retiring-author@test.example",
+        role=ArenaRole.ARENA_JUDGE,
+        can_edit=True,
+    )
+    await _create_language(session)
+    problem = await _create_enabled_problem(session, author, title="Retired Problem")
+    problem.retired_at = datetime.now(UTC)
+    problem.enabled = False
+    await session.commit()
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+        cookies={"arena_access_token": _login_token(app, author)},
+    ) as client:
+        response = await client.get(f"/problems/{problem.arena_number}")
+
+    assert response.status_code == 200
+    assert 'id="problem-lifecycle-banner"' in response.text
+    assert "This problem was retired on" in response.text
+    assert "Only an administrator can restore it." in response.text
+    # The submission panel would only earn a rejection from create_arena_submission.
+    assert 'id="problem-submission-closed"' in response.text
+    assert 'id="submit-form"' not in response.text
+
+
+@pytest.mark.asyncio
+async def test_retired_problem_forces_the_assignment_tie_for_a_member(session: AsyncSession) -> None:
+    """A student with an open assignment keeps the editor, with a non-optional set tie."""
+    app = _build_problem_detail_app(session)
+    author = await _create_user(
+        session,
+        name="Assigned Author",
+        email="assigned-author@test.example",
+        role=ArenaRole.ARENA_JUDGE,
+    )
+    teacher = await _create_user(
+        session,
+        name="Assigning Teacher",
+        email="assigning-teacher@test.example",
+        role=ArenaRole.ARENA_USER,
+    )
+    student = await _create_user(
+        session,
+        name="Assigned Student",
+        email="assigned-student@test.example",
+        role=ArenaRole.ARENA_USER,
+    )
+    await _create_language(session)
+    problem = await _create_enabled_problem(session, author, title="Assigned Retired Problem")
+    arena_class, problem_set = await _create_problem_set(
+        session,
+        teacher=teacher,
+        name="Open Set",
+        deadline=datetime.now(UTC) + timedelta(days=5),
+    )
+    await session.execute(
+        arena_class_memberships.insert().values(
+            class_id=arena_class.id,
+            user_id=student.id,
+            event_date=date.today() - timedelta(days=1),
+            status=ArenaClassMembershipStatus.ACTIVE.value,
+        )
+    )
+    await session.execute(
+        arena_problem_set_problems.insert().values(
+            problem_set_id=problem_set.id,
+            problem_id=problem.id,
+        )
+    )
+    problem.retired_at = datetime.now(UTC)
+    problem.enabled = False
+    await session.commit()
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+        cookies={"arena_access_token": _login_token(app, student)},
+    ) as client:
+        response = await client.get(f"/problems/{problem.arena_number}")
+
+    assert response.status_code == 200
+    assert 'id="problem-lifecycle-banner"' in response.text
+    assert 'id="submit-form"' in response.text
+    # Unchecking an opt-in checkbox would clear problem_set_id and earn a rejection.
+    assert 'id="problem-set-optin"' not in response.text
+    hidden_tie = re.search(r'<input type="hidden"\s+name="problem_set_id"\s+value="([^"]+)">', response.text)
+    assert hidden_tie is not None
+    assert hidden_tie.group(1) == problem_set.id
+    assert "accepts submissions only through this assignment" in response.text
+
+
+@pytest.mark.asyncio
+async def test_disabled_problem_detail_omits_the_administrator_only_sentence(session: AsyncSession) -> None:
+    """Disabling closes practice too, but the owner can re-enable it without an admin."""
+    app = _build_problem_detail_app(session)
+    author = await _create_user(
+        session,
+        name="Disabling Author",
+        email="disabling-author@test.example",
+        role=ArenaRole.ARENA_JUDGE,
+        can_edit=True,
+    )
+    await _create_language(session)
+    problem = await _create_enabled_problem(session, author, title="Disabled Problem")
+    problem.enabled = False
+    await session.commit()
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+        cookies={"arena_access_token": _login_token(app, author)},
+    ) as client:
+        response = await client.get(f"/problems/{problem.arena_number}")
+
+    assert response.status_code == 200
+    assert 'id="problem-lifecycle-banner"' in response.text
+    assert "This problem is disabled." in response.text
+    assert "This problem was retired on" not in response.text
+    # Restoration is admin-only for retirement; toggle-enabled is the owner's own.
+    assert "Only an administrator can restore it." not in response.text
+    assert 'id="problem-submission-closed"' in response.text
+    assert 'id="submit-form"' not in response.text

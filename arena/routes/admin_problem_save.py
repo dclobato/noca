@@ -142,7 +142,7 @@ async def admin_problem_create(
     return_category_slugs: list[str] = Form(default=[]),
     return_collection: str = Form(""),
     return_language: str = Form(""),
-    return_enabled: str = Form(""),
+    return_status: str = Form(""),
     return_editorial: str = Form(""),
     image: UploadFile = File(None),
     image_caption: str = Form(""),
@@ -177,7 +177,7 @@ async def admin_problem_create(
         category_slugs=return_category_slugs,
         collection=return_collection,
         language=return_language,
-        enabled=return_enabled,
+        status=return_status,
         editorial=return_editorial,
     )
     state = return_state(
@@ -189,7 +189,7 @@ async def admin_problem_create(
         category_slugs=return_category_slugs,
         collection=return_collection,
         language=return_language,
-        enabled=return_enabled,
+        status=return_status,
         editorial=return_editorial,
     )
     form = form_fields(
@@ -385,7 +385,7 @@ async def admin_problem_update(
     return_category_slugs: list[str] = Form(default=[]),
     return_collection: str = Form(""),
     return_language: str = Form(""),
-    return_enabled: str = Form(""),
+    return_status: str = Form(""),
     return_editorial: str = Form(""),
     next_url: str = Form(""),
     clear_image: bool = Form(False),
@@ -425,7 +425,7 @@ async def admin_problem_update(
         category_slugs=return_category_slugs,
         collection=return_collection,
         language=return_language,
-        enabled=return_enabled,
+        status=return_status,
         editorial=return_editorial,
         anchor=problem.id,
     )
@@ -438,7 +438,7 @@ async def admin_problem_update(
         category_slugs=return_category_slugs,
         collection=return_collection,
         language=return_language,
-        enabled=return_enabled,
+        status=return_status,
         editorial=return_editorial,
     )
     form = form_fields(
@@ -648,7 +648,7 @@ async def admin_problem_update(
             category_slugs=return_category_slugs,
             collection=return_collection,
             language=return_language,
-            enabled=return_enabled,
+            status=return_status,
             editorial=return_editorial,
             next_url=safe_next,
         )

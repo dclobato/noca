@@ -55,7 +55,7 @@ def creation_return_query(
     category_slugs: list[str] | None,
     collection: str = "",
     language: str,
-    enabled: str,
+    status: str,
     editorial: str = "",
     next_path: str,
 ) -> str:
@@ -73,7 +73,7 @@ def creation_return_query(
         category_slugs: Active category filters.
         collection: Active collection scope slug.
         language: Active statement-language filter.
-        enabled: Active enabled/disabled filter.
+        status: Active lifecycle status filter.
         editorial: Active editorial filter.
         next_path: Validated same-origin return path, or an empty string.
 
@@ -89,7 +89,7 @@ def creation_return_query(
         "owner_id": owner_id,
         "collection": collection,
         "language": language,
-        "enabled": enabled,
+        "status": status,
         "editorial": editorial,
         "next": next_path,
     }
@@ -142,7 +142,7 @@ async def admin_problem_new_choose(
     category_slugs: list[str] | None = Query(None),
     collection: str = "",
     language: str = "",
-    enabled: str = "",
+    status: str = "",
     editorial: str = "",
     next: str = Query(""),
     current_user: ArenaUser = Depends(require_arena_problem_editor),
@@ -159,7 +159,7 @@ async def admin_problem_new_choose(
         category_slugs=category_slugs,
         collection=collection,
         language=language,
-        enabled=enabled,
+        status=status,
         editorial=editorial,
         next_path=safe_next,
     )
@@ -173,7 +173,7 @@ async def admin_problem_new_choose(
         category_slugs=category_slugs,
         collection=collection,
         language=language,
-        enabled=enabled,
+        status=status,
         editorial=editorial,
     )
 
