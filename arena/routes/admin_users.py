@@ -113,10 +113,11 @@ async def admin_user_list(
     can_edit: str | None = None,
     google: str | None = None,
     online: str | None = None,
+    affiliation: str | None = None,
     admin: ArenaUser = Depends(require_arena_admin),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Render the paginated Arena admin user list with optional search, role, Google and presence filtering.
+    """Render the paginated Arena admin user list with search, role, affiliation, Google and presence filters.
 
     Presence is Valkey state rather than a column, so the live online population
     is read once per render and then used for both the Online column and the
@@ -124,6 +125,11 @@ async def admin_user_list(
     disagree about a row. When presence is switched off or Valkey cannot answer,
     the filter is *not* applied: silently listing every user as offline would be
     a confident wrong answer, so the page says the filter is unavailable instead.
+
+    The ``affiliation`` filter accepts an affiliation id or the sentinel
+    ``none`` (users with no affiliation link at all); any other value, like an
+    unknown or stale id, filters nothing — the same lenient stance as the role
+    filter, so a hand-edited URL never errors the page.
     """
     try:
         effective_per_page = int(per_page) if per_page else _DEFAULT_PER_PAGE
@@ -147,6 +153,20 @@ async def admin_user_list(
     presence_available = online_user_ids is not None
     online_filter = online_requested if presence_available else None
 
+    # The dropdown data doubles as the validation set for the query value: an
+    # id that names no current affiliation is not an error, it is no filter.
+    affiliations = await admin_user_service.list_affiliation_options(session)
+    affiliation_requested = (affiliation or "").strip()
+    affiliation_id_filter: str | None = None
+    unaffiliated_only = False
+    affiliation_filter = ""
+    if affiliation_requested == "none":
+        unaffiliated_only = True
+        affiliation_filter = "none"
+    elif affiliation_requested and affiliation_requested in {a.id for a in affiliations}:
+        affiliation_id_filter = affiliation_requested
+        affiliation_filter = affiliation_requested
+
     pagination = await admin_user_service.list_users_paginated(
         session,
         page=parse_page(page),
@@ -157,6 +177,8 @@ async def admin_user_list(
         google_linked=google_linked,
         online=online_filter,
         online_user_ids=online_user_ids,
+        affiliation_id=affiliation_id_filter,
+        unaffiliated_only=unaffiliated_only,
     )
 
     templates = request.app.state.arena_templates
@@ -172,6 +194,8 @@ async def admin_user_list(
                 "can_edit_filter": can_edit_only,
                 "google_filter": "" if google_linked is None else google or "",
                 "online_filter": "" if online_requested is None else online or "",
+                "affiliation_filter": affiliation_filter,
+                "affiliations": affiliations,
                 "online_user_ids": online_user_ids or set(),
                 "presence_available": presence_available,
                 "ArenaRole": ArenaRole,
@@ -327,6 +351,7 @@ async def admin_user_profile(
     back_can_edit = request.query_params.get("can_edit", "")
     back_google = request.query_params.get("google", "")
     back_online = request.query_params.get("online", "")
+    back_affiliation = request.query_params.get("affiliation", "")
 
     back_params: dict[str, str] = {}
     if back_search:
@@ -347,6 +372,10 @@ async def admin_user_profile(
         back_params["google"] = back_google
     if back_online in {"0", "1"}:
         back_params["online"] = back_online
+    # Kept raw like back_role: the list route re-validates the value against
+    # the live affiliation set, so a stale id in an old link filters nothing.
+    if back_affiliation:
+        back_params["affiliation"] = back_affiliation
 
     back_base = str(request.url_for("arena_admin_user_list"))
     back_url = f"{back_base}?{'&'.join(f'{k}={v}' for k, v in back_params.items())}" if back_params else back_base

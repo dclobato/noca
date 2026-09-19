@@ -181,8 +181,8 @@ def _signup_reputation_task(
     """Build the post-signup reputation background task.
 
     The signup IP is always recorded so it can be scored later by the backfill
-    script; the IPQualityScore lookups and admin notification only run when
-    ``NOCA_IPQUALITYSCORE_APIKEY`` is configured.
+    script. The admin notification always runs; IPQualityScore data is included
+    only when ``NOCA_IPQUALITYSCORE_APIKEY`` is configured.
     """
     ip_address = request.client.host if request.client is not None else None
     return BackgroundTask(

@@ -7,8 +7,10 @@
 """Route tests for Arena admin user management (list, profile, and action routes)."""
 
 import logging
+import re
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from html import unescape
 from pathlib import Path
 
 import pytest
@@ -436,6 +438,167 @@ async def test_admin_user_list_pagination_applies_per_page(session: AsyncSession
         response = await client.get("/admin/users?per_page=10&page=2")
 
     assert response.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_admin_user_list_affiliation_filter_shows_only_members(session: AsyncSession) -> None:
+    app = _build_admin_app(session)
+    admin = await _create_arena_user(session, name="Admin", email="admin@test.example", role=ArenaRole.ARENA_ADMIN)
+    member = await _create_arena_user(session, name="Member User", email="member@test.example")
+    await _create_arena_user(session, name="Outsider User", email="outsider@test.example")
+    affiliation = ArenaAffiliation(name="Test University", country_code="BR", subdivision_code="BR-SP")
+    session.add(affiliation)
+    await session.commit()
+    member.affiliation_id = affiliation.id
+    await session.commit()
+    token = _login_token(app, admin)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", cookies={"arena_access_token": token}
+    ) as client:
+        response = await client.get(f"/admin/users?affiliation={affiliation.id}")
+
+    assert response.status_code == 200
+    assert "Member User" in response.text
+    assert "Outsider User" not in response.text
+    # The dropdown renders every affiliation and keeps the selected one marked.
+    assert re.search(rf'<option value="{affiliation.id}"\s+selected', response.text)
+
+
+@pytest.mark.asyncio
+async def test_admin_user_list_affiliation_filter_combines_with_existing_filters(session: AsyncSession) -> None:
+    app = _build_admin_app(session)
+    admin = await _create_arena_user(session, name="Admin", email="admin@test.example", role=ArenaRole.ARENA_ADMIN)
+    matching = await _create_arena_user(
+        session, name="Alpha Judge", email="alpha-judge@test.example", role=ArenaRole.ARENA_JUDGE
+    )
+    wrong_role = await _create_arena_user(session, name="Alpha User", email="alpha-user@test.example")
+    wrong_search = await _create_arena_user(
+        session, name="Beta Judge", email="beta-judge@test.example", role=ArenaRole.ARENA_JUDGE
+    )
+    await _create_arena_user(
+        session, name="Alpha Outsider", email="alpha-outsider@test.example", role=ArenaRole.ARENA_JUDGE
+    )
+    affiliation = ArenaAffiliation(name="Test University", country_code="BR", subdivision_code="BR-SP")
+    session.add(affiliation)
+    await session.commit()
+    matching.affiliation_id = affiliation.id
+    wrong_role.affiliation_id = affiliation.id
+    wrong_search.affiliation_id = affiliation.id
+    await session.commit()
+    token = _login_token(app, admin)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", cookies={"arena_access_token": token}
+    ) as client:
+        response = await client.get(
+            "/admin/users",
+            params={"affiliation": affiliation.id, "role": ArenaRole.ARENA_JUDGE.value, "search": "Alpha"},
+        )
+
+    assert response.status_code == 200
+    assert "Alpha Judge" in response.text
+    assert "Alpha User" not in response.text
+    assert "Beta Judge" not in response.text
+    assert "Alpha Outsider" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_admin_user_list_affiliation_filter_survives_pagination(session: AsyncSession) -> None:
+    app = _build_admin_app(session)
+    admin = await _create_arena_user(session, name="Admin", email="admin@test.example", role=ArenaRole.ARENA_ADMIN)
+    affiliation = ArenaAffiliation(name="Test University", country_code="BR", subdivision_code="BR-SP")
+    session.add(affiliation)
+    await session.commit()
+    for index in range(11):
+        member = await _create_arena_user(
+            session,
+            name=f"Affiliated User {index:02d}",
+            email=f"affiliated-{index:02d}@test.example",
+        )
+        member.affiliation_id = affiliation.id
+    await session.commit()
+    token = _login_token(app, admin)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", cookies={"arena_access_token": token}
+    ) as client:
+        first_page = await client.get("/admin/users", params={"affiliation": affiliation.id, "per_page": 10, "page": 1})
+        next_link = re.search(r'href="([^"]+)"\s+aria-label="Next"', first_page.text)
+        assert next_link is not None
+        next_url = unescape(next_link.group(1))
+        second_page = await client.get(next_url)
+
+    assert first_page.status_code == 200
+    assert f"affiliation={affiliation.id}" in next_url
+    assert "page=2" in next_url
+    assert second_page.status_code == 200
+    assert "Affiliated User 10" in second_page.text
+
+
+@pytest.mark.asyncio
+async def test_admin_user_list_affiliation_none_filter_shows_only_unaffiliated(session: AsyncSession) -> None:
+    app = _build_admin_app(session)
+    admin = await _create_arena_user(session, name="Admin", email="admin@test.example", role=ArenaRole.ARENA_ADMIN)
+    member = await _create_arena_user(session, name="Member User", email="member@test.example")
+    await _create_arena_user(session, name="Outsider User", email="outsider@test.example")
+    affiliation = ArenaAffiliation(name="Test University", country_code="BR", subdivision_code="BR-SP")
+    session.add(affiliation)
+    await session.commit()
+    member.affiliation_id = affiliation.id
+    await session.commit()
+    token = _login_token(app, admin)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", cookies={"arena_access_token": token}
+    ) as client:
+        response = await client.get("/admin/users?affiliation=none")
+
+    assert response.status_code == 200
+    assert "Outsider User" in response.text
+    assert "Member User" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_admin_user_list_affiliation_filter_unknown_id_filters_nothing(session: AsyncSession) -> None:
+    """An unknown or stale affiliation id is not an error: like an invalid role, it filters nothing."""
+    app = _build_admin_app(session)
+    admin = await _create_arena_user(session, name="Admin", email="admin@test.example", role=ArenaRole.ARENA_ADMIN)
+    await _create_arena_user(session, name="Alice Wonderland", email="alice@test.example")
+    token = _login_token(app, admin)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", cookies={"arena_access_token": token}
+    ) as client:
+        response = await client.get("/admin/users?affiliation=not-a-real-affiliation-id")
+
+    assert response.status_code == 200
+    assert "Alice Wonderland" in response.text
+
+
+@pytest.mark.asyncio
+async def test_admin_user_list_affiliation_filter_round_trips_through_profile(session: AsyncSession) -> None:
+    """The row link writes the filter into the profile URL and the profile's back link carries it."""
+    app = _build_admin_app(session)
+    admin = await _create_arena_user(session, name="Admin", email="admin@test.example", role=ArenaRole.ARENA_ADMIN)
+    member = await _create_arena_user(session, name="Member User", email="member@test.example")
+    affiliation = ArenaAffiliation(name="Test University", country_code="BR", subdivision_code="BR-SP")
+    session.add(affiliation)
+    await session.commit()
+    member.affiliation_id = affiliation.id
+    await session.commit()
+    token = _login_token(app, admin)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", cookies={"arena_access_token": token}
+    ) as client:
+        listing = await client.get(f"/admin/users?affiliation={affiliation.id}")
+        profile = await client.get(f"/admin/users/{member.id}?affiliation={affiliation.id}")
+
+    assert listing.status_code == 200
+    assert f"&affiliation={affiliation.id}" in listing.text
+    assert profile.status_code == 200
+    assert f"affiliation={affiliation.id}" in profile.text
 
 
 # ---------------------------------------------------------------------------

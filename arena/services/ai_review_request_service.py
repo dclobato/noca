@@ -18,13 +18,17 @@ Three decisions live here rather than in the route, and each is deliberate:
   ``aiassistant`` reconciler alone: it applies the complete predicate (flagged,
   no review row, no active batch job, absent from pending and inflight, past a
   grace window) and freezes the key mode from the database.
-- **The first request is serialized on the submission row.** The row is read
+- **The first request is serialized on the submission row, behind the owner's.**
+  The requester's account is locked first and the submission row is then read
   ``SELECT ... FOR UPDATE`` before its state is judged or a credit consumed, so
   two overlapping first requests cannot both pass the ``submit_to_ai=False``
   check: the second blocks, then sees the flag and takes the pending path. The
-  lock is a PostgreSQL row lock, global across replicas, and a no-op on SQLite.
-  No Valkey ``SET NX`` guard is layered on top -- it would be a weaker, fail-open,
-  TTL-scoped copy of a control the database already provides.
+  account lock is not incidental -- ``shared.services.arena_account_lifecycle``
+  requires users to be locked before submissions, and account deletion and every
+  aiassistant writer follow it, so taking the submission first would deadlock
+  against them. Both locks are PostgreSQL row locks, global across replicas, and
+  no-ops on SQLite. No Valkey ``SET NX`` guard is layered on top -- it would be a
+  weaker, fail-open, TTL-scoped copy of a control the database already provides.
 - **Requests are capped per user, not per IP**, through the shared keyed
   fixed window (bucket ``arena:ai-review``), counted before any lookup so a
   flood does no database work. ``arena/services/rate_limit_service.py`` counts
@@ -44,6 +48,7 @@ from arena.models.arena_users import ArenaUser
 from arena.services.user_ai_credit_service import consume_ai_credit
 from shared.db_schema.arena import arena_submission_ai_reviews, arena_submissions
 from shared.queue_schema import ArenaAIReviewJob
+from shared.services.arena_account_lifecycle import lock_arena_user
 from shared.services.request_rate_limit import (
     InMemoryRateLimiter,
     RateLimitPolicy,
@@ -99,18 +104,22 @@ async def ai_review_request_verdict(request: Request, user_id: str) -> tuple[boo
     )
 
 
+def submission_fields(submission_id: str):  # type: ignore[no-untyped-def]
+    """The submission columns both AI-review workflows judge, without a lock.
+
+    Callers must already hold the submission's row lock.
+    """
+    return select(
+        arena_submissions.c.user_id,
+        arena_submissions.c.problem_id,
+        arena_submissions.c.language_id,
+        arena_submissions.c.submit_to_ai,
+    ).where(arena_submissions.c.id == submission_id)
+
+
 def submission_lookup(submission_id: str):  # type: ignore[no-untyped-def]
     """The locked lookup the workflow starts with; exposed so tests can inspect it."""
-    return (
-        select(
-            arena_submissions.c.user_id,
-            arena_submissions.c.problem_id,
-            arena_submissions.c.language_id,
-            arena_submissions.c.submit_to_ai,
-        )
-        .where(arena_submissions.c.id == submission_id)
-        .with_for_update()
-    )
+    return submission_fields(submission_id).with_for_update()
 
 
 async def request_ai_review(
@@ -130,6 +139,9 @@ async def request_ai_review(
     Returns:
         The outcome; see :class:`AIReviewRequestOutcome`.
     """
+    # Owner before submission: the order arena_account_lifecycle imposes on every
+    # writer. consume_ai_credit re-locks this same account further down.
+    await lock_arena_user(session, user.id)
     row = (await session.execute(submission_lookup(submission_id))).one_or_none()
     if row is None or row[0] != user.id:
         return AIReviewRequestOutcome.NOT_FOUND

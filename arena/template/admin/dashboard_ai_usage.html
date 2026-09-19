@@ -114,6 +114,7 @@
                             <th>Status</th>
                             <th class="text-end">Cost</th>
                             <th class="text-end">Turnaround</th>
+                            <th class="arena-col-actions text-end">Actions</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -143,6 +144,10 @@
                                 <td class="text-nowrap">
                                     {% if tx.submission and tx.submission.ai_review %}
                                         <span class="badge bg-success">Completed</span>
+                                    {% elif tx.submission and tx.submission.submit_to_ai %}
+                                        {# Checked before the batch status: a requeued review keeps its spent
+                                           terminal batch row until the worker dequeues the job and deletes it. #}
+                                        <span class="badge bg-secondary">Pending</span>
                                     {% elif batch_status == "failed" %}
                                         {% set _err = batch_job_errors.get(tx.submission_id) if tx.submission_id else none %}
                                         <span class="badge bg-danger" {% if _err %}title="{{ _err }}"{% endif %}>Failed</span>
@@ -171,10 +176,32 @@
                                         <span class="text-muted">&mdash;</span>
                                     {% endif %}
                                 </td>
+                                <td class="arena-col-actions text-end">
+                                    {% if batch_status in ("failed", "expired")
+                                        and tx.submission
+                                        and not tx.submission.ai_review
+                                        and not tx.submission.submit_to_ai %}
+                                        <form method="post"
+                                              action="{{ request.url_for('arena_admin_dashboard_ai_review_requeue', submission_id=tx.submission_id) }}"
+                                              class="d-inline"
+                                              data-confirm="Requeue this AI review? One credit will be granted to the user and immediately consumed."
+                                              data-submit-once="Requeuing&hellip;">
+                                            <button type="submit"
+                                                    class="btn btn-outline-warning btn-sm arena-icon-button"
+                                                    title="Requeue this failed AI review"
+                                                    aria-label="Requeue AI review">
+                                                {{ render_icon(icon="replay") }}
+                                                <span data-submit-once-label>Requeue</span>
+                                            </button>
+                                        </form>
+                                    {% else %}
+                                        <span class="text-muted">&mdash;</span>
+                                    {% endif %}
+                                </td>
                             </tr>
                         {% else %}
                             <tr>
-                                <td colspan="6" class="text-center text-muted py-3">No AI usage records found.</td>
+                                <td colspan="7" class="text-center text-muted py-3">No AI usage records found.</td>
                             </tr>
                         {% endfor %}
                     </tbody>

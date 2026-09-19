@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -20,16 +19,9 @@ from arena.config import settings
 from arena.database import get_db
 from arena.dependencies.admin import require_arena_admin
 from arena.models.arena_users import ArenaUser
-from arena.routes.admin_date_helpers import _effective_per_page, _local_midnight_to_utc, _parse_date_param
-from arena.services import admin_ai_credits_service, admin_worker_service, ai_turnaround_stats_service
-from arena.services.pagination_service import parse_page
-from arena.services.user_timezone_service import timezone_name_for_user
+from arena.services import admin_worker_service
 from arena.services.valkey_service import WorkerClass
 from shared.services.valkey_service import WorkerCommandType
-
-_AI_CREDITS_ALLOWED_PER_PAGE: set[int] = {10, 25, 50, 100, 500}
-_AI_CREDITS_DEFAULT_PER_PAGE = 25
-
 
 router = APIRouter(prefix="/admin/dashboard", tags=["arena-admin"])
 
@@ -289,82 +281,6 @@ async def _trigger(
     if request.headers.get("HX-Request") == "true":
         return await _render_worker_cards(request, admin, session, include_flash_oob=True)
     return RedirectResponse(request.url_for("arena_admin_dashboard_service_status"), status_code=303)
-
-
-@router.get("/ai-usage", response_class=HTMLResponse, name="arena_admin_dashboard_ai_usage")
-async def admin_dashboard_ai_usage(
-    request: Request,
-    page: str | None = None,
-    per_page: str | None = None,
-    search: str = "",
-    sort_dir: str = "desc",
-    date_from: str | None = None,
-    date_to: str | None = None,
-    admin: ArenaUser = Depends(require_arena_admin),
-    session: AsyncSession = Depends(get_db),
-) -> Response:
-    """Render the AI credits usage page showing all consumption transactions."""
-    if sort_dir != "asc":
-        sort_dir = "desc"
-    resolved_per_page = _effective_per_page(
-        per_page, allowed=_AI_CREDITS_ALLOWED_PER_PAGE, default=_AI_CREDITS_DEFAULT_PER_PAGE
-    )
-    resolved_page = parse_page(page)
-
-    parsed_from = _parse_date_param(date_from)
-    parsed_to = _parse_date_param(date_to)
-    tz_name = timezone_name_for_user(admin)
-    date_from_utc = _local_midnight_to_utc(parsed_from, tz_name) if parsed_from else None
-    date_to_utc = _local_midnight_to_utc(parsed_to + timedelta(days=1), tz_name) if parsed_to else None
-
-    transactions = await admin_ai_credits_service.list_consumption_transactions_paginated(
-        session,
-        page=resolved_page,
-        per_page=resolved_per_page,
-        search=search,
-        sort_dir=sort_dir,
-        date_from_utc=date_from_utc,
-        date_to_utc=date_to_utc,
-    )
-    submission_ids = {tx.submission_id for tx in transactions.items if tx.submission_id is not None}
-    turnaround_seconds = await admin_ai_credits_service.get_batch_turnaround_seconds(
-        session,
-        submission_ids,
-    )
-    batch_job_statuses = await admin_ai_credits_service.get_batch_job_statuses(
-        session,
-        submission_ids,
-    )
-    batch_job_errors = await admin_ai_credits_service.get_batch_job_errors(
-        session,
-        submission_ids,
-    )
-    refunded_submission_ids = await admin_ai_credits_service.get_refunded_submission_ids(
-        session,
-        submission_ids,
-    )
-    ai_turnaround_stats = await ai_turnaround_stats_service.get_batch_turnaround_stats(request.app.state.valkey_runtime)
-    templates = request.app.state.arena_templates
-    return _html(
-        templates.TemplateResponse(
-            request,
-            "admin/dashboard_ai_usage.html",
-            {
-                "current_user": admin,
-                "transactions": transactions,
-                "turnaround_seconds": turnaround_seconds,
-                "batch_job_statuses": batch_job_statuses,
-                "batch_job_errors": batch_job_errors,
-                "refunded_submission_ids": refunded_submission_ids,
-                "ai_turnaround_stats": ai_turnaround_stats,
-                "search": search,
-                "sort_dir": sort_dir,
-                "per_page": resolved_per_page,
-                "date_from": date_from or "",
-                "date_to": date_to or "",
-            },
-        )
-    )
 
 
 def _resolve_class(worker_class: str) -> WorkerClass:

@@ -359,8 +359,9 @@ async def test_the_user_list_marks_the_accounts_with_a_linked_google_account(ses
 
     assert response.status_code == 200
     assert "google.svg" in response.text
-    # One logo, for the one linked account among the three listed.
-    assert response.text.count("google.svg") == 1
+    # One row marker, for the one linked account among the three listed. The logo
+    # also heads the column, so count the rows' alt text rather than the image.
+    assert response.text.count('alt="Google account linked"') == 1
     assert f"Google account linked — {GOOGLE_EMAIL}" in response.text
 
 

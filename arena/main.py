@@ -48,6 +48,7 @@ from arena.routes.admin_announcements import router as arena_admin_announcements
 from arena.routes.admin_categories import router as arena_admin_categories_router
 from arena.routes.admin_collections import router as arena_admin_collections_router
 from arena.routes.admin_dashboard import router as arena_admin_dashboard_router
+from arena.routes.admin_dashboard_ai_usage import router as arena_admin_dashboard_ai_usage_router
 from arena.routes.admin_dashboard_email_templates import router as arena_admin_dashboard_email_templates_router
 from arena.routes.admin_dashboard_history import router as arena_admin_dashboard_history_router
 from arena.routes.admin_dashboard_lockouts import router as arena_admin_dashboard_lockouts_router
@@ -677,6 +678,7 @@ app.include_router(arena_admin_announcements_router)
 app.include_router(arena_admin_dashboard_router)
 app.include_router(arena_admin_dashboard_email_templates_router)
 app.include_router(arena_admin_dashboard_history_router)
+app.include_router(arena_admin_dashboard_ai_usage_router)
 app.include_router(arena_admin_dashboard_lockouts_router)
 app.include_router(arena_admin_dashboard_security_router)
 app.include_router(arena_admin_dashboard_terms_router)

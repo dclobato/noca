@@ -83,6 +83,7 @@ arena (FastAPI) displays review on submission detail page
 | Component | Location | Responsibility |
 |-----------|----------|---------------|
 | Arena HTTP layer | `arena/routes/submissions.py` → `arena/services/ai_review_request_service.py` | Accepts the review request, counts it against the per-user window (`NOCA_ARENA_AI_REVIEW_RATE_LIMIT_*`) before any lookup, locks the submission row (`SELECT … FOR UPDATE`), enforces the credit gate, consumes one `ai_backend_credits` when using the platform key, sets `submit_to_ai`, commits, then enqueues **one** job with frozen `use_platform_key`. A request on an already-flagged submission answers the pending state and enqueues nothing |
+| Arena admin requeue | `arena/routes/admin_dashboard_ai_usage.py` → `arena/services/admin_ai_requeue_service.py` | Second entry point into the pipeline. An admin requeues a `failed`/`expired` batch job from `/admin/dashboard/ai-usage`: re-checks eligibility under a submission row lock, grants the owner one admin-attributed credit and consumes it, sets `submit_to_ai`, commits, then enqueues one job with `use_platform_key` frozen `True` on the published job (the reconciler's recovery path still re-derives it). Works because the dequeue loop deletes a spent terminal batch row |
 | Valkey queue | `ai:queue:pending` LIST | Holds pending `submission_id` strings |
 | Valkey inflight | `ai:queue:inflight` LIST + `ai:queue:inflight:times` ZSET | Tracks jobs being processed; used by the reaper |
 | Valkey job hash | `ai:job:{submission_id}` HASH | Stores recovery metadata while the Valkey job is active; terminal cleanup deletes it |
@@ -125,6 +126,7 @@ command.
 | `arena_submission_ai_reviews` | `submission_id`, `ai_response`, `ai_response_at`, `_ai_review_cost`, `used_platform_key` | Stores the completed review result |
 | `arena_ai_batch_jobs` | `submission_id`, `openai_batch_id`, `local_status`, `openai_status`, `input_file_id`, `code_file_id`, `statement_file_id`, `error_file_id`, `last_error`, `request_counts_*`, `last_polled_at`, `submitted_at`, `completed_at` | Durable state machine for batch-path jobs (`submitted_at` drives stale detection) |
 | `arena_notifications` | `notification_kind`, `source_ref`, `message` | `AI_REVIEW_COMPLETED` or `AI_REVIEW_FAILED` notification row |
+| `arena_ai_credit_transactions` | `amount`, `transaction_type`, `submission_id`, `admin_id` | One `consumption` per platform-key request and one `refund` on failure. An admin requeue additionally writes an admin-attributed `topup` immediately before its `consumption`, so the owner's balance is unchanged at requeue time |
 | `security_events` | `event_type`, `actor_user_id`, `metadata` | Stores `ai_response_redacted` audit rows when output guardrails suppress code-like content |
 
 ---
@@ -543,6 +545,8 @@ On re-enqueue, `_process_job` runs the idempotency checks again:
 | Request route crashes (or Valkey enqueue fails) after the `submit_to_ai=True` commit but before the enqueue | The reconciler loop — and only it — finds the flagged submission with no pending/inflight queue presence, no review row, and no active batch job, and re-enqueues it after `NOCA_AI_RECONCILER_GRACE_SECONDS`; worst-case recovery is the grace window plus one sweep interval (≈ 4 min by default) |
 | A user floods the request route | Every authenticated `POST` is counted per user in a Valkey fixed window (bucket `arena:ai-review`, `NOCA_ARENA_AI_REVIEW_RATE_LIMIT_*`, default 30 per 10 min) before any database work; over budget the route flashes an error and redirects |
 | Re-request after a previous attempt failed (terminal `arena_ai_batch_jobs` row, no review) | Dequeue loop's guard deletes the spent terminal batch row and stages a fresh one instead of skipping; the flusher submits it in the next window |
+| Admin requeues the same failed review twice (double-click) | The service re-reads the submission `SELECT … FOR UPDATE` and answers `PENDING` on the second call, so no second credit is granted and no second job is pushed. The dashboard also hides the button once `submit_to_ai` is set |
+| Admin requeue commits but the Valkey publish fails | The committed state is left alone and the admin sees a warning. A transport error does not prove the queue rejected the job — the runtime buffers recoverable failures for replay, and the push may have landed before the client lost the response — so clearing `submit_to_ai` could detach an accepted job from its database state and invite a second charge. Flagged-but-unqueued is precisely what the reconciler recovers. Caveat: that recovery re-derives `use_platform_key` from the owner's *current* key, so an owner who added a personal key after the original failure could have it used. Accepted; closing it would mean persisting the frozen mode in PostgreSQL |
 | Worker crashes after API call but before `complete_arena_ai_review_job` | Reaper re-enqueues; dequeue loop finds existing `arena_submission_ai_reviews` row and performs terminal cleanup |
 | Flusher crashes after `batches.create` but before `mark_staged_jobs_submitted` | Orphaned OpenAI batch and files; the `staged` rows are unchanged, so the next flush window submits a fresh batch (old files must be cleaned manually) |
 | Worker crashes after `insert_staged_batch_job` but before `complete_arena_ai_review_job` | Reaper re-enqueues; dequeue loop finds the non-terminal (`staged`) `arena_ai_batch_jobs` row and performs terminal cleanup |
@@ -559,6 +563,8 @@ Both paths send an `arena_notifications` row when complete.
 | Review finished successfully | `AI_REVIEW_COMPLETED` | After `store_ai_review_result` |
 | Review failed (bad key, provider error, expired batch, per-request failure) | `AI_REVIEW_FAILED` | After `clear_submit_to_ai_flag` |
 | Batch went stale (locally expired by the stale detector after `AI_BATCH_STALE_HOURS`) | `AI_REVIEW_FAILED` ("AI review timed out") | After `refund_ai_credit_for_submission`, inside the expiry transaction |
+
+An admin requeue sends **no** notification of its own: the owner already received `AI_REVIEW_FAILED`, and will receive `AI_REVIEW_COMPLETED` when the retry lands.
 
 The Arena HTTP layer reads these rows and displays them in the notification bell.
 `source_ref` contains the `submission_id` so the notification links directly to
@@ -595,6 +601,8 @@ shows one of four states for the AI review section, evaluated in this order:
 The batch state is checked before `submit_to_ai` because the flag stays `True`
 while a staged or submitted batch is pending — the opposite order would
 permanently shadow the batch-queued state.
+
+The admin AI usage dashboard applies the opposite precedence for the same underlying reason: there, `submit_to_ai` is checked **before** the batch status, because a requeued review keeps its spent terminal (`failed`/`expired`) batch row until the worker dequeues the job and deletes it. Without that ordering the row would keep reading Failed and keep offering Requeue for a retry already in flight.
 
 The `batch_local_status` is surfaced by LEFT JOINing `arena_ai_batch_jobs` in
 the submission detail query (`arena/routes/submissions.py`).

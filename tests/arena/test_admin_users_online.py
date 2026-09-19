@@ -4,12 +4,12 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""Route tests for the presence column and filter on ``GET /admin/users``.
+"""Route tests for the presence marker and filter on ``GET /admin/users``.
 
 Presence is Valkey state rather than a column, so the decisions under test are
 about what the page does when that state is only partly available:
 
-- the live population is read once and drives both the column and the filter, so
+- the live population is read once and drives both the marker and the filter, so
   the two can never disagree about a row
 - an empty population is a real answer (nobody online), and filters accordingly
 - presence switched off, a missing Valkey runtime, and an unreachable Valkey are
@@ -84,7 +84,6 @@ async def test_the_list_marks_the_users_who_are_online(session: AsyncSession) ->
     assert _NOTICE not in response.text
     # One green marker, for the one online account among the three listed.
     assert response.text.count('title="Online now"') == 1
-    assert response.text.count('title="Offline"') == 2
 
 
 @pytest.mark.parametrize(
@@ -142,7 +141,6 @@ async def test_presence_switched_off_drops_the_filter_and_says_so(
     assert _NOTICE in response.text
     assert _listed(response) == {"admin", "here", "away"}, "the filter must not be applied"
     assert 'title="Online now"' not in response.text
-    assert 'title="Offline"' not in response.text
 
 
 @pytest.mark.asyncio

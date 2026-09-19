@@ -175,3 +175,15 @@ async def test_rating_metadata_poller_reads_worker_published_values() -> None:
 
     assert app.state.next_rating_update == datetime.fromisoformat(next_update)
     assert app.state.affiliation_rating_factor == "7.5"
+
+
+def test_ai_usage_router_is_registered_on_the_app() -> None:
+    """The AI usage router lives in its own module, so importing it is not enough.
+
+    Both names must resolve on the production app; a missing include_router
+    would otherwise only surface as a NoMatchFound when the page renders.
+    """
+    names = {route.name for route in main_module.app.routes if getattr(route, "name", None)}
+
+    assert "arena_admin_dashboard_ai_usage" in names
+    assert "arena_admin_dashboard_ai_review_requeue" in names

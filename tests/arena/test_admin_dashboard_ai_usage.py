@@ -29,7 +29,8 @@ import arena.models.arena_users  # noqa: F401 — register ORM mapper
 from arena.database import get_db
 from arena.dependencies.admin import require_arena_admin
 from arena.models.arena_users import ArenaUser
-from arena.routes.admin_dashboard import router
+from arena.routes.admin_dashboard import router as arena_admin_dashboard_router
+from arena.routes.admin_dashboard_ai_usage import router
 from arena.routes.legal import router as arena_legal_router
 from arena.services import admin_ai_credits_service
 from shared.db_schema.arena import arena_ai_batch_jobs
@@ -621,6 +622,8 @@ def _build_app(
         return Response("stub")
 
     app.include_router(router)
+    # The nav in _base.html resolves names owned by the sibling dashboard router.
+    app.include_router(arena_admin_dashboard_router)
     app.include_router(arena_legal_router)
 
     async def _get_db_override() -> Any:
@@ -634,6 +637,7 @@ def _build_app(
             return SimpleNamespace(
                 id="admin-1",
                 email="admin@test.example",
+                email_normalizado="admin@test.example",
                 role=ArenaRole.ARENA_ADMIN,
                 can_edit=True,
                 nome="Admin",

@@ -19,7 +19,7 @@
                     User Management
                 </h1>
             </div>
-            {% set _more_active = google_filter or online_filter or can_edit_filter or per_page != 25 %}
+            {% set _more_active = affiliation_filter or google_filter or online_filter or can_edit_filter or per_page != 25 %}
             <form method="get" class="arena-filter-bar mb-3" data-filter-bar>
                 <div class="d-flex flex-wrap gap-2 align-items-end">
                     {% with label="Search", input_type="text", value=search, placeholder="Name, username or email" %}
@@ -43,6 +43,21 @@
                 </div>
                 <div class="arena-filter-chips" data-filter-chips></div>
                 {% call filter_more_panel("user-filter-more", _more_active) %}
+                    <div>
+                        <label class="form-label form-label-sm mb-1" for="affiliation">Affiliation</label>
+                        <select class="form-select form-select-sm"
+                                id="affiliation"
+                                name="affiliation">
+                            <option value="" {% if not affiliation_filter %}selected{% endif %}>All affiliations</option>
+                            <option value="none" {% if affiliation_filter == "none" %}selected{% endif %}>No affiliation</option>
+                            {% for affiliation in affiliations %}
+                                <option value="{{ affiliation.id }}"
+                                        {% if affiliation_filter == affiliation.id %}selected{% endif %}>
+                                    {{ affiliation.name }}
+                                </option>
+                            {% endfor %}
+                        </select>
+                    </div>
                     <div>
                         <label class="form-label form-label-sm mb-1" for="google">Google</label>
                         <select class="form-select form-select-sm" id="google" name="google">
@@ -101,16 +116,32 @@
                     <thead>
                         <tr>
                             <th>Name</th>
+                            <th>
+                                <span class="visually-hidden">Presence</span>
+                            </th>
                             <th>Role</th>
                             <th>Location</th>
                             <th>Last Login</th>
-                            <th>Presence</th>
-                            <th>2FA</th>
-                            <th>Google</th>
-                            <th>Email</th>
-                            <th>Consent</th>
-                            <th>Shield</th>
-                            <th>Problems</th>
+                            <th class="text-center">2FA</th>
+                            <th class="text-center">
+                                <img src="{{ request.url_for('arena_static_img', path='google.svg') }}"
+                                     width="16"
+                                     height="16"
+                                     title="Google account"
+                                     alt="Google account">
+                            </th>
+                            <th class="text-center">
+                                <span class="arena-icon-sm" title="Email status" aria-label="Email status">{{ render_icon(icon="mail") }}</span>
+                            </th>
+                            <th class="text-center">
+                                <span class="arena-icon-sm"
+                                      title="Parental consent"
+                                      aria-label="Parental consent">{{ render_icon(icon="family_restroom") }}</span>
+                            </th>
+                            <th class="text-center">
+                                <span class="arena-icon-sm" title="Age shield" aria-label="Age shield">{{ render_icon(icon="shield") }}</span>
+                            </th>
+                            <th class="text-center">Problems</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -126,7 +157,7 @@
                                               title="Inactive account"
                                               aria-label="Inactive account">{{ render_icon(icon="block") }}</span>
                                     {% endif %}
-                                    <a href="{{ request.url_for('arena_admin_user_profile', user_id=user.id) }}?search={{ search }}&page={{ pagination.page }}&per_page={{ per_page }}&role={{ role_filter.value if role_filter else '' }}&can_edit={{ '1' if can_edit_filter else '' }}&google={{ google_filter }}&online={{ online_filter }}">
+                                    <a href="{{ request.url_for('arena_admin_user_profile', user_id=user.id) }}?search={{ search }}&page={{ pagination.page }}&per_page={{ per_page }}&role={{ role_filter.value if role_filter else '' }}&can_edit={{ '1' if can_edit_filter else '' }}&google={{ google_filter }}&online={{ online_filter }}&affiliation={{ affiliation_filter }}">
                                         {{ user.nome }}
                                     </a>
                                     {% if user.precisa_trocar_senha %}<span class="badge bg-warning text-dark ms-1">PW Reset</span>{% endif %}
@@ -138,6 +169,16 @@
                                     <div class="small text-arena-muted arena-monospace text-break">{{ user.username }}</div>
                                     <div class="small text-arena-muted text-break">{{ user.email_normalizado }}</div>
                                 </td>
+                                <td>
+                                    {# Read from the same live population the presence filter uses,
+                                       so the marker and the filter can never disagree on a row. Offline
+                                       and unknown presence show nothing; the notice above covers unknown. #}
+                                    {% if presence_available and user.id in online_user_ids %}
+                                        <span class="text-success arena-icon-sm"
+                                              title="Online now"
+                                              aria-label="Online now">{{ render_icon(icon="circle") }}</span>
+                                    {% endif %}
+                                </td>
                                 <td>{{ arena_role_labels[user.role] }}</td>
                                 <td class="text-nowrap">{{ render_location(request, user) }}</td>
                                 <td class="text-nowrap">
@@ -147,20 +188,7 @@
                                         <span class="text-muted">—</span>
                                     {% endif %}
                                 </td>
-                                <td>
-                                    {# Read from the same live population the presence filter uses,
-                                       so the column and the filter can never disagree on a row. #}
-                                    {% if not presence_available %}
-                                        <span class="text-muted"
-                                              title="Presence tracking is unavailable"
-                                              aria-label="Presence unknown">?</span>
-                                    {% elif user.id in online_user_ids %}
-                                        <span class="text-success" title="Online now" aria-label="Online now">{{ render_icon(icon="circle") }}</span>
-                                    {% else %}
-                                        <span class="text-muted" title="Offline" aria-label="Offline">—</span>
-                                    {% endif %}
-                                </td>
-                                <td>
+                                <td class="text-center">
                                     {% if user.usa_2fa %}
                                         <span class="text-arena-primary"
                                               title="2FA enabled"
@@ -169,7 +197,7 @@
                                         <span class="text-muted">—</span>
                                     {% endif %}
                                 </td>
-                                <td>
+                                <td class="text-center">
                                     {# The identity row is shown regardless of the Google sign-in
                                        switch: it outlives the feature being turned off. #}
                                     {% if user.google_identity %}
@@ -184,7 +212,7 @@
                                               aria-label="No Google account linked">—</span>
                                     {% endif %}
                                 </td>
-                                <td>
+                                <td class="text-center">
                                     {% if user.email_confirmado %}
                                         <span class="text-success"
                                               title="Email confirmed"
@@ -195,7 +223,7 @@
                                               aria-label="Email not confirmed">{{ render_icon(icon="schedule_send") }}</span>
                                     {% endif %}
                                 </td>
-                                <td>
+                                <td class="text-center">
                                     {% if user.email_responsavel_legal %}
                                         {% if user.consentimento_responsavel %}
                                             <span class="text-success"
@@ -210,7 +238,7 @@
                                         <span class="text-muted">—</span>
                                     {% endif %}
                                 </td>
-                                <td>
+                                <td class="text-center">
                                     {# Distinguishes the two shielded reasons, because they need
                                        different action: a minor ages out on their own, while a missing
                                        date of birth is a data gap an operator can close. #}
@@ -230,7 +258,7 @@
                                               aria-label="Not age-shielded">—</span>
                                     {% endif %}
                                 </td>
-                                <td>
+                                <td class="text-center">
                                     {% if user.role == ArenaRole.ARENA_ADMIN %}
                                         <span class="text-arena-primary"
                                               title="Admin — always may edit problems"

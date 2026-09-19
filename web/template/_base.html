@@ -29,6 +29,7 @@
         (function () {
             var theme = localStorage.getItem('noca-theme') || 'light';
             document.documentElement.setAttribute('data-bs-theme', theme);
+            document.documentElement.style.colorScheme = theme;
         })();
         </script>
         <script src="{{ request.url_for('static_shared_js', path='theme-toggle.js') }}?v={{ app_version }}-r1"></script>

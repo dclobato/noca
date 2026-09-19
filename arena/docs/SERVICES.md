@@ -271,19 +271,20 @@ and guardian consent links.
 
 ### `signup_reputation_service.py`
 
-Post-signup reputation recording and admin notification. Runs as a background task
-after the signup response. The signup IP is **always** persisted to
-`arena_user_reputation` (even when the IPQualityScore integration is disabled) so it
-can be scored later by the backfill script; when `NOCA_IPQUALITYSCORE_APIKEY` is set,
-the blocking IPQualityScore IP and email lookups run in a worker thread, the snapshot
-is updated with fraud scores plus the full JSON reports, and every `ARENA_ADMIN` is
-emailed the `new_user_reputation` catalogue entry. Python converts both optional
-reputation objects into display-ready text before rendering. All failures are logged and swallowed
-so the flow can never affect the already-created account.
+Post-signup reputation recording and admin notification. It runs as a background
+task after the signup response. The signup IP is **always** persisted to
+`arena_user_reputation`, even when the IPQualityScore integration is disabled, so
+the backfill script can score it later. Every `ARENA_ADMIN` receives the
+`new_user_reputation` catalogue entry for every new signup. When
+`NOCA_IPQUALITYSCORE_APIKEY` is set, the blocking IPQualityScore IP and email
+lookups run in a worker thread, and the snapshot and email include the available
+fraud scores and reports. If the integration is disabled or a lookup fails, the
+email marks that reputation section as unavailable. All failures are logged and
+swallowed so the flow can never affect the already-created account.
 
 | Function | Description |
 |----------|-------------|
-| `record_signup_reputation(session, *, user_id, email, ip_address, ip_service, email_reputation_service, email_service, reputation_enabled)` | Persist the signup IP, optionally look up IP/email reputation, and notify admins when enabled. |
+| `record_signup_reputation(session, *, user_id, email, ip_address, ip_service, email_reputation_service, email_service, reputation_enabled)` | Persist the signup IP, optionally look up IP/email reputation, and notify every Arena administrator. |
 
 ---
 
@@ -628,6 +629,51 @@ Two-query paginated list (count + data). Filters to `transaction_type = 'consump
 
 ---
 
+### `admin_ai_requeue_service.py`
+
+Admin-only service that puts a failed AI review back on the queue from the AI
+usage dashboard. The counterpart to `ai_review_request_service.py`, which owns
+the user-facing path.
+
+**`requeue_failed_ai_review(session, *, submission_id, admin_id) → AdminAIRequeueResult`**
+
+Re-checks every eligibility predicate under a `SELECT … FOR UPDATE` on the
+submission — the rendered button is not authorization — and rejects with
+`NOT_FOUND`, `COMPLETED`, `PENDING`, `NOT_FAILED`, `OWNER_MISSING` or
+`CREDIT_FAILED`. Only `failed` and `expired` batch statuses are requeueable:
+`completed` means the review landed and `cancelled` was an operator's decision,
+so `_REQUEUEABLE_BATCH_STATUSES` is deliberately narrower than
+`ARENA_AI_BATCH_JOB_TERMINAL_STATUSES`.
+
+On success it grants the owner one `topup` credit attributed to the acting
+admin, immediately consumes it (net balance change zero), sets `submit_to_ai`,
+and returns the job for the caller to publish. The caller owns the transaction:
+it must commit and only then push, so a crash between the two leaves a
+recoverable flagged row rather than losing the charge.
+
+Two details are load-bearing. The workflow is gated on the shared
+`lock_arena_submission`, which locks the **owner before the submission** — the
+order `shared/services/arena_account_lifecycle.py` imposes on every writer, so
+taking the submission first would deadlock against account deletion and the
+aiassistant result writers. Holding the owner lock first also protects the
+credit mutation, since `top_up_ai_credits` mutates and flushes the object it is
+handed without a lock of its own and `consume_ai_credit` takes one only
+afterwards. And `use_platform_key` is frozen `True` on the published job rather
+than derived from the owner's current key, so an admin-funded retry cannot bill
+the owner's personal OpenAI account for a review a platform credit paid for.
+
+The freeze covers the job this service builds, not the recovery path. If the
+publish never lands, the aiassistant reconciler rebuilds the job and re-derives
+the key mode from `_ai_api_key IS NULL`, so an owner who added a personal key
+after the original failure could have it used. Accepted limitation; closing it
+would mean persisting the frozen mode in PostgreSQL.
+
+The spent terminal `arena_ai_batch_jobs` row is left in place; the aiassistant
+dequeue loop deletes it and stages a fresh one, which is what makes a requeue
+possible given the table's UNIQUE constraint on `submission_id`.
+
+---
+
 ### `ai_turnaround_stats_service.py`
 
 Arena presentation service for the recent platform-key AI review turnaround
@@ -848,9 +894,15 @@ Admin-only service containing the paginated user list query, role display labels
 
 Registered as the `arena_role_labels` Jinja2 global in `arena/main.py`.
 
-**`list_users_paginated(session, *, page, per_page, search, role_filter, can_edit_only, google_linked, online, online_user_ids) → Pagination[ArenaUser]`**
+**`list_users_paginated(session, *, page, per_page, search, role_filter, can_edit_only, google_linked, online, online_user_ids, affiliation_id, unaffiliated_only) → Pagination[ArenaUser]`**
 
 Two-query paginated list (count + data). Uses `selectinload(ArenaUser.google_identity)` so the list's Google column costs one extra query rather than one per row. Searches the legal name, the **public handle** (`username`), the account email, and the legal-guardian email with `ilike`. Orders by `nome ASC`.
+
+`affiliation_id` keeps only the members of that affiliation; `unaffiliated_only` (used only when `affiliation_id` is unset) keeps only users with no affiliation link at all — a different set from the members of the seeded "Sem afiliação" affiliation, which is a real row users can belong to. The route validates the requested id against the live affiliation set before calling, so an unknown id means "no filter", never an empty list.
+
+**`list_affiliation_options(session) → list[AffiliationOption]`**
+
+Every affiliation id and name, ordered case-insensitively by name, backing the user list's affiliation dropdown. The query selects only those two columns, so it never loads stored full-size logo or thumbnail payloads. Affiliations are operator-maintained reference data, so the dropdown includes every row rather than paginating.
 
 `online` is tri-state the same way, but its population is **not** in the database: presence is Valkey state, so the caller reads the live online ids (`shared.services.user_presence.list_online_user_ids`) and passes them as `online_user_ids`, and this function only intersects with them. An empty set is a real answer — nobody online — and correctly yields no rows for `online=True` and every row for `online=False`. A caller that cannot read presence must pass `online=None` rather than an empty set, so an outage never renders as "everybody is offline".
 
@@ -1732,6 +1784,10 @@ Arena settings while keeping Arena independent from `web.services`.
 ---
 
 ### `ai_review_request_service.py`
+
+The admin counterpart is `admin_ai_requeue_service.py`; it deliberately does
+not share this module's ownership check, pending semantics, or key-mode
+derivation.
 
 The workflow behind `POST /submissions/{submission_id}/request-ai-review`, kept out of the
 route so the handler is auth → cap → outcome → flash/redirect.

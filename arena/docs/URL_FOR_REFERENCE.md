@@ -266,7 +266,8 @@ and summarizes the recent Valkey turnaround statistics above its filters.
 | `POST /admin/dashboard/workers/resume` | `arena_admin_dashboard_worker_resume` | Form: `worker_class`, `worker_id` | `admin_dashboard.py` |
 | `POST /admin/dashboard/workers/flush-now` | `arena_admin_dashboard_worker_flush_now` | Form: `worker_class`, `worker_id` | `admin_dashboard.py` |
 | `POST /admin/dashboard/workers/poll-now` | `arena_admin_dashboard_worker_poll_now` | Form: `worker_class`, `worker_id` | `admin_dashboard.py` |
-| `GET /admin/dashboard/ai-usage` | `arena_admin_dashboard_ai_usage` | `search=`, `sort_dir=`, `per_page=`, `page=`, `date_from=`, `date_to=` | `admin_dashboard.py` |
+| `GET /admin/dashboard/ai-usage` | `arena_admin_dashboard_ai_usage` | `search=`, `sort_dir=`, `per_page=`, `page=`, `date_from=`, `date_to=` | `admin_dashboard_ai_usage.py` |
+| `POST /admin/dashboard/ai-usage/{submission_id}/requeue` | `arena_admin_dashboard_ai_review_requeue` | `submission_id` | `admin_dashboard_ai_usage.py` |
 | `GET /admin/dashboard/login-history` | `arena_admin_dashboard_login_history` | `search=`, `sort_dir=`, `per_page=`, `page=`, `date_from=`, `date_to=` | `admin_dashboard_history.py` |
 | `GET /admin/dashboard/submissions` | `arena_admin_dashboard_submissions` | `search=`, `verdict_filter=`, `status_filter=`, `ai_filter=`, `language_filter=`, `problem_filter=`, `date_from=`, `date_to=`, `sort_dir=`, `per_page=`, `page=` | `admin_dashboard_history.py` |
 | `POST /admin/dashboard/submissions/{submission_id}/reenqueue` | `arena_admin_dashboard_submission_reenqueue` | path: `submission_id` | `admin_dashboard_history.py` |
@@ -284,8 +285,8 @@ GET routes: `arena/routes/admin_users.py` · POST routes: `arena/routes/admin_us
 
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
-| `GET /admin/users` | `arena_admin_user_list` | `search=` (name, username, account email, guardian email), `role=`, `can_edit=`, `google=` (`1` linked / `0` not linked), `online=` (`1` online / `0` offline), `per_page=`, `page=` | `admin_users.py` |
-| `GET /admin/users/{user_id}` | `arena_admin_user_profile` | `user_id=`, query: list filters (`search`, `page`, `per_page`, `role`, `can_edit`, `google`, `online`) for the back link, `tab`, `credits_page`, `notifications_page`, `submissions_page`, `submissions_search`, `submissions_verdict`, `login_page`, `login_per_page`, `login_sort_dir`, `login_date_from`, `login_date_to` | `admin_users.py` |
+| `GET /admin/users` | `arena_admin_user_list` | `search=` (name, username, account email, guardian email), `role=`, `affiliation=` (affiliation id, or `none` for users with no affiliation), `can_edit=`, `google=` (`1` linked / `0` not linked), `online=` (`1` online / `0` offline), `per_page=`, `page=` | `admin_users.py` |
+| `GET /admin/users/{user_id}` | `arena_admin_user_profile` | `user_id=`, query: list filters (`search`, `page`, `per_page`, `role`, `affiliation`, `can_edit`, `google`, `online`) for the back link, `tab`, `credits_page`, `notifications_page`, `submissions_page`, `submissions_search`, `submissions_verdict`, `login_page`, `login_per_page`, `login_sort_dir`, `login_date_from`, `login_date_to` | `admin_users.py` |
 | `GET /admin/users/{user_id}/rating-history` | `arena_admin_user_rating_history` | `user_id=` | `admin_users.py` |
 | `GET /admin/users/{user_id}/submission-heatmap` | `arena_admin_user_submission_heatmap` | `user_id=` | `admin_users.py` |
 | `GET /admin/users/{user_id}/statistics` | `arena_admin_user_statistics` | `user_id=` | `admin_users.py` |

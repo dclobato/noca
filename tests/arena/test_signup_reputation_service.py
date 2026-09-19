@@ -110,8 +110,8 @@ async def test_records_reputation_and_notifies_admins(session: AsyncSession) -> 
 
 
 @pytest.mark.asyncio
-async def test_disabled_records_ip_only_and_sends_no_email(session: AsyncSession) -> None:
-    await _make_user(session, role=ArenaRole.ARENA_ADMIN)
+async def test_disabled_records_ip_and_notifies_admin_without_reputation(session: AsyncSession) -> None:
+    admin = await _make_user(session, role=ArenaRole.ARENA_ADMIN)
     user = await _make_user(session)
     ip_service = _fake_service(_IP_REP)
     email_rep_service = _fake_service(_EMAIL_REP)
@@ -135,7 +135,38 @@ async def test_disabled_records_ip_only_and_sends_no_email(session: AsyncSession
     assert row.email_report is None
     ip_service.check.assert_not_called()
     email_rep_service.check.assert_not_called()
-    email_service.send_email.assert_not_called()
+    email_service.send_email.assert_called_once()
+    assert email_service.send_email.call_args.kwargs["to_email"] == admin.email_normalizado
+    assert email_service.send_email.call_args.kwargs["text_body"].count("Not available.") == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_reputation_lookups_still_notify_admin(session: AsyncSession) -> None:
+    admin = await _make_user(session, role=ArenaRole.ARENA_ADMIN)
+    user = await _make_user(session)
+    ip_service = MagicMock(check=MagicMock(side_effect=RuntimeError("IP lookup unavailable")))
+    email_rep_service = MagicMock(check=MagicMock(side_effect=RuntimeError("email lookup unavailable")))
+    email_service = _mock_email_service()
+
+    await record_signup_reputation(
+        session,
+        user_id=user.id,
+        email=user.email_normalizado,
+        ip_address="203.0.113.14",
+        ip_service=ip_service,
+        email_reputation_service=email_rep_service,
+        email_service=email_service,
+        reputation_enabled=True,
+    )
+
+    row = await _get_row(session, user.id)
+    assert row is not None
+    assert row.signup_ip == "203.0.113.14"
+    assert row.ip_report is None
+    assert row.email_report is None
+    email_service.send_email.assert_called_once()
+    assert email_service.send_email.call_args.kwargs["to_email"] == admin.email_normalizado
+    assert email_service.send_email.call_args.kwargs["text_body"].count("Not available.") == 2
 
 
 @pytest.mark.asyncio

@@ -24,6 +24,7 @@ from arena.database import get_db
 from arena.dependencies.admin import require_arena_admin
 from arena.routes import admin_dashboard
 from arena.routes.admin_dashboard import router
+from arena.routes.admin_dashboard_ai_usage import router as ai_usage_router
 from shared.db_schema.arena import arena_worker_command_audit
 from shared.enumerations import ArenaRole
 from shared.services.valkey_service import WorkerClass, worker_last_jobs_key, worker_live_key, worker_registry_key
@@ -151,6 +152,7 @@ def _build_app(
     templates.env.globals["arena_format_relative_datetime"] = lambda value: "5 minutes ago"
     mount_arena_base_routes(app)
     app.include_router(router)
+    app.include_router(ai_usage_router)
 
     async def _get_db_override() -> Any:
         yield session
@@ -225,9 +227,10 @@ async def test_dashboard_routes_require_arena_admin(session) -> None:
             ),
             await client.get("/admin/dashboard/service-status"),
             await client.get("/admin/dashboard/ai-usage"),
+            await client.post("/admin/dashboard/ai-usage/sub-1/requeue"),
         ]
 
-    assert [response.status_code for response in responses] == [403, 403, 403, 403, 403, 403]
+    assert [response.status_code for response in responses] == [403, 403, 403, 403, 403, 403, 403]
 
 
 @pytest.mark.asyncio

@@ -29,6 +29,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from arena.models.arena_affiliations import ArenaAffiliation
 from arena.models.arena_ai_credit_transactions import ArenaAiCreditTransaction
 from arena.models.arena_user_google_identity import ArenaUserGoogleIdentity
 from arena.models.arena_users import ArenaUser
@@ -52,6 +53,14 @@ class ConsentToggleOutcome:
 
     granted: bool
     activated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AffiliationOption:
+    """Minimal affiliation data rendered by the admin user-list filter."""
+
+    id: str
+    name: str
 
 
 ARENA_ROLE_DISPLAY: dict[ArenaRole, str] = {
@@ -85,6 +94,29 @@ def user_id_matches(user_ids: set[str], *, dialect: str) -> ColumnElement[bool]:
     return ArenaUser.id.in_(ordered_ids)
 
 
+async def list_affiliation_options(session: AsyncSession) -> list[AffiliationOption]:
+    """Return every affiliation, ordered by name, for the user-list filter dropdown.
+
+    The admin user list needs the complete set — it is a ``<select>``, not a
+    paginated browse — but selects only ids and names so stored logo payloads
+    are never loaded for the filter.
+
+    Args:
+        session: Active async database session.
+
+    Returns:
+        list[AffiliationOption]: All affiliations, case-insensitively by name.
+    """
+    rows = await session.execute(
+        select(ArenaAffiliation.id, ArenaAffiliation.name).order_by(
+            func.lower(ArenaAffiliation.name).asc(),
+            ArenaAffiliation.name.asc(),
+            ArenaAffiliation.id.asc(),
+        )
+    )
+    return [AffiliationOption(id=affiliation_id, name=name) for affiliation_id, name in rows]
+
+
 async def list_users_paginated(
     session: AsyncSession,
     *,
@@ -96,6 +128,8 @@ async def list_users_paginated(
     google_linked: bool | None = None,
     online: bool | None = None,
     online_user_ids: set[str] | None = None,
+    affiliation_id: str | None = None,
+    unaffiliated_only: bool = False,
 ) -> Pagination[ArenaUser]:
     """Return a paginated list of Arena users with optional filtering.
 
@@ -118,6 +152,12 @@ async def list_users_paginated(
             service. Required when ``online`` is set, and ignored otherwise —
             presence lives in Valkey rather than in the database, so the caller
             resolves the population and this function only intersects with it.
+        affiliation_id: When set, restricts results to users linked to this
+            affiliation. Takes precedence over ``unaffiliated_only``.
+        unaffiliated_only: When ``True`` and ``affiliation_id`` is not set,
+            restricts results to users with no affiliation at all — including
+            accounts that were never linked, which is a different set from the
+            members of the seeded "Sem afiliação" affiliation.
 
     Returns:
         Pagination[ArenaUser]: Paginated result of matching Arena users, each with
@@ -157,6 +197,10 @@ async def list_users_paginated(
         # correctly yields no rows for "online" and every row for "offline".
         is_online = user_id_matches(online_user_ids or set(), dialect=session.get_bind().dialect.name)
         conditions.append(is_online if online else ~is_online)
+    if affiliation_id is not None:
+        conditions.append(ArenaUser.affiliation_id == affiliation_id)
+    elif unaffiliated_only:
+        conditions.append(ArenaUser.affiliation_id.is_(None))
 
     count_query = select(func.count()).select_from(ArenaUser).where(*conditions)
     total: int = (await session.execute(count_query)).scalar() or 0

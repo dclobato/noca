@@ -4,6 +4,22 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [22.1.2] - 2026-09-19
+
+### Features
+
+- **arena:** Filter admin user list by affiliation
+
+### Bug Fixes
+
+- **aiassistant:** Report the real per-request batch error
+- **arena:** Always notify admins of new signups
+- **arena:** Requeue a failed AI review from the admin dashboard
+- **arena:** Tighten the admin user list layout
+- **ui:** Avoid the white flash when loading in dark theme
+
+
+
 ## [22.1.1] - 2026-09-19
 
 ### Bug Fixes

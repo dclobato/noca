@@ -288,12 +288,31 @@ def _make_output_jsonl(
     return json.dumps(record)
 
 
-def _make_error_jsonl(submission_id: str = _SUBMISSION_ID, message: str = "Per-request error") -> str:
-    """Return a single JSONL line for a per-request error."""
-    record = {
-        "custom_id": submission_id,
-        "error": {"message": message},
-    }
+def _make_error_jsonl(
+    submission_id: str = _SUBMISSION_ID,
+    message: str = "Per-request error",
+    nested: bool = False,
+) -> str:
+    """Return a single JSONL line for a per-request error.
+
+    Args:
+        submission_id: Value for ``custom_id``.
+        message: Error message to embed.
+        nested: When true, use the ``response.body.error`` shape OpenAI emits for
+            failures returned by the target endpoint, leaving ``error`` null.
+    """
+    record: dict[str, object]
+    if nested:
+        record = {
+            "custom_id": submission_id,
+            "response": {"status_code": 400, "body": {"error": {"message": message}}},
+            "error": None,
+        }
+    else:
+        record = {
+            "custom_id": submission_id,
+            "error": {"message": message},
+        }
     return json.dumps(record)
 
 
@@ -751,6 +770,48 @@ async def test_process_batch_completed_with_error_file_clears_flag_and_notifies(
     row = await _fetch_batch_job(engine)
     assert row is not None
     assert row["error_file_id"] == "file-err-001"
+
+
+@pytest.mark.asyncio
+async def test_process_batch_nested_error_file_logs_the_real_message(
+    engine: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A response.body.error line is handled and its message reaches the log."""
+    await _seed_submission(engine)
+    await _insert_batch_job(engine)
+
+    error_text = _make_error_jsonl(message="Context window exceeded", nested=True)
+    batch = _make_batch_obj(
+        "completed",
+        output_file_id=None,
+        error_file_id="file-err-002",
+        request_counts_completed=0,
+        request_counts_failed=1,
+    )
+    batch.output_file_id = None
+    client = _make_mock_client(batch, output_text="", error_text=error_text)
+
+    job = BatchJobRow(
+        id="job-id",
+        submission_id=_SUBMISSION_ID,
+        openai_batch_id=_OPENAI_BATCH_ID,
+        local_status=ArenaAIBatchJobStatus.SUBMITTED.value,
+        input_file_id="file-input-001",
+        code_file_id="file-code-001",
+        statement_file_id="file-stmt-001",
+        error_file_id=None,
+    )
+
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+    db_engine: AsyncEngine = engine  # type: ignore[assignment]
+    with caplog.at_level(logging.WARNING, logger=_LOG.name):
+        await batch_poller._process_batch(db_engine, client, job.openai_batch_id, [job], _LOG)
+
+    assert "Context window exceeded" in caplog.text
+    assert "Unknown per-request error" not in caplog.text
+    assert await _fetch_submit_to_ai_flag(engine) is False
+    assert await _fetch_notification(engine, kind=ArenaNotificationKind.AI_REVIEW_FAILED.value) is not None
 
 
 # ---------------------------------------------------------------------------

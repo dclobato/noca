@@ -96,6 +96,18 @@ and is recorded as follow-on work.
 
 [Open issues](https://git.lobato.org:10880/dclobato/noca/issues?state=open)
 
+## Stylesheet delivery
+
+Each module's stylesheet is a chain of `@import`s that the browser discovers one
+level at a time, so a page waits several sequential round trips before it can
+paint with its real colours. The open item combines that chain into one
+stylesheet per module at build or release time, keeping the split files as the
+editing source and leaving the rendered result unchanged. The dark-theme white
+flash the chain caused is already mitigated separately; this removes the
+underlying delay for every page in both themes.
+
+[Open issues](https://git.lobato.org:10880/dclobato/noca/issues?state=open)
+
 ## Reference implementations and limit calibration
 
 Reference implementations (`good`/`wrong`/`slow`/`pass`) stored with the Web

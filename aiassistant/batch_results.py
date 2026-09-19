@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -98,6 +98,52 @@ async def handle_completed_batch(
     return error_file_id, last_error
 
 
+def _extract_error_object(record: dict) -> dict:  # type: ignore[type-arg]
+    """Return the first populated error object found in a batch JSONL line.
+
+    OpenAI places the failure detail in different slots depending on where the
+    request failed: a top-level ``error`` for validation failures raised before
+    dispatch, and ``response.body.error`` (with ``error`` set to ``null``) for
+    errors returned by the target endpoint.
+
+    Args:
+        record: Parsed JSON object from a batch output or error file.
+
+    Returns:
+        The first non-empty error mapping, or an empty dict when none is present.
+    """
+    response_obj = record.get("response") or {}
+    body = response_obj.get("body") or {}
+    candidates = (record.get("error"), response_obj.get("error"), body.get("error"))
+    for candidate in candidates:
+        if isinstance(candidate, dict) and candidate:
+            return candidate
+    return {}
+
+
+def describe_record_error(record: dict, default: str) -> str:  # type: ignore[type-arg]
+    """Build a log-friendly description of a failed batch line.
+
+    Args:
+        record: Parsed JSON object from a batch output or error file.
+        default: Message to use when the line carries no error message.
+
+    Returns:
+        The error message, suffixed with the OpenAI error code, error type, and
+        HTTP status code when the line reports them.
+    """
+    error = _extract_error_object(record)
+    message = error.get("message") or default
+    response_obj = record.get("response") or {}
+    parts = (
+        ("code", error.get("code")),
+        ("type", error.get("type")),
+        ("status", response_obj.get("status_code")),
+    )
+    details = [f"{label}={value}" for label, value in parts if value]
+    return f"{message} ({', '.join(details)})" if details else str(message)
+
+
 async def _process_error_file(
     engine: AsyncEngine,
     client: AsyncOpenAI,
@@ -126,8 +172,7 @@ async def _process_error_file(
         try:
             record = json.loads(line)
             submission_id = record.get("custom_id", job.submission_id)
-            err_info = record.get("error") or {}
-            last_error = err_info.get("message", "Unknown per-request error")
+            last_error = describe_record_error(record, "Unknown per-request error")
             log.warning(
                 "Per-request error for submission %s in batch %s: %s",
                 submission_id,
@@ -159,8 +204,7 @@ async def _store_output_line(
     status_code = response_obj.get("status_code")
 
     if status_code != 200:
-        error = response_obj.get("error") or record.get("error") or {}
-        msg = error.get("message", f"HTTP {status_code}")
+        msg = describe_record_error(record, f"HTTP {status_code}")
         log.warning(
             "Non-200 response for submission %s in batch %s: %s",
             submission_id,

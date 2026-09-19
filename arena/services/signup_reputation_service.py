@@ -6,10 +6,11 @@
 
 """Arena signup reputation recording and admin-notification service.
 
-Owns the post-signup flow that looks up the reputation of the signup IP and of
-the new user's email through IPQualityScore, persists a per-user snapshot in
-``arena_user_reputation``, and emails every ``ARENA_ADMIN`` a report about the
-new account. The whole flow is a best-effort side channel: any failure is logged
+Owns the post-signup flow that optionally looks up the reputation of the signup
+IP and of the new user's email through IPQualityScore, persists a per-user
+snapshot in ``arena_user_reputation``, and emails every ``ARENA_ADMIN`` a report
+about the new account. The notification is sent even when reputation data is
+unavailable. The whole flow is a best-effort side channel: any failure is logged
 and swallowed so it can never affect the account that was already created.
 """
 
@@ -165,15 +166,15 @@ async def record_signup_reputation(
     email_service: EmailService,
     reputation_enabled: bool,
 ) -> None:
-    """Record, and optionally report, the reputation of a new Arena signup.
+    """Record and report a new Arena signup to Arena administrators.
 
     Intended to run as a background task after the signup response. The signup IP
     is **always** persisted so it can be scored later by the backfill script even
     when the integration is disabled at signup time. When ``reputation_enabled``
-    is set, the blocking IPQualityScore lookups run in a worker thread and every
-    ``ARENA_ADMIN`` is emailed a report. Every failure mode is contained: a
-    missing user, a failed lookup, or an email error is logged and never
-    propagated.
+    is set, the blocking IPQualityScore lookups run in a worker thread. Every
+    ``ARENA_ADMIN`` is emailed a report whether or not reputation data is
+    available. Every failure mode is contained: a missing user, a failed lookup,
+    or an email error is logged and never propagated.
 
     Args:
         session: A fresh async database session owned by the caller.
@@ -184,15 +185,22 @@ async def record_signup_reputation(
         email_reputation_service: IPQualityScore email reputation service.
         email_service: Email delivery service used for the admin notification.
         reputation_enabled: Whether the IPQualityScore integration is configured;
-            when False, only the signup IP is stored (no lookups, no admin email).
+            when False, lookups are skipped and the admin email reports that the
+            reputation data is unavailable.
     """
     try:
         ip_rep: IPReputation | None = None
         email_rep: EmailReputation | None = None
         if reputation_enabled:
             if ip_address is not None:
-                ip_rep = await anyio.to_thread.run_sync(ip_service.check, ip_address)
-            email_rep = await anyio.to_thread.run_sync(email_reputation_service.check, email)
+                try:
+                    ip_rep = await anyio.to_thread.run_sync(ip_service.check, ip_address)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Signup IP reputation lookup failed for user %s: %s", user_id, exc)
+            try:
+                email_rep = await anyio.to_thread.run_sync(email_reputation_service.check, email)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Signup email reputation lookup failed for user %s: %s", user_id, exc)
 
         await _persist_reputation(
             session,
@@ -201,9 +209,6 @@ async def record_signup_reputation(
             ip_rep=ip_rep,
             email_rep=email_rep,
         )
-
-        if not reputation_enabled:
-            return
 
         user = await session.get(ArenaUser, user_id)
         if user is None:
