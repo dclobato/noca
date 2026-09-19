@@ -137,6 +137,7 @@ def _build_package(
     collection: str | None = None,
     format_version: int | None = None,
     validator_type: str | None = None,
+    output_limit_in_bytes: int = 65536,
 ) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
@@ -150,7 +151,7 @@ def _build_package(
                     "time_limit_ms": time_limit_ms,
                     "memory_limit_kb": memory_limit_kb,
                     "pids_limit": 64,
-                    "output_limit_in_bytes": 65536,
+                    "output_limit_in_bytes": output_limit_in_bytes,
                     "categories": categories,
                     # Absent unless a test asks for it, so the default package
                     # stays shaped like every version before 4.
@@ -173,6 +174,22 @@ def _build_package(
         archive.writestr("in/002.in", "4 5\n")
         archive.writestr("out/002.out", "9\n")
     return buffer.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_import_warns_when_expected_output_reaches_limit(session: AsyncSession) -> None:
+    author = await _make_author(session)
+
+    result = await _import_zip(
+        session,
+        zip_bytes=_build_package(categories=[], output_limit_in_bytes=2),
+        caller_id=author.id,
+        image_service=ImageProcessingService(),
+        testcase_dir=arena_settings.PROBLEM_TESTCASE_DIR,
+    )
+
+    warning = next(warning for warning in result.warnings if warning.code == "output_limit_mismatch")
+    assert "may receive OLE" in warning.message
 
 
 def _build_validator_package() -> bytes:

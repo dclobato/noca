@@ -56,7 +56,7 @@ a value for `NOCA_AI_OPENAI_API_KEY` or `NOCA_ARENA_GOOGLE_OAUTH_CLIENT_SECRET`.
 | `http` | Proxy trust, security headers, `/health` limit, status-page link | web, arena, animator, healthmonitor |
 | `webarena` | Cookies, JWT, auth throttling, password policy, images, API keys | web, arena |
 | `email` | Sender identity, queue TTL, per-actor budget | web, arena, mailer |
-| `storage` | Shared problem test-case directory | web, arena, autojudge |
+| `storage` | Shared problem test-case directory and judged-output ceiling | web, arena, autojudge |
 | `profiling` | The Auto-Limit cap the judge enforces and the Web Limits tab states | web, autojudge |
 | `workers` | Worker pause/resume HMAC secret | arena, autojudge, aiassistant, mailer |
 | `aireview` | The two settings Arena and the AI worker must agree on | arena, aiassistant |

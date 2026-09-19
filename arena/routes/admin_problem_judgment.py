@@ -44,6 +44,7 @@ from shared.services.interaction_pending_ops import (
     parse_pending_interactions,
     submitted_interaction_rows,
 )
+from shared.services.output_limit_flash import flash_output_limit_advisories
 from shared.services.problem_editor_save import lock_problem_row
 from shared.services.problem_package.testcase_archive import parse_testcases_zip
 from shared.services.problem_save_errors import unsupported_strategy_message
@@ -241,12 +242,13 @@ async def admin_problem_judgment_cases_save(
         )
 
     try:
-        await apply_case_action(
+        advisories = await apply_case_action(
             session,
             problem,
             PendingTestCaseOps(added=added),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
+        flash_output_limit_advisories(flash, advisories)
     except ProblemVanished:
         flash("Problem not found.", FlashCategory.DANGER)
         return _to(request, problem.id)
@@ -294,12 +296,13 @@ async def admin_problem_judgment_case_upload(
         return _to(request, problem.id)
 
     try:
-        await apply_case_action(
+        advisories = await apply_case_action(
             session,
             problem,
             PendingTestCaseOps(added=tuple(added)),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
+        flash_output_limit_advisories(flash, advisories)
     except (ValueError, ProblemVanished) as exc:
         flash(str(exc) or "Problem not found.", FlashCategory.DANGER)
         return _to(request, problem.id)
@@ -325,12 +328,13 @@ async def admin_problem_judgment_cases_replace_all(
     try:
         parsed = parse_testcases_zip(await tc_bulk_zip.read(), require_output=not interactive)
         cases = case_contents_from_bulk_archive(parsed, interactive=interactive)
-        await apply_case_action(
+        advisories = await apply_case_action(
             session,
             problem,
             PendingTestCaseOps(bulk_cases=cases),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
+        flash_output_limit_advisories(flash, advisories)
     except (ValueError, ProblemVanished) as exc:
         flash(str(exc) or "Problem not found.", FlashCategory.DANGER)
         return _to(request, problem.id)
@@ -410,7 +414,7 @@ async def admin_problem_judgment_case_replace(
     was_sample = test_case.is_sample
     try:
         single = parse_single_testcase_zip(await zip_file.read(), require_output=not interactive)
-        await apply_case_action(
+        advisories = await apply_case_action(
             session,
             problem,
             PendingTestCaseOps(
@@ -424,6 +428,7 @@ async def admin_problem_judgment_case_replace(
             ),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
+        flash_output_limit_advisories(flash, advisories)
     except (ValueError, ProblemVanished) as exc:
         flash(str(exc) or "Problem not found.", FlashCategory.DANGER)
         return _to(request, problem.id, anchor=f"tc-{tc_id}")
@@ -456,12 +461,13 @@ async def admin_problem_judgment_case_delete(
     # problem simply stops being judgeable until a case is added back.
     ordinal = test_case.ordinal
     try:
-        await apply_case_action(
+        advisories = await apply_case_action(
             session,
             problem,
             PendingTestCaseOps(removals=frozenset({tc_id})),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
+        flash_output_limit_advisories(flash, advisories)
     except (ValueError, ProblemVanished) as exc:
         flash(str(exc) or "Problem not found.", FlashCategory.DANGER)
         return _to(request, problem.id)

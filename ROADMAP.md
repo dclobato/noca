@@ -138,15 +138,27 @@ for authoring a problem package, with JSON staying canonical.
 
 ## Autojudge
 
-Beyond the checker work above, one accepted item and one idea. The accepted one
-came out of a production incident: an unexpected exception anywhere in the Arena
-judging job is persisted as that submission's outcome, with the traceback as its
-log. A judge that cannot reach its own database therefore looks to the
+Beyond the checker work above, two accepted items and one idea, both accepted
+ones found in production. The first: an unexpected exception anywhere in the
+Arena judging job is persisted as that submission's outcome, with the traceback
+as its log. A judge that cannot reach its own database therefore looks to the
 contestant like a failed submission, and one systemic outage is filed as a
 failure per submission rather than as a broken judge. Separating *this
 submission could not be judged* from *this judge is broken* is the open work,
-along with auditing the sibling failure paths against the same distinction. The
-idea is adding APL as a judge language.
+along with auditing the sibling failure paths against the same distinction.
+
+The second is the interactive bridge. Relaying one line between contestant and
+validator crosses several thread-pool hand-offs, so a round trip costs about a
+millisecond against roughly twenty microseconds over plain pipes, and the cost
+grows with the number of concurrent interactive judgments. Because an
+interactive validator charges relay latency to the contestant, protocols built
+from many short exchanges give correct solutions TLE and hold a worker for
+minutes. Driving the hijacked socket from the event loop instead is the
+proposed fix; the issue carries the measurements, the remaining dockerd-side
+cost it does not address, and the per-round-trip budget problem setters should
+be given once the real figure is known.
+
+The idea is adding APL as a judge language.
 
 [Open `autojudge` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=48&state=open)
 

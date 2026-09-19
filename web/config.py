@@ -682,6 +682,12 @@ class Settings(BaseSettings):
             "(must be readable and writable). Web problems live under the 'contest/' subdir."
         ),
     )
+    OUTPUT_LIMIT_BYTES: int = Field(
+        default=64 * 1024 * 1024,
+        ge=1024,
+        validation_alias="NOCA_JUDGE_OUTPUT_LIMIT_BYTES",
+        description="Global hard ceiling for judged stdout, shared with Arena and Autojudge.",
+    )
     PUBLIC_PROBLEM_PACK_PATH: Path | None = Field(
         default=None,
         validation_alias="NOCA_WEB_PUBLIC_PROBLEM_PACK_PATH",

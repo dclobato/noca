@@ -335,6 +335,27 @@ async def test_an_unreadable_archive_changes_nothing(session: AsyncSession) -> N
 
 
 @pytest.mark.asyncio
+async def test_replace_all_warns_from_the_final_output_sizes(session: AsyncSession) -> None:
+    """The replaced case set, rather than the discarded rows, drives the warning."""
+    client, judge_id = await _client(session, "arena-judgment-limit-warning@test.example")
+    problem_id = await _make_problem(session, judge_id)
+    problem = await _reload(session, problem_id)
+    problem.output_limit_in_bytes = len(b"new-output")
+    await session.commit()
+    archive = _zip({"001.in": b"new-input", "001.out": b"new-output"})
+
+    async with client:
+        response = await client.post(
+            _page(problem_id) + "/bulk",
+            files={"tc_bulk_zip": ("all.zip", archive, "application/zip")},
+        )
+        rendered = await client.get(_page(problem_id))
+
+    assert response.status_code == 303
+    assert "may receive OLE" in rendered.text
+
+
+@pytest.mark.asyncio
 async def test_toggling_a_sample_applies_immediately(session: AsyncSession) -> None:
     """No Save, and no file work: the toggle changes one boolean."""
     client, judge_id = await _client(session, "arena-judgment-toggle@test.example")

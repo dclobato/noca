@@ -27,7 +27,7 @@ from shared.services.imageprocessing_service import ImageProcessingService
 from shared.services.problem_image import load_staged_image
 from shared.services.problem_package import PackageError, PackageWarning, ProblemPackage
 from shared.services.problem_package.constants import PER_RUN_TIME_LIMIT_VERSION
-from shared.services.problem_package.errors import WARN_DISALLOWED_LANGUAGE_LIMITS
+from shared.services.problem_package.errors import WARN_DISALLOWED_LANGUAGE_LIMITS, WARN_OUTPUT_LIMIT_MISMATCH
 from shared.services.problem_package.journal import journal_root_for
 from shared.services.problem_package.model import PackageLanguageLimit
 from shared.services.problem_package.promotion import ArtifactPromoter, commit_with_promotion
@@ -35,6 +35,7 @@ from shared.services.problem_package.reconcile import reconcile_import_journals
 from web.models.contest import Contest
 from web.models.problem import Problem, ProblemCustomValidator, ProblemSampleInteraction, ProblemTestCase
 from web.services.category_service import get_or_create_categories, replace_problem_categories
+from web.services.problem_output_limit_advisory import assess_problem_output_limits
 
 from .language_limits import upsert_language_limits
 from .models import LanguageLimitInput, ProblemImportResult
@@ -145,6 +146,16 @@ async def import_problem_package(
         await replace_problem_categories(session, problem, categories)
 
     await _apply_language_limits(session, contest, problem, package, warnings)
+    warnings.extend(
+        PackageWarning(WARN_OUTPUT_LIMIT_MISMATCH, advisory.message)
+        for advisory in await assess_problem_output_limits(
+            session,
+            problem,
+            output_sizes=[
+                case.output_path.stat().st_size if case.output_path is not None else None for case in package.test_cases
+            ],
+        )
+    )
 
     validator_candidate_token: str | None = None
     if package.validator is not None:

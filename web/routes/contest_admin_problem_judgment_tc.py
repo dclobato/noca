@@ -27,6 +27,7 @@ from sqlalchemy import select
 
 from shared.enumerations import ProblemValidatorType
 from shared.services.editor_urls import editor_url
+from shared.services.output_limit_flash import flash_output_limit_advisories
 from shared.services.problem_editor_save import lock_problem_row
 from shared.services.problem_package.testcase_archive import parse_testcases_zip
 from shared.services.problem_save_errors import PendingOpsError, unsupported_strategy_message
@@ -133,12 +134,13 @@ async def problem_judgment_cases_save(
         )
 
     try:
-        await apply_case_action(
+        advisories = await apply_case_action(
             ctx.session,
             problem,
             PendingTestCaseOps(added=added),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
+        flash_output_limit_advisories(flash, advisories)
     except ProblemVanished:
         flash("Problem not found.", FlashCategory.DANGER)
         return _redirect(page_url)
@@ -186,12 +188,13 @@ async def problem_judgment_case_upload(
         return _redirect(page_url)
 
     try:
-        await apply_case_action(
+        advisories = await apply_case_action(
             ctx.session,
             problem,
             PendingTestCaseOps(added=tuple(added)),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
+        flash_output_limit_advisories(flash, advisories)
     except ProblemVanished:
         flash("Problem not found.", FlashCategory.DANGER)
         return _redirect(page_url)
@@ -228,12 +231,13 @@ async def problem_judgment_cases_replace_all(
 
     cases = case_contents_from_bulk_archive(parsed, interactive=interactive)
     try:
-        await apply_case_action(
+        advisories = await apply_case_action(
             ctx.session,
             problem,
             PendingTestCaseOps(bulk_cases=cases),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
+        flash_output_limit_advisories(flash, advisories)
     except ProblemVanished:
         flash("Problem not found.", FlashCategory.DANGER)
         return _redirect(page_url)
@@ -333,7 +337,7 @@ async def problem_judgment_case_replace(
     ordinal = test_case.ordinal
     was_sample = test_case.is_sample
     try:
-        await apply_case_action(
+        advisories = await apply_case_action(
             ctx.session,
             problem,
             PendingTestCaseOps(
@@ -347,6 +351,7 @@ async def problem_judgment_case_replace(
             ),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
+        flash_output_limit_advisories(flash, advisories)
     except ProblemVanished:
         flash("Problem not found.", FlashCategory.DANGER)
         return _redirect(page_url)
@@ -383,12 +388,13 @@ async def problem_judgment_case_delete(
     # problem simply stops being judgeable until a case is added back.
     ordinal = test_case.ordinal
     try:
-        await apply_case_action(
+        advisories = await apply_case_action(
             ctx.session,
             problem,
             PendingTestCaseOps(removals=frozenset({tc_id})),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
+        flash_output_limit_advisories(flash, advisories)
     except ProblemVanished:
         flash("Problem not found.", FlashCategory.DANGER)
         return _redirect(page_url)

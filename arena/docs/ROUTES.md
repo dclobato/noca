@@ -589,6 +589,11 @@ owner's problem. A problem the caller may not edit answers **404**, not 403, lik
 every other Arena admin problem route: telling a stranger that a problem exists is
 itself a leak.
 
+Successful expected-output changes (inline add/edit, ZIP upload/replace, replace-all, and delete)
+flash the shared output-limit advisory against the problem limit and global judge ceiling. Moves
+and sample toggles do not repeat it because they change neither content nor limits. Problem updates
+and package imports run the same advisory after changing limits or importing cases.
+
 | Method | URL | Description |
 |--------|-----|-------------|
 | `GET` | `/admin/problems/{problem_id}/judgment` | Open the page the author most likely wants: test cases, or the validator for an interactive problem that has none. |

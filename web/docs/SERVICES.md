@@ -2367,6 +2367,17 @@ The following capabilities do not currently have dedicated service support:
 - server-side logout/token revocation
 
 When adding those features, prefer extending the relevant existing service module instead of creating route-local business logic.
+
+## `problem_output_limit_advisory.py`
+
+`assess_problem_output_limits(session, problem, *, output_sizes=None)` adapts the shared
+output-limit advisory to Contest ORM state. It resolves nullable per-language output overrides
+through `effective_limits_for_language()`, groups limits that resolve to the same byte value, and
+uses Web's shared `NOCA_JUDGE_OUTPUT_LIMIT_BYTES` ceiling. Test-case actions pass their final staged
+sizes while the problem row remains locked; definition/limit saves and other callers may load the
+stored sizes. `problem_case_actions.apply_case_action()` returns the computed advisories only after
+the row/file commit succeeds.
+
 ## Custom validators
 
 Contest problem import and export services persist full-package validator

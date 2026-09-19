@@ -257,6 +257,10 @@ Import / export / serve routes (`contest_admin_problem_io.py`):
 Judgment-data routes (`contest_admin_problem_judgment_tc.py`,
 `contest_admin_problem_judgment_pages.py`):
 
+Content-changing test-case POSTs, the retained single-case edit/replace POSTs, problem definition
+and Limits-only saves, fallback-limit updates, and package import may add a warning flash when an
+expected output reaches an effective output limit. Move and sample-toggle routes do not.
+
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
 | `GET /c/{slug}/admin/problems/{problem_id}/judgment` | `problem_judgment_home` | `slug=`, `problem_id=` | `contest_admin_problem_judgment_tc.py` |

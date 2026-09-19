@@ -397,6 +397,10 @@ GET routes: `arena/routes/admin_users.py` · POST routes: `arena/routes/admin_us
 
 ## Arena Admin – Problem Test Case Routes (`arena/routes/admin_problem_tc.py`)
 
+Content-changing test-case POSTs, including the retained single-case edit and replace routes, may
+add a warning flash when an expected output reaches the effective judged-output limit. Problem
+update and package import use the same check; move and sample-toggle routes do not.
+
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
 | `GET /admin/problems/{problem_id}/judgment` | `arena_admin_problem_judgment` | `problem_id=` | `admin_problem_judgment.py` |

@@ -20,8 +20,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_problems import ArenaProblem
 from arena.services.admin_problem_tc_pending import apply_materialized_cases, load_current_cases
+from arena.services.problem_output_limit_advisory import assess_problem_output_limits
 from shared.enumerations import ProblemValidatorType
 from shared.services.judgment_case_action import stage_case_action
+from shared.services.output_limit_advisory import OutputLimitAdvisory
 from shared.services.problem_editor_save import abandon_swap, lock_problem_row
 from shared.services.problem_package.edit_swap import commit_with_edit_swap
 from shared.services.testcase_pending_ops import PendingTestCaseOps
@@ -37,7 +39,7 @@ async def apply_case_action(
     ops: PendingTestCaseOps,
     *,
     testcase_dir: Path,
-) -> None:
+) -> tuple[OutputLimitAdvisory, ...]:
     """Apply one test-case action to rows and files in a single transaction.
 
     The cases are read *after* the row lock, never before: planning against a
@@ -49,6 +51,9 @@ async def apply_case_action(
         problem: The problem being changed.
         ops: The action, as a one-field operation set.
         testcase_dir: The Arena test-case root.
+
+    Returns:
+        tuple[OutputLimitAdvisory, ...]: Advisories for the committed final case set.
 
     Raises:
         ProblemVanished: If the row disappeared before the lock was taken.
@@ -70,6 +75,11 @@ async def apply_case_action(
     )
     try:
         await apply_materialized_cases(session, problem, materialized)
+        advisories = await assess_problem_output_limits(
+            session,
+            problem,
+            output_sizes=[case.output_size_bytes for case in materialized],
+        )
     except BaseException:
         # `BaseException`, not `Exception`: AnyIO cancellation is a `BaseException`,
         # and a cancelled request that skipped this would leave a complete staging
@@ -77,3 +87,4 @@ async def apply_case_action(
         await abandon_swap(session, swap)
         raise
     await commit_with_edit_swap(session, swap)
+    return advisories

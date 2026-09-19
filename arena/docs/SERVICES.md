@@ -1015,7 +1015,7 @@ exception: it can reuse values from any enabled problem and from the caller's ow
 |---|---|
 | `ProblemListItem` | Immutable list projection containing only the problem ID, public number, title, enabled state, public/private test-case counts, an evidence-gated `difficulty: DifficultyDisplay`, rendered categories, custom-validator marker, and editorial presence/release-policy markers. |
 | `list_problems_paginated(session, *, page, per_page, search, category_ids, category_slugs, collection_id, owner_id, language, status, editorial, sort_by, caller_id, is_admin)` | Paginated problem list with shared weighted PostgreSQL full-text search over title/source/statement/free-text author, trigram substring fallback over every text field, fuzzy trigram matching over title/source/resolved author, and compatible number matching. Owner-backed author names use the separately indexed `arena_users.nome` trigram path because they cannot participate in the problem-row FTS expression index. Search defaults to deterministic relevance order; callers can select another sort. Optional filters cover admin-only owner, OR category IDs or slugs, `StatementLanguage`, lifecycle `status` (`enabled`/`disabled`/`retired`; `ck_arena_problems_retired_disabled` makes retirement imply disabled, so `disabled` is qualified with `retired_at IS NULL` and the three values partition the problem base), and editorial state (`none` for no editorial text, or a release policy for problems that have editorial text). The count remains filter-only; categories, test-case counts, and validator markers are loaded with bounded page-ID queries. |
-| `get_problem(session, problem_id, *, caller_id, is_admin)` | Fetch one problem with categories and test cases, applying owner scoping for non-admin editors. |
+| `get_problem(session, problem_id, *, caller_id, is_admin)` | Fetch one problem with categories, test cases, collection, custom validator, and sample interactions eagerly loaded — the export builder reads them from a worker thread — applying owner scoping for non-admin editors. |
 | `get_problem_definition(session, problem_id, *, caller_id, is_admin)` | Fetch the definition-editor profile with categories only, applying the same owner scope while deliberately excluding test cases, validator, and sample interactions. |
 | `create_problem(session, *, caller_id, author, author_is_owner, license, statement_language, editorial=None, editorial_release_policy=ArenaEditorialReleasePolicy.NEVER, expected_difficulty=None, validator_type, ...)` | Validate and create a disabled problem owned by `caller_id`. Stores owner-backed or free-text authorship, optional license and editorial metadata, an optional `StatementLanguage`, the editorial release policy (defaulting to `never`), the optional author `expected_difficulty` (internal 1–100, validated in range; the rating worker uses it as the solve-rate prior), category links, and an optional `collection_id`. Blank editorial content becomes `None`; nonblank content uses the statement Markdown restrictions. `validator_type` is required and immutable. |
 | `update_problem(session, problem, *, author, author_is_owner, license, statement_language, editorial=None, editorial_release_policy=ArenaEditorialReleasePolicy.NEVER, expected_difficulty=None, validator_type=None, ...)` | Validate and update mutable fields without transferring ownership. `expected_difficulty` is stored as given (`None` clears the estimate). Owner-backed authorship clears the free-text author; blank license and editorial values become `None`; `statement_language` is already resolved by `statement_language_service`; the editorial release policy (defaulting to `never`) is stored as given. A differing `validator_type` is rejected. An optional `collection_id` files the problem under a collection (blank or `None` unfiles it). |
@@ -2901,6 +2901,13 @@ module exists to prevent. `better-profanity` was rejected as unmaintained (last
 release 2020) and likewise English-only.
 
 ---
+
+## `problem_output_limit_advisory.py`
+
+`assess_problem_output_limits(session, problem, *, output_sizes=None)` adapts the shared
+output-limit advisory to Arena's single problem-level output limit and the shared global judge
+ceiling. Test-case actions pass their final staged sizes and return advisories only after the
+row/file commit succeeds; definition saves and package imports use the same adapter.
 
 ## Still planned (Phase 2)
 

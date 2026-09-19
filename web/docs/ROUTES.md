@@ -722,6 +722,13 @@ immediately through the staged swap; only the rows an author types inline wait f
 that page's own Save, since typed text is the only state the browser holds that the
 server has not seen. A standard problem is offered the test-cases page alone.
 
+Every successful route below that changes expected-output content (add, upload, replace-all,
+single replace, inline edit, or delete) flashes the shared output-limit advisory when the final
+case set reaches the problem default, a resolved per-language limit, or the global judge ceiling.
+Moves and sample toggles do not repeat the advisory because they change neither content nor limits.
+The definition Save, its running-contest Limits-only branch, fallback-limit action, and package
+import run the same check after their limit/content changes.
+
 | Method | URL | Description |
 |--------|-----|-------------|
 | `GET` | `/c/{slug}/admin/problems/{problem_id}/judgment` | Open the page the author most likely wants: test cases, or the validator for an interactive problem that has none (it cannot judge anything until one compiles). |

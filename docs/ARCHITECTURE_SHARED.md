@@ -289,7 +289,11 @@ always states an output limit, and `NOCA_JUDGE_OUTPUT_LIMIT_BYTES` is a hard glo
 as `min(problem_limit, global_limit)` rather than a fallback for a missing value. The *per-language*
 `problem_language_limits.output_limit_in_bytes` deliberately stays nullable, where NULL means
 "inherit the problem's limit" — which is exactly what the judge's `coalesce(per-language, problem)`
-computes. Field widths are unified across the two domains (`title` 256, `author` 256, `notes` 512,
+computes. Web, Arena, and Autojudge read the same global ceiling from the `storage` environment
+layer. Authoring and package-import paths compare every normalized expected-output size with the
+same effective limit the judge applies. Equality warns because reaching the limit produces OLE;
+interactive problems are excluded because they have no expected-output files. Field widths are
+unified across the two domains (`title` 256, `author` 256, `notes` 512,
 `source` 256, `license` 256, `image_caption` 512) so a value that survives on one side survives a
 round trip through the other.
 

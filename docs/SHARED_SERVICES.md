@@ -3994,6 +3994,21 @@ an action naming a row that no longer exists is refused under the row lock by
 `judgment_case_action.py`, and a validator on a standard problem is refused by the validator
 routes.
 
+## `output_limit_advisory.py` and `output_limit_flash.py`
+
+`output_limit_advisories(...)` is the shared, pure authoring check for expected outputs. It compares
+the largest known normalized output size with `min(problem_or_language_limit,
+NOCA_JUDGE_OUTPUT_LIMIT_BYTES)` and warns on equality, matching the judge's OLE boundary. Contest
+passes its resolved language overrides; Arena passes only its problem limit. Interactive problems
+and empty case sets produce no warning. Legacy rows with unknown size metadata produce a separate
+warning instead of being treated as zero.
+
+Recommendations use the smallest power of two at or above 125% of `largest + 1`. This is
+deterministic headroom for ordinary encoding differences, not a worst-case CRLF guarantee. When the
+expected output itself reaches the global ceiling, the message directs the operator to the shared
+configuration instead of suggesting an ineffective problem-limit edit.
+`flash_output_limit_advisories` is the common FastAPI-flash adapter used by both authoring domains.
+
 ## `interaction_pending_ops.py`
 
 - `shared/services/interaction_pending_ops.py`

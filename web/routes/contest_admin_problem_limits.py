@@ -12,6 +12,7 @@ from fastapi_flash import FlashCategory, FlashDep
 
 from shared.queue_schema import JudgeJob
 from shared.services.admin_audit import record_admin_action
+from shared.services.output_limit_flash import flash_output_limit_advisories
 from shared.services.rejudge_cooldown import acquire_rejudge_cooldown, release_rejudge_cooldown
 from shared.services.scoreboard_cache import invalidate_contest_result_caches
 from web.config import settings
@@ -20,6 +21,7 @@ from web.routes.contest_admin_problem_helpers import _html, _is_edit_allowed, _i
 from web.routes.contest_admin_problem_limits_helpers import _build_profiling_limits_context, _limit_batch_groups
 from web.services.judging_service import queue_limit_change_batch_rejudges
 from web.services.password_confirm_throttle import confirm_password, render_lockout
+from web.services.problem_output_limit_advisory import assess_problem_output_limits
 from web.services.problem_service import (
     apply_fallback_limits,
     changed_effective_limits,
@@ -166,7 +168,9 @@ async def apply_problem_fallback_limits_route(
             after_fallback=problem_fallback_limits(problem),
         ),
     )
+    output_limit_advisories = await assess_problem_output_limits(ctx.session, problem)
     await ctx.session.commit()
+    flash_output_limit_advisories(flash, output_limit_advisories)
     if batch is not None:
         flash("Fallback limits updated. Review the affected submissions batch.", FlashCategory.SUCCESS)
         return _redirect(

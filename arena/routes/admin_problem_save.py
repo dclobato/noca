@@ -40,6 +40,7 @@ from arena.routes.admin_problem_form_views import (
 from arena.routes.admin_problem_judgment_urls import judgment_page_url
 from arena.routes.admin_problem_new import resolve_choice_or_redirect
 from arena.services import admin_collection_service, admin_problem_service
+from arena.services.problem_output_limit_advisory import assess_problem_output_limits
 from arena.services.statement_language_service import (
     LanguageConflict,
     conflict_context,
@@ -49,6 +50,7 @@ from shared.enumerations import ArenaEditorialReleasePolicy, ProblemValidatorTyp
 from shared.http_params import PG_INT32_MAX
 from shared.services.form_draft import confirm_form_draft, problem_definition_draft_key
 from shared.services.imageprocessing_service import ImageProcessingError
+from shared.services.output_limit_flash import flash_output_limit_advisories
 from shared.services.problem_definition_view import TAB_EDITORIAL, TAB_METADATA, TAB_STATEMENT
 from shared.services.problem_editor_save import (
     lock_problem_row,
@@ -345,7 +347,9 @@ async def admin_problem_create(
     # a text column, not a file -- and a new problem has no test cases yet. So this
     # create writes nothing to the filesystem and needs no staged swap: there is no
     # second system for a failed commit to leave inconsistent.
+    output_limit_advisories = await assess_problem_output_limits(session, problem)
     await session.commit()
+    flash_output_limit_advisories(flash, output_limit_advisories)
     confirm_form_draft(request, problem_definition_draft_key("arena", validator_type=strategy.value))
     flash(f"Problem #{problem.arena_number} created (disabled).", FlashCategory.SUCCESS)
     if safe_next:
@@ -633,7 +637,9 @@ async def admin_problem_update(
     # The definition editor commits without a swap, so the public export counter
     # must be bumped here or a title/statement edit would leave a stale package cached.
     await bump_public_export_generation(session, "arena", problem.id)
+    output_limit_advisories = await assess_problem_output_limits(session, problem)
     await session.commit()
+    flash_output_limit_advisories(flash, output_limit_advisories)
     confirm_form_draft(request, problem_definition_draft_key("arena", problem_id=problem.id))
     if save_action == "keep_editing":
         edit_url = problem_edit_url(

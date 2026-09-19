@@ -43,6 +43,7 @@ from arena.models.arena_problems import (
 from arena.routes.admin_problem_common import validator_languages
 from arena.services import admin_problem_service
 from arena.services.admin_category_service import normalize_slug
+from arena.services.problem_output_limit_advisory import assess_problem_output_limits
 from arena.services.statement_language_service import (
     detect_statement_language_async,
     parse_statement_language,
@@ -58,7 +59,11 @@ from shared.services.problem_package import (
     build_package,
 )
 from shared.services.problem_package.constants import FORMAT_VERSION
-from shared.services.problem_package.errors import WARN_UNKNOWN_CATEGORIES, WARN_UNKNOWN_COLLECTION
+from shared.services.problem_package.errors import (
+    WARN_OUTPUT_LIMIT_MISMATCH,
+    WARN_UNKNOWN_CATEGORIES,
+    WARN_UNKNOWN_COLLECTION,
+)
 from shared.services.problem_package.journal import journal_root_for
 from shared.services.problem_package.model import (
     PackageImage,
@@ -159,6 +164,16 @@ async def import_problem_package(
     )
 
     _add_test_cases(session, problem.id, package)
+    warnings.extend(
+        PackageWarning(WARN_OUTPUT_LIMIT_MISMATCH, advisory.message)
+        for advisory in await assess_problem_output_limits(
+            session,
+            problem,
+            output_sizes=[
+                case.output_path.stat().st_size if case.output_path is not None else None for case in package.test_cases
+            ],
+        )
+    )
     if package.validator is not None:
         await _require_active_validator_language(session, package.validator.language_id)
         _stage_validator(session, problem.id, package.validator)
@@ -187,8 +202,9 @@ def export_problem_package(
 ) -> Path:
     """Write an Arena problem to ``destination`` as a package ZIP.
 
-    The ``problem.categories``, ``problem.test_cases``, and
-    ``problem.sample_interactions`` relationships must be eagerly loaded.
+    The ``problem.categories``, ``problem.test_cases``, ``problem.collection``,
+    ``problem.custom_validator``, and ``problem.sample_interactions``
+    relationships must be eagerly loaded.
 
     Raises:
         PackageError: If a stored test-case file is missing, so the export fails

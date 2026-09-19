@@ -39,6 +39,7 @@ from arena.services.admin_problem_tc_service import check_inline_size
 from shared.enumerations import ArenaRole, ProblemValidatorType
 from shared.http_params import PG_INT32_MAX
 from shared.services.editor_urls import editor_url
+from shared.services.output_limit_flash import flash_output_limit_advisories
 from shared.services.problem_save_errors import unsupported_strategy_message
 from shared.services.testcase_files import read_testcase_full
 from shared.services.testcase_pending_ops import CaseContent, PendingTestCaseOps, case_content_from_single_archive
@@ -196,7 +197,7 @@ async def admin_problem_tc_update(
             input_content.encode("utf-8"),
             None if interactive else output_content.encode("utf-8"),
         )
-        await apply_case_action(
+        advisories = await apply_case_action(
             session,
             problem,
             PendingTestCaseOps(
@@ -215,6 +216,7 @@ async def admin_problem_tc_update(
             ),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
+        flash_output_limit_advisories(flash, advisories)
     except (ValueError, ProblemVanished) as exc:
         flash(str(exc) or "Problem not found.", FlashCategory.DANGER)
         return RedirectResponse(url=edit_url, status_code=303)
@@ -345,7 +347,7 @@ async def admin_problem_tc_replace(
     # An archive with no `explanation.txt` leaves the stored text alone rather
     # than erasing it, which is what `set_explanation` on the plan expresses.
     try:
-        await apply_case_action(
+        advisories = await apply_case_action(
             session,
             problem,
             PendingTestCaseOps(
@@ -359,6 +361,7 @@ async def admin_problem_tc_replace(
             ),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
+        flash_output_limit_advisories(flash, advisories)
     except (ValueError, ProblemVanished) as exc:
         flash(str(exc) or "Problem not found.", FlashCategory.DANGER)
         return _tab_redirect(request, problem_id, tc_id)

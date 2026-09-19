@@ -4,6 +4,15 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [22.1.1] - 2026-09-19
+
+### Bug Fixes
+
+- **arena:** Eager-load a problem's collection before the admin export
+- **judging:** Warn when expected output reaches limit
+
+
+
 ## [22.1.0] - 2026-09-17
 
 ### Features

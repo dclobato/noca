@@ -119,12 +119,13 @@ async def _make_contest(session: AsyncSession, *, created_by_uberadmin_id: str) 
     return contest
 
 
-def _problem_zip_bytes() -> bytes:
+def _problem_zip_bytes(*, output_limit_in_bytes: int = 65536) -> bytes:
     payload = {
         "title": "Imported Problem",
         "time_limit_ms": 1000,
         "memory_limit_kb": 262144,
         "pids_limit": 64,
+        "output_limit_in_bytes": output_limit_in_bytes,
         "language_limits": {
             "python3": {
                 "time_limit_ms": "1500",
@@ -147,6 +148,24 @@ def _problem_zip_bytes() -> bytes:
         archive.writestr("in/001.in", "1 2\n")
         archive.writestr("out/001.out", "3\n")
     return buffer.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_import_warns_when_expected_output_reaches_limit(session: AsyncSession, uberadmin) -> None:
+    contest = await _make_contest(session, created_by_uberadmin_id=uberadmin.id)
+    await session.commit()
+
+    result = await import_problem_from_zip(
+        session,
+        contest,
+        _problem_zip_bytes(output_limit_in_bytes=2),
+        settings.PROBLEM_TESTCASE_DIR,
+        settings.PROBLEM_STATEMENT_DIR,
+        ImageProcessingService(),
+    )
+
+    warning = next(warning for warning in result.warnings if warning.code == "output_limit_mismatch")
+    assert "may receive OLE" in warning.message
 
 
 @pytest.mark.asyncio

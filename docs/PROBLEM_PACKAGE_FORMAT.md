@@ -727,7 +727,11 @@ as a flash on the import page.
 Warnings: `macos_metadata`, `orphan_explanation`, `ignored_interactive_output`,
 `interactions_dropped`, `unknown_categories`, `unknown_collection`, `disallowed_language_limits`,
 `integrity_manifest_missing`, `undeclared_editorial`,
-`validator_extension_mismatch`.
+`validator_extension_mismatch`, `statement_language_unstated`, `output_limit_mismatch`.
+
+`output_limit_mismatch` is added by the target importer after it knows the accepted language
+overrides and its configured global judge ceiling. It does not reject the package: the imported
+problem is saved, and the operator receives the same advisory used after authoring changes.
 
 Errors: `validator/` members with no `custom_validator` metadata; non-empty `sample_testcases` on
 an interactive problem; a referenced file that is missing; any invalid recognized field; every

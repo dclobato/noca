@@ -346,6 +346,28 @@ async def test_an_unreadable_archive_changes_nothing(
 
 
 @pytest.mark.asyncio
+async def test_replace_all_warns_from_the_final_output_sizes(
+    client: AsyncClient,
+    session: AsyncSession,
+    upcoming_contest: Contest,  # noqa: F811
+) -> None:
+    """The replaced case set, rather than the discarded rows, drives the warning."""
+    problem = await _make_problem(session, upcoming_contest)
+    problem.output_limit_in_bytes = len(b"new-output\n")
+    await session.commit()
+    archive = _zip({"001.in": b"new-input\n", "001.out": b"new-output\n"})
+
+    response = await client.post(
+        _page(problem.id) + "/bulk",
+        files={"tc_bulk_zip": ("all.zip", archive, "application/zip")},
+    )
+    rendered = await client.get(_page(problem.id))
+
+    assert response.status_code == 303
+    assert "may receive OLE" in rendered.text
+
+
+@pytest.mark.asyncio
 async def test_toggling_a_sample_applies_immediately(
     client: AsyncClient,
     session: AsyncSession,
