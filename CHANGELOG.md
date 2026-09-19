@@ -4,6 +4,18 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [22.2.0] - 2026-09-19
+
+### Features
+
+- **custom-validator:** Show the live interactive watchdog on the validator pages
+
+### Bug Fixes
+
+- **autojudge:** Terminate an interactive contestant that outlives the validator
+
+
+
 ## [22.1.2] - 2026-09-19
 
 ### Features

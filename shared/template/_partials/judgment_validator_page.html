@@ -18,7 +18,8 @@
 
   Required context:
     shell                shared.services.judgment_page_view.JudgmentShellView
-    page                 shared.services.judgment_page_view.ValidatorPageView
+    page                 shared.services.judgment_page_view.ValidatorPageView; its
+                         optional `watchdog` renders the interactive-watchdog note
     validator_status     optional custom-validator status view
     validator_languages  optional list of languages
     is_edit_allowed      bool
@@ -100,5 +101,10 @@
             The validator is replayed once per test case, with that case's input fed to its
             standard input; test cases carry no expected output. Validation runs asynchronously.
         </div>
+        {% if page.watchdog %}
+            {% with watchdog=page.watchdog %}
+                {% include "_partials/interactive_watchdog_note.html" %}
+            {% endwith %}
+        {% endif %}
     </div>
 </div>

@@ -298,6 +298,10 @@ async def _judge_test_case(
             attempt_target=attempt_target,
             attempt_token=attempt_token,
         )
+        if result.contestant_terminated:
+            # Terminating a contestant that outlived the validator kills its container,
+            # so a following case needs a fresh pair.
+            await containers.discard()
         if not result.classification.retryable_validator_failure:
             break
         # An unclean exit leaves both containers killed, so a retry needs a fresh pair.

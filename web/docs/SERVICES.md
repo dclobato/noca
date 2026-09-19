@@ -2378,6 +2378,17 @@ sizes while the problem row remains locked; definition/limit saves and other cal
 stored sizes. `problem_case_actions.apply_case_action()` returns the computed advisories only after
 the row/file commit succeeds.
 
+## `interactive_watchdog_budgets.py`
+
+`contest_case_budgets(session, contest, problem)` returns the whole-test-case budgets that
+the interactive-watchdog warning compares (see `shared/services/interactive_watchdog.py`).
+It resolves each language the Contest accepts through `effective_limits_for_language()`:
+an override brings its own time limit and repetitions, and any other language gets the
+problem's limit with a single run, which is the judge's `coalesce`. Languages with the
+same budget are grouped under one label. Overrides for languages the Contest does not
+accept are ignored. A Contest with no languages gets the fallback budget labelled "all
+languages".
+
 ## Custom validators
 
 Contest problem import and export services persist full-package validator

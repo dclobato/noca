@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.enumerations import ProblemValidatorType
 from shared.services.custom_validator import ValidatorStatusView, status_view
+from shared.services.interactive_watchdog import InteractiveWatchdogView, build_watchdog_view, read_watchdog_ceiling
 from shared.services.judgment_page_view import (
     InteractionsPageView,
     JudgmentShellView,
@@ -47,6 +48,7 @@ from web.routes.contest_admin_problem_helpers import (
 )
 from web.routes.contest_admin_problem_interactions import build_interaction_row_views
 from web.routes.contest_admin_problem_judgment_urls import PAGE_ENDPOINTS, judgment_page_url
+from web.services.interactive_watchdog_budgets import contest_case_budgets
 from web.services.problem_service import (
     get_active_languages,
     get_problem_in_contest,
@@ -106,12 +108,17 @@ async def build_judgment_context(
     if active_page == "test-cases":
         context |= await _test_cases_context(request, ctx, problem)
     elif active_page == "validator":
+        watchdog = build_watchdog_view(
+            await read_watchdog_ceiling(getattr(request.app.state, "valkey_runtime", None)),
+            await contest_case_budgets(ctx.session, ctx.contest, problem),
+        )
         context |= _validator_context(
             request,
             slug,
             problem,
             validator_status=validator_status,
             interaction_count=len(interactions),
+            watchdog=watchdog,
         )
         languages = await get_active_languages(ctx.session)
         context["validator_languages"] = languages
@@ -223,8 +230,9 @@ def _validator_context(
     *,
     validator_status: ValidatorStatusView,
     interaction_count: int,
+    watchdog: InteractiveWatchdogView,
 ) -> dict[str, Any]:
-    """Validator status, source links and action URLs."""
+    """Validator status, source links, action URLs and the watchdog note."""
     return {
         "validator_status": validator_status,
         "page": ValidatorPageView(
@@ -234,6 +242,7 @@ def _validator_context(
             source_url=str(request.url_for("view_problem_custom_validator_source", slug=slug, problem_id=problem.id)),
             status_template="admin/problems/_validator_status.html",
             interaction_count=interaction_count,
+            watchdog=watchdog,
         ),
     }
 

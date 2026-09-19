@@ -52,6 +52,10 @@ from shared.enumerations import CustomValidatorCrashReason, Verdict
 
 logger = logging.getLogger(__name__)
 
+# The contestant runs without a time limit, so once the validator has settled the
+# verdict it only gets this long to exit before the bridge kills it.
+VALIDATOR_EXIT_GRACE_SECONDS = 2.0
+
 _ISOLATE_ERROR_CATEGORIES = (
     ("different user", "box_owned_by_other_user"),
     ("incompatible control group", "incompatible_cgroup_mode"),
@@ -112,6 +116,7 @@ class InteractiveAttemptResult:
     memory_kb: int | None = None
     finished_first: FinishedFirst | None = None
     watchdog_stalled_side: WatchdogStalledSide | None = None
+    contestant_terminated: bool = False
 
 
 class _OutputLimitReached(Exception):
@@ -313,6 +318,7 @@ def finalize_interactive_metadata(
         memory_kb=contestant_meta.memory_kb if contestant_meta else None,
         finished_first=bridge_result.finished_first,
         watchdog_stalled_side=bridge_result.watchdog_stalled_side,
+        contestant_terminated=bridge_result.contestant_terminated,
     )
 
 
@@ -323,6 +329,7 @@ async def run_interaction(
     testcase_input: bytes = b"",
     output_limit_bytes: int,
     watchdog_seconds: float,
+    validator_exit_grace_seconds: float = VALIDATOR_EXIT_GRACE_SECONDS,
     excerpt_bytes: int = 16_384,
     transcript_max_bytes: int = TRANSCRIPT_MAX_BYTES,
 ) -> InteractiveAttemptResult:
@@ -339,6 +346,10 @@ async def run_interaction(
     causal proof — but these protocols are strict request/response (neither side
     can speak until the peer's line has been relayed to it), so observed order is
     protocol order.
+
+    The validator's exit settles the verdict. A contestant still running
+    ``validator_exit_grace_seconds`` later is terminated, since one that never
+    reads its stdin again would otherwise hold the attempt until the watchdog.
     """
     recorder = TranscriptRecorder(max_bytes=transcript_max_bytes)
     contestant_stderr = bytearray()
@@ -348,6 +359,7 @@ async def run_interaction(
     crash_reason: CustomValidatorCrashReason | None = None
     finished_first: FinishedFirst | None = None
     watchdog_stalled_side: WatchdogStalledSide | None = None
+    contestant_terminated = False
     last_complete_message: TranscriptDirection | None = None
     protocol_line_buffers: dict[TranscriptDirection, bytearray] = {
         "user": bytearray(),
@@ -394,7 +406,7 @@ async def run_interaction(
                 excerpt.extend(chunk[: excerpt_bytes - len(excerpt)])
 
     async def watch_first_exit() -> None:
-        nonlocal finished_first
+        nonlocal finished_first, contestant_terminated
         contestant_wait = asyncio.create_task(contestant.wait())
         validator_wait = asyncio.create_task(validator.wait())
         try:
@@ -404,6 +416,11 @@ async def run_interaction(
             )
             if len(done) == 1 and pending:
                 finished_first = "contestant" if contestant_wait in done else "validator"
+            if finished_first == "validator":
+                _, still_running = await asyncio.wait({contestant_wait}, timeout=validator_exit_grace_seconds)
+                if still_running:
+                    contestant_terminated = True
+                    await contestant.terminate()
             await asyncio.gather(contestant_wait, validator_wait, return_exceptions=True)
         except asyncio.CancelledError:
             contestant_wait.cancel()
@@ -470,4 +487,5 @@ async def run_interaction(
         crash_reason=reported_crash_reason,
         finished_first=finished_first,
         watchdog_stalled_side=watchdog_stalled_side,
+        contestant_terminated=contestant_terminated,
     )

@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -14,6 +14,7 @@ first case that does not end AC stops the iteration.
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import AsyncGenerator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -128,6 +129,28 @@ for _ in range(budget):
     guess = int(line)
     print("<" if guess > secret else ">=", flush=True)
 sys.exit(2)
+"""
+
+# Solves the round, then sleeps instead of reading the validator's EOF: nothing but the
+# judge can end it, since an interactive contestant runs without a time limit.
+LINGERING_CONTESTANT = """\
+import sys
+import time
+
+low, high = 1, 1000
+while True:
+    guess = (low + high) // 2
+    print(guess, flush=True)
+    hint = sys.stdin.readline().strip()
+    if not hint:
+        break
+    if hint == "<":
+        high = guess - 1
+    else:
+        low = guess + 1
+    if low > high:
+        break
+time.sleep(600)
 """
 
 # Reports the environment the judge promises it, then plays the round normally.
@@ -378,3 +401,29 @@ async def test_the_transcript_holds_the_conversation_but_not_the_case_input(
     assert all(hint in {"<", ">"} for direction, hint in lines if direction == "validator")
     # "42 50" is the problem's data, not something either side said.
     assert not any(line.strip() == "42 50" for _, line in lines)
+
+
+@pytest.mark.asyncio
+async def test_a_contestant_outliving_the_validator_is_terminated(
+    pool: PoolManager, python3: LanguageConfig, docker_client: docker.DockerClient
+) -> None:
+    """The validator's exit settles each case; a sleeping contestant must not hold it to the watchdog.
+
+    Killing the contestant takes its container down, so the second case only passes
+    if it runs on a fresh pair.
+    """
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        verdict, attempts = await _judge(
+            contestant_source=LINGERING_CONTESTANT,
+            test_cases=[(1, b"42 50\n"), (2, b"999 50\n")],
+            pool=pool,
+            python3=python3,
+            docker_client=docker_client,
+            executor=executor,
+        )
+
+    assert verdict == Verdict.AC
+    assert [attempt["test_case_ordinal"] for attempt in attempts] == [1, 2]
+    assert all(attempt["result"].contestant_terminated for attempt in attempts)
+    assert time.monotonic() - started < settings.CUSTOM_VALIDATOR_WATCHDOG_SECONDS

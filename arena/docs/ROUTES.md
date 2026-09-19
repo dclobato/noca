@@ -605,7 +605,7 @@ and package imports run the same advisory after changing limits or importing cas
 | `POST` | `/admin/problems/{problem_id}/judgment/test-cases/{tc_id}/toggle-sample` | Flip one case between sample and secret. Commits directly under the row lock: it changes no file. Refused for an interactive problem, whose cases are always secret. |
 | `POST` | `/admin/problems/{problem_id}/judgment/test-cases/{tc_id}/replace` | Replace one case from a single-case ZIP (no size cap). |
 | `POST` | `/admin/problems/{problem_id}/judgment/test-cases/{tc_id}/delete` | Delete one case; the survivors are renumbered inside staging. |
-| `GET` | `/admin/problems/{problem_id}/judgment/validator` | The custom-validator page (interactive only). |
+| `GET` | `/admin/problems/{problem_id}/judgment/validator` | The custom-validator page (interactive only). It also shows the lowest interactive watchdog among the live autojudges, read from worker presence (unknown when none is live, one does not publish it, or presence cannot be read). A warning appears when the problem's time limit, which is the whole-case budget, is at or above that watchdog. |
 | `GET` | `/admin/problems/{problem_id}/judgment/interactions` | The sample-interactions page (interactive only). |
 | `POST` | `/admin/problems/{problem_id}/judgment/interactions` | Add the transcripts typed inline, subject to the five-interaction cap. A malformed/capped submission returns 422 with every row retained and the exact transcript marked/focused. |
 | `POST` | `/admin/problems/{problem_id}/judgment/interactions/{si_id}/delete` | Delete one sample interaction. |

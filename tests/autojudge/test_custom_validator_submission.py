@@ -312,6 +312,23 @@ async def test_each_test_case_parametrizes_the_validator_until_all_pass(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_terminated_contestant_sends_the_next_case_to_a_fresh_pair(monkeypatch) -> None:
+    """Terminating a lingering contestant kills its container, which the next case cannot reuse."""
+    terminated = replace(_result(Verdict.AC), contestant_terminated=True)
+    run = AsyncMock(side_effect=[terminated, _result(Verdict.AC)])
+    monkeypatch.setattr(service, "run_docker_interaction", run)
+    monkeypatch.setattr(service, "prepare_interactive_containers", AsyncMock())
+    pool = AsyncMock()
+    pool.acquire.side_effect = ["c1", "v1", "c2", "v2"]
+
+    result, _ = await _run(pool=pool, db=AsyncMock(), test_cases=[(1, b"a\n"), (2, b"b\n")])
+
+    assert result is not None and result.classification.verdict == Verdict.AC
+    assert [call.kwargs["contestant_container_id"] for call in run.await_args_list] == ["c1", "c2"]
+    assert pool.release.await_count == 4
+
+
+@pytest.mark.asyncio
 async def test_validator_environment_is_passed_to_each_interactive_attempt(monkeypatch) -> None:
     run = AsyncMock(return_value=_result(Verdict.AC))
     monkeypatch.setattr(service, "run_docker_interaction", run)

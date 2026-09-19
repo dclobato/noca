@@ -460,11 +460,11 @@ actually means.
 | Contestant memory limit reached | any | OOM-killed by isolate | `MLE` |
 | Contestant output limit reached | any | output byte limit reached | `OLE` |
 | Both complete cleanly | clean exit `0` | clean exit `0` | `AC` |
-| Validator exits first | clean exit `0` | exits later or receives EOF | `AC` |
-| Validator exits first | clean exit `1` | exits later or receives EOF | `WA` |
-| Validator exits first | clean exit `2` | exits later or receives EOF | `TLE` |
-| Validator exits first | clean exit `4` | exits later or receives EOF | `PE` |
-| Validator exits first | other clean exit | exits later or receives EOF | `RE` |
+| Validator exits first | clean exit `0` | exits later, or is terminated | `AC` |
+| Validator exits first | clean exit `1` | exits later, or is terminated | `WA` |
+| Validator exits first | clean exit `2` | exits later, or is terminated | `TLE` |
+| Validator exits first | clean exit `4` | exits later, or is terminated | `PE` |
+| Validator exits first | other clean exit | exits later, or is terminated | `RE` |
 | Contestant exits `0` first | any clean exit | clean exit `0` | the validator's verdict |
 | Contestant crashes | any | nonzero exit or killed by a signal | `RE` |
 | Contestant exits first, validator never exits cleanly | no clean validator exit | any | `RE` |
@@ -484,6 +484,12 @@ ended first and left the validator with no clean verdict at all.
 Your solution therefore does **not** need to linger after its final answer — printing the answer
 and exiting immediately is fine.
 
+Lingering buys nothing either. The validator's exit settles the case, so a contestant still
+running **2 s** after that exit is terminated. A contestant that sleeps, spins, or never reads
+its stdin again therefore can't hold the case open, and its termination doesn't change the
+verdict. A terminated contestant leaves no resource readings for that case, so the reported
+wall time and memory come from the cases whose contestant exited on its own.
+
 The submission's verdict is then simply the verdict of the **first case that was not `AC`**, or
 `AC` when every case passed. Its reported wall time and memory are the worst readings across
 the cases that actually ran.
@@ -500,6 +506,7 @@ is the validator's responsibility.**
 | Problem **memory limit** | isolate `--cg-mem` | Contestant OOM-kill → `MLE` |
 | Problem **PIDs limit** | isolate `--processes` | Fork bomb / excess processes killed |
 | Problem **output limit** (bytes of contestant stdout) | the judge's own byte counter on the relayed stream | Both processes killed → `OLE` |
+| Lifetime after the verdict | the bridge, 2 s after the validator exits | Contestant terminated; the validator's verdict stands |
 | Network | Docker `network_mode` (`none` in production) | No network access |
 | Container memory / PIDs backstop | Docker `mem_limit` / `pids_limit` (`NOCA_JUDGE_CONTAINER_MEM_LIMIT_MB`, `NOCA_JUDGE_CONTAINER_PID_LIMIT`) | Hard ceiling above the problem limits |
 
@@ -562,6 +569,23 @@ An emergency wall-clock watchdog covers **each test case's attempt**:
 per case, not to the submission as a whole). This protects against a stalled
 line protocol, such as both sides waiting on each other because one side didn't
 send or flush its next line. It is **not** the problem's CPU or wall-time limit.
+A contestant that outlives the validator doesn't reach the watchdog, because the
+bridge terminates it 2 s after the validator exits.
+
+The watchdog is also a hard ceiling on the case budget. It covers the whole
+interaction, the validator's own work included. A case whose budget
+(`PROBLEM_TIME_LIMIT`, repetitions included) comes near or passes the watchdog can
+be stopped before the validator decides. Keep that budget well below the
+watchdog. A retried internal failure gets a fresh watchdog budget.
+
+Each autojudge publishes its watchdog in its worker presence. The validator page
+in both Contest and Arena shows the **lowest value among the currently live
+judges**. That is a snapshot: a job can land on any of them, and the strictest
+one decides. The value reads *unknown* when no judge is live, when a live judge
+runs a release that doesn't publish it, or when the judges' status can't be read.
+The page warns when a case budget is at or above that value. In a Contest, the
+check runs for each accepted language, after its overrides and repetitions. In
+Arena, the budget is the problem's time limit.
 
 When neither process has finished, the bridge uses the last complete relayed
 line to attribute the stall. If the validator sent that line, the contestant

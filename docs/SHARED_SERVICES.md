@@ -878,6 +878,10 @@ on existing data posts immediately.
   per-page model carrying that page's own action URLs, so the shared page
   partials resolve no module route names, exactly as
   `problem_definition_view.py` and `testcase_view.py` do.
+  `ValidatorPageView.watchdog` optionally carries an `InteractiveWatchdogView`
+  (see `interactive_watchdog.py`); the validator partial renders it through
+  `_partials/interactive_watchdog_note.html` whether or not validator source
+  exists.
 
 ---
 
@@ -2818,6 +2822,15 @@ Worker presence:
   accept the earlier start-timestamp-only value during upgrades.
 - `noca:worker-presence:<class>:live:<worker_id>` is a JSON live marker with a
   configurable TTL. The heartbeat updates both keys atomically.
+- An autojudge adds `interactive_watchdog_seconds` to that JSON: the
+  `NOCA_JUDGE_CUSTOM_VALIDATOR_WATCHDOG_SECONDS` it enforces, passed through
+  `worker_presence_loop(..., interactive_watchdog_seconds=...)`. Other classes and
+  older autojudges omit it. `list_workers` reads it from the **live marker only**,
+  so offline workers never carry it, and exposes it as
+  `WorkerPresence.interactive_watchdog_seconds`. Anything but a positive integer
+  (absent, legacy timestamp-only, a string, a float, a boolean, zero or negative,
+  undecodable JSON) reads as `None` rather than raising. Registry-timestamp
+  parsing and `prune_stale_workers` ignore the field.
 - `noca:worker-presence:<class>:last-jobs` is a **durable hash with no TTL**
   from worker ID to a UTC ISO 8601 timestamp recording when that worker last
   dequeued a job. Written by `publish_worker_last_job(client, *, worker_class,
@@ -4008,6 +4021,37 @@ deterministic headroom for ordinary encoding differences, not a worst-case CRLF 
 expected output itself reaches the global ceiling, the message directs the operator to the shared
 configuration instead of suggesting an ineffective problem-limit edit.
 `flash_output_limit_advisories` is the common FastAPI-flash adapter used by both authoring domains.
+
+## `interactive_watchdog.py`
+
+What the validator pages tell authors about the judge's interactive safety watchdog.
+`NOCA_JUDGE_CUSTOM_VALIDATOR_WATCHDOG_SECONDS` is read only by the autojudge and can
+differ between hosts, so Web and Arena read what the live autojudges publish in their
+worker presence instead of keeping a copy of the setting.
+
+- `summarize_watchdog(workers) -> WatchdogCeiling` — reduces autojudge presence rows to
+  a **snapshot of the live judges**: the lowest published value, because a job can
+  land on any worker and the strictest one stops a case first. Offline rows are
+  ignored. When no autojudge is live, or **any** live autojudge does not publish a
+  valid value (an older release), the ceiling is unknown and reports how many live
+  judges did not publish. No default is substituted, and there is no minimum over
+  only the judges that report, because the silent one may enforce less.
+- `read_watchdog_ceiling(client_or_none) -> WatchdogCeiling` — reads
+  `list_workers(..., WorkerClass.AUTOJUDGE)`. A missing runtime or any read error
+  returns an unknown ceiling with `unavailable=True`, so the editor still renders.
+  `WatchdogCeiling.unknown_reason` holds the page's wording for each case.
+- `case_budget_ms(time_limit_ms, repetitions)` — the whole-test-case budget
+  (`time_limit_ms * max(1, repetitions)`), i.e. `PROBLEM_TIME_LIMIT`. It mirrors
+  `autojudge.types.case_budget_ms`, which HTTP modules may not import, and a test
+  checks that the two agree.
+- `build_watchdog_view(ceiling, budgets) -> InteractiveWatchdogView` — flags each
+  `WatchdogBudget` at or above `seconds * 1000`, compared in whole milliseconds
+  with no rounding. The watchdog also covers the validator's own work, so such a
+  case risks being stopped on the strictest judge before the validator decides.
+  An unknown ceiling flags nothing. Contest passes one budget per group of
+  accepted languages (`web/services/interactive_watchdog_budgets.py`). Arena
+  passes the problem's time limit alone, because it has no per-language limits
+  and no repetitions.
 
 ## `interaction_pending_ops.py`
 

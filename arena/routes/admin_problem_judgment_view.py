@@ -30,6 +30,12 @@ from arena.routes.admin_problem_judgment_urls import PAGE_ENDPOINTS, judgment_pa
 from arena.services import admin_problem_interaction_service, admin_problem_tc_service
 from shared.enumerations import ArenaRole, ProblemValidatorType
 from shared.services.custom_validator import ValidatorStatusView, status_view
+from shared.services.interactive_watchdog import (
+    WatchdogBudget,
+    build_watchdog_view,
+    case_budget_ms,
+    read_watchdog_ceiling,
+)
 from shared.services.judgment_page_view import (
     InteractionsPageView,
     JudgmentShellView,
@@ -119,6 +125,12 @@ async def build_judgment_context(
         }
     elif active_page == "validator":
         languages = await validator_languages(session)
+        # Arena has no per-language limits or repetitions: every submission gets
+        # the problem's own limit as its whole-case budget.
+        watchdog = build_watchdog_view(
+            await read_watchdog_ceiling(getattr(request.app.state, "valkey_runtime", None)),
+            [WatchdogBudget("all languages", case_budget_ms(problem.time_limit_ms, 1))],
+        )
         context |= {
             "validator_status": validator_status,
             "validator_languages": languages,
@@ -141,6 +153,7 @@ async def build_judgment_context(
                 ),
                 status_template="admin/_validator_status.html",
                 interaction_count=len(interactions),
+                watchdog=watchdog,
             ),
         }
     else:

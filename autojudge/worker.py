@@ -410,6 +410,7 @@ async def run_worker() -> None:
                 interval_seconds=settings.PRESENCE_INTERVAL_SECONDS,
                 ttl_seconds=settings.PRESENCE_TTL_SECONDS,
                 stop_event=shutdown_event,
+                interactive_watchdog_seconds=settings.CUSTOM_VALIDATOR_WATCHDOG_SECONDS,
             ),
             name="worker-presence",
         )

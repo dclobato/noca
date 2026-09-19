@@ -380,6 +380,11 @@ message or no message remains ambiguous and internal. When a complete validator
 message establishes contestant silence, that stall can never disable the Arena
 problem by being mistaken for a validator failure.
 
+The validator's exit settles a case. The bridge terminates a contestant still
+running 2 s later, so a contestant that never reads its stdin again can't hold
+the case until the watchdog. Termination kills the contestant's container, so
+when that case ends `AC` the next case runs on a fresh container pair.
+
 ## Security auditing
 
 Cross-module security auditing shares a single `security_events` table (owned by

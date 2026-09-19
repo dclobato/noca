@@ -25,6 +25,9 @@ WORKER_PRESENCE_PREFIX = "noca:worker-presence"
 #: ``NOCA_*_WORKER_ID`` would leave one permanent field behind.
 PRESENCE_RETENTION_DAYS = 7
 
+#: Optional payload field in which an autojudge publishes its interactive watchdog.
+_WATCHDOG_FIELD = "interactive_watchdog_seconds"
+
 _HEARTBEAT_SCRIPT = """
 redis.call("HSET", KEYS[1], ARGV[1], ARGV[2])
 redis.call("SET", KEYS[2], ARGV[3], "EX", ARGV[4])
@@ -84,6 +87,9 @@ class WorkerPresence:
     last_seen_at: datetime
     online: bool
     last_job_at: datetime | None = None
+    #: Interactive watchdog the live process enforces, or ``None`` when it does not
+    #: publish one (another worker class, an older autojudge, or an offline worker).
+    interactive_watchdog_seconds: int | None = None
 
 
 WorkerPresenceClient = Any
@@ -125,6 +131,7 @@ async def publish_worker_presence(
     started_at: datetime,
     ttl_seconds: int,
     observed_at: datetime | None = None,
+    interactive_watchdog_seconds: int | None = None,
 ) -> None:
     """Atomically register a worker and refresh its expiring live marker.
 
@@ -135,17 +142,20 @@ async def publish_worker_presence(
         started_at: Start time for the current process instance.
         ttl_seconds: Expiry for the live marker.
         observed_at: Heartbeat time. Defaults to the current UTC time.
+        interactive_watchdog_seconds: Interactive watchdog this autojudge enforces.
+            Omitted from the payload when ``None``, so other worker classes publish
+            exactly the record they always did.
     """
     started_text = started_at.astimezone(UTC).isoformat()
     last_seen_text = (observed_at or datetime.now(UTC)).astimezone(UTC).isoformat()
-    payload = json.dumps(
-        {
-            "worker_id": worker_id,
-            "started_at": started_text,
-            "last_seen_at": last_seen_text,
-        },
-        separators=(",", ":"),
-    )
+    record: dict[str, str | int] = {
+        "worker_id": worker_id,
+        "started_at": started_text,
+        "last_seen_at": last_seen_text,
+    }
+    if interactive_watchdog_seconds is not None:
+        record[_WATCHDOG_FIELD] = interactive_watchdog_seconds
+    payload = json.dumps(record, separators=(",", ":"))
     await client.eval(
         _HEARTBEAT_SCRIPT,
         2,
@@ -231,6 +241,7 @@ async def list_workers(
             last_seen_at=registry[worker_id][1],
             online=live_value is not None,
             last_job_at=_parse_last_job(last_job_raw),
+            interactive_watchdog_seconds=_parse_watchdog(live_value),
         )
         for worker_id, live_value, last_job_raw in zip(worker_ids, live_values, raw_last_jobs, strict=True)
     ]
@@ -349,6 +360,7 @@ async def worker_presence_loop(
     interval_seconds: float,
     ttl_seconds: int,
     stop_event: asyncio.Event,
+    interactive_watchdog_seconds: int | None = None,
 ) -> None:
     """Publish immediately and then periodically until shutdown is requested."""
     while not stop_event.is_set():
@@ -358,6 +370,7 @@ async def worker_presence_loop(
             worker_id=worker_id,
             started_at=started_at,
             ttl_seconds=ttl_seconds,
+            interactive_watchdog_seconds=interactive_watchdog_seconds,
         )
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)
@@ -380,6 +393,25 @@ def _parse_last_job(value: str | None) -> datetime | None:
         return datetime.fromisoformat(value)
     except ValueError, TypeError:
         return None
+
+
+def _parse_watchdog(value: object) -> int | None:
+    """Read the published interactive watchdog from a live-marker payload.
+
+    Anything but a positive integer -- no marker, a legacy timestamp-only value,
+    a payload without the field, a malformed one -- is reported as unknown rather
+    than raised, so a bad record can never break the presence consumers.
+    """
+    if value is None:
+        return None
+    try:
+        payload = json.loads(_decode(value))
+    except ValueError, TypeError:
+        return None
+    seconds = payload.get(_WATCHDOG_FIELD) if isinstance(payload, dict) else None
+    if isinstance(seconds, int) and not isinstance(seconds, bool) and seconds > 0:
+        return seconds
+    return None
 
 
 def _parse_registry_value(value: str) -> tuple[datetime, datetime]:

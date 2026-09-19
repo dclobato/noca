@@ -30,6 +30,7 @@ from typing import Literal
 
 from shared.enumerations import ProblemValidatorType
 from shared.services.custom_validator import ValidatorStatusView
+from shared.services.interactive_watchdog import InteractiveWatchdogView
 from shared.services.problem_editor_header import ProblemEditorHeaderView
 from shared.services.problem_judgeability import ProblemJudgeabilityFacts, judgeability_error
 
@@ -143,6 +144,8 @@ class ValidatorPageView:
         source_url: View the current source, when one exists.
         status_template: The module's own status-badge partial.
         interaction_count: Interactions the removal modal must account for.
+        watchdog: The live judges' interactive watchdog and the case budgets
+            that reach it. Shown whether or not validator source exists.
     """
 
     upload_url: str
@@ -151,6 +154,7 @@ class ValidatorPageView:
     source_url: str | None = None
     status_template: str | None = None
     interaction_count: int = 0
+    watchdog: InteractiveWatchdogView | None = None
 
 
 @dataclass(frozen=True)

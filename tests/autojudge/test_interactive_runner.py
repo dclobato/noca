@@ -210,6 +210,80 @@ async def test_partial_validator_prompt_does_not_blame_contestant() -> None:
     assert result.classification == InteractiveVerdict(None, True)
 
 
+@dataclass
+class Lingering(Endpoint):
+    """Contestant that never reads its stdin again, so it only ends when it exits or is killed."""
+
+    exit_after: float | None = None
+    ended: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def end(self) -> None:
+        if not self.ended.is_set():
+            self.stdout.put_nowait(b"")
+            self.stderr.put_nowait(b"")
+            self.ended.set()
+
+    async def wait(self) -> tuple[int | None, int | None]:
+        if self.exit_after is not None:
+            await asyncio.sleep(self.exit_after)
+            self.end()
+        await self.ended.wait()
+        return self.exit_code, self.signal
+
+    async def terminate(self) -> None:
+        self.terminated = True
+        self.exit_code = None
+        self.end()
+
+
+def lingering(*chunks: bytes, exit_after: float | None = None) -> Lingering:
+    stdout: asyncio.Queue[bytes] = asyncio.Queue()
+    for chunk in chunks:
+        stdout.put_nowait(chunk)
+    return Lingering(stdout, asyncio.Queue(), exit_after=exit_after)
+
+
+@pytest.mark.asyncio
+async def test_contestant_outliving_the_validator_is_terminated_before_the_watchdog() -> None:
+    contestant = lingering(b"PERGUNTA 1\n")
+    validator = endpoint(b"S\n", exit_code=2)
+
+    result = await asyncio.wait_for(
+        run_interaction(
+            contestant,
+            validator,
+            output_limit_bytes=100,
+            watchdog_seconds=60,
+            validator_exit_grace_seconds=0.01,
+        ),
+        timeout=5,
+    )
+
+    assert contestant.terminated
+    assert result.contestant_terminated
+    assert result.finished_first == "validator"
+    assert result.crash_reason is None
+    assert result.classification == InteractiveVerdict(Verdict.TLE, False)
+
+
+@pytest.mark.asyncio
+async def test_contestant_exiting_within_the_grace_period_is_not_terminated() -> None:
+    contestant = lingering(b"RESPOSTA 3\n", exit_after=0.01)
+    validator = endpoint(exit_code=0)
+
+    result = await run_interaction(
+        contestant,
+        validator,
+        output_limit_bytes=100,
+        watchdog_seconds=60,
+        validator_exit_grace_seconds=5,
+    )
+
+    assert not contestant.terminated
+    assert not result.contestant_terminated
+    assert result.classification == InteractiveVerdict(Verdict.AC, False)
+
+
 def _entries(result: InteractiveAttemptResult) -> list[tuple[str, str]]:
     assert result.transcript is not None
     return [(line.direction, line.line) for line in result.transcript.lines]

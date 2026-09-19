@@ -1,0 +1,46 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  The judge's interactive safety watchdog, as the live autojudges report it.
+
+  The value is a snapshot of the lowest watchdog among the judges online now, not
+  a promise about every judge, and the wording says so. A budget at or above it
+  *risks* early termination on the strictest judge; it does not guarantee one.
+
+  Required context:
+    watchdog  shared.services.interactive_watchdog.InteractiveWatchdogView
+#}
+{% set ceiling = watchdog.ceiling %}
+<div class="mt-3" data-interactive-watchdog>
+    {% if ceiling.seconds is not none %}
+        <p class="small mb-1">
+            The lowest safety watchdog among the currently live judges is
+            <strong>{{ ceiling.seconds }} s</strong> per test-case attempt.
+        </p>
+    {% else %}
+        <p class="small mb-1">
+            The judge's safety watchdog is <strong>unknown</strong>: {{ ceiling.unknown_reason }}
+        </p>
+    {% endif %}
+    <div class="form-text mt-0">
+        The watchdog stops the whole interaction of one test case, validator work included.
+        It is an emergency backstop: your validator enforces the real time budget, which it
+        reads from <code>PROBLEM_TIME_LIMIT</code>, so keep that budget well below the
+        watchdog. A retried internal failure gets a fresh watchdog budget.
+    </div>
+    {% if watchdog.conflicts %}
+        <div class="alert alert-warning py-2 small mt-2 mb-0" role="alert">
+            <p class="mb-1">
+                These case budgets reach the {{ ceiling.seconds }} s watchdog, so the strictest
+                judge may stop those cases before the validator decides:
+            </p>
+            <ul class="mb-0">
+                {% for budget in watchdog.conflicts %}<li>{{ budget.label }}: {{ budget.budget_ms }} ms</li>{% endfor %}
+            </ul>
+        </div>
+    {% endif %}
+</div>

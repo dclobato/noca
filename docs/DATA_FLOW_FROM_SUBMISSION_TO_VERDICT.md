@@ -294,9 +294,11 @@ validator exit is contestant `RE`. On watchdog expiry, the last complete
 protocol line identifies the stalled receiver: a validator line followed by no
 contestant reply is contestant `TLE`; a contestant line followed by no validator
 reply is an internal validator failure. A partial line or no complete line is
-ambiguous and remains internal. Only an internal failure retries once, on a
-fresh container pair, for that case; a second internal Arena attempt activates
-crash containment. Diagnostics are available only through the existing
+ambiguous and remains internal. The validator's exit settles the case: a
+contestant still running 2 s after it is terminated without changing the
+verdict, and because that kills its container, a following case runs on a fresh
+pair. Only an internal failure retries once, on a fresh container pair, for that
+case; a second internal Arena attempt activates crash containment. Diagnostics are available only through the existing
 authorized submission-detail/review pages.
 
 ## Key architectural decisions
