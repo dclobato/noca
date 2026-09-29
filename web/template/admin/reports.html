@@ -61,10 +61,10 @@
                 <p class="mb-3">Reports are only available after the contest starts.</p>
                 {% if current_user.role == RoleEnum.UBERADMIN.value %}
                     <a href="{{ request.url_for("uberadmin_dashboard") }}"
-                       class="btn btn-outline-secondary">&larr; Back to Uberadmin Dashboard</a>
+                       class="btn btn-outline-secondary">← Back to Uberadmin Dashboard</a>
                 {% else %}
                     <a href="{{ request.url_for('contest_dashboard', slug=contest.login_slug) }}"
-                       class="btn btn-outline-secondary">&larr; Back to Contest Dashboard</a>
+                       class="btn btn-outline-secondary">← Back to Contest Dashboard</a>
                 {% endif %}
             </div>
         {% elif not report or report.total_runs == 0 %}
@@ -87,7 +87,7 @@
                     <div>
                         <p class="noca-gateway-eyebrow mb-1">
                             {{ contest.contest_name }}
-                            {% if selected_site_name %}&middot; {{ selected_site_name }}{% endif %}
+                            {% if selected_site_name %}· {{ selected_site_name }}{% endif %}
                         </p>
                         <h1 class="h2 mb-0 fw-semibold d-inline-flex align-items-center gap-2">
                             {{ render_icon(icon="bar_chart", filled=True, classes=["noca-reports-header-icon"]) }}
@@ -96,7 +96,7 @@
                     </div>
                     <p class="text-muted mb-0 text-end">
                         <span class="noca-reports-header-stat">{{ r.total_runs }}</span> judged runs
-                        &middot;
+                        ·
                         <span class="noca-reports-header-stat">{{ r.total_accepted }}</span> {{ accept_label }}
                     </p>
                 </div>
@@ -312,9 +312,9 @@
                         {% call caption_collapse("performance-caption") %}
                             <p class="text-muted small mb-3">
                                 How the {{ r.performance.active_team_count }} active team{{ 's' if r.performance.active_team_count != 1 else '' }}
-                                (at least one submission) performed overall &mdash; the same population as the
+                                (at least one submission) performed overall — the same population as the
                                 Active Teams highlight above. Penalty follows the contest's own scoring rules
-                                (each solved problem's solve-minute plus its penalizing attempts &times;
+                                (each solved problem's solve-minute plus its penalizing attempts ×
                                 {{ contest.wa_penalty }}); a team that solved nothing contributes 0 to both
                                 distributions below.
                             </p>
@@ -376,10 +376,10 @@
                                 <p class="text-muted small text-center noca-chart-placeholder">Chart unavailable. Reload the page to try again.</p>
                             </div>
                             <p class="text-muted small text-center mb-0">
-                                Min {{ r.performance.solved_summary.minimum }} &middot;
-                                Q1 {{ "%.1f"|format(r.performance.solved_summary.q1) }} &middot;
-                                Median {{ "%.1f"|format(r.performance.solved_summary.median) }} &middot;
-                                Q3 {{ "%.1f"|format(r.performance.solved_summary.q3) }} &middot;
+                                Min {{ r.performance.solved_summary.minimum }} ·
+                                Q1 {{ "%.1f"|format(r.performance.solved_summary.q1) }} ·
+                                Median {{ "%.1f"|format(r.performance.solved_summary.median) }} ·
+                                Q3 {{ "%.1f"|format(r.performance.solved_summary.q3) }} ·
                                 Max {{ r.performance.solved_summary.maximum }}
                             </p>
                         </div>
@@ -402,7 +402,7 @@
                             submission only, so a "-" means nobody has solved the problem yet.
                             <strong>Dirt Ratio</strong> is the ICPC resolver metric: the share of solving teams'
                             submissions that were wrong before they solved it (pooled across every solver, not
-                            averaged per team) &mdash; high dirt means the problem punishes small mistakes, low
+                            averaged per team) — high dirt means the problem punishes small mistakes, low
                             dirt with few solves means it is hard to think through rather than to get exactly
                             right.
                         </p>
@@ -460,7 +460,7 @@
                     </div>
                     <div id="chart-runs-dist" style="min-width:500px;height:350px">
                         <p class="text-muted small text-center noca-chart-placeholder">
-                            Chart unavailable &mdash; the table above has the same figures.
+                            Chart unavailable — the table above has the same figures.
                         </p>
                     </div>
                 </section>
@@ -471,7 +471,7 @@
                     {{ section_heading("pie_chart", accept_label ~ " Solves Distribution by Problem", "report2-caption") }}
                     {% call caption_collapse("report2-caption") %}
                         <p class="text-muted small mb-3">
-                            How many distinct teams solved each problem &mdash; unlike Runs Distribution above,
+                            How many distinct teams solved each problem — unlike Runs Distribution above,
                             a team that submits {{ accept_label }} more than once to the same problem (a
                             cleaner rewrite, a second language) is still counted once here. % Total is each
                             problem's share of all solves in the contest (sums to 100%).
@@ -504,7 +504,7 @@
                     </div>
                     <div id="chart-accepted-dist" style="min-width:500px;height:350px">
                         <p class="text-muted small text-center noca-chart-placeholder">
-                            Chart unavailable &mdash; the table above has the same figures.
+                            Chart unavailable — the table above has the same figures.
                         </p>
                     </div>
                 </section>
@@ -694,7 +694,7 @@
                             How each team spread its attempts among the problems. Each cell's percentage is that
                             problem's share of the team's runs; the {{ accept_label }} column is the team's accepted
                             share. Click <strong>Team</strong> to order by name, <strong>Total</strong> to order by
-                            busiest teams, or <strong>{{ accept_label }}</strong> to order by most effective &mdash;
+                            busiest teams, or <strong>{{ accept_label }}</strong> to order by most effective —
                             ranked by a sample-size-aware acceptance rate, so a lucky 1/1 does not outrank a solid
                             40/50.
                         </p>

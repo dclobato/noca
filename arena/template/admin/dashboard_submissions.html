@@ -7,7 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import filter_more_panel, filter_more_toggle, render_icon, render_avatar with context %}
-{% block title_suffix %}&mdash; Submissions{% endblock %}
+{% block title_suffix %}— Submissions{% endblock %}
 {% block nav_admin_dashboard %}active{% endblock %}
 {% block nav_admin_dashboard_submissions %}active{% endblock %}
 {% block extra_head %}
@@ -182,7 +182,7 @@
                                     {% elif row.status %}
                                         <span class="badge bg-secondary font-monospace">{{ row.status }}</span>
                                     {% else %}
-                                        <span class="text-muted">&mdash;</span>
+                                        <span class="text-muted">—</span>
                                     {% endif %}
                                     {% if row.has_ai_review %}
                                         <span class="ms-1 text-muted">

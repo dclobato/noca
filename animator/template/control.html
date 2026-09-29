@@ -6,7 +6,7 @@
   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 #}
 {% extends "_base.html" %}
-{% block title_suffix %}&mdash; Reveal control{% endblock %}
+{% block title_suffix %}— Reveal control{% endblock %}
 {% block extra_head %}
     <link href="{{ request.url_for('animator_static_css', path='ceremony.css') }}?v={{ app_version }}"
           rel="stylesheet">
@@ -74,7 +74,7 @@
                     <button type="button"
                             id="control-takeover"
                             class="btn btn-outline-danger btn-sm"
-                            hidden>Take over control&hellip;</button>
+                            hidden>Take over control…</button>
                     <button type="button"
                             id="control-ownership-retry"
                             class="btn btn-secondary btn-sm"
@@ -91,22 +91,22 @@
                 <button type="button"
                         id="control-start-over"
                         class="btn btn-outline-danger btn-sm"
-                        hidden>Start over&hellip;</button>
+                        hidden>Start over…</button>
                 <button type="button"
                         id="control-reset"
                         class="btn btn-outline-danger btn-sm"
-                        hidden>Reset to idle&hellip;</button>
+                        hidden>Reset to idle…</button>
             </div>
             <div class="control-row">
                 <button type="button"
                         id="control-back-ten"
                         class="btn btn-outline-secondary btn-sm"
-                        hidden>&larr; Back 10</button>
+                        hidden>← Back 10</button>
                 <button type="button"
                         id="control-back"
                         class="btn btn-secondary btn-sm"
-                        hidden>&larr; Back</button>
-                <button type="button" id="control-step" class="btn btn-primary btn-sm" hidden>Step &rarr;</button>
+                        hidden>← Back</button>
+                <button type="button" id="control-step" class="btn btn-primary btn-sm" hidden>Step →</button>
                 <button type="button"
                         id="control-jump-pending"
                         class="btn btn-outline-primary btn-sm"
@@ -114,7 +114,7 @@
                 <button type="button"
                         id="control-step-ten"
                         class="btn btn-outline-primary btn-sm"
-                        hidden>Step 10 &rarr;</button>
+                        hidden>Step 10 →</button>
             </div>
             {# A presentation action, not a ceremony-progress one: it moves
                nothing and reveals nothing. Kept on its own row, below the
@@ -141,30 +141,30 @@
                 <div class="control-state-item">
                     <dt>Phase</dt>
                     <dd id="control-state-phase">
-                        &mdash;
+                        —
                     </dd>
                 </div>
                 <div class="control-state-item">
                     <dt>Scope</dt>
                     <dd id="control-state-scope">
-                        &mdash;
+                        —
                     </dd>
                 </div>
                 <div class="control-state-item">
                     <dt>Revealed</dt>
                     <dd id="control-state-revealed">
-                        &mdash;
+                        —
                     </dd>
                 </div>
                 <div class="control-state-item">
                     <dt>Focused team</dt>
                     <dd id="control-state-focus">
-                        &mdash;
+                        —
                     </dd>
                 </div>
             </dl>
             <p class="control-hint">
-                Keyboard: <kbd>&rarr;</kbd> step, <kbd>&larr;</kbd> back. Shortcuts are ignored while a form control
+                Keyboard: <kbd>→</kbd> step, <kbd>←</kbd> back. Shortcuts are ignored while a form control
                 has focus.
             </p>
             <aside class="alert alert-warning mt-4"
@@ -176,7 +176,7 @@
                     unreadable state, a failed state load, or an unknown command outcome.
                 </p>
                 <div class="control-row mb-0">
-                    <button type="button" id="control-rebuild" class="btn btn-danger btn-sm">Rebuild state&hellip;</button>
+                    <button type="button" id="control-rebuild" class="btn btn-danger btn-sm">Rebuild state…</button>
                     <button type="button" id="control-reload" class="btn btn-secondary btn-sm">Reload state</button>
                 </div>
             </aside>
@@ -211,7 +211,7 @@
                         Puts the focused team's photo and audio clip on every projector watching this ceremony, or
                         takes it down again. It changes no ceremony state, so it is always safe to press twice, and
                         the next Step, Back, or Jump takes the overlay down on its own. A projector that was
-                        disconnected at that moment never receives the cue &mdash; press again.
+                        disconnected at that moment never receives the cue — press again.
                     </dd>
                 </dl>
             </section>

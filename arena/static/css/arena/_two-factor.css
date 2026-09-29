@@ -15,6 +15,61 @@
     font-weight: 500;
 }
 
+.arena-2fa-account {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--arena-space-sm);
+    margin-bottom: var(--arena-space-md);
+    border: 1px solid var(--arena-outline-variant);
+    border-radius: var(--arena-radius);
+    padding: var(--arena-space-sm) var(--arena-space-md);
+    background-color: var(--arena-surface-container);
+}
+
+.arena-2fa-account-icon {
+    flex-shrink: 0;
+    color: var(--arena-primary);
+}
+
+.arena-2fa-account-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    color: var(--arena-on-surface-variant);
+    overflow-wrap: anywhere;
+}
+
+.arena-2fa-account-label {
+    font-size: var(--noca-type-label);
+    text-transform: uppercase;
+}
+
+.arena-2fa-account-name,
+.arena-2fa-account-via strong {
+    color: var(--arena-on-surface);
+    font-weight: var(--noca-heading-weight);
+}
+
+.arena-2fa-account-name {
+    font-size: var(--noca-font-size-base);
+}
+
+.arena-2fa-account-switch {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--arena-space-sm);
+    margin-top: var(--arena-space-sm);
+}
+
+/* The page's only way out of a wrong account, so it keeps Bootstrap's .btn
+   padding (and focus ring) as its hit area instead of the zero-padding inline
+   link used elsewhere; the negative margin only realigns its text. */
+.btn.arena-2fa-account-switch-btn {
+    margin-inline-start: calc(-1 * var(--bs-btn-padding-x));
+    text-align: start;
+}
+
 .arena-2fa-recovery-icon {
     flex-shrink: 0;
     color: var(--arena-outline);

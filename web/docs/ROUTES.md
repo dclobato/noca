@@ -31,7 +31,7 @@ three fixed bands.
 | Method | URL | Description |
 |--------|-----|-------------|
 | `GET` | `/favicon.ico` | Returns app's favicon with public cache headers. |
-| `GET` | `/` | Public gateway page listing running, upcoming, and (capped to the `PAST_CONTESTS_PREVIEW_LIMIT` most recent) past contests, each with a link to its login page. Past contests whose problem set has been released after the contest ended also link to their public problem-set archive. A "View all" link to `/contests/past` appears whenever more past contests exist than the preview cap. No authentication required. |
+| `GET` | `/` | Public gateway page. When the newest Web announcement is younger than `GATEWAY_ANNOUNCEMENT_WINDOW` (30 days), a banner below the heading names it with its UTC publish date, a "Read more" link to its detail page and an "All announcements" link (#271); an older one is not shown. Lists running, upcoming, and (capped to the `PAST_CONTESTS_PREVIEW_LIMIT` most recent) past contests, each with a link to its login page. Past contests whose problem set has been released after the contest ended also link to their public problem-set archive. A "View all" link to `/contests/past` appears whenever more past contests exist than the preview cap. No authentication required. |
 | `GET` | `/contests` | Alias for `/`, same `contests_list` handler and template. No authentication required. |
 | `GET` | `/contests/past` | Public page listing every past contest, most recently ended first, with no cap. Same card layout and problem-set link as `/`. No authentication required. |
 
@@ -310,7 +310,7 @@ Scoring rules:
   that solved nothing sorts last within its group. Teams equal on all three share the
   same rank, and the next distinct team takes its position-based rank.
 
-Absent teams: while `contest.is_running`, a team with no successful sign-in since `contest.start_time` is marked with a `person_off` glyph beside its name and a muted team cell (`shared.services.team_absence_status`, carried on the short-lived `scoreboard_display_cache` entry rather than on the snapshot, which the `:frozen` and `:final` keys would freeze it into). Before the start and after the end nobody is marked. The animator's live board draws the same marker from the same service.
+Absent teams: while `contest.is_running`, a team with no sign-in, submission or clarification since `contest.start_time`, and no live presence marker, is marked with a `person_off` glyph beside its name and a muted team cell (`shared.services.team_absence_status`, carried on the short-lived `scoreboard_display_cache` entry rather than on the snapshot, which the `:frozen` and `:final` keys would freeze it into). Before the start and after the end nobody is marked. The animator's live board draws the same marker from the same service.
 
 Caching: Valkey cache with three keys — `:full` for admin/judge (TTL 5 s), `:public` for all others (TTL 180 s), and `:final` for the released final scoreboard (no TTL, permanent). `:full` and `:public` are invalidated whenever a verdict is finalized or overridden.
 
@@ -487,14 +487,14 @@ The team status map shows the venue staff one card per team, grouped by site,
 so an empty seat is found by looking at a wall rather than by reading the
 standings for an absence of activity. It is built for triage at three hundred
 teams, not for inventory: inside a site the empty seats come first (offline,
-then never signed in, ties by full name) and the online teams fold into a count
+then no activity, ties by full name) and the online teams fold into a count
 that unfolds on demand; a site with an empty seat is listed before a site
 without one, and a site where everyone is present is a single line. Which empty
 seat is the alarm depends on the phase and the page says which phase it is in:
 before the start a team that has not signed in yet is expected, so those teams
 fold into each site's count beside the online ones (worded "not signed in yet")
 and only a team that went offline is shown as a card; once the contest runs,
-never-signed-in teams are shown too and take the attention tint beside the red
+teams with no activity are shown too and take the attention tint beside the red
 of a team that was there and vanished. A card carries the team's room (`users.location`) when
 one is set, and for admins and uberadmins links to the enrolled-user record;
 judges and staff see the same card with no link, because that page is closed to
@@ -510,15 +510,18 @@ greyscale and a screen reader):
 - **online** -- the team's contest-presence marker exists
   (`web/services/contest_presence.py`, written on the team's ordinary
   authenticated `GET`s and expiring after `NOCA_WEB_PRESENCE_TTL_SECONDS`);
-- **never signed in** -- no successful sign-in at or after `contests.start_time`,
-  the same question `shared.services.team_absence_status.load_teams_without_sign_in`
+- **no activity** -- no sign-in, submission or clarification at or after
+  `contests.start_time`, the same question
+  `shared.services.team_absence_status.load_teams_without_activity`
   answers for the scoreboard and the animator, reused rather than re-asked so the
   three surfaces agree on who is late;
-- **offline** -- signed in after the start but not heard from within the TTL.
+- **offline** -- active after the start but not heard from within the TTL,
+  including a team that signed in during warm-up and competed on that session
+  (#270).
 
 The address beside a team is the one its presence marker carries when it is
-online (where it was last seen), or the address of its latest post-start
-sign-in when it is offline (labelled "last login"); a team that never signed in
+online (where it was last seen), or the address of its latest sign-in when
+it is offline (labelled "last login"; possibly the warm-up one); a team with no activity
 shows none. With `NOCA_WEB_PRESENCE_ENABLED=false`, or no Valkey runtime, nobody
 is reported online and the page says so.
 

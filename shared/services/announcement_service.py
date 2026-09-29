@@ -185,6 +185,41 @@ async def list_announcements(
     return Pagination(items=[_row(mapping) for mapping in rows], page=effective_page, per_page=PAGE_SIZE, total=total)
 
 
+async def get_latest_announcement(
+    session: AsyncSession,
+    *,
+    domain: AnnouncementDomain,
+    since: datetime,
+) -> AnnouncementRow | None:
+    """Return a domain's newest announcement if it was published at or after ``since``.
+
+    Announcements are rare, so a dashboard that always showed the newest one
+    would pin months-old news to the top of the page; the window lets it retire
+    on its own, with no dismissal state to keep.
+
+    Args:
+        session: Async SQLAlchemy session.
+        domain: Publishing surface to read.
+        since: Oldest publish instant still worth showing.
+
+    Returns:
+        AnnouncementRow | None: The newest row inside the window, or ``None``.
+    """
+    mapping = (
+        (
+            await session.execute(
+                select(announcements)
+                .where(announcements.c.domain == domain.value, announcements.c.published_at >= since)
+                .order_by(desc(announcements.c.published_at), desc(announcements.c.id))
+                .limit(1)
+            )
+        )
+        .mappings()
+        .first()
+    )
+    return _row(mapping) if mapping is not None else None
+
+
 async def get_announcement(
     session: AsyncSession,
     *,

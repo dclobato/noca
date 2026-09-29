@@ -445,6 +445,7 @@ async def complete_arena_login(
     remember_me: bool,
     next_url: str | None,
     method: str,
+    google_email: str | None = None,
 ) -> Response:
     """Run the post-authentication gate chain and issue the Arena session.
 
@@ -473,6 +474,8 @@ async def complete_arena_login(
         method: How identity was proven -- ``"password"`` or ``"google"``. Recorded
             in the auth_success event and carried through a 2FA hop so the login
             history can distinguish ``2fa`` from ``google_2fa``.
+        google_email: Address of the Google account used, for a Google login.
+            Carried through a 2FA hop so the 2FA page can name that account.
 
     Returns:
         Response: A 303 to a pending gate, or to the post-login target with the
@@ -496,6 +499,7 @@ async def complete_arena_login(
             next_page=next_url,
             session_started_at=session_started_at,
             login_method=method,
+            google_email=google_email,
         )
         request.session["pending_2fa_token"] = token_2fa
         logger.info("2FA required for user %s — redirecting to 2FA page", usuario.id)

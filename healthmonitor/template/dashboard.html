@@ -7,7 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import render_icon with context %}
-{% block title_suffix %}&mdash; Uptime{% endblock %}
+{% block title_suffix %}— Uptime{% endblock %}
 {% block extra_head %}
     <meta name="htmx-config" content='{"allowEval": false}'>
     <script src="{{ request.url_for('static_vendor', path='htmx.min.js') }}"

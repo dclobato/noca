@@ -351,6 +351,73 @@
     text-decoration: underline;
 }
 
+/* The newest Web announcement, while it is recent (#271): news, not a warning,
+   so an accented panel in the signal card's idiom rather than an alert. */
+.noca-gateway-announcement {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    margin-bottom: clamp(2rem, 4vw, 3rem);
+    padding: 1rem 1.15rem;
+    border: 1px solid var(--noca-outline-variant);
+    border-left: 4px solid var(--noca-brand);
+    border-radius: 0.5rem;
+    background: var(--noca-surface-container-lowest);
+    box-shadow: 0 2px 8px var(--noca-shadow-tint-subtle);
+}
+
+.noca-gateway-announcement-icon {
+    flex: 0 0 auto;
+    color: var(--noca-brand);
+    font-size: 1.75rem;
+}
+
+.noca-gateway-announcement-text {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.noca-gateway-announcement-text .noca-gateway-kicker {
+    margin-bottom: 0.25rem;
+}
+
+.noca-gateway-announcement-title {
+    margin: 0;
+    font-size: 1.125rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.noca-gateway-announcement-title a {
+    color: inherit;
+    text-decoration: none;
+}
+
+.noca-gateway-announcement-title a:hover,
+.noca-gateway-announcement-title a:focus-visible {
+    color: var(--noca-brand);
+    text-decoration: underline;
+}
+
+.noca-gateway-announcement-links {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 1rem;
+}
+
+.noca-gateway-announcement-all {
+    color: var(--noca-on-surface-variant);
+    font-size: 0.875rem;
+    text-decoration: none;
+}
+
+.noca-gateway-announcement-all:hover,
+.noca-gateway-announcement-all:focus-visible {
+    color: var(--noca-brand);
+    text-decoration: underline;
+}
+
 @media (max-width: 767.98px) {
     .noca-gateway-hero {
         grid-template-columns: 1fr;
@@ -358,6 +425,14 @@
 
     .noca-gateway-signal {
         min-height: 6rem;
+    }
+
+    .noca-gateway-announcement {
+        flex-wrap: wrap;
+    }
+
+    .noca-gateway-announcement-links {
+        flex-basis: 100%;
     }
 }
 

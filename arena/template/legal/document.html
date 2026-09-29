@@ -1,5 +1,5 @@
 {% extends "_base.html" %}
-{% block title_suffix %}&mdash; {{ title }}{% endblock %}
+{% block title_suffix %}— {{ title }}{% endblock %}
 {% block extra_head %}
     <link rel="stylesheet"
           href="{{ request.url_for('static_vendor', path='katex.min.css') }}">

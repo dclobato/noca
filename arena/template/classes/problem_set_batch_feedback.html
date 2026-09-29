@@ -7,7 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import render_icon with context %}
-{% block title_suffix %}&mdash; Batch Feedback{% endblock %}
+{% block title_suffix %}— Batch Feedback{% endblock %}
 {% block nav_classes %}active{% endblock %}
 {% block nav_classes_manage %}active{% endblock %}
 {% block extra_head %}
@@ -24,7 +24,7 @@
                     {{ render_icon(icon="rate_review") }}
                     <span>
                         Batch Feedback
-                        <span class="arena-batch-feedback-title-detail">&mdash; #{{ data.arena_number }} {{ data.problem_title }}</span>
+                        <span class="arena-batch-feedback-title-detail">— #{{ data.arena_number }} {{ data.problem_title }}</span>
                     </span>
                 </h1>
                 <a href="{{ request.url_for('arena_class_problem_set_manage', class_id=class_id, set_id=set_id) }}"

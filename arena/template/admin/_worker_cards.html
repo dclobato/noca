@@ -21,7 +21,7 @@
                         <span class="arena-card-title-meta ms-auto">
                             {{ card.pending_tasks }} pending task{{ "s" if card.pending_tasks != 1 else "" }}
                             {% if card.pending_batch_jobs is not none %}
-                                &bull;
+                                •
                                 {{ card.pending_batch_jobs }} pending batch job{{ "s" if card.pending_batch_jobs != 1 else "" }}
                             {% endif %}
                         </span>

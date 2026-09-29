@@ -5,7 +5,7 @@
     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. #}
 {% extends "_auth_base.html" %}
 {% from "auth/_consent_macros.html" import consent_welcome, consent_milestone, consent_back_to_login with context %}
-{% block title_suffix %}&mdash; Waiting for consent{% endblock %}
+{% block title_suffix %}— Waiting for consent{% endblock %}
 {% block auth_content %}
     {#
       This is the guardian chronology's rail seen from the other side: the same
@@ -41,7 +41,7 @@
                                 guardian for consent.
                             </p>
                             <p class="arena-consent-note">
-                                Nothing else to do here &mdash; once they approve it, come back and sign in with
+                                Nothing else to do here — once they approve it, come back and sign in with
                                 Google again.
                             </p>
                             <form method="post"

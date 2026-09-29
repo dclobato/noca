@@ -6,7 +6,7 @@
 
 """The team status board: three states, one address, grouped by site.
 
-"Never" is decided by the shared since-start sign-in question the scoreboard
+"Never" is decided by the shared since-start activity question the scoreboard
 already asks; these tests pin that the board agrees with it, that the address
 shown is the live one when a team is present and the last sign-in otherwise,
 and that a missing or broken presence handle reports nobody online rather than
@@ -15,6 +15,7 @@ failing the page.
 
 from __future__ import annotations
 
+import hashlib
 from datetime import timedelta
 
 import pytest
@@ -24,7 +25,10 @@ from shared.enumerations import RoleEnum
 from shared.services.user_presence import user_live_key
 from tests.conftest import _make_user
 from web.models.contest import Contest
+from web.models.language import Language
+from web.models.problem import Problem
 from web.models.site import Site
+from web.models.submission import Submission
 from web.models.users import Login_History, UberAdmin, User
 from web.services import team_status_service
 from web.services.team_status_service import UNASSIGNED_KEY, UNASSIGNED_LABEL, TeamStatusCard, load_team_status_board
@@ -53,6 +57,43 @@ def _login(user: User, contest: Contest, *, minutes_after_start: int, ip: str | 
     )
 
 
+async def _submit(
+    session: AsyncSession, user: User, contest: Contest, problem: Problem, *, minutes_after_start: int
+) -> None:
+    """Record one submission by *user*, creating its language on first use."""
+    if await session.get(Language, "python3") is None:
+        session.add(
+            Language(
+                id="python3",
+                name="Python 3",
+                icon="python",
+                compile_image="noca/test:compile",
+                run_image="noca/test:run",
+                compile_cmd=["python3", "-m", "py_compile", "/sandbox/main.py"],
+                run_cmd=["python3", "-u", "/sandbox/main.py"],
+                source_filename="main.py",
+                artifact_path="/sandbox/main.py",
+                artifact_is_source=True,
+                compile_timeout_s=10.0,
+                active=True,
+            )
+        )
+        await session.flush()
+    code = "print(1)"
+    session.add(
+        Submission(
+            problem_id=problem.id,
+            team_id=user.id,
+            language_id="python3",
+            source_code=code,
+            source_hash=hashlib.sha256(code.encode()).hexdigest(),
+            source_size_bytes=len(code),
+            timestamp_seconds=minutes_after_start * 60,
+            created_at=contest.start_time + timedelta(minutes=minutes_after_start),
+        )
+    )
+
+
 def _cards(board: object) -> dict[str, TeamStatusCard]:
     groups = [*board.site_groups, *([board.unassigned] if board.unassigned else [])]  # type: ignore[attr-defined]
     return {card.username: card for group in groups for card in group.cards}
@@ -62,7 +103,7 @@ def _cards(board: object) -> dict[str, TeamStatusCard]:
 async def test_three_states(
     session: AsyncSession, running_contest: Contest, uberadmin: UberAdmin, team_user: User, another_team_user: User
 ) -> None:
-    """Online is the live key; never is no post-start sign-in; offline is the rest."""
+    """Online is the live key; never is no post-start activity; offline is the rest."""
     ghost = _make_user(session, running_contest, uberadmin, "team_c", "Team C", RoleEnum.TEAM)
     await session.flush()
     session.add(_login(team_user, running_contest, minutes_after_start=1, ip="10.0.0.1"))
@@ -95,6 +136,27 @@ async def test_a_sign_in_before_the_start_does_not_count(
     assert _cards(idle)["team_a"].status == "never"
     assert _cards(idle)["team_a"].ip is None
     assert _cards(working)["team_a"].status == "online"
+
+
+@pytest.mark.asyncio
+async def test_a_team_that_competed_on_its_warm_up_session_is_offline_not_never(
+    session: AsyncSession, running_contest: Contest, contest_problem: Problem, team_user: User
+) -> None:
+    """The #270 report: warm-up sign-in, submissions all contest long, then the marker lapses.
+
+    The team is offline, not "never signed in", and its card names the warm-up
+    seat -- the only sign-in it has, and the one it competed from.
+    """
+    session.add(_login(team_user, running_contest, minutes_after_start=-17, ip="10.0.0.17"))
+    await session.flush()
+    await _submit(session, team_user, running_contest, contest_problem, minutes_after_start=49)
+
+    board = await load_team_status_board(session, running_contest, presence=_FakePresence())
+
+    card = _cards(board)["team_a"]
+    assert card.status == "offline"
+    assert card.ip == "10.0.0.17"
+    assert card.last_login_at is not None
 
 
 @pytest.mark.asyncio

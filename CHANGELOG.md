@@ -4,6 +4,28 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [22.3.0] - 2026-09-29
+
+### Features
+
+- **arena:** Show submission rate on the problem set report (#267)
+- **arena:** Name the account being authenticated on the 2FA page
+- **announcements:** Show the latest announcement on Arena and Web landing pages
+
+### Bug Fixes
+
+- **web:** Count submissions and clarifications as team activity
+
+### UI & Design
+
+- **templates:** Replace HTML entity references with literal characters
+
+### Documentation
+
+- **legal:** Require real names and a single account in the Arena terms
+
+
+
 ## [22.2.0] - 2026-09-19
 
 ### Features

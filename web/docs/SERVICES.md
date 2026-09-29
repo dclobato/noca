@@ -890,22 +890,24 @@ Main entrypoints:
 
 Contract:
 - **"never" is not decided here.** It is
-  `shared.services.team_absence_status.load_teams_without_sign_in(session, contest.id, since=contest.start_time)`,
+  `shared.services.team_absence_status.load_teams_without_activity(session, contest.id, since=contest.start_time)`,
   the same call the scoreboard and the animator make, so the three surfaces can
-  never disagree on who has not signed in since the start
+  never disagree on who has shown no activity (sign-in, submission or
+  clarification) since the start
 - the address is a separate fact: an online team shows the value its presence
   marker carries (falling back to the last sign-in when the marker holds the
-  neutral `"1"`), an offline team the address of its latest post-start sign-in
+  neutral `"1"`), an offline team the address of its latest sign-in, whenever it
+  happened -- a team competing on its warm-up session (#270) has no later one
   (one ordered query over `login_history`, first row per team, asked only for
-  teams outside the "never" set), a never-signed-in team none
+  teams outside the "never" set), a team with no activity none
 - presence is read with `get_users_presence_values` in chunks of
   `MAX_PRESENCE_BATCH`, so the shared reader's cap becomes a chunk size instead
   of silently reporting the tail of a large contest offline
 - grouping is `group_users_by_site` from `contest_user_service`, the enrolled
   page's own, with teams that have no site in a trailing group; sites with an
   empty seat come before sites without one (a stable sort over the enrolled
-  page's site order); inside a site the cards run offline, then never signed
-  in, then online (again stable, so ties keep the full-name order). The board is
+  page's site order); inside a site the cards run offline, then no activity,
+  then online (again stable, so ties keep the full-name order). The board is
   for triage at three hundred teams: the page renders the attention cards and
   folds the online ones into a count
 - a missing or unreachable Valkey reports every signed-in team offline -- the
@@ -941,7 +943,7 @@ Main types:
 Main entrypoints:
 - `get_scoreboard_display_data(session, contest_id, valkey, signed_in_since=None) -> ScoreboardDisplayData`
   — `signed_in_since` is the contest start while the contest is running and
-  `None` otherwise, which skips the never-signed-in lookup entirely
+  `None` otherwise, which skips the no-activity lookup entirely
 - `scoreboard_display_key(contest_id) -> str` — `noca:scoreboard:display:{contest_id}`
 
 Contract:
@@ -960,8 +962,8 @@ Contract:
   contest, and an entry cached moments before the contest ended keeps its
   markers for the rest of its 5 s TTL — the same boundary staleness the names
   and sites already carry
-- a team is listed only when it has **neither** signed in since the start **nor**
-  been seen since (#219). The presence half reads
+- a team is listed only when it has **neither** signed in, submitted nor asked a
+  clarification since the start **nor** been seen since (#219, #270). The presence half reads
   `shared.services.user_presence` under the `contest` domain, written by
   `web.services.contest_presence` on ordinary authenticated `GET`s; it is
   consulted inside the 5 s entry precisely because presence moves far faster

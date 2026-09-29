@@ -187,6 +187,58 @@
     margin: 0;
 }
 
+/* The newest announcement, while it is recent (#271): news, not a warning, so
+   an accented card rather than an alert. */
+.arena-dashboard .arena-dashboard-announcement {
+    display: flex;
+    align-items: center;
+    gap: var(--arena-space-md);
+    margin-bottom: var(--arena-space-md);
+    padding: 0.75rem var(--arena-space-md);
+    border-left: 4px solid var(--arena-primary);
+}
+
+.arena-dashboard-announcement-icon {
+    flex: 0 0 auto;
+    color: var(--arena-primary);
+    font-size: 1.75rem;
+}
+
+.arena-dashboard-announcement-text {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.arena-dashboard-announcement-eyebrow {
+    margin: 0;
+    color: var(--arena-on-surface-variant);
+    font-size: 0.8125rem;
+}
+
+.arena-dashboard-announcement-title {
+    margin: 0;
+    font-size: 1.0625rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.arena-dashboard-announcement-links {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--arena-space-md);
+}
+
+a[href].arena-dashboard-announcement-all {
+    color: var(--arena-on-surface-variant);
+    font-size: 0.875rem;
+}
+
+a[href].arena-dashboard-announcement-all:hover,
+a[href].arena-dashboard-announcement-all:focus-visible {
+    color: var(--arena-primary);
+}
+
 @media (max-width: 575.98px) {
     .arena-dashboard-card-header {
         flex-wrap: wrap;
@@ -207,5 +259,17 @@
 
     .arena-dashboard-lang-item {
         padding-inline: 0.5rem;
+    }
+
+    .arena-dashboard .arena-dashboard-announcement {
+        flex-wrap: wrap;
+    }
+
+    .arena-dashboard-announcement-links {
+        flex-basis: 100%;
+    }
+
+    .arena-dashboard-announcement-links .arena-dashboard-card-link {
+        margin-left: 0;
     }
 }

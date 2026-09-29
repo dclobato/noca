@@ -7,7 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import filter_more_panel, filter_more_toggle, render_icon with context %}
-{% block title_suffix %}&mdash; Problem Management{% endblock %}
+{% block title_suffix %}— Problem Management{% endblock %}
 {% block nav_admin_problems %}active{% endblock %}
 {% block content %}
     <div class="container-fluid px-3 py-3">
@@ -194,7 +194,7 @@
                 Editorial release:
                 {% for policy in editorial_release_policies %}
                     {{ render_icon(icon=editorial_policy_icons[policy.value], classes="arena-editorial-legend-icon", title=policy.label) }} {{ policy.label }}
-                    {% if not loop.last %}&middot;{% endif %}
+                    {% if not loop.last %}·{% endif %}
                 {% endfor %}
             </p>
             {% with pagination=pagination, page_param="page", label="Problem list pagination", nav_margin="mb-2" %}
@@ -268,7 +268,7 @@
                                     {% if row.collection %}
                                         {{ row.collection.name }}
                                     {% else %}
-                                        <span class="text-muted">&mdash;</span>
+                                        <span class="text-muted">—</span>
                                     {% endif %}
                                 </td>
                                 <td>

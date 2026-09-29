@@ -4,23 +4,76 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""The one definition of "this team never signed in", shared by both boards."""
+"""The one definition of "this team never showed up", shared by every board."""
 
 from __future__ import annotations
 
-from datetime import timedelta
+import hashlib
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.services.team_absence_status import load_absent_teams, load_teams_without_sign_in
+from shared.services.team_absence_status import load_absent_teams, load_teams_without_activity
+from web.models.clarification import Clarification
 from web.models.contest import Contest
+from web.models.language import Language
+from web.models.problem import Problem
+from web.models.submission import Submission
 from web.models.users import Login_History, User
 
 
 def _sign_in(session: AsyncSession, user: User, when: object) -> None:
     """Record one successful sign-in for *user* at *when*."""
     session.add(Login_History(user_id=user.id, dta_login=when))
+
+
+async def _submit(session: AsyncSession, user: User, problem: Problem, when: datetime) -> None:
+    """Record one submission by *user* at *when*, creating its language on first use."""
+    if await session.get(Language, "python3") is None:
+        session.add(
+            Language(
+                id="python3",
+                name="Python 3",
+                icon="python",
+                compile_image="noca/test:compile",
+                run_image="noca/test:run",
+                compile_cmd=["python3", "-m", "py_compile", "/sandbox/main.py"],
+                run_cmd=["python3", "-u", "/sandbox/main.py"],
+                source_filename="main.py",
+                artifact_path="/sandbox/main.py",
+                artifact_is_source=True,
+                compile_timeout_s=10.0,
+                active=True,
+            )
+        )
+        await session.flush()
+    code = "print(1)"
+    session.add(
+        Submission(
+            problem_id=problem.id,
+            team_id=user.id,
+            language_id="python3",
+            source_code=code,
+            source_hash=hashlib.sha256(code.encode()).hexdigest(),
+            source_size_bytes=len(code),
+            timestamp_seconds=60,
+            created_at=when,
+        )
+    )
+
+
+def _ask(session: AsyncSession, user: User, problem: Problem, when: datetime) -> None:
+    """Record one clarification request by *user* at *when*."""
+    session.add(
+        Clarification(
+            team_id=user.id,
+            problem_id=problem.id,
+            question="Is the input sorted?",
+            created_at=when,
+            created_timestamp_seconds=60,
+        )
+    )
 
 
 @pytest.mark.asyncio
@@ -34,7 +87,7 @@ async def test_a_team_with_no_sign_in_is_reported_absent(
     _sign_in(session, team_user, running_contest.start_time + timedelta(minutes=5))
     await session.flush()
 
-    absent = await load_teams_without_sign_in(session, running_contest.id, since=running_contest.start_time)
+    absent = await load_teams_without_activity(session, running_contest.id, since=running_contest.start_time)
 
     assert absent == frozenset({another_team_user.id})
 
@@ -54,7 +107,62 @@ async def test_a_sign_in_before_the_start_does_not_count(
     _sign_in(session, team_user, running_contest.start_time - timedelta(minutes=10))
     await session.flush()
 
-    absent = await load_teams_without_sign_in(session, running_contest.id, since=running_contest.start_time)
+    absent = await load_teams_without_activity(session, running_contest.id, since=running_contest.start_time)
+
+    assert absent == frozenset({team_user.id})
+
+
+@pytest.mark.asyncio
+async def test_a_submission_since_the_start_counts_as_activity(
+    session: AsyncSession,
+    running_contest: Contest,
+    contest_problem: Problem,
+    team_user: User,
+) -> None:
+    """The #270 report: signed in during warm-up, competed on that session, called a no-show.
+
+    The single-session policy keeps the warm-up session alive through the
+    start, so a team can submit all contest long without ever signing in
+    again. Its submissions are the durable proof the seat was occupied.
+    """
+    _sign_in(session, team_user, running_contest.start_time - timedelta(minutes=17))
+    await _submit(session, team_user, contest_problem, running_contest.start_time + timedelta(minutes=49))
+    await session.flush()
+
+    absent = await load_teams_without_activity(session, running_contest.id, since=running_contest.start_time)
+
+    assert absent == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_a_clarification_since_the_start_counts_as_activity(
+    session: AsyncSession,
+    running_contest: Contest,
+    contest_problem: Problem,
+    team_user: User,
+) -> None:
+    """Asking a question is as much a sign of life as submitting."""
+    _ask(session, team_user, contest_problem, running_contest.start_time + timedelta(minutes=3))
+    await session.flush()
+
+    absent = await load_teams_without_activity(session, running_contest.id, since=running_contest.start_time)
+
+    assert absent == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_activity_before_the_start_does_not_count(
+    session: AsyncSession,
+    running_contest: Contest,
+    contest_problem: Problem,
+    team_user: User,
+) -> None:
+    """A warm-up submission or question is still warm-up: the window opens at the start."""
+    await _submit(session, team_user, contest_problem, running_contest.start_time - timedelta(minutes=10))
+    _ask(session, team_user, contest_problem, running_contest.start_time - timedelta(minutes=8))
+    await session.flush()
+
+    absent = await load_teams_without_activity(session, running_contest.id, since=running_contest.start_time)
 
     assert absent == frozenset({team_user.id})
 
@@ -67,7 +175,7 @@ async def test_only_teams_are_considered(
     judge_user: User,
 ) -> None:
     """Staff accounts are not on the board and are never reported."""
-    absent = await load_teams_without_sign_in(session, running_contest.id, since=running_contest.start_time)
+    absent = await load_teams_without_activity(session, running_contest.id, since=running_contest.start_time)
 
     assert absent == frozenset({team_user.id})
     assert judge_user.id not in absent
@@ -81,7 +189,7 @@ async def test_another_contest_is_not_reported(
     team_user: User,
 ) -> None:
     """The lookup is scoped to the contest asked about."""
-    absent = await load_teams_without_sign_in(session, stopped_contest.id, since=stopped_contest.start_time)
+    absent = await load_teams_without_activity(session, stopped_contest.id, since=stopped_contest.start_time)
 
     assert absent == frozenset()
     assert team_user.id not in absent
@@ -204,6 +312,6 @@ async def test_omitting_valkey_leaves_the_window_alone(
 ) -> None:
     """A deployment with presence disabled behaves exactly as it did before."""
     absent_without = await load_absent_teams(session, running_contest.id, since=running_contest.start_time)
-    absent_legacy = await load_teams_without_sign_in(session, running_contest.id, since=running_contest.start_time)
+    absent_legacy = await load_teams_without_activity(session, running_contest.id, since=running_contest.start_time)
 
     assert absent_without == absent_legacy == frozenset({team_user.id})

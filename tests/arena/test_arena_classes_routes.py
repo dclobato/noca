@@ -717,6 +717,7 @@ async def test_problem_set_manage_and_report_pages_render(session: AsyncSession)
     assert "Problem Set Report" in report_response.text
     assert "Student" in report_response.text
     assert "0.0%" in report_response.text
+    assert "Sub rate" in report_response.text
     assert "100% AC" in report_response.text
     assert f"/user/{student.id}/avatar" in report_response.text
     assert 'width="32"' in report_response.text
@@ -728,6 +729,77 @@ async def test_problem_set_manage_and_report_pages_render(session: AsyncSession)
     assert 'id="problem-set-feedback-editor"' not in student_report_response.text
     assert autocomplete_response.status_code == 200
     assert autocomplete_response.json()["problems"] == []
+
+
+@pytest.mark.asyncio
+async def test_problem_set_report_shows_submission_rate(session: AsyncSession) -> None:
+    judge = await _create_user(session, name="Judge", email="judge-subrate@test.example", role=ArenaRole.ARENA_JUDGE)
+    student = await _create_user(
+        session, name="Student", email="student-subrate@test.example", role=ArenaRole.ARENA_USER
+    )
+    arena_class = await create_class(
+        session,
+        actor_id=judge.id,
+        actor_role=judge.role,
+        name="Class Sub",
+        starts_on=TODAY,
+        finishes_on=TODAY + timedelta(days=10),
+    )
+    await _enroll(session, arena_class.id, student.id)
+    first = await _create_problem(session, judge, title="Alpha")
+    second = await _create_problem(session, judge, title="Beta")
+    problem_set = await arena_problem_set_service.create_problem_set(
+        session,
+        actor_id=judge.id,
+        actor_role=judge.role,
+        class_id=arena_class.id,
+        name="Week 3",
+    )
+    await arena_problem_set_service.add_problems_to_set(
+        session,
+        actor_id=judge.id,
+        actor_role=judge.role,
+        set_id=problem_set.id,
+        refs=[first.id, second.id],
+    )
+    submission_id = str(uuid.uuid4())
+    session.add(
+        ArenaSubmission(
+            id=submission_id,
+            user_id=student.id,
+            problem_id=first.id,
+            language_id=(await _create_language(session)).id,
+            source_code="x",
+            source_hash="0" * 64,
+            source_size_bytes=1,
+            problem_set_id=problem_set.id,
+        )
+    )
+    await session.flush()
+    session.add(
+        ArenaSubmissionJudgment(
+            id=str(uuid.uuid4()),
+            submission_id=submission_id,
+            status="DONE",
+            final_verdict=Verdict.WA.value,
+        )
+    )
+    await session.commit()
+
+    app = _build_app(session)
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+        cookies={"arena_access_token": _token(app, judge)},
+    ) as client:
+        response = await client.get(f"/classes/{arena_class.id}/problem-sets/{problem_set.id}/report")
+
+    assert response.status_code == 200
+    # A wrong answer on one of two problems: submitted, but not accepted.
+    assert "0 of 2 problems accepted" in response.text
+    assert "1 of 2 problems submitted" in response.text
+    assert "0.0%" in response.text
+    assert "50.0%" in response.text
 
 
 @pytest.mark.asyncio

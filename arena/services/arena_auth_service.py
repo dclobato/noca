@@ -35,6 +35,7 @@ from shared.services.geolocation import GeolocationDetails, GeolocationIP
 logger = logging.getLogger(__name__)
 
 _2FA_SESSION_TIMEOUT = 90  # seconds
+PENDING_2FA_GOOGLE_EMAIL_CLAIM = "google_email"
 _PASSWORD_CHANGE_TIMEOUT = 300  # seconds
 
 
@@ -213,6 +214,7 @@ def set_pending_2fa_token(
     next_page: str | None = None,
     session_started_at: int | None = None,
     login_method: str = "password",
+    google_email: str | None = None,
 ) -> str:
     """Create a PENDING_2FA token to carry the login through a 2FA gate.
 
@@ -226,6 +228,10 @@ def set_pending_2fa_token(
             or ``"google"``. Carried through so the completed login can be recorded
             as ``google_2fa`` rather than losing the fact that Google was the front
             door.
+        google_email: The address of the Google account that proved identity,
+            when ``login_method`` is ``"google"``. It can differ from the Arena
+            account's email, so the 2FA page shows it to tell the user which
+            Google account brought them there.
 
     Returns:
         str: Signed PENDING_2FA JWT.
@@ -235,6 +241,8 @@ def set_pending_2fa_token(
         "next": next_page,
         "login_method": login_method,
     }
+    if google_email:
+        extra_data[PENDING_2FA_GOOGLE_EMAIL_CLAIM] = google_email
     if session_started_at is not None:
         extra_data[SESSION_STARTED_AT_CLAIM] = session_started_at
     return str(

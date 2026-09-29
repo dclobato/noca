@@ -14,7 +14,7 @@
         <span>{{ row.user_name }}</span>
     </a>
 {% endmacro %}
-{% block title_suffix %}&mdash; Problem Set Report{% endblock %}
+{% block title_suffix %}— Problem Set Report{% endblock %}
 {% block nav_classes %}active{% endblock %}
 {% block nav_classes_manage %}active{% endblock %}
 {% block content %}
@@ -204,6 +204,7 @@
                             <tr>
                                 <th class="arena-problem-set-report-student-column">Student</th>
                                 <th class="arena-problem-set-report-progress-column text-end">AC rate</th>
+                                <th class="arena-problem-set-report-progress-column text-end">Sub rate</th>
                                 {% for problem in report.problems %}
                                     <th class="arena-problem-number">
                                         <a href="{{ request.url_for('arena_problem_detail', arena_number=problem.arena_number) }}">{{ problem.arena_number }}</a>
@@ -216,11 +217,20 @@
                             {% for row in report.students %}
                                 {% set ac_count = row.verdicts | select('equalto', 'AC') | list | length %}
                                 {% set ac_percentage = (ac_count / problem_count * 100) if problem_count else 0 %}
+                                {% set sub_count = row.verdicts | reject('equalto', none) | list | length %}
+                                {% set sub_percentage = (sub_count / problem_count * 100) if problem_count else 0 %}
+                                {% set problem_noun = 'problem' if problem_count == 1 else 'problems' %}
                                 <tr id="student-{{ row.user_id }}">
                                     <td class="arena-problem-set-report-student-cell" data-label="Student">{{ student_report_link(row) }}</td>
                                     <td class="arena-problem-set-report-progress-cell text-end text-nowrap small"
-                                        data-label="AC rate">
+                                        data-label="AC rate"
+                                        title="{{ ac_count }} of {{ problem_count }} {{ problem_noun }} accepted">
                                         <strong>{{ '%.1f'|format(ac_percentage) }}%</strong>
+                                    </td>
+                                    <td class="arena-problem-set-report-progress-cell text-end text-nowrap small"
+                                        data-label="Sub rate"
+                                        title="{{ sub_count }} of {{ problem_count }} {{ problem_noun }} submitted">
+                                        <strong>{{ '%.1f'|format(sub_percentage) }}%</strong>
                                     </td>
                                     {% for verdict in row.verdicts %}
                                         <td class="text-end" data-label="Problem {{ loop.index }}">
@@ -237,13 +247,13 @@
                                 </tr>
                             {% else %}
                                 <tr>
-                                    <td colspan="{{ 2 + (report.problems | length) + (1 if report.snapshot_available else 0) }}"
+                                    <td colspan="{{ 3 + (report.problems | length) + (1 if report.snapshot_available else 0) }}"
                                         class="arena-empty-state">No registered students found.</td>
                                 </tr>
                             {% endfor %}
                             {% if report.students %}
                                 <tr class="fw-semibold text-muted small">
-                                    <td colspan="2">AC per problem</td>
+                                    <td colspan="3">AC per problem</td>
                                     {% for i in range(report.problems | length) %}
                                         {% set ns = namespace(count=0) %}
                                         {% for student in report.students %}

@@ -7,7 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import render_icon with context %}
-{% block title_suffix %}&mdash; {{ 'New Collection' if mode == 'create' else 'Edit Collection' }}{% endblock %}
+{% block title_suffix %}— {{ 'New Collection' if mode == 'create' else 'Edit Collection' }}{% endblock %}
 {% block nav_admin_dashboard %}active{% endblock %}
 {% block nav_admin_collections %}active{% endblock %}
 {% block content %}

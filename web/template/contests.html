@@ -29,6 +29,9 @@
                     <span>{{ "contest" if open_contests_total == 1 else "contests" }} to join</span>
                 </aside>
             </header>
+            {% if latest_announcement %}
+                {% include "_partials/announcement_banner.html" %}
+            {% endif %}
             {% if running_contests %}
                 <section class="noca-gateway-section" aria-labelledby="gateway-live-heading">
                     <div class="noca-gateway-section-heading">

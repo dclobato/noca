@@ -307,8 +307,9 @@ without reading the standings for an absence of activity. It lives once in
 `shared/services/team_absence_status.py` so the two surfaces cannot classify the
 same team differently.
 
-A team is marked when **both** signals are silent: no sign-in since the contest
-opened, *and* no activity right now. Neither alone is enough, and the pairing is
+A team is marked when **both** signals are silent: no recorded activity (a
+sign-in, submission or clarification) since the contest opened, *and* no
+activity right now. Neither alone is enough, and the pairing is
 what makes the marker honest.
 
 The sign-in window on its own reported present teams as absent (#219). **Start
@@ -318,7 +319,10 @@ contest opens; the single-session policy (#216) makes the same shape routine,
 since a session opened before the start deliberately survives it. Dropping the
 window instead would have traded that false positive for a false negative: a
 team that opened the practice page during warm-up and then walked away is
-exactly the no-show worth flagging, and only the window can still see it.
+exactly the no-show worth flagging, and only the window can still see it. The
+window counts submissions and clarifications beside sign-ins (#270): presence
+lapses with its TTL, and a team competing on its warm-up session would
+otherwise fall back to "absent" the moment it stopped browsing.
 
 Presence comes from `shared/services/user_presence.py` under the `contest`
 identity domain, written by Web on ordinary authenticated `GET`s and read here.

@@ -167,7 +167,8 @@ Brazilian origins include the user's UF and local state-flag URL when available.
 | `POST /auth/update-date-of-birth` | `arena_update_date_of_birth` | — (IP-throttled; `429` + `Retry-After` when locked) | `auth.py` |
 | `GET /auth/change-password` | `arena_change_password` | — | `auth.py` |
 | `POST /auth/change-password` | `arena_change_password_submit` | — (password check throttled per user id + IP; `429` + `Retry-After` when locked) | `auth_password.py` |
-| `GET /auth/2fa` | `arena_2fa` | — | `auth_2fa.py` |
+| `GET /auth/2fa` | `arena_2fa` | — (redirects to `arena_login` without a valid pending-2FA token) | `auth_2fa.py` |
+| `POST /auth/2fa/cancel` | `arena_2fa_cancel` | — | `auth_2fa.py` |
 | `POST /auth/2fa` | `arena_2fa_submit` | — (successful verification clears only the account throttle; IP spray history remains) | `auth_2fa.py` |
 | `GET /auth/signup` | `arena_signup` | — | `auth_signup.py` |
 | `POST /auth/signup` | `arena_signup_submit` | — (the request flood guard runs before form or multipart parsing; `429` + `Retry-After` when locked. `409` when a unique username could not be allocated after retries; `422` for every other validation failure) | `auth_signup.py` |

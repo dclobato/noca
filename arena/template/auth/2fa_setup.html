@@ -7,7 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import render_icon %}
-{% block title_suffix %}&mdash; Set up two-factor authentication{% endblock %}
+{% block title_suffix %}— Set up two-factor authentication{% endblock %}
 {% block content %}
     <section class="arena-2fa-setup-page" aria-labelledby="two-factor-setup-title">
         <a href="{{ request.url_for("arena_user_profile") }}?tab=personal-security"

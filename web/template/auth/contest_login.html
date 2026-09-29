@@ -7,7 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import render_flash_messages with context %}
-{% block title_suffix %}&mdash; {{ contest.contest_name }} Login{% endblock %}
+{% block title_suffix %}— {{ contest.contest_name }} Login{% endblock %}
 {% block devicon_styles %}{% endblock %}
 {% block shared_content_scripts %}
     <script src="{{ request.url_for('static_shared_js', path='contest-clock-utils.js') }}?v={{ app_version }}"

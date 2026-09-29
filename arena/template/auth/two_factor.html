@@ -1,6 +1,13 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
 {% extends "_auth_base.html" %}
 {% from "_macros.html" import render_icon %}
-{% block title_suffix %}&mdash; Two-Factor Authentication{% endblock %}
+{% block title_suffix %}— Two-Factor Authentication{% endblock %}
 {% block auth_content %}
     <div class="container arena-auth-flow-page">
         <div class="arena-auth-flow-shell">
@@ -18,6 +25,29 @@
                     <div class="arena-auth-flow-title-row">
                         {{ render_icon(icon="shield_person", classes="arena-2fa-icon") }}
                         <h1 class="arena-auth-title mb-0">Two-Factor Authentication</h1>
+                    </div>
+                </div>
+                {# Which account is being authenticated. A Google login joins on
+                   Google's subject, so the Google account used can carry a different
+                   address from the Arena account; both are shown. #}
+                <div class="arena-2fa-account">
+                    {{ render_icon(icon="account_circle", classes="arena-2fa-account-icon") }}
+                    <div class="arena-2fa-account-text small">
+                        <span class="arena-2fa-account-label fw-bold">Signing in as</span>
+                        <strong class="arena-2fa-account-name">{{ account_name }}</strong>
+                        <span class="arena-2fa-account-email">{{ account_email }}</span>
+                        {% if google_email %}
+                            <span class="arena-2fa-account-via">via Google account <strong>{{ google_email }}</strong></span>
+                        {% endif %}
+                        <form method="post"
+                              action="{{ request.url_for("arena_2fa_cancel") }}"
+                              class="arena-2fa-account-switch">
+                            <span>Not you?</span>
+                            <button type="submit"
+                                    class="btn btn-link arena-auth-link arena-2fa-account-switch-btn">
+                                Sign in with a different account
+                            </button>
+                        </form>
                     </div>
                 </div>
                 <p class="arena-2fa-help mb-4" id="two-factor-instructions">

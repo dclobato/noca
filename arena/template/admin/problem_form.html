@@ -18,7 +18,7 @@
 {% extends "_base.html" %}
 {% from "_macros.html" import render_icon with context %}
 {% block title_suffix %}
-    &mdash; {{ 'New Problem' if mode == 'create' else 'Edit Problem #' ~ problem.arena_number }}
+    — {{ 'New Problem' if mode == 'create' else 'Edit Problem #' ~ problem.arena_number }}
 {% endblock %}
 {% block nav_admin_problems %}active{% endblock %}
 {% block extra_head %}

@@ -7,7 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import render_icon with context %}
-{% block title_suffix %}&mdash; Edit Sample Interaction #{{ interaction.ordinal }}{% endblock %}
+{% block title_suffix %}— Edit Sample Interaction #{{ interaction.ordinal }}{% endblock %}
 {% block nav_admin_problems %}active{% endblock %}
 {% block content %}
     <div class="container-fluid px-3 py-3">
@@ -16,7 +16,7 @@
                 <h1 class="arena-card-title mb-0">
                     {{ render_icon(icon="forum") }}
                     Edit Sample Interaction #{{ interaction.ordinal }}
-                    <span class="text-muted fs-6 ms-1">&mdash; {{ problem.title }}</span>
+                    <span class="text-muted fs-6 ms-1">— {{ problem.title }}</span>
                 </h1>
                 <a href="{{ cancel_url }}" class="btn btn-outline-secondary btn-sm">
                     {{ render_icon(icon="arrow_back") }}

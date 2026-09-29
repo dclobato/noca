@@ -97,14 +97,14 @@
                             {% if login.ip_address %}
                                 {{ login.ip_address }}
                             {% else %}
-                                <span class="text-muted">&mdash;</span>
+                                <span class="text-muted">—</span>
                             {% endif %}
                         </td>
                         <td class="text-nowrap">
                             {% if login.source_port %}
                                 {{ login.source_port }}
                             {% else %}
-                                <span class="text-muted">&mdash;</span>
+                                <span class="text-muted">—</span>
                             {% endif %}
                         </td>
                         <td>
@@ -112,14 +112,14 @@
                                 {{ render_country_flag(request, login.country_code) }}
                                 {{ login.detailed_location }}
                             {% else %}
-                                <span class="text-muted">&mdash;</span>
+                                <span class="text-muted">—</span>
                             {% endif %}
                         </td>
                         <td class="text-break">
                             {% if login.user_agent %}
                                 {{ login.user_agent }}
                             {% else %}
-                                <span class="text-muted">&mdash;</span>
+                                <span class="text-muted">—</span>
                             {% endif %}
                         </td>
                     </tr>

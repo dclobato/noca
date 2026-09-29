@@ -101,7 +101,7 @@
                             {% if noca_is_chief_judge(u, contest) %}
                                 <span class="text-warning ms-1"
                                       title="Chief judge"
-                                      aria-label="Chief judge">&#9733;</span>
+                                      aria-label="Chief judge">★</span>
                             {% endif %}
                         </div>
                         <div class="text-muted small">
@@ -172,7 +172,7 @@
                             {% if noca_is_chief_judge(u, contest) %}
                                 <span class="text-warning ms-1"
                                       title="Chief judge"
-                                      aria-label="Chief judge">&#9733;</span>
+                                      aria-label="Chief judge">★</span>
                             {% endif %}
                             {% if u.id == owner_user_id %}<span class="badge bg-dark ms-1">Owner</span>{% endif %}
                         </div>
@@ -295,7 +295,7 @@
                                                                                 current_chief_judge.fullname or current_chief_judge.username,) }}
                                         <span class="text-warning ms-1"
                                               title="Chief judge"
-                                              aria-label="Chief judge">&#9733;</span>
+                                              aria-label="Chief judge">★</span>
                                     </div>
                                     <div class="text-muted small">{{ current_chief_judge.username }}</div>
                                 </div>

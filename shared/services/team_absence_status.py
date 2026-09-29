@@ -9,11 +9,13 @@
 Both scoreboards -- Web's page and the animator's live board -- mark the teams
 that never showed up, so the staff running the venue can spot an empty seat
 without reading the standings for absence of activity. The question is one
-query over ``login_history``, and it is answered here rather than in each
-module because the two surfaces must agree on what "never signed in" means.
+query over ``login_history``, ``submissions`` and ``clarifications``, and it is
+answered here rather than in each module because every surface must agree on
+what "never showed up" means.
 
-A team is reported absent when **both** signals are silent: no sign-in since
-the contest opened, *and* no activity right now. Neither alone is enough.
+A team is reported absent when **both** signals are silent: no recorded
+activity (sign-in, submission or clarification) since the contest opened, *and*
+no activity right now. Neither alone is enough.
 
 The sign-in window on its own reported a present team as absent, and #219 shows
 how ordinary that is: **Start contest now** moves the start to *now*, so every
@@ -27,6 +29,12 @@ Dropping the window instead of adding presence would have traded that false
 positive for a false negative: a team that opened the practice page during
 warm-up and then walked away is exactly the no-show worth flagging, and only the
 window can still see it. So the window stays and presence is added beside it.
+
+Presence alone still left a gap (#270): it expires with its TTL, so once a
+warm-up team stops browsing -- or the contest ends -- the sign-in window is all
+that is left, and it called teams with accepted runs no-shows. The window
+therefore counts submissions and clarifications as well as sign-ins; those are
+durable, and a warm-up team that walked away has none of them.
 
 Presence is best-effort, and its failure direction is deliberate: a Valkey
 outage reports every team offline, which lands back on the sign-in window alone
@@ -48,11 +56,11 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
-from shared.db_schema import login_history, users
+from shared.db_schema import clarifications, login_history, submissions, users
 from shared.enumerations import RoleEnum
 from shared.services.user_presence import get_users_online_map
 
-__all__ = ["CONTEST_PRESENCE_DOMAIN", "load_absent_teams", "load_teams_without_sign_in"]
+__all__ = ["CONTEST_PRESENCE_DOMAIN", "load_absent_teams", "load_teams_without_activity"]
 
 #: Identity domain the Web module marks contest-user presence under.
 #:
@@ -62,35 +70,49 @@ __all__ = ["CONTEST_PRESENCE_DOMAIN", "load_absent_teams", "load_teams_without_s
 CONTEST_PRESENCE_DOMAIN = "contest"
 
 
-async def load_teams_without_sign_in(
+async def load_teams_without_activity(
     session: AsyncSession,
     contest_id: str,
     *,
     since: datetime,
 ) -> frozenset[str]:
-    """Return the ids of teams with no successful sign-in at or after ``since``.
+    """Return the ids of teams with no recorded activity at or after ``since``.
+
+    Activity is a successful sign-in, a submission or a clarification request.
+    A sign-in alone was not enough (#270): a team that signed in during warm-up
+    keeps that session through the start, competes on it and never signs in
+    again, so once its presence marker lapses the sign-in window alone calls a
+    team with accepted runs a no-show. Submissions and clarifications are the
+    durable proof a seat was occupied; a warm-up team that walked away left
+    neither, so it is still reported.
 
     Args:
         session: Active database session.
         contest_id: Contest whose ``RoleEnum.TEAM`` users are examined.
-        since: Instant the sign-in window opens at, normally the contest start.
+        since: Instant the activity window opens at, normally the contest start.
 
     Returns:
-        The ids of every team in the contest that has not signed in since
-        ``since``. A contest with no teams yields an empty set.
+        The ids of every team in the contest that has neither signed in, nor
+        submitted, nor asked a clarification since ``since``. A contest with no
+        teams yields an empty set.
 
     Notes:
         This is one half of the answer. Callers rendering the absence marker
         want :func:`load_absent_teams`, which also asks whether the team is
         active right now; this function is exported for the surfaces that want
-        the sign-in fact alone.
+        the recorded fact alone.
     """
     signed_in = (
         select(login_history.c.id)
-        .where(
-            login_history.c.user_id == users.c.id,
-            login_history.c.dta_login >= since,
-        )
+        .where(login_history.c.user_id == users.c.id, login_history.c.dta_login >= since)
+        .exists()
+    )
+    submitted = (
+        select(submissions.c.id).where(submissions.c.team_id == users.c.id, submissions.c.created_at >= since).exists()
+    )
+    asked = (
+        select(clarifications.c.id)
+        .where(clarifications.c.team_id == users.c.id, clarifications.c.created_at >= since)
         .exists()
     )
     result = await session.execute(
@@ -98,6 +120,8 @@ async def load_teams_without_sign_in(
             users.c.contest_id == contest_id,
             users.c.role == RoleEnum.TEAM,
             ~signed_in,
+            ~submitted,
+            ~asked,
         )
     )
     return frozenset(str(row_id) for row_id in result.scalars())
@@ -123,8 +147,8 @@ async def load_absent_teams(
             is an existence check.
 
     Returns:
-        The ids of teams that have neither signed in since ``since`` nor been
-        seen since.
+        The ids of teams that have neither signed in, submitted nor asked a
+        clarification since ``since``, nor been seen since.
 
     Notes:
         The presence half only ever *removes* teams from the answer, so a
@@ -132,7 +156,7 @@ async def load_absent_teams(
         degrades exactly to the sign-in window rather than to a blank or a
         false alarm.
     """
-    candidates = await load_teams_without_sign_in(session, contest_id, since=since)
+    candidates = await load_teams_without_activity(session, contest_id, since=since)
     if not candidates or valkey is None:
         return candidates
 

@@ -7,7 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import render_icon %}
-{% block title_suffix %}&mdash; Dashboard{% endblock %}
+{% block title_suffix %}— Dashboard{% endblock %}
 {% block content %}
     <main class="arena-dashboard">
         <header class="arena-dashboard-heading">
@@ -27,6 +27,9 @@
                 {% endif %}
             </p>
         </header>
+        {% if latest_announcement %}
+            {% include "_partials/dashboard/announcement_banner.html" %}
+        {% endif %}
         <div class="row g-3">
             <div class="col-12 col-xl-6">{% include "_partials/dashboard/latest_problems_card.html" %}</div>
             <div class="col-12 col-xl-6">{% include "_partials/dashboard/leaderboard_card.html" %}</div>

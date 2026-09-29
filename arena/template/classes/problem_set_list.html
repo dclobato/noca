@@ -24,7 +24,7 @@
 {% macro sort_aria(field) -%}
     {{- 'ascending' if sort == field and direction == 'asc' else 'descending' if sort == field and direction == 'desc' else 'none' -}}
 {%- endmacro %}
-{% block title_suffix %}&mdash; Problem Sets{% endblock %}
+{% block title_suffix %}— Problem Sets{% endblock %}
 {% block nav_classes %}active{% endblock %}
 {% block nav_classes_manage %}active{% endblock %}
 {% block extra_head %}

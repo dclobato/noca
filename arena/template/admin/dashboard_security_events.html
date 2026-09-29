@@ -7,7 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import render_icon with context %}
-{% block title_suffix %}&mdash; Security Events{% endblock %}
+{% block title_suffix %}— Security Events{% endblock %}
 {% block nav_admin_dashboard %}active{% endblock %}
 {% block nav_admin_dashboard_security_events %}active{% endblock %}
 {% block content %}
@@ -97,7 +97,7 @@
                                     {% elif event.actor_user_id %}
                                         <span class="text-muted font-monospace">{{ event.actor_user_id[:8] }}</span>
                                     {% else %}
-                                        <span class="text-muted">&mdash;</span>
+                                        <span class="text-muted">—</span>
                                     {% endif %}
                                 </td>
                                 <td>{{ event.severity }}</td>
@@ -105,21 +105,21 @@
                                     {% if event.client_ip %}
                                         {{ event.client_ip }}
                                     {% else %}
-                                        <span class="text-muted">&mdash;</span>
+                                        <span class="text-muted">—</span>
                                     {% endif %}
                                 </td>
                                 <td>
                                     {% if event.source_port %}
                                         {{ event.source_port }}
                                     {% else %}
-                                        <span class="text-muted">&mdash;</span>
+                                        <span class="text-muted">—</span>
                                     {% endif %}
                                 </td>
                                 <td class="small text-break">
                                     {% if event.request_id %}
                                         {{ event.request_id }}
                                     {% else %}
-                                        <span class="text-muted">&mdash;</span>
+                                        <span class="text-muted">—</span>
                                     {% endif %}
                                 </td>
                                 <td class="small text-break">{{ event.metadata }}</td>

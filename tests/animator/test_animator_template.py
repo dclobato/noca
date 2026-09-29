@@ -201,7 +201,7 @@ async def test_page_loads_shared_and_module_assets(session: AsyncSession, uberad
     assert "theme-toggle.js" in html
     assert 'id="theme-toggle-btn"' in html
     assert "https://status.example.test" in html
-    assert "&copy; 2026 NOCA &mdash; vtest" in html
+    assert "© 2026 NOCA — vtest" in html
     assert "/static/img/ifsp.svg" in html
     for footer_link in [
         "https://sjp.ifsp.edu.br/",

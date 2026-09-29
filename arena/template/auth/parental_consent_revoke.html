@@ -8,7 +8,7 @@
 {% extends "_auth_base.html" %}
 {% from "_macros.html" import render_icon %}
 {% from "auth/_consent_macros.html" import consent_welcome, consent_milestone, consent_back_to_login with context %}
-{% block title_suffix %}&mdash; Withdraw parental consent{% endblock %}
+{% block title_suffix %}— Withdraw parental consent{% endblock %}
 {% block auth_content %}
     {#
       THESIS: the withdrawal is one lit node on the same chronology the grant page
@@ -42,7 +42,7 @@
             <main class="arena-auth-card arena-auth-flow-card arena-consent-page arena-consent-page--withdraw">
                 {% if stage == "confirm" %}
                     <div class="arena-auth-flow-heading">
-                        <h1 class="arena-auth-title">Withdraw consent for {{ child_name }}&rsquo;s account</h1>
+                        <h1 class="arena-auth-title">Withdraw consent for {{ child_name }}’s account</h1>
                         <p class="arena-auth-subtitle">As their parent or legal guardian, you may withdraw your consent at any time.</p>
                     </div>
                     <ol class="arena-consent-rail">
@@ -74,7 +74,7 @@
                                     <span><strong>Nothing is deleted.</strong> Submissions, results and history are kept.</span>
                                 </p>
                                 <p class="arena-consent-attestation">
-                                    Pressing this button records your decision as {{ child_name }}&rsquo;s parent or legal
+                                    Pressing this button records your decision as {{ child_name }}’s parent or legal
                                     guardian.
                                 </p>
                                 <form method="post"
@@ -85,7 +85,7 @@
                                 </form>
                                 <p class="arena-consent-escape">
                                     <a href="{{ request.url_for("arena_dashboard") }}"
-                                       class="arena-auth-link">Keep consent &mdash; return to the dashboard without changing anything</a>
+                                       class="arena-auth-link">Keep consent — return to the dashboard without changing anything</a>
                                 </p>
                             </div>
                         </li>

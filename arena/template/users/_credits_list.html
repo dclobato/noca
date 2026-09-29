@@ -9,7 +9,7 @@
     <div class="arena-progress-list-header">
         <h2>Credit Statement</h2>
         {% if credit_transactions and credit_transactions.total > 0 %}
-            <span>{{ credit_transactions.first }}&ndash;{{ credit_transactions.last }} of {{ credit_transactions.total }}</span>
+            <span>{{ credit_transactions.first }}–{{ credit_transactions.last }} of {{ credit_transactions.total }}</span>
         {% endif %}
     </div>
     {% if credit_transactions and credit_transactions.items %}
@@ -55,7 +55,7 @@
                                     <a href="{{ request.url_for('arena_submission_detail', submission_id=tx.submission_id) }}"
                                        class="small">Submission</a>
                                 {% else %}
-                                    <span class="text-arena-muted">&mdash;</span>
+                                    <span class="text-arena-muted">—</span>
                                 {% endif %}
                             </td>
                         </tr>

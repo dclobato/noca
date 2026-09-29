@@ -7,7 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import filter_more_panel, filter_more_toggle, render_icon with context %}
-{% block title_suffix %}&mdash; Problems{% endblock %}
+{% block title_suffix %}— Problems{% endblock %}
 {% block nav_problems %}active{% endblock %}
 {% block content %}
     <div class="container-fluid px-3 py-3">
@@ -234,7 +234,7 @@
                                     {% if item.collection %}
                                         {{ item.collection.name }}
                                     {% else %}
-                                        <span class="text-muted">&mdash;</span>
+                                        <span class="text-muted">—</span>
                                     {% endif %}
                                 </td>
                                 <td class="column-width-medium">

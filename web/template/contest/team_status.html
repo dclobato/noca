@@ -20,7 +20,7 @@
    board's `--<phase>` class is what lets the stylesheet say so. #}
 {% set status_icons = {"online": "wifi", "offline": "wifi_off", "never": "person_off"} %}
 {# Before the start nobody is late yet, so the word changes with the phase. #}
-{% set status_words = {"online": "Online", "offline": "Offline", "never": "Not signed in yet" if board.phase == "before" else "Never signed in"} %}
+{% set status_words = {"online": "Online", "offline": "Offline", "never": "Not signed in yet" if board.phase == "before" else "No activity"} %}
 {% set phase_copy = {
     "before": "Before the start, teams that have not signed in yet are expected and stay folded in each site's count. A team that went offline is shown.",
     "running": "The contest is running: every empty seat needs a look.",
@@ -74,7 +74,7 @@
                 {% elif card.status == "offline" and card.last_login_at %}
                     <span>Last login {{ card.last_login_at.strftime("%Y-%m-%d %H:%M") }} UTC</span>
                 {% else %}
-                    <span aria-hidden="true">&mdash;</span>
+                    <span aria-hidden="true">—</span>
                 {% endif %}
             </div>
         </article>
@@ -107,7 +107,7 @@
                 <span>{{ status_words[status]|lower }}</span>
             </span>
         {% endfor %}
-        <span class="text-muted">&middot; {{ 'hide' if is_open else 'show' }}</span>
+        <span class="text-muted">· {{ 'hide' if is_open else 'show' }}</span>
         {{ render_icon(icon="expand_more", classes="noca-collapse-caret") }}
     </a>
 {% endmacro %}
@@ -246,7 +246,7 @@
                     </div>
                 </dl>
                 <p class="noca-team-status-refresh small text-muted mb-0">
-                    Refreshes every {{ refresh_seconds }} s &middot; online means activity in the last {{ presence_ttl_seconds }} s
+                    Refreshes every {{ refresh_seconds }} s · online means activity in the last {{ presence_ttl_seconds }} s
                 </p>
             </div>
             {% if board.counts.total == 0 %}

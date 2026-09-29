@@ -396,6 +396,10 @@ scope. Omitting it silently downgrades the flow to a plain authorization-code
 exchange with no proof of possession, which is why
 `tests/arena/test_arena_google_oauth_client.py` builds the real client and asserts
 the parameters on the authorization URL rather than trusting the configuration.
+The client is also registered with `authorize_params` (`GOOGLE_AUTHORIZE_PARAMS`,
+`prompt=select_account`), so every sign-in and link shows Google's account chooser
+instead of silently reusing the browser's current Google session -- often someone
+else's on a shared lab machine.
 `authorize_access_token` populates `token["userinfo"]` only after that verification
 succeeds, so `extract_claims` reads checked data.
 
@@ -514,7 +518,7 @@ Async functions for authentication and intermediate flow tokens.
 | `efetuar_login(email, password, session, ip_address, source_port, user_agent, mode, geo_service)` | Verify credentials and record password-only login history |
 | `efetuar_logout(token, jwt_service)` | Revoke session JWT |
 | `registrar_login_concluido(usuario, session, ip_address, source_port, user_agent, mode, geo_service)` | Record completed login history after final authentication |
-| `set_pending_2fa_token(usuario, jwt_service, remember_me, next_page, session_started_at, login_method)` | Issue `PENDING_2FA` token (sync); `login_method` carries the originating door across the 2FA hop |
+| `set_pending_2fa_token(usuario, jwt_service, remember_me, next_page, session_started_at, login_method, google_email)` | Issue `PENDING_2FA` token (sync); `login_method` carries the originating door across the 2FA hop, and `google_email` the Google account used |
 | `get_pending_2fa_token_data(token, session, jwt_service)` | Validate `PENDING_2FA` token, return user |
 | `set_pending_password_change_token(usuario, jwt_service, remember_me, next_page, session_started_at)` | Issue `PENDING_PASSWORD_CHANGE` token (sync) |
 | `get_pending_password_change_token_data(token, session, jwt_service)` | Validate token, return user |
@@ -549,6 +553,11 @@ from the Google callback) and stores it in the token's extra data. `auth_2fa.py`
 reads it back so a completed second factor is recorded as `2fa`/`backup_code` for a
 password login and `google_2fa`/`google_backup_code` for a Google one. A token minted
 before this field existed reports the password path.
+
+For a Google login it also stores `google_email` (the verified address from this
+login's claims) under `PENDING_2FA_GOOGLE_EMAIL_CLAIM`. The 2FA page shows it beside
+the Arena account's email, because a Google identity joins on `google_sub` and its
+address can differ from the account's.
 
 ---
 
@@ -1441,12 +1450,12 @@ two pieces of the login path that every authentication door must share:
 
 | Function | Description |
 |----------|-------------|
-| `complete_arena_login(request, session, flash, *, usuario, jwt_service, remember_me, next_url, method)` | The post-authentication gate chain and session issue |
+| `complete_arena_login(request, session, flash, *, usuario, jwt_service, remember_me, next_url, method, google_email=None)` | The post-authentication gate chain and session issue |
 | `render_login_gate_failure(request, flash, *, templates, result)` | Route a blocked login to the remediation flow its status calls for |
 
 `complete_arena_login` runs, in order, the terms gate (`pending_tos_uid`), the 2FA gate
 (`pending_2fa_token`, carrying `method` through so the completed login can be recorded
-as `google_2fa`), the forced-password-change gate, the password-age flash, the LOGIN
+as `google_2fa`, and `google_email` so the 2FA page can name the Google account used), the forced-password-change gate, the password-age flash, the LOGIN
 token, the `auth_success` security event, the commit, and the redirect with the
 `arena_access_token` cookie. Both `POST /auth/login` and the Google callback call it,
 which is what keeps a new door from silently skipping one of those gates. It does

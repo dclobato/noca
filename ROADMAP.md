@@ -174,6 +174,18 @@ The idea is adding APL as a judge language.
 
 [Open `autojudge` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=48&state=open)
 
+## Contest problem booklet
+
+An accepted Web item: one A4 PDF with every problem of a contest, for printing
+or handing out. It opens with a cover page and a page of contest rules listing
+the accepted languages with their compile and run commands, then each problem's
+statement and sample cases. Problems authored in Markdown are rendered, while a
+problem whose statement is an uploaded PDF has that PDF inserted as-is, so one
+booklet mixes both. Rendering Markdown to PDF is the same capability the
+document-rendering ideas below explore.
+
+[Open `web` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=50&state=open)
+
 ## Document rendering
 
 Two ideas, neither an accepted contract: server-side PDF export of Markdown

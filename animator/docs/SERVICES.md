@@ -1225,8 +1225,8 @@ Behavior notes:
   solved and unsolved cells; ranking still adds that penalty only after a solve.
 - **Absent teams.** While the contest is running (`ContestRecord.is_running_at`)
   the projection also reads `shared.services.team_absence_status`, and every
-  standing carries `absent`: no successful sign-in since
-  `contest.start_time`. Outside a running contest the lookup is skipped and the
+  standing carries `absent`: no sign-in, submission or clarification since
+  `contest.start_time` and no live presence marker. Outside a running contest the lookup is skipped and the
   flag is `False` for everyone — before the start nobody is late, and the
   ended-contest snapshot cache lives far too long for a presence marker to stay
   honest inside it. The flag is on the animator's own `TeamStandingResponse`,

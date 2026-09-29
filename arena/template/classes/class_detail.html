@@ -7,7 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import render_icon with context %}
-{% block title_suffix %}&mdash; {{ class_detail.name }}{% endblock %}
+{% block title_suffix %}— {{ class_detail.name }}{% endblock %}
 {% block nav_classes %}active{% endblock %}
 {% block nav_classes_registered %}active{% endblock %}
 {% block content %}
@@ -122,14 +122,14 @@
                                                             {{ row.user_ac_count }}
                                                         </span>
                                                     {% else %}
-                                                        &mdash;
+                                                        —
                                                     {% endif %}
                                                 </td>
                                                 <td class="arena-class-detail-count" data-label="No submission">
                                                     {% if row.problem_count > 0 %}
                                                         {{ row.user_no_submission_count }}
                                                     {% else %}
-                                                        &mdash;
+                                                        —
                                                     {% endif %}
                                                 </td>
                                             {% endif %}

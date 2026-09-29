@@ -7,7 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import filter_more_panel, filter_more_toggle, render_icon, render_avatar with context %}
-{% block title_suffix %}&mdash; AI Usage{% endblock %}
+{% block title_suffix %}— AI Usage{% endblock %}
 {% block nav_admin_dashboard %}active{% endblock %}
 {% block nav_admin_dashboard_ai_usage %}active{% endblock %}
 {% block extra_head %}
@@ -138,7 +138,7 @@
                                         <a href="{{ request.url_for('arena_submission_detail', submission_id=tx.submission_id) }}"
                                            class="small">Submission</a>
                                     {% else %}
-                                        <span class="text-muted">&mdash;</span>
+                                        <span class="text-muted">—</span>
                                     {% endif %}
                                 </td>
                                 <td class="text-nowrap">
@@ -166,14 +166,14 @@
                                         and tx.submission.ai_review.ai_review_cost is not none %}
                                         ${{ "%.6f" | format(tx.submission.ai_review.ai_review_cost) }}
                                     {% else %}
-                                        <span class="text-muted">&mdash;</span>
+                                        <span class="text-muted">—</span>
                                     {% endif %}
                                 </td>
                                 <td class="text-nowrap text-end">
                                     {% if tx.submission_id in turnaround_seconds %}
                                         {{ format_compact_duration(turnaround_seconds[tx.submission_id]) }}
                                     {% else %}
-                                        <span class="text-muted">&mdash;</span>
+                                        <span class="text-muted">—</span>
                                     {% endif %}
                                 </td>
                                 <td class="arena-col-actions text-end">
@@ -185,7 +185,7 @@
                                               action="{{ request.url_for('arena_admin_dashboard_ai_review_requeue', submission_id=tx.submission_id) }}"
                                               class="d-inline"
                                               data-confirm="Requeue this AI review? One credit will be granted to the user and immediately consumed."
-                                              data-submit-once="Requeuing&hellip;">
+                                              data-submit-once="Requeuing…">
                                             <button type="submit"
                                                     class="btn btn-outline-warning btn-sm arena-icon-button"
                                                     title="Requeue this failed AI review"
@@ -195,7 +195,7 @@
                                             </button>
                                         </form>
                                     {% else %}
-                                        <span class="text-muted">&mdash;</span>
+                                        <span class="text-muted">—</span>
                                     {% endif %}
                                 </td>
                             </tr>

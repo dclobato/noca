@@ -109,6 +109,14 @@ async def test_the_authorization_request_carries_pkce() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_authorization_request_always_asks_for_the_account_chooser() -> None:
+    """Without `prompt`, Google reuses the browser's Google session -- often someone else's on a lab machine."""
+    params = parse_qs(urlparse(await _authorization_url()).query)
+
+    assert params["prompt"] == ["select_account"]
+
+
+@pytest.mark.asyncio
 async def test_the_authorization_request_carries_state_and_nonce() -> None:
     """`state` defends the callback against CSRF; `nonce` binds the ID token to it."""
     params = parse_qs(urlparse(await _authorization_url()).query)

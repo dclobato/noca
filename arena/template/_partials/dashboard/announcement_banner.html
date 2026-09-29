@@ -1,0 +1,39 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  The newest Arena announcement, shown only while the dashboard route still
+  considers it recent. News, not a warning: an accented card rather than an
+  alert, and required announcements get no special treatment here because the
+  acknowledgment modal has already handled them.
+
+  Required context:
+    latest_announcement  shared.services.announcement_service.AnnouncementRow
+#}
+{% from "_macros.html" import render_icon %}
+{% set detail_url = request.url_for('arena_announcement_detail', announcement_id=latest_announcement.id) %}
+<section class="arena-card arena-dashboard-announcement"
+         aria-labelledby="dashboard-announcement-title">
+    {{ render_icon(icon="campaign", classes="arena-dashboard-announcement-icon") }}
+    <div class="arena-dashboard-announcement-text">
+        <p class="arena-dashboard-announcement-eyebrow">
+            New announcement ·
+            <time datetime="{{ latest_announcement.published_at.isoformat() }}">{{ arena_format_relative_datetime(latest_announcement.published_at) }}</time>
+        </p>
+        <h2 class="arena-dashboard-announcement-title"
+            id="dashboard-announcement-title">
+            <a href="{{ detail_url }}">{{ latest_announcement.title }}</a>
+        </h2>
+    </div>
+    <div class="arena-dashboard-announcement-links">
+        <a href="{{ detail_url }}" class="arena-dashboard-card-link">
+            Read more
+            {{ render_icon(icon="arrow_forward") }}
+        </a>
+        <a href="{{ request.url_for("arena_announcement_list") }}"
+           class="arena-dashboard-announcement-all">All announcements</a>
+    </div>
+</section>

@@ -1,6 +1,6 @@
 ## NOCA Arena  
 ### Termos e Condições de Uso  
-Versão 3.0 de 02 de setembro de 2026
+Versão 3.1 de 28 de setembro de 2026
 
 Eu, **Daniel Lobato**, operador(a) da plataforma **NOCA Arena** ("Plataforma"), apresento os presentes Termos e Condições de Uso ("Termos") que regem o acesso e a utilização da Plataforma. Ao acessar ou utilizar a Plataforma, o Usuário ("Você") declara ter lido, compreendido e aceito integralmente estes Termos.
 
@@ -32,7 +32,7 @@ O acesso à Plataforma requer cadastro prévio, mediante fornecimento de informa
 
 É **vedado** o cadastro de menores de 13 anos. O Usuário com idade entre 13 e 18 anos deve ter o consentimento de seu responsável legal para utilizar a Plataforma. Esse consentimento pode ser revogado pelo responsável legal a qualquer momento, por meio do link enviado no e-mail de confirmação ou mediante solicitação por e-mail. A revogação **suspende** a conta (o acesso é encerrado de imediato e o Usuário deixa de figurar nas áreas públicas), mas **não exclui** os dados, que permanecem preservados e voltam a ser acessíveis caso o consentimento seja concedido novamente. A exclusão definitiva é um direito distinto, descrito na Política de Privacidade.
 
-Nas áreas públicas da Plataforma, o Usuário é identificado por um **nome de usuário pseudônimo** atribuído no cadastro. O Usuário maior de 18 anos pode optar por exibir seu nome civil no lugar do pseudônimo; o Usuário com idade entre 13 e 18 anos **não dispõe dessa opção**.
+Nas áreas públicas da Plataforma, o Usuário é identificado por um **nome de usuário pseudônimo** atribuído no cadastro. Toda a conta de usuário deve ser criada com o nome civil real do usuário, ficando o **nome de usuário** como o local para anonimização, se o usuário não desejar ter o seu nome civil revelado. O Usuário maior de 18 anos pode optar por exibir seu nome civil no lugar do pseudônimo; o Usuário com idade entre 13 e 18 anos **não dispõe dessa opção**.
 
 ## 4. Uso Aceitável da Plataforma
 
@@ -43,6 +43,7 @@ Você compromete-se a utilizar a Plataforma exclusivamente para fins lícitos e 
 - Submeter código malicioso ou explorar vulnerabilidades
 - Realizar ataques de negação de serviço (DoS)
 - Praticar plágio
+- Registrar-se com nome falso, ou criar mais de uma conta para uma mesma pessoa
 
 ### 4.1 Acesso Automatizado
 

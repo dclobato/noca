@@ -7,7 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import render_icon with context %}
-{% block title_suffix %}&mdash; {{ student_name }}'s Submissions{% endblock %}
+{% block title_suffix %}— {{ student_name }}'s Submissions{% endblock %}
 {% block nav_classes %}active{% endblock %}
 {% block nav_classes_registered %}active{% endblock %}
 {% block extra_head %}
@@ -232,7 +232,7 @@
                                                                     </span>
                                                                 {% endif %}
                                                             {% else %}
-                                                                <span class="text-muted">&mdash;</span>
+                                                                <span class="text-muted">—</span>
                                                             {% endif %}
                                                         </td>
                                                         <td class="arena-col-actions text-end" data-label="Actions">

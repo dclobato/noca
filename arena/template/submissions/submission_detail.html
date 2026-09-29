@@ -7,7 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import render_icon %}
-{% block title_suffix %}&mdash; Submission Detail{% endblock %}
+{% block title_suffix %}— Submission Detail{% endblock %}
 {% block extra_head %}
     <link rel="stylesheet"
           href="{{ request.url_for('static_vendor', path='devicon.min.css') }}">
@@ -33,7 +33,7 @@
                     <li class="breadcrumb-item">
                         <a href="{{ request.url_for("arena_user_profile") }}?tab=submissions">My Submissions</a>
                     </li>
-                    <li class="breadcrumb-item active" aria-current="page">Submission {{ submission_id[:8] }}&hellip;</li>
+                    <li class="breadcrumb-item active" aria-current="page">Submission {{ submission_id[:8] }}…</li>
                 </ol>
             </nav>
         {% endif %}
@@ -50,12 +50,12 @@
                        aria-hidden="true"></i>
                     <span>{{ language_name }}</span>
                 </span>
-                <span class="arena-submission-heading-separator" aria-hidden="true">&middot;</span>
+                <span class="arena-submission-heading-separator" aria-hidden="true">·</span>
                 <span class="arena-submission-heading-item">
                     <span>Submitted {{ arena_format_datetime(submitted_at, current_user, "%Y-%m-%d %H:%M:%S %Z") }}</span>
                 </span>
-                <span class="arena-submission-heading-separator" aria-hidden="true">&middot;</span>
-                <span class="arena-submission-heading-item">Submission {{ submission_id[:8] }}&hellip;</span>
+                <span class="arena-submission-heading-separator" aria-hidden="true">·</span>
+                <span class="arena-submission-heading-item">Submission {{ submission_id[:8] }}…</span>
             </p>
         </header>
         {# ── Card 1: Result ── #}
@@ -115,7 +115,7 @@
                             {% if j_wall_ms is not none %}
                                 {{ j_wall_ms }} ms
                             {% else %}
-                                &mdash;
+                                —
                             {% endif %}
                         </strong>
                     </div>
@@ -125,7 +125,7 @@
                             {% if j_mem_kb is not none %}
                                 {{ j_mem_kb }} KB
                             {% else %}
-                                &mdash;
+                                —
                             {% endif %}
                         </strong>
                     </div>
@@ -135,7 +135,7 @@
                             {% if j_output_bytes is not none %}
                                 {{ j_output_bytes }} bytes
                             {% else %}
-                                &mdash;
+                                —
                             {% endif %}
                         </strong>
                     </div>
@@ -185,10 +185,10 @@
                             <p class="text-muted small mt-2 mb-0">
                                 Reviewed {{ arena_format_datetime(ai_review.ai_response_at, current_user) }}
                                 {% if ai_review.ai_review_cost %}
-                                    &middot; Cost: ${{ "%.6f" | format(ai_review.ai_review_cost) }}
+                                    · Cost: ${{ "%.6f" | format(ai_review.ai_review_cost) }}
                                 {% endif %}
                                 {% if ai_review.turnaround_seconds is not none %}
-                                    &middot; Turnaround: {{ format_compact_duration(ai_review.turnaround_seconds) }}
+                                    · Turnaround: {{ format_compact_duration(ai_review.turnaround_seconds) }}
                                 {% endif %}
                             </p>
                         </div>
@@ -360,7 +360,7 @@
                             <dt>Problem set</dt>
                             <dd>
                                 <a href="{{ request.url_for('arena_class_detail', class_id=class_id) }}">{{ class_name }}</a>
-                                &rsaquo;
+                                ›
                                 <a href="{{ request.url_for('arena_student_class_problem_set_detail', class_id=class_id, set_id=problem_set_id) }}">{{ problem_set_name }}</a>
                             </dd>
                         {% endif %}

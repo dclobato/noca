@@ -3224,6 +3224,11 @@ can read or delete the other's rows.
 - `list_announcements(session, *, domain, page) -> Pagination[AnnouncementRow]` --
   newest first, fixed `PAGE_SIZE` of 25, page clamped through `clamp_page`.
 - `get_announcement(session, *, domain, announcement_id) -> AnnouncementRow | None`
+- `get_latest_announcement(session, *, domain, since) -> AnnouncementRow | None` --
+  the newest row published at or after `since`, one indexed read. It backs the
+  dashboard banners (#271): Arena's dashboard passes 14 days, Web's gateway 30.
+  Announcements are rare, so the window is what retires a banner, with no
+  per-user dismissal state.
 - `delete_announcement(session, *, domain, announcement_id) -> bool` -- whether a
   row was actually removed; routes check it *before* auditing, so a concurrent
   deletion cannot leave a warning-level audit row for a deletion that never happened.
@@ -3451,9 +3456,10 @@ Purpose:
 Main entrypoints:
 - `load_absent_teams(session, contest_id, *, since, valkey=None) -> frozenset[str]`
   — what callers rendering the marker want: a team is returned only when it has
-  **neither** signed in since `since` **nor** been seen since
-- `load_teams_without_sign_in(session, contest_id, *, since) -> frozenset[str]`
-  — the sign-in half alone, one query over `login_history`
+  **neither** shown recorded activity since `since` **nor** been seen since
+- `load_teams_without_activity(session, contest_id, *, since) -> frozenset[str]`
+  — the recorded half alone: no sign-in (`login_history`), submission or
+  clarification request at or after `since`, in one query
 
 Contract:
 - the two signals are paired because neither is sufficient. The sign-in window
@@ -3465,6 +3471,12 @@ Contract:
   positive for a false negative: a team that opened the practice page during
   warm-up and then walked away is exactly the no-show the marker exists for, and
   only the window can still see it
+- a submission or clarification since the start counts as much as a sign-in
+  (#270). Presence expires with its TTL, so once a team that signed in during
+  warm-up stops browsing -- or the contest ends -- the recorded half is all that
+  is left, and a sign-in-only window called teams with accepted runs no-shows. A
+  warm-up team that walked away has no post-start row in any of the three
+  tables, so it is still reported
 - presence comes from `user_presence.py` under the `contest` domain, written by
   `web.services.contest_presence` on ordinary authenticated `GET`s. It can only
   ever *remove* teams from the answer, so a deployment with presence disabled,

@@ -310,7 +310,7 @@
                     name="collection_id"
                     form="edit-form"
                     aria-describedby="collection-help">
-                <option value="">&mdash; none &mdash;</option>
+                <option value="">— none —</option>
                 {% for coll in all_collections %}
                     <option value="{{ coll.id }}"
                             {% if form.collection_id == coll.id %}selected{% endif %}>{{ coll.name }}</option>

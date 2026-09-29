@@ -7,7 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import render_country_flag, render_icon, render_state_flag with context %}
-{% block title_suffix %}&mdash; #{{ problem.arena_number }} {{ problem.title }}{% endblock %}
+{% block title_suffix %}— #{{ problem.arena_number }} {{ problem.title }}{% endblock %}
 {% block nav_problems %}active{% endblock %}
 {% block extra_head %}
     <link rel="stylesheet"
@@ -56,7 +56,7 @@
             {% if problem.rating and problem.rating.attempted_users > 0 %}
                 {{ "%.0f" | format(problem.rating.solve_rate * 100) }}% solved
             {% else %}
-                &mdash;
+                —
             {% endif %}
         </span>
     </div>
@@ -189,7 +189,7 @@
                                     {% for group in problem_set_assignments.existing %}
                                         <div>
                                             <p class="fw-semibold mb-1">{{ group.class_name }}</p>
-                                            <p class="small text-muted mb-2">{{ group.starts_on }} &ndash; {{ group.finishes_on }}</p>
+                                            <p class="small text-muted mb-2">{{ group.starts_on }} – {{ group.finishes_on }}</p>
                                             <ul class="list-group list-group-flush">
                                                 {% for assigned_set in group.problem_sets %}
                                                     <li class="list-group-item px-0 py-1 d-flex flex-wrap justify-content-between gap-2">
@@ -747,7 +747,7 @@
                     <div class="modal-body">
                         <p class="mb-1">
                             You are requesting the removal of problem
-                            <strong>#{{ problem.arena_number }} &mdash; {{ problem.title }}</strong>.
+                            <strong>#{{ problem.arena_number }} — {{ problem.title }}</strong>.
                         </p>
                         <p class="text-muted small mb-0">All Arena administrators will be notified of your request.</p>
                     </div>

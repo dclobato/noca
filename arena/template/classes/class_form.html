@@ -7,7 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import render_icon with context %}
-{% block title_suffix %}&mdash; {{ 'Edit class' if class_detail else 'Add class' }}{% endblock %}
+{% block title_suffix %}— {{ 'Edit class' if class_detail else 'Add class' }}{% endblock %}
 {% block nav_classes %}active{% endblock %}
 {% block nav_classes_manage %}active{% endblock %}
 {% set value_name = form_data.name if form_data.name is defined else (class_detail.name if class_detail else '') %}

@@ -119,7 +119,7 @@ async def test_the_board_renders_every_state_with_its_three_channels(
     assert "1 online" in html and 'aria-expanded="false"' in html
     assert 'aria-controls="team-status-folded-' not in html  # nothing to control while the fold is closed
     assert "<code>10.0.0.2</code>" in html and "(last login)" in html
-    assert "Never signed in" in html and "wifi_off" in html and "person_off" in html
+    assert "No activity" in html and "wifi_off" in html and "person_off" in html
     assert f"/user/{another_team_user.id}/avatar?v=" in html
     # The poll re-fetches the current URL (path and query, never the host), so
     # scope and unfolded sites survive it and a misconfigured proxy cannot break it.
@@ -165,7 +165,7 @@ async def test_before_the_start_the_board_is_quiet_until_a_site_is_unfolded(
     assert status == 200
     assert "noca-team-status-board--before" in folded
     assert "noca-team-status-card--never" not in folded
-    assert "not signed in yet" in folded and "Never signed in" not in folded
+    assert "not signed in yet" in folded and "No activity" not in folded
     assert "noca-team-status-card--never" in unfolded and "Not signed in yet" in unfolded
 
 

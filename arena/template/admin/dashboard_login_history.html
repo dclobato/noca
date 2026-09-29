@@ -7,7 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import filter_more_panel, filter_more_toggle, render_icon, render_avatar, render_country_flag with context %}
-{% block title_suffix %}&mdash; Login History{% endblock %}
+{% block title_suffix %}— Login History{% endblock %}
 {% block nav_admin_dashboard %}active{% endblock %}
 {% block nav_admin_dashboard_login_history %}active{% endblock %}
 {% block extra_head %}
@@ -116,7 +116,7 @@
                                         {{ render_country_flag(request, login.country_code) }}
                                         {{ login.detailed_location }}
                                     {% else %}
-                                        <span class="text-muted">&mdash;</span>
+                                        <span class="text-muted">—</span>
                                     {% endif %}
                                 </td>
                                 <td>

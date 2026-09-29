@@ -10,7 +10,7 @@
 <section class="arena-progress-list">
     <div class="arena-progress-list-header">
         <h2>Submissions</h2>
-        <span>{{ submissions.first }}&ndash;{{ submissions.last }} of {{ submissions.total }}</span>
+        <span>{{ submissions.first }}–{{ submissions.last }} of {{ submissions.total }}</span>
     </div>
     {# ── Filter bar ── #}
     <form method="get"
@@ -24,7 +24,7 @@
         <input type="search"
                name="submissions_search"
                value="{{ submissions_search or '' }}"
-               placeholder="Search by number or title&hellip;"
+               placeholder="Search by number or title…"
                class="form-control form-control-sm"
                style="max-width: 20rem"
                aria-label="Search submissions">
@@ -93,7 +93,7 @@
                                     {% elif row.status %}
                                         <span class="badge bg-secondary font-monospace">{{ row.status }}</span>
                                     {% else %}
-                                        <span class="text-muted">&mdash;</span>
+                                        <span class="text-muted">—</span>
                                     {% endif %}
                                     {% if row.verdict and row.verdict != "AC" %}
                                         {% if row.has_ai_review %}
@@ -109,7 +109,7 @@
                                 {% if row.max_wall_time_ms is not none %}
                                     {{ row.max_wall_time_ms }} ms
                                 {% else %}
-                                    &mdash;
+                                    —
                                 {% endif %}
                             </td>
                             <td>

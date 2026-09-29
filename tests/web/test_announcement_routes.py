@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -15,15 +16,16 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from jinja2 import ChoiceLoader, FileSystemLoader
 from markupsafe import escape
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.db_schema import security_events
+from shared.db_schema import announcements, security_events
 from shared.enumerations import AnnouncementDomain
 from shared.services.announcement_service import AnnouncementRow, create_announcement, get_announcement
 from tests.web.test_inactive_contest_routes import _build_app as _build_base_app
 from tests.web.test_inactive_contest_routes import _contest_token, _login_uberadmin
 from web.routes.announcements import router as announcements_router
+from web.routes.root import GATEWAY_ANNOUNCEMENT_WINDOW
 from web.routes.uberadmin_announcements import router as uberadmin_announcements_router
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -313,3 +315,56 @@ async def test_delete_removes_audits_at_warning_and_is_not_repeatable(session: A
     audits = await _audit_rows(session, "delete")
     assert len(audits) == 1
     assert audits[0]["severity"] == "warning"
+
+
+# ---------------------------------------------------------------------------
+# The gateway banner (#271)
+# ---------------------------------------------------------------------------
+
+
+async def _backdate(session: AsyncSession, row: AnnouncementRow, age: timedelta) -> None:
+    await session.execute(
+        update(announcements).where(announcements.c.id == row.id).values(published_at=datetime.now(UTC) - age)
+    )
+    await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_shows_a_recent_announcement(session: AsyncSession) -> None:
+    row = await _publish(session, title="Contest season opens")
+    await _backdate(session, row, timedelta(days=20))
+    app, _ = _build_app(session)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.get("/")
+
+    assert response.status_code == 200
+    assert "noca-gateway-announcement" in response.text
+    assert "Contest season opens" in response.text
+    assert f'href="http://testserver/announcements/{row.id}"' in response.text
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_banner_retires_after_the_window(session: AsyncSession) -> None:
+    row = await _publish(session, title="Last season's news")
+    await _backdate(session, row, GATEWAY_ANNOUNCEMENT_WINDOW + timedelta(hours=1))
+    app, _ = _build_app(session)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.get("/")
+
+    assert response.status_code == 200
+    assert "noca-gateway-announcement" not in response.text
+    assert "Last season's news" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_ignores_arena_announcements(session: AsyncSession) -> None:
+    await _publish(session, domain=AnnouncementDomain.ARENA, title="Arena only")
+    app, _ = _build_app(session)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.get("/")
+
+    assert response.status_code == 200
+    assert "noca-gateway-announcement" not in response.text

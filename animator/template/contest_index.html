@@ -6,7 +6,7 @@
   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 #}
 {% extends "_base.html" %}
-{% block title_suffix %}&mdash; Presentations{% endblock %}
+{% block title_suffix %}— Presentations{% endblock %}
 {% block skip_label %}Skip to presentations{% endblock %}
 {% block main_class %}animator-root animator-index-root{% endblock %}
 {% block extra_head %}
@@ -28,7 +28,7 @@
                      data-start-ms="{{ start_ms }}"
                      data-end-ms="{{ end_ms }}"
                      aria-live="polite"
-                     aria-atomic="true">Loading contest clock&hellip;</div>
+                     aria-atomic="true">Loading contest clock…</div>
             </section>
         </header>
         <section class="animator-index-global" aria-labelledby="global-presentations">
@@ -72,15 +72,15 @@
                                  aria-label="{{ site.name }} presentations">
                                 <a href="{{ site.scoreboard_url }}">
                                     <span>Animated scoreboard</span>
-                                    <span aria-hidden="true">&nearr;</span>
+                                    <span aria-hidden="true">↗</span>
                                 </a>
                                 <a href="{{ site.projector_url }}">
                                     <span>Ceremony projector</span>
-                                    <span aria-hidden="true">&nearr;</span>
+                                    <span aria-hidden="true">↗</span>
                                 </a>
                                 <a href="{{ site.controller_url }}">
                                     <span>Ceremony controller</span>
-                                    <span aria-hidden="true">&nearr;</span>
+                                    <span aria-hidden="true">↗</span>
                                 </a>
                             </nav>
                         </article>

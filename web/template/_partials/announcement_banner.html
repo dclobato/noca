@@ -1,0 +1,39 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  The newest Web announcement on the contests gateway, shown only while the
+  route still considers it recent. News, not a warning: an accented panel in
+  the gateway's own idiom rather than an alert. The date is UTC, as on the
+  announcement list, because Web has no per-visitor timezone here.
+
+  Required context:
+    latest_announcement  shared.services.announcement_service.AnnouncementRow
+#}
+{% from "_macros.html" import render_icon %}
+{% set detail_url = nav_url(request, 'announcement_detail', announcement_id=latest_announcement.id) %}
+<section class="noca-gateway-announcement"
+         aria-labelledby="gateway-announcement-title">
+    {{ render_icon("campaign", classes="noca-gateway-announcement-icon") }}
+    <div class="noca-gateway-announcement-text">
+        <p class="noca-gateway-kicker">
+            New announcement ·
+            <time datetime="{{ latest_announcement.published_at.isoformat() }}">{{ latest_announcement.published_at.strftime("%Y-%m-%d") }} (UTC)</time>
+        </p>
+        <h2 class="noca-gateway-announcement-title"
+            id="gateway-announcement-title">
+            <a href="{{ detail_url }}">{{ latest_announcement.title }}</a>
+        </h2>
+    </div>
+    <div class="noca-gateway-announcement-links">
+        <a href="{{ detail_url }}" class="noca-gateway-section-link">
+            Read more
+            {{ render_icon("arrow_forward") }}
+        </a>
+        <a href="{{ nav_url(request, 'announcements_list') }}"
+           class="noca-gateway-announcement-all">All announcements</a>
+    </div>
+</section>

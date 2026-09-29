@@ -8,7 +8,7 @@
 {% extends "_auth_base.html" %}
 {% from "_macros.html" import render_icon %}
 {% from "auth/_consent_macros.html" import consent_welcome, consent_milestone, consent_back_to_login with context %}
-{% block title_suffix %}&mdash; Confirm parental consent{% endblock %}
+{% block title_suffix %}— Confirm parental consent{% endblock %}
 {% block auth_content %}
     {#
       THESIS: consent is not a click but a state with a history and an end, so the
@@ -33,7 +33,7 @@
             {{ consent_welcome("A decision for a parent.", "Read what consent allows, then decide. Nothing starts until you do.", mascot=True) }}
             <main class="arena-auth-card arena-auth-flow-card arena-consent-page">
                 <div class="arena-auth-flow-heading">
-                    <h1 class="arena-auth-title">Authorise {{ child_name }}&rsquo;s account</h1>
+                    <h1 class="arena-auth-title">Authorise {{ child_name }}’s account</h1>
                     <p class="arena-auth-subtitle">As their parent or legal guardian, you decide whether this account may be used.</p>
                 </div>
                 <ol class="arena-consent-rail">
@@ -64,7 +64,7 @@
                                 </li>
                             </ul>
                             <p class="arena-consent-attestation">
-                                Pressing this button records your decision as {{ child_name }}&rsquo;s parent or legal
+                                Pressing this button records your decision as {{ child_name }}’s parent or legal
                                 guardian.
                             </p>
                             <form method="post"
@@ -75,7 +75,7 @@
                             </form>
                             <p class="arena-consent-escape">
                                 <a href="{{ request.url_for("arena_dashboard") }}"
-                                   class="arena-auth-link">Deny &mdash; return to the dashboard without granting consent</a>
+                                   class="arena-auth-link">Deny — return to the dashboard without granting consent</a>
                             </p>
                         </div>
                     </li>

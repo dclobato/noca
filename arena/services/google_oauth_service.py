@@ -44,6 +44,11 @@ GOOGLE_SCOPES = "openid email profile"
 # plain authorization-code flow with no proof of possession on the exchange.
 GOOGLE_CODE_CHALLENGE_METHOD = "S256"
 
+# Sent on every authorization request, sign-in and link alike. Without it Google
+# silently reuses the browser's current Google session, and on a shared lab
+# machine that is often someone else's account.
+GOOGLE_AUTHORIZE_PARAMS = {"prompt": "select_account"}
+
 _CLIENT_NAME = "google"
 
 
@@ -89,6 +94,7 @@ def build_google_oauth_client(settings: Settings) -> Any | None:
         client_id=settings.GOOGLE_OAUTH_CLIENT_ID,
         client_secret=settings.GOOGLE_OAUTH_CLIENT_SECRET,
         server_metadata_url=GOOGLE_DISCOVERY_URL,
+        authorize_params=GOOGLE_AUTHORIZE_PARAMS,
         client_kwargs={
             "scope": GOOGLE_SCOPES,
             "code_challenge_method": GOOGLE_CODE_CHALLENGE_METHOD,

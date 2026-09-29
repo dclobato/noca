@@ -10,6 +10,7 @@ Handles the public-facing dashboard at ``/`` and ``/dashboard``.
 """
 
 import logging
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -25,11 +26,16 @@ from arena.models.arena_users import ArenaUser
 from arena.services.leaderboard_service import get_top_rated_users
 from arena.services.problem_browse_service import get_latest_problems
 from shared.db_schema import languages as languages_table
+from shared.enumerations import AnnouncementDomain
+from shared.services.announcement_service import get_latest_announcement
 from shared.services.balloon_assets import render_medal_svg
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["arena-root"])
+
+#: How long the dashboard keeps showing the newest announcement after it is published.
+DASHBOARD_ANNOUNCEMENT_WINDOW = timedelta(days=14)
 
 
 def _html(response: Any) -> HTMLResponse:
@@ -143,7 +149,10 @@ async def arena_dashboard(
 
     Displays a languages card (full-width) followed by two side-by-side cards:
     Latest Problems (10 most recently created or edited problems) and the
-    Leaderboard (top 10 users, backed by Arena ratings).
+    Leaderboard (top 10 users, backed by Arena ratings). Above them, a banner
+    names the newest Arena announcement while it is younger than
+    :data:`DASHBOARD_ANNOUNCEMENT_WINDOW`; announcements are rare, so an older
+    one is not shown at all.
 
     The ``current_user`` dependency validates the session cookie and performs
     the ``get_token_id()`` consistency check.  A mismatch (password change or
@@ -158,6 +167,9 @@ async def arena_dashboard(
     templates = request.app.state.arena_templates
     top_users = await get_top_rated_users(session, limit=10)
     latest_problems = await get_latest_problems(session, limit=10)
+    latest_announcement = await get_latest_announcement(
+        session, domain=AnnouncementDomain.ARENA, since=datetime.now(UTC) - DASHBOARD_ANNOUNCEMENT_WINDOW
+    )
     result = await session.execute(
         select(languages_table).where(languages_table.c.active == True).order_by(languages_table.c.name)  # noqa: E712
     )
@@ -170,6 +182,7 @@ async def arena_dashboard(
                 "current_user": current_user,
                 "top_users": top_users,
                 "latest_problems": latest_problems,
+                "latest_announcement": latest_announcement,
                 "languages": languages,
             },
         )

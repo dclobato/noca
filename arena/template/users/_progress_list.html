@@ -37,7 +37,7 @@
                                         <span class="badge rounded-pill text-bg-secondary me-1">{{ category.name }}</span>
                                     {% endfor %}
                                 {% else %}
-                                    <span class="text-muted">&mdash;</span>
+                                    <span class="text-muted">—</span>
                                 {% endif %}
                             </td>
                             <td>
@@ -50,7 +50,7 @@
                                     {% if item.activity_at %}
                                         {{ arena_format_datetime(item.activity_at, current_user, "%Y-%m-%d") }}
                                     {% else %}
-                                        <span class="text-muted">&mdash;</span>
+                                        <span class="text-muted">—</span>
                                     {% endif %}
                                 </td>
                             {% endif %}

@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.config import settings
 from arena.database import get_db
+from arena.models.arena_users import ArenaUser
 from arena.routes.auth_common import (
     AUTH_RATE_LIMITER,
     _auth_rate_limit_settings,
@@ -52,11 +53,64 @@ def _redirect_to(request: Request, endpoint: str) -> RedirectResponse:
     return RedirectResponse(url=str(request.url_for(endpoint)), status_code=303)
 
 
+def _two_factor_context(usuario: ArenaUser, extra_data: dict[str, Any]) -> dict[str, Any]:
+    """Build the identity block the 2FA page shows above the code input.
+
+    A Google login joins on Google's subject, not on the email, so the Google
+    account that got the visitor here can have a different address from the
+    Arena account. Both are shown so the visitor can tell which one they used.
+
+    Args:
+        usuario: The Arena account awaiting its second factor.
+        extra_data: The pending-2FA token's extra data.
+
+    Returns:
+        dict[str, Any]: Template context for ``auth/two_factor.html``.
+    """
+    google_email = extra_data.get(arena_auth_service.PENDING_2FA_GOOGLE_EMAIL_CLAIM)
+    if extra_data.get("login_method") != "google" or not isinstance(google_email, str):
+        google_email = None
+    return {
+        "account_name": usuario.nome,
+        "account_email": usuario.email_normalizado,
+        "google_email": google_email,
+    }
+
+
 @router.get("/2fa", response_class=HTMLResponse, name="arena_2fa")
-async def arena_2fa(request: Request) -> HTMLResponse:
-    """Render the Arena two-factor authentication page."""
+async def arena_2fa(
+    request: Request,
+    flash: FlashDep,
+    session: AsyncSession = Depends(get_db),
+) -> Response:
+    """Render the Arena two-factor authentication page for the pending login.
+
+    Without a valid pending-2FA token the form could only fail on submit, so
+    the visitor is sent back to the login page instead.
+    """
+    token: str | None = request.session.get("pending_2fa_token")
+    result = None
+    if token:
+        result = await arena_auth_service.get_pending_2fa_token_data(token, session, request.app.state.jwt_service)
+    if result is None or result.status != user_service.UserOperationStatus.SUCCESS or result.user is None:
+        request.session.pop("pending_2fa_token", None)
+        flash("Session expired. Please log in again.", FlashCategory.DANGER)
+        return _redirect_to(request, "arena_login")
+
     templates = request.app.state.arena_templates
-    return _html(templates.TemplateResponse(request, "auth/two_factor.html", {}))
+    context = _two_factor_context(result.user, result.extra_data or {})
+    return _html(templates.TemplateResponse(request, "auth/two_factor.html", context))
+
+
+@router.post("/2fa/cancel", name="arena_2fa_cancel")
+async def arena_2fa_cancel(request: Request) -> RedirectResponse:
+    """Abandon the pending 2FA login so the visitor can use another account.
+
+    Google sign-in always shows Google's account chooser, so no further state is
+    needed for the visitor to pick a different Google account next time.
+    """
+    request.session.pop("pending_2fa_token", None)
+    return _redirect_to(request, "arena_login")
 
 
 @router.post("/2fa", name="arena_2fa_submit")
@@ -122,7 +176,7 @@ async def arena_2fa_submit(
             request.app.state.arena_templates.TemplateResponse(
                 request,
                 "auth/two_factor.html",
-                {},
+                _two_factor_context(usuario, extra_data),
                 status_code=429,
                 headers={"Retry-After": str(throttle_check.retry_after_seconds or throttle_settings.lockout_seconds)},
             )

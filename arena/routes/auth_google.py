@@ -574,6 +574,7 @@ async def _complete_login(
         remember_me=False,
         next_url=next_url or None,
         method="google",
+        google_email=claims.email,
     )
 
 

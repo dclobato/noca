@@ -189,11 +189,14 @@ The **team status map** is a contest section of its own, open to uberadmin,
 admin, judge and staff -- the people running the venue -- and therefore not an
 administration page, which judges and staff never reach. It shows one card per
 team, grouped by site in the enrolled page's order, each in one of three states:
-*online* (marker present), *never signed in* (no successful sign-in at or after
-the contest start) and *offline* (the rest). "Never" is deliberately the shared
-`load_teams_without_sign_in` question the scoreboard already asks, so the two
-boards cannot disagree on who is late; the address shown is the live one for an
-online team and the latest post-start sign-in for an offline one. The board is
+*online* (marker present), *no activity* (no sign-in, submission or
+clarification at or after the contest start) and *offline* (the rest). "Never"
+is deliberately the shared `load_teams_without_activity` question the scoreboard
+already asks, so the two boards cannot disagree on who is late; a team that
+signed in during warm-up and competed on that session is therefore offline, not
+"no activity" (#270). The address shown is the live one for an online team and the
+latest sign-in for an offline one -- possibly the warm-up one, since that is the
+seat such a team competed from. The board is
 built for triage at three hundred teams: inside a site the empty seats come
 first and the online teams fold into a count, a site with an empty seat is
 listed before one without, and which empty seat is the alarm follows the

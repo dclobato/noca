@@ -9,7 +9,7 @@
 {% from "_macros.html" import render_icon, render_avatar with context %}
 {% macro rate(value, ac_count=none, problem_count=none) %}
     {%- if value is none -%}
-        <span class="arena-class-full-report-void" aria-hidden="true">&mdash;</span><span class="visually-hidden">Not applicable</span>
+        <span class="arena-class-full-report-void" aria-hidden="true">—</span><span class="visually-hidden">Not applicable</span>
     {%- else -%}
         <span class="arena-class-full-report-rate-value">{{ '%.1f'|format(value) }}%</span>
         {%- if ac_count is not none and problem_count is not none -%}
@@ -17,7 +17,7 @@
         {%- endif -%}
     {%- endif -%}
 {% endmacro %}
-{% block title_suffix %}&mdash; Full Class Report{% endblock %}
+{% block title_suffix %}— Full Class Report{% endblock %}
 {% block nav_classes %}active{% endblock %}
 {% block nav_classes_manage %}active{% endblock %}
 {% block content %}
@@ -124,7 +124,7 @@
                                                      aria-label="AC rate distribution for {{ column.name }}; exact rates are in the student matrix below.">
                                                 </div>
                                             {% else %}
-                                                <span class="arena-class-full-report-void" aria-hidden="true">&mdash;</span>
+                                                <span class="arena-class-full-report-void" aria-hidden="true">—</span>
                                                 <span class="visually-hidden">No rates to distribute</span>
                                             {% endif %}
                                         </td>

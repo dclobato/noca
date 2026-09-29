@@ -16,19 +16,22 @@ Each team is in exactly one of three states:
 
 * **online** -- its contest-presence live key exists (written by
   `web.services.contest_presence` on the team's ordinary authenticated GETs);
-* **never** -- it has no successful sign-in since the contest start. This is the
-  question `shared.services.team_absence_status.load_teams_without_sign_in`
-  already answers for the scoreboard and the animator, and it is reused here
-  rather than re-asked so the three surfaces can never disagree on who is late;
-* **offline** -- everything else: it signed in after the start but nothing has
+* **never** -- it has no recorded activity (sign-in, submission or
+  clarification) since the contest start. This is the question
+  `shared.services.team_absence_status.load_teams_without_activity` already
+  answers for the scoreboard and the animator, and it is reused here rather than
+  re-asked so the three surfaces can never disagree on who is late;
+* **offline** -- everything else: it was active after the start but nothing has
   been heard from it within the presence TTL.
 
 The address on a card is a separate fact from the state. An online team shows
 the address the presence marker carries (the request it was last seen on); a
-team that is offline shows the address of its latest post-start sign-in, so
-staff still know which room to walk to; a team that never signed in shows none.
-The sign-in lookup is consulted only for teams outside the "never" set, so the
-two facts are built from the same window and cannot contradict each other.
+team that is offline shows the address of its latest sign-in, so staff still
+know which room to walk to; a "never" team shows none. The latest sign-in may
+predate the start: a team that signed in during warm-up and competed on that
+session (#270) has no later one, and its warm-up seat is where it sat. The
+sign-in lookup is consulted only for teams outside the "never" set, so an
+absent team never shows an address.
 
 Presence is read through whatever handle the route passes. ``None`` means the
 deployment has presence off or no Valkey runtime: everybody who signed in is
@@ -61,7 +64,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from shared.enumerations import RoleEnum
-from shared.services.team_absence_status import CONTEST_PRESENCE_DOMAIN, load_teams_without_sign_in
+from shared.services.team_absence_status import CONTEST_PRESENCE_DOMAIN, load_teams_without_activity
 from shared.services.user_presence import MAX_PRESENCE_BATCH, get_users_presence_values
 from web.models.contest import Contest
 from web.models.users import Login_History, User
@@ -97,7 +100,7 @@ _FOLDED_ORDER: dict[str, int] = {"online": 0, "never": 1, "offline": 2}
 
 
 class _LatestSignIn(NamedTuple):
-    """The most recent post-start sign-in of one team."""
+    """The most recent sign-in of one team."""
 
     at: datetime
     ip: str | None
@@ -205,9 +208,9 @@ async def load_team_status_board(
     teams = await _load_team_users(session, contest.id)
     team_ids = [team.id for team in teams]
 
-    never_signed_in = await load_teams_without_sign_in(session, contest.id, since=contest.start_time)
+    never_signed_in = await load_teams_without_activity(session, contest.id, since=contest.start_time)
     latest_sign_ins = await _load_latest_sign_ins(
-        session, [team_id for team_id in team_ids if team_id not in never_signed_in], since=contest.start_time
+        session, [team_id for team_id in team_ids if team_id not in never_signed_in]
     )
     live_values = await _read_presence(presence, team_ids)
 
@@ -259,24 +262,21 @@ async def _load_team_users(session: AsyncSession, contest_id: str) -> list[User]
     return list(result.scalars().all())
 
 
-async def _load_latest_sign_ins(
-    session: AsyncSession,
-    user_ids: list[str],
-    *,
-    since: datetime,
-) -> dict[str, _LatestSignIn]:
-    """Return each team's most recent sign-in at or after ``since``.
+async def _load_latest_sign_ins(session: AsyncSession, user_ids: list[str]) -> dict[str, _LatestSignIn]:
+    """Return each team's most recent sign-in, whenever it happened.
 
     Rows arrive newest first per team and the first one seen wins, so a team
-    that signed in several times shows the address of its latest seat. Only the
-    teams known to have signed in are asked about, so this never widens the
-    answer `load_teams_without_sign_in` gave.
+    that signed in several times shows the address of its latest seat. There is
+    no window: a team active since the start may have signed in only during
+    warm-up (#270), and that sign-in is still where it sits. Only the teams
+    outside the "never" set are asked about, so this never widens the answer
+    `load_teams_without_activity` gave.
     """
     if not user_ids:
         return {}
     result = await session.execute(
         select(Login_History.user_id, Login_History.dta_login, Login_History.ip_address)
-        .where(Login_History.user_id.in_(user_ids), Login_History.dta_login >= since)
+        .where(Login_History.user_id.in_(user_ids))
         .order_by(Login_History.user_id, Login_History.dta_login.desc(), Login_History.id.desc())
     )
     latest: dict[str, _LatestSignIn] = {}
