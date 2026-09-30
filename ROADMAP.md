@@ -150,16 +150,10 @@ for authoring a problem package, with JSON staying canonical.
 
 ## Autojudge
 
-Beyond the checker work above, two accepted items and one idea, both accepted
-ones found in production. The first: an unexpected exception anywhere in the
-Arena judging job is persisted as that submission's outcome, with the traceback
-as its log. A judge that cannot reach its own database therefore looks to the
-contestant like a failed submission, and one systemic outage is filed as a
-failure per submission rather than as a broken judge. Separating *this
-submission could not be judged* from *this judge is broken* is the open work,
-along with auditing the sibling failure paths against the same distinction.
+Beyond the checker work above, one accepted item, found in production, and one
+idea.
 
-The second is the interactive bridge. Relaying one line between contestant and
+The accepted item is the interactive bridge. Relaying one line between contestant and
 validator crosses several thread-pool hand-offs, so a round trip costs about a
 millisecond against roughly twenty microseconds over plain pipes, and the cost
 grows with the number of concurrent interactive judgments. Because an
@@ -174,25 +168,18 @@ The idea is adding APL as a judge language.
 
 [Open `autojudge` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=48&state=open)
 
-## Contest problem booklet
-
-An accepted Web item: one A4 PDF with every problem of a contest, for printing
-or handing out. It opens with a cover page and a page of contest rules listing
-the accepted languages with their compile and run commands, then each problem's
-statement and sample cases. Problems authored in Markdown are rendered, while a
-problem whose statement is an uploaded PDF has that PDF inserted as-is, so one
-booklet mixes both. Rendering Markdown to PDF is the same capability the
-document-rendering ideas below explore.
-
-[Open `web` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=50&state=open)
-
 ## Document rendering
 
-Two ideas, neither an accepted contract: server-side PDF export of Markdown
-statements through a Playwright-based worker, and a `table-caption` directive
-for the shared Markdown pipeline. The PDF item explains why an existing
-open-source service (`pdfoid`) was evaluated and rejected in favor of a
-NOCA-native approach.
+The PDF renderer has landed. It is a schema-free Playwright worker that prints
+Markdown to A4, and it already backs the Web contest problem booklet and Arena's
+problem print. Its accepted issue stays open for the consumers and options it
+has not reached yet: converting contest logistics documents, offering editorials
+as PDF downloads, and moving rendered output to S3-compatible object storage.
+The issue also records why an existing open-source service (`pdfoid`) was
+rejected in favour of a NOCA-native worker.
+
+One idea sits beside it: a `table-caption` directive for the shared Markdown
+pipeline.
 
 [Open `docs-rendering` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=52&state=open)
 

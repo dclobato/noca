@@ -24,6 +24,14 @@ reconciliation of non-terminal jobs missing from the queue (recovering jobs lost
 between a producer's DB commit and its follow-up enqueue), zombie container
 cleanup, and worker heartbeat health monitoring.
 
+Arena infrastructure failures do not become contestant verdicts. Compilation,
+Docker, pool, database, and unexpected worker failures abort the current attempt
+while its queue ownership remains available to the stale-job reaper. The Arena
+judgment row stores a bounded attempt count, a low-cardinality reason, and a retry
+deadline. Exhaustion places the non-terminal judgment on a durable hold that only
+the operator recovery command can resume. A process-wide cooldown slows intake
+after repeated failures so every worker slot does not amplify the same outage.
+
 It also owns one piece of Arena progress state. Every Arena judgment that
 finishes with a verdict or `FAILED` reconciles the
 submitter's `arena_problem_solvers` row against the submissions that are still

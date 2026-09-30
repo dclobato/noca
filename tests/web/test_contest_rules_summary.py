@@ -71,6 +71,20 @@ def test_freeze_and_blind_texts_carry_local_time_and_offset() -> None:
     assert summary.blind_at_text == "14:30 (after 270 min)"
 
 
+def test_freeze_and_blind_texts_carry_the_date_when_the_contest_spans_days() -> None:
+    summary = build_contest_rules_summary(
+        _contest(
+            duration_minutes=3 * 24 * 60,
+            stop_updating_scoreboard=3 * 24 * 60 - 20,
+            stop_answers_after=3 * 24 * 60 - 10,
+            local_end_time=_START.replace(day=24),
+        )
+    )
+
+    assert summary.freeze_at_text == "2026-08-24 09:40 (after 4300 min)"
+    assert summary.blind_at_text == "2026-08-24 09:50 (after 4310 min)"
+
+
 def test_duration_and_window_texts() -> None:
     summary = build_contest_rules_summary(_contest())
 

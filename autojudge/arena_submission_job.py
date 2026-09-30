@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import logging
 import time
-import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 
@@ -19,9 +18,14 @@ import docker
 import valkey.asyncio as aiovalkey
 
 from autojudge.compiler import compile_submission
-from autojudge.custom_validator_submission import prepare_custom_validator, run_custom_validator_submission
+from autojudge.custom_validator_submission import (
+    CustomValidatorUnavailableError,
+    prepare_custom_validator,
+    run_custom_validator_submission,
+)
 from autojudge.db import DatabaseAccess, QueuedArenaSubmission
 from autojudge.metrics import SUBMISSION_DURATION_SECONDS, TEST_CASES_RUN_TOTAL, VERDICTS_TOTAL
+from autojudge.operational import JudgeConfigurationError, JudgeOperationalError, OperationalFailureReason
 from autojudge.pool import PoolExhaustedError, PoolManager, PoolShutdownError
 from autojudge.queue_ops import publish_arena_verdict
 from autojudge.runtime_utils import is_recoverable_isolate_runtime_error
@@ -43,6 +47,20 @@ from shared.services.valkey_service.constants import (
 logger = logging.getLogger(__name__)
 
 Valkey_Client = aiovalkey.Valkey
+
+
+async def _remove_contained_jobs(valkey: Valkey_Client, judgment_ids: list[str]) -> None:
+    """Best-effort removal of judgments terminalized by problem containment."""
+    for judgment_id in judgment_ids:
+        with suppress(Exception):
+            pipe = valkey.pipeline()
+            pipe.lrem(QUEUE_PENDING_KEY, 0, judgment_id)
+            pipe.lrem(QUEUE_PRIORITY_KEY, 0, judgment_id)
+            pipe.lrem(QUEUE_INFLIGHT_KEY, 0, judgment_id)
+            pipe.delete(f"{QUEUE_JOB_HASH_PREFIX}:{judgment_id}")
+            pipe.delete(f"{QUEUE_JUDGE_LOCK_PREFIX}:{judgment_id}")
+            pipe.zrem(QUEUE_INFLIGHT_TIMES_KEY, judgment_id)
+            await pipe.execute()
 
 
 async def process_arena_submission_job(
@@ -84,8 +102,7 @@ async def process_arena_submission_job(
     try:
         language = get_language(language_registry, submission.language_id)
     except KeyError as exc:
-        await db.set_arena_judgment_failed(judgment_id, str(exc), attempt_token)
-        return
+        raise JudgeConfigurationError(OperationalFailureReason.MISSING_LANGUAGE, str(exc)) from exc
 
     try:
         prepared_validator = await prepare_custom_validator(
@@ -97,15 +114,35 @@ async def process_arena_submission_job(
             docker_client=docker_client,
             executor=executor,
         )
-    except Exception as exc:
-        await db.set_arena_judgment_failed(judgment_id, f"Custom validator unavailable: {exc}", attempt_token)
+    except CustomValidatorUnavailableError:
+        await db.set_arena_judgment_failed(
+            judgment_id,
+            "Problem temporarily unavailable. An administrator must repair its validator.",
+            attempt_token,
+        )
         return
     if prepared_validator is not None and (
         not prepared_validator.compile_result.success or prepared_validator.compile_result.artifact_data is None
     ):
+        logger.error(
+            "Active custom validator failed to compile for Arena problem '%s', judgment '%s': %s",
+            submission.problem_id,
+            judgment_id,
+            prepared_validator.compile_result.compile_log,
+        )
+        queued_ids = await db.contain_arena_validator_crash(
+            submission.problem_id,
+            judgment_id,
+            attempt_token=attempt_token,
+            validator_language_id=prepared_validator.language.id,
+            validator_source=prepared_validator.source_code,
+            queued_message="Problem temporarily unavailable because its custom validator is invalid.",
+            owner_message="The active validator no longer compiles. Upload and validate new source.",
+        )
+        await _remove_contained_jobs(valkey, queued_ids)
         await db.set_arena_judgment_failed(
             judgment_id,
-            f"Custom validator compilation failed: {prepared_validator.compile_result.compile_log}",
+            "Problem temporarily unavailable because its custom validator is invalid.",
             attempt_token,
         )
         return
@@ -121,13 +158,13 @@ async def process_arena_submission_job(
         executor,
     )
     if not compile_result.success:
-        VERDICTS_TOTAL.labels(verdict=Verdict.CE.value, language_id=submission.language_id).inc()
         await db.set_arena_judgment_done(
             submission,
             verdict=Verdict.CE,
             attempt_token=attempt_token,
             compile_log=compile_result.compile_log,
         )
+        VERDICTS_TOTAL.labels(verdict=Verdict.CE.value, language_id=submission.language_id).inc()
         await _publish(Verdict.CE)
         return
 
@@ -152,17 +189,14 @@ async def process_arena_submission_job(
     if interactive_result is not None:
         verdict = interactive_result.classification.verdict
         if verdict is None:
-            queued_ids = await db.contain_arena_validator_crash(submission.problem_id, judgment_id)
-            for queued_id in queued_ids:
-                with suppress(Exception):
-                    pipe = valkey.pipeline()
-                    pipe.lrem(QUEUE_PENDING_KEY, 0, queued_id)
-                    pipe.lrem(QUEUE_PRIORITY_KEY, 0, queued_id)
-                    pipe.lrem(QUEUE_INFLIGHT_KEY, 0, queued_id)
-                    pipe.delete(f"{QUEUE_JOB_HASH_PREFIX}:{queued_id}")
-                    pipe.delete(f"{QUEUE_JUDGE_LOCK_PREFIX}:{queued_id}")
-                    pipe.zrem(QUEUE_INFLIGHT_TIMES_KEY, queued_id)
-                    await pipe.execute()
+            queued_ids = await db.contain_arena_validator_crash(
+                submission.problem_id,
+                judgment_id,
+                attempt_token=attempt_token,
+                validator_language_id=prepared_validator.language.id if prepared_validator is not None else None,
+                validator_source=prepared_validator.source_code if prepared_validator is not None else None,
+            )
+            await _remove_contained_jobs(valkey, queued_ids)
             await db.set_arena_judgment_failed(
                 judgment_id,
                 "Custom validator failed twice without a clean exit.",
@@ -188,9 +222,10 @@ async def process_arena_submission_job(
 
     try:
         container_id: str | None = await pool_manager.acquire(submission.language_id)
-    except (PoolExhaustedError, PoolShutdownError) as exc:
-        await db.set_arena_judgment_failed(judgment_id, str(exc), attempt_token)
-        return
+    except PoolExhaustedError as exc:
+        raise JudgeOperationalError(OperationalFailureReason.POOL_EXHAUSTED, str(exc)) from exc
+    except PoolShutdownError as exc:
+        raise JudgeOperationalError(OperationalFailureReason.POOL_SHUTDOWN, str(exc)) from exc
 
     try:
         case_results: list[CaseResult] = []
@@ -282,9 +317,6 @@ async def process_arena_submission_job(
         total_judge_ms = int((time.monotonic() - start_judge) * 1000)
         final_verdict = aggregate_verdict(case_results)
         resource_peak = worst_resource_usage(case_results)
-        VERDICTS_TOTAL.labels(verdict=final_verdict.value, language_id=submission.language_id).inc()
-        SUBMISSION_DURATION_SECONDS.labels(language_id=submission.language_id).observe(total_judge_ms / 1000)
-
         await db.set_arena_judgment_done(
             submission,
             verdict=final_verdict,
@@ -294,17 +326,13 @@ async def process_arena_submission_job(
             max_memory_kb=resource_peak["peak_memory_kb"],
             max_output_bytes=resource_peak["peak_output_bytes"],
         )
+        VERDICTS_TOTAL.labels(verdict=final_verdict.value, language_id=submission.language_id).inc()
+        SUBMISSION_DURATION_SECONDS.labels(language_id=submission.language_id).observe(total_judge_ms / 1000)
         await _publish(final_verdict)
-    except (PoolExhaustedError, PoolShutdownError) as exc:
-        await db.set_arena_judgment_failed(judgment_id, str(exc), attempt_token)
-        return
-    except Exception as exc:
-        await db.set_arena_judgment_failed(
-            judgment_id,
-            f"Internal judge error: {exc}\n\n{traceback.format_exc()}",
-            attempt_token,
-        )
-        raise
+    except PoolExhaustedError as exc:
+        raise JudgeOperationalError(OperationalFailureReason.POOL_EXHAUSTED, str(exc)) from exc
+    except PoolShutdownError as exc:
+        raise JudgeOperationalError(OperationalFailureReason.POOL_SHUTDOWN, str(exc)) from exc
     finally:
         if container_id is not None:
             with suppress(Exception):

@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -34,12 +34,19 @@ from autojudge.custom_validator_validation import process_custom_validator_valid
 from autojudge.db import DatabaseAccess, QueuedSubmission
 from autojudge.languages import LanguageConfig
 from autojudge.metrics import JOBS_COMPLETED_TOTAL, JOBS_DISPATCHED_TOTAL
+from autojudge.operational import JudgeOperationalError, OperationalFailureReason
+from autojudge.operational_metrics import (
+    OPERATIONAL_FAILURES_TOTAL,
+    OPERATIONAL_HELD_TOTAL,
+    OPERATIONAL_RETRIES_TOTAL,
+)
 from autojudge.pool import PoolManager
 from autojudge.profiling_job import process_profiling_job
 from autojudge.queue_ops import Valkey_Client, cleanup_claimed_job, remove_from_inflight
 from autojudge.solution_test_job import process_solution_test_job
 from autojudge.submission_job import process_submission_job
-from autojudge.types import JobNotDispatchable, JudgmentOwnershipLost
+from autojudge.types import JobIdentityNotFound, JobNotDispatchable, JudgmentOwnershipLost
+from autojudge.worker_cooldown import OperationalCooldown
 from shared.queue_schema import JobKind
 from shared.services.valkey_service.constants import QUEUE_JUDGE_LOCK_PREFIX
 
@@ -162,11 +169,7 @@ async def _persist_job_failure(
                 attempt_token=attempt_token,
             )
         elif job_kind == JobKind.ARENA_SUBMISSION:
-            await db.set_arena_judgment_failed(
-                job_id,
-                f"Internal judge error: {exc}\n\n{traceback.format_exc()}",
-                attempt_token,
-            )
+            return False, metric_job_kind
         else:
             try:
                 submission = await db.get_submission_for_judging(job_id)
@@ -176,7 +179,7 @@ async def _persist_job_failure(
                     contest_start_time=submission.contest_start_time,
                     attempt_token=attempt_token,
                 )
-            except LookupError:
+            except JobIdentityNotFound:
                 await db.get_arena_submission_for_judging(job_id)
                 await db.set_arena_judgment_failed(
                     job_id,
@@ -195,6 +198,45 @@ async def _persist_job_failure(
     return True, metric_job_kind
 
 
+async def _record_arena_operational_failure(
+    *,
+    db: DatabaseAccess,
+    job_id: str,
+    attempt_token: str,
+    failure: JudgeOperationalError,
+) -> bool:
+    """Record Arena recovery state and report whether queue state may be cleaned.
+
+    A failed recovery write is deliberately treated as retryable. The current
+    Valkey claim remains inflight so the reaper can recover it after PostgreSQL
+    returns; a database write is never a prerequisite for retaining the job.
+    """
+    reason = failure.reason.value
+    OPERATIONAL_FAILURES_TOTAL.labels(job_kind=JobKind.ARENA_SUBMISSION, reason=reason).inc()
+    try:
+        outcome = await db.record_arena_operational_failure(
+            job_id,
+            attempt_token=attempt_token,
+            reason=reason,
+            max_requeues=settings.REAPER_MAX_REQUEUE_COUNT,
+            retry_delay_seconds=settings.REAPER_STALE_THRESHOLD_MINUTES * 60,
+        )
+    except JudgmentOwnershipLost:
+        raise
+    except Exception:
+        logger.exception(
+            "Could not persist Arena operational recovery state; preserving queue ownership",
+            extra={"job_id": job_id, "reason": reason},
+        )
+        return False
+
+    if outcome == "held":
+        OPERATIONAL_HELD_TOTAL.labels(reason=reason).inc()
+        return True
+    OPERATIONAL_RETRIES_TOTAL.labels(reason=reason).inc()
+    return False
+
+
 async def dispatch_job(
     *,
     job_id: str,
@@ -206,6 +248,7 @@ async def dispatch_job(
     docker_client: docker.DockerClient,
     executor: ThreadPoolExecutor,
     wid: str,
+    operational_cooldown: OperationalCooldown | None = None,
 ) -> None:
     """
     Dispatch one queued worker job by its first-class job kind.
@@ -232,6 +275,7 @@ async def dispatch_job(
     JOBS_DISPATCHED_TOTAL.labels(job_kind=job_kind).inc()
     cleanup_job_state = False
     metric_job_kind = job_kind
+    resolved_as_arena = job_kind == JobKind.ARENA_SUBMISSION
 
     try:
         if job_kind == JobKind.CUSTOM_VALIDATOR_VALIDATION:
@@ -257,6 +301,8 @@ async def dispatch_job(
                 executor=executor,
             )
             cleanup_job_state = True
+            if operational_cooldown is not None:
+                operational_cooldown.note_success()
             JOBS_COMPLETED_TOTAL.labels(job_kind=job_kind, outcome="done").inc()
             return
 
@@ -273,6 +319,8 @@ async def dispatch_job(
                 attempt_token=lock_token,
             )
             cleanup_job_state = True
+            if operational_cooldown is not None:
+                operational_cooldown.note_success()
             JOBS_COMPLETED_TOTAL.labels(job_kind=job_kind, outcome="done").inc()
             return
 
@@ -289,11 +337,16 @@ async def dispatch_job(
                 attempt_token=lock_token,
             )
             cleanup_job_state = True
+            if operational_cooldown is not None:
+                operational_cooldown.note_success()
             JOBS_COMPLETED_TOTAL.labels(job_kind=job_kind, outcome="done").inc()
             return
 
         if job_kind == JobKind.ARENA_SUBMISSION:
-            arena_submission = await db.get_arena_submission_for_judging(job_id)
+            try:
+                arena_submission = await db.get_arena_submission_for_judging(job_id)
+            except LookupError as exc:
+                raise JobIdentityNotFound(str(exc)) from exc
             await process_arena_submission_job(
                 submission=arena_submission,
                 db=db,
@@ -306,29 +359,26 @@ async def dispatch_job(
                 attempt_token=lock_token,
             )
             cleanup_job_state = True
+            if operational_cooldown is not None:
+                operational_cooldown.note_success()
             JOBS_COMPLETED_TOTAL.labels(job_kind=job_kind, outcome="done").inc()
             return
 
         try:
             submission = await db.get_submission_for_judging(job_id)
-            await process_submission_job(
-                submission=submission,
-                db=db,
-                valkey=valkey,
-                pool_manager=pool_manager,
-                language_registry=language_registry,
-                docker_client=docker_client,
-                executor=executor,
-                worker_id=wid,
-                attempt_token=lock_token,
-            )
         except JobNotDispatchable:
-            # The id *did* resolve to a web judgment; it is simply no longer
-            # dispatchable. Retrying it against the Arena domain would be wrong.
             raise
         except LookupError as submission_exc:
-            arena_submission = await db.get_arena_submission_for_judging(job_id)
+            resolved_as_arena = True
+            try:
+                arena_submission = await db.get_arena_submission_for_judging(job_id)
+            except LookupError as exc:
+                raise JobIdentityNotFound(str(exc)) from exc
             metric_job_kind = JobKind.ARENA_SUBMISSION
+            logger.warning(
+                f"Dequeued job {job_id} resolved as Arena submission after legacy submission lookup failed: "
+                f"{str(submission_exc)}"
+            )
             await process_arena_submission_job(
                 submission=arena_submission,
                 db=db,
@@ -340,13 +390,23 @@ async def dispatch_job(
                 worker_id=wid,
                 attempt_token=lock_token,
             )
-            logger.warning(
-                f"Dequeued job {job_id} resolved as Arena submission after legacy submission lookup failed: "
-                f"{str(submission_exc)}"
+        else:
+            await process_submission_job(
+                submission=submission,
+                db=db,
+                valkey=valkey,
+                pool_manager=pool_manager,
+                language_registry=language_registry,
+                docker_client=docker_client,
+                executor=executor,
+                worker_id=wid,
+                attempt_token=lock_token,
             )
         cleanup_job_state = True
+        if operational_cooldown is not None:
+            operational_cooldown.note_success()
         JOBS_COMPLETED_TOTAL.labels(job_kind=metric_job_kind, outcome="done").inc()
-    except LookupError as exc:
+    except (JobIdentityNotFound, JobNotDispatchable) as exc:
         logger.warning(f"Dequeued job {job_id} cannot be processed: {str(exc)}")
         cleanup_job_state = True
         JOBS_COMPLETED_TOTAL.labels(job_kind=metric_job_kind, outcome="lookup_error").inc()
@@ -360,12 +420,49 @@ async def dispatch_job(
         logger.warning("Job processing cancelled; preserving inflight metadata for reaper recovery")
         logger.warning(json.dumps({"job_id": job_id, "job_kind": job_kind}, indent=2))
         raise
+    except JudgeOperationalError as exc:
+        if operational_cooldown is not None:
+            operational_cooldown.note_failure()
+        logger.exception(
+            "Arena judge operational failure",
+            extra={"job_id": job_id, "job_kind": metric_job_kind, "worker_id": wid, "reason": exc.reason.value},
+        )
+        if resolved_as_arena:
+            cleanup_job_state = await _record_arena_operational_failure(
+                db=db,
+                job_id=job_id,
+                attempt_token=lock_token,
+                failure=exc,
+            )
+            if cleanup_job_state:
+                JOBS_COMPLETED_TOTAL.labels(job_kind=metric_job_kind, outcome="held").inc()
+        else:
+            cleanup_job_state, metric_job_kind = await _persist_job_failure(db, job_id, job_kind, exc, lock_token)
+            if cleanup_job_state:
+                JOBS_COMPLETED_TOTAL.labels(job_kind=metric_job_kind, outcome="failed").inc()
     except Exception as exc:
-        logger.error(f"Unexpected error processing job {job_id}: {str(exc)}")
-        logger.error(f"Traceback: {traceback.format_exc()}")
-        cleanup_job_state, metric_job_kind = await _persist_job_failure(db, job_id, job_kind, exc, lock_token)
-        if cleanup_job_state:
-            JOBS_COMPLETED_TOTAL.labels(job_kind=metric_job_kind, outcome="failed").inc()
+        if resolved_as_arena:
+            if operational_cooldown is not None:
+                operational_cooldown.note_failure()
+            failure = JudgeOperationalError(OperationalFailureReason.UNEXPECTED, str(exc))
+            logger.exception(
+                "Unexpected Arena judge operational failure",
+                extra={"job_id": job_id, "job_kind": metric_job_kind, "worker_id": wid},
+            )
+            cleanup_job_state = await _record_arena_operational_failure(
+                db=db,
+                job_id=job_id,
+                attempt_token=lock_token,
+                failure=failure,
+            )
+            if cleanup_job_state:
+                JOBS_COMPLETED_TOTAL.labels(job_kind=metric_job_kind, outcome="held").inc()
+        else:
+            logger.error(f"Unexpected error processing job {job_id}: {str(exc)}")
+            logger.error(f"Traceback: {traceback.format_exc()}")
+            cleanup_job_state, metric_job_kind = await _persist_job_failure(db, job_id, job_kind, exc, lock_token)
+            if cleanup_job_state:
+                JOBS_COMPLETED_TOTAL.labels(job_kind=metric_job_kind, outcome="failed").inc()
     finally:
         if cleanup_job_state:
             try:

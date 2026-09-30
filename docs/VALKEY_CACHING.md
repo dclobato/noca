@@ -31,10 +31,10 @@ routine sets; "none" means the entry lives until something deletes it.
 
 | Cache | Key | TTL | Written by |
 | --- | --- | --- | --- |
-| Scoreboard snapshot, admin view | `noca:scoreboard:<contest_id>:full` | 5 s | `web/services/scoreboard/service.py` |
-| Scoreboard snapshot, public view | `noca:scoreboard:<contest_id>:public` | 180 s | `web/services/scoreboard/service.py` |
-| Scoreboard snapshot, frozen | `noca:scoreboard:<contest_id>:frozen` | none | `web/services/scoreboard/service.py` |
-| Scoreboard snapshot, final | `noca:scoreboard:<contest_id>:final` | none | `web/services/scoreboard/service.py` |
+| Scoreboard snapshot, admin/judge view | `scoreboard:v2:<contest_id>:full:<phase>:<policy>:<generation>` | 5 s | `web/services/scoreboard/service.py` |
+| Scoreboard snapshot, public live view | `scoreboard:v2:<contest_id>:public:live:<policy>:<generation>` | 180 s | `web/services/scoreboard/service.py` |
+| Scoreboard snapshot, public frozen view | `scoreboard:v2:<contest_id>:public:frozen:<policy>:<generation>` | 5 s | `web/services/scoreboard/service.py` |
+| Scoreboard snapshot, released final | `scoreboard:v2:<contest_id>:final:released:<policy>:<generation>` | 5 s | `web/services/scoreboard/service.py` |
 | Scoreboard display decoration | `noca:scoreboard:display:<contest_id>` | 5 s | `web/services/scoreboard_display_cache.py` |
 | Contest report aggregate | `noca:web:contest-report:v1:<contest_id>:<generation>:<site-or-all>` | 600 s | `web/services/contest_report_cache.py` |
 | Reverse-geocoded cell | `noca:geocode:cache:<lat>:<lon>` | `NOCA_ARENA_GEOCODE_CACHE_TTL_SECONDS` (86400 s) | `arena/services/geocode_service.py` |
@@ -44,45 +44,33 @@ routine sets; "none" means the entry lives until something deletes it.
 
 ## Scoreboard snapshots
 
-The ICPC standings projection is the most expensive computation in NOCA: it
-loads every team, problem, submission, and judgment for a contest and replays
-them into a ranking. During a live contest it is also the most requested page
-there is, so it is cached in four variants that differ in who may see what.
+`ScoreboardService` in `web/services/scoreboard/service.py` caches the shared
+ICPC projection. The public Web scoreboard and animator apply the same rule:
+submissions after `stop_updating_scoreboard` stay pending; earlier submissions
+can still receive verdicts, including during full silence. A freeze does not
+pin an immutable snapshot.
 
-`ScoreboardService.get_cached_or_compute` in `web/services/scoreboard/service.py`
-owns the first three, and `get_or_compute_final` owns the fourth. The keys come
-from `shared/services/scoreboard_cache.py`, which is shared so the purge path
-and the invalidation path build the same strings the writer does.
+Keys include a payload version, viewer scope, live/frozen/released phase,
+scoring-policy fingerprint, and the existing contest-report generation. The
+fingerprint includes start time, duration, freeze offset, wrong-answer penalty,
+PE policy, CE penalty policy, and final-release flag. Crossing the freeze
+boundary cannot read a still-warm live entry. Legacy `scoreboard:<contest_id>`
+keys are never read.
 
-- **`:full`** holds the admin and judge view, where nothing is hidden. Its TTL
-  is 5 seconds, because a judge acting on a verdict expects to see the effect
-  almost at once.
-- **`:public`** holds the team and public view. Its TTL is 180 seconds, since
-  the public page tolerates being a little behind and the longer window absorbs
-  far more of the poll traffic.
-- **`:frozen`** holds the public view captured when the scoreboard first froze,
-  and carries **no TTL**. Ordinary invalidation deliberately does not touch it:
-  the whole point of the freeze is that new verdicts must not move the standings
-  the audience sees. It survives until the admin releases the final standings or
-  changes `stop_updating_scoreboard`.
-- **`:final`** holds the permanently released final standings, also with no TTL.
-  Writing it deletes the frozen entry, because the freeze window has ended.
+Public live snapshots expire after 180 seconds. Full, frozen, and released
+snapshots expire after 5 seconds. Released snapshots can therefore receive
+corrections after release. Each result invalidation rotates the shared
+contest-report generation; a concurrent builder can finish under its old key
+without making that payload current. Invalidation also deletes legacy live
+and final keys. No per-verdict wildcard scan is needed.
 
-Invalidation is explicit. `invalidate_scoreboard_cache` in
-`shared/services/scoreboard_cache.py` deletes the `:full` and `:public` entries
-only. Report-aware callers use `invalidate_contest_result_caches`, which also
-rotates the contest report generation, wherever a verdict or a limit changes
-both projections:
+Valkey loss falls back to the database and the same visibility predicate.
+Contest purge removes legacy keys and discovers all versioned scoreboard keys.
 
-- `web/routes/contest_submissions_review.py`
-- `web/routes/contest_runs_review.py`
-- `web/routes/contest_admin_problem_limits.py`
-
-<!-- prettier-ignore -->
-> [!IMPORTANT]
-> The `:frozen` and `:final` entries have no expiry, so a bug that writes a
-> wrong value there persists until something deletes it. Contest purge
-> (`shared/services/valkey_service/contest_purge.py`) removes all four keys.
+Team Runs and dashboard visibility have a separate submission-time boundary:
+results remain live through `stop_answers_after`; later submissions stay pending
+until an ended contest's final scoreboard is released. These views read current
+judgments with that eligibility rule and need no historical snapshot cache.
 
 ## Scoreboard display decoration
 
@@ -109,7 +97,7 @@ Staleness here is harmless by construction: the template falls back to the
 standing's own `team_fullname` for a name it cannot find, and a team missing
 from the site map is a team the snapshot has not published yet either.
 
-Unlike the four snapshot keys, this entry is **not** in the contest purge set in
+Unlike the snapshot keys, this entry is **not** in the contest purge set in
 `shared/services/valkey_service/contest_purge.py`. Its 5-second TTL makes that
 harmless in practice, since a purged contest's entry expires almost at once.
 

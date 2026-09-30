@@ -58,6 +58,7 @@ APP_TARGETS = (
     "animator",
     "landingpage",
     "mailer",
+    "renderer",
 )
 LANGUAGES_DIR = Path(__file__).resolve().parents[1] / "containers" / "languages"
 _TIMEOUT = httpx.Timeout(30.0)

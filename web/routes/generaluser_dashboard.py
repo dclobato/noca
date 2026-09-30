@@ -24,6 +24,7 @@ from web.services.clarification_service import (
 )
 from web.services.contest_service import build_contest_clock_payload, build_contest_rules_summary
 from web.services.first_solve_service import accepted_verdicts, first_accepted_submission_ids_by_problem
+from web.services.team_result_visibility import silence_cutoff, team_result_eligibility
 
 router = APIRouter(prefix="/c/{slug}", tags=["contest_dashboard"])
 
@@ -64,7 +65,8 @@ async def _build_team_solved_problems(ctx: ContestContext, team_id: str) -> list
 
     The query uses authoritative active judgments rather than the public
     scoreboard projection, so the team's own achievements remain accurate
-    during a scoreboard freeze.
+    during a scoreboard freeze. Total silence hides submissions made after
+    its deadline; results for earlier submissions can still settle.
 
     Args:
         ctx: Active contest request context.
@@ -82,6 +84,7 @@ async def _build_team_solved_problems(ctx: ContestContext, team_id: str) -> list
             Submission.team_id == team_id,
             SubmissionJudgment.status != JudgmentStatus.SUPERSEDED,
             SubmissionJudgment.final_verdict.in_(accepted_verdicts(accept_pe=ctx.contest.accept_pe)),
+            team_result_eligibility(ctx.contest),
         )
         .order_by(
             Problem.ordinal,
@@ -90,7 +93,10 @@ async def _build_team_solved_problems(ctx: ContestContext, team_id: str) -> list
             Submission.id,
         )
     )
-    first_solve_ids = await first_accepted_submission_ids_by_problem(ctx.session, ctx.contest)
+    cutoff_seconds = ctx.contest.stop_answers_after * 60 if silence_cutoff(ctx.contest) is not None else None
+    first_solve_ids = await first_accepted_submission_ids_by_problem(
+        ctx.session, ctx.contest, submitted_before_seconds=cutoff_seconds
+    )
     solved_problems: list[DashboardSolvedProblem] = []
     seen_problem_ids: set[str] = set()
 
@@ -113,6 +119,30 @@ async def _build_team_solved_problems(ctx: ContestContext, team_id: str) -> list
 
 
 async def _build_runs_without_verdict_count(ctx: ContestContext, team_id: str | None = None) -> int:
+    """Count unresolved team runs while treating every withheld result as pending."""
+    if team_id is not None:
+        visible_final = (
+            select(Submission.id)
+            .join(SubmissionJudgment)
+            .where(
+                SubmissionJudgment.status == JudgmentStatus.DONE,
+                SubmissionJudgment.final_verdict.is_not(None),
+                team_result_eligibility(ctx.contest),
+            )
+        )
+        return int(
+            (
+                await ctx.session.execute(
+                    select(func.count(Submission.id))
+                    .join(Problem)
+                    .where(
+                        Problem.contest_id == ctx.contest.id,
+                        Submission.team_id == team_id,
+                        Submission.id.not_in(visible_final),
+                    )
+                )
+            ).scalar_one()
+        )
     query = (
         select(func.count(SubmissionJudgment.id))
         .join(Submission, SubmissionJudgment.submission_id == Submission.id)

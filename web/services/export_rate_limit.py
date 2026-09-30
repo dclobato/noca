@@ -19,7 +19,8 @@ honest usage, and a shared allowance would let ordinary report navigation
 spend the budget of an unrelated administrative download:
 
 - ``web:admin-export`` -- contest-admin *downloads*: problem export,
-  Animeitor, timeline, users-per-site report, users JSON
+  Animeitor, timeline, users-per-site report, users JSON, and the problem
+  booklet (both the request that enqueues its render and the download)
 - ``web:contest-report`` -- the reports *page*, which staff refresh and
   re-scope by site while a contest runs, so it is looser
 - ``web:team-download`` -- ``download-all``, the one route here a team reaches

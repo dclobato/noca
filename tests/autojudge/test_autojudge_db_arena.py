@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -40,6 +40,7 @@ from arena.models.arena_submissions import (
     ArenaUserSolvedProblem,
 )
 from autojudge.db import open_db
+from autojudge.operational import OperationalFailureReason
 from autojudge.types import JobNotDispatchable
 from shared.enumerations import (
     ArenaNotificationKind,
@@ -198,15 +199,40 @@ async def test_arena_judgment_dispatched_clears_stale_result(engine, session: As
 
     async with open_db(engine) as db:
         await db.set_arena_judgment_dispatched(judgment.id, "arena-worker", TEST_ATTEMPT_TOKEN)
+        outcome = await db.record_arena_operational_failure(
+            judgment.id,
+            attempt_token=TEST_ATTEMPT_TOKEN,
+            reason=OperationalFailureReason.DATABASE,
+            max_requeues=2,
+            retry_delay_seconds=0,
+        )
+        recoverable = await db.list_recoverable_arena_submission_jobs()
+        await db.set_arena_judgment_dispatched(judgment.id, "replacement-worker", "replacement:attempt")
+        held_outcome = await db.record_arena_operational_failure(
+            judgment.id,
+            attempt_token="replacement:attempt",
+            reason=OperationalFailureReason.DOCKER,
+            max_requeues=1,
+            retry_delay_seconds=0,
+        )
 
     async with async_sessionmaker(engine, expire_on_commit=False)() as vs:
         reloaded = await vs.get(ArenaSubmissionJudgment, judgment.id)
         assert reloaded is not None
         assert reloaded.status == JudgmentStatus.DISPATCHED.value
-        assert reloaded.worker_id == "arena-worker"
+        assert reloaded.worker_id == "replacement-worker"
         assert reloaded.autojudge_verdict is None
+        assert reloaded.operational_attempt_count == 2
+        assert reloaded.last_operational_reason == OperationalFailureReason.DOCKER
+        assert reloaded.held_at is not None
+        assert reloaded.hold_reason == "retry_exhausted"
         rows = (await vs.execute(select(ArenaSubmissionTestResult))).scalars().all()
         assert rows == []
+    assert outcome == "retry"
+    assert held_outcome == "held"
+    assert len(recoverable) == 1
+    assert recoverable[0].payload.judgment_id == judgment.id
+    assert recoverable[0].payload.submission_id == submission.id
 
 
 async def test_arena_judgment_done_records_first_solver_stats(engine, session: AsyncSession) -> None:
@@ -552,6 +578,21 @@ async def test_arena_validator_crash_containment_is_idempotent(engine, session: 
         await session.flush()
         judgment_ids.append(judgment.id)
     await session.commit()
+
+    async with open_db(engine) as db:
+        stale_ids = await db.contain_arena_validator_crash(
+            problem.id,
+            judgment_ids[0],
+            validator_language_id=language.id,
+            validator_source="print('repaired validator')",
+        )
+
+    assert stale_ids == []
+    async with async_sessionmaker(engine, expire_on_commit=False)() as verify:
+        still_enabled = await verify.get(ArenaProblem, problem.id)
+        still_valid = await verify.get(ArenaProblemCustomValidator, problem.id)
+    assert still_enabled is not None and still_enabled.enabled is True
+    assert still_valid is not None and still_valid.active_state == CustomValidatorActiveState.VALID
 
     async with open_db(engine) as db:
         failed_ids = await db.contain_arena_validator_crash(problem.id, judgment_ids[0])

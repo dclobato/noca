@@ -1,0 +1,158 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  One Web or Arena problem. `data` is laid out by the producer:
+    label, title, author, color      header (color is pre-validated by page.py)
+    image {name, mime, caption}      optional figure, bytes in the job's img/
+    statement                        "markdown" (body in `markdown`), "pdf", or "none"
+    limits [{language, time_limit_ms, memory_limit_kb, pids_limit, output_limit_in_bytes}]
+    samples [{input, output, explanation}]
+    interactive, interactions [{ordinal, transcript, explanation}]
+    page_header {brand, title}, page_logo {name}  optional Arena page header
+    heading, metadata [{label, value}]           optional Arena problem metadata
+  The statement and every explanation are author Markdown, each in its own
+  container so one author's unclosed construct cannot swallow the rest.
+  Chrome text is English; problem content is printed as authored.
+#}
+{% extends "_base.html" %}
+{% block body %}
+    {% if data.page_header %}
+        <header class="noca-print-page-header">
+            <div class="noca-print-page-brand">
+                {% if page_logo %}
+                    <img class="noca-print-page-logo"
+                         src="data:{{ page_logo.mime }};base64,{{ page_logo.b64 }}"
+                         alt="">
+                {% endif %}
+                <span>{{ data.page_header.brand }}</span>
+            </div>
+            <span class="noca-print-page-title">{{ data.page_header.title }}</span>
+        </header>
+    {% endif %}
+    <main class="noca-print-problem">
+        <header class="noca-print-problem-header">
+            {% if color %}
+                <svg class="noca-print-problem-color"
+                     viewBox="0 0 20 20"
+                     aria-hidden="true">
+                    <circle cx="10" cy="10" r="9" fill="{{ color }}"></circle>
+                </svg>
+            {% endif %}
+            <div>
+                {% if not data.heading %}<p class="noca-print-problem-eyebrow">Problem {{ data.label }}</p>{% endif %}
+                <h1 class="noca-print-problem-title">{{ data.heading or data.title }}</h1>
+                {% if data.author %}<p class="noca-print-problem-author">By {{ data.author }}</p>{% endif %}
+                {% for item in data.metadata %}<p class="noca-print-problem-meta">{{ item.label }}: {{ item.value }}</p>{% endfor %}
+            </div>
+        </header>
+        {% if image %}
+            {% with image_b64=image.b64, image_mime=image.mime, image_caption=image.caption %}
+                {% include "_partials/problem_image_figure.html" %}
+            {% endwith %}
+        {% endif %}
+        {% if data.statement == "markdown" %}
+            <div class="noca-markdown noca-print-markdown noca-print-statement">{{ markdown }}</div>
+        {% elif data.statement == "pdf" %}
+            <p class="noca-print-note">The statement for this problem is on the preceding pages.</p>
+        {% else %}
+            <p class="noca-print-note">No statement is available for this problem.</p>
+        {% endif %}
+        {% if data.limits %}
+            {% set show_language = data.limits[0].language %}
+            <section class="noca-print-section">
+                <h2 class="noca-print-section-title">Resource limits</h2>
+                <table class="table table-sm noca-print-limits">
+                    <thead>
+                        <tr>
+                            {% if show_language %}<th>Language</th>{% endif %}
+                            <th class="text-end">Time (ms)</th>
+                            <th class="text-end">Memory (KB)</th>
+                            <th class="text-end">PIDs</th>
+                            <th class="text-end">Output (bytes)</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in data.limits %}
+                            <tr>
+                                {% if show_language %}<td>{{ row.language }}</td>{% endif %}
+                                <td class="text-end">{{ row.time_limit_ms }}</td>
+                                <td class="text-end">{{ row.memory_limit_kb }}</td>
+                                <td class="text-end">{{ row.pids_limit }}</td>
+                                <td class="text-end">{{ row.output_limit_in_bytes }}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </section>
+        {% endif %}
+        {% if data.interactive %}
+            <section class="noca-print-section">
+                <h2 class="noca-print-section-title">Sample interactions</h2>
+                <p class="noca-print-note">
+                    This is an interactive problem: your program exchanges messages with a validator,
+                    once per test case. The samples show how a correct solution converses with it.
+                </p>
+                {% for interaction in data.interactions %}
+                    <div class="noca-print-sample">
+                        <h3 class="noca-print-sample-title">Sample interaction {{ loop.index }}</h3>
+                        {% with transcript=interaction.transcript %}
+                            {% include "_partials/transcript_table.html" %}
+                        {% endwith %}
+                        {% if interaction.explanation %}
+                            <div class="noca-markdown noca-print-markdown noca-print-sample-explanation">{{ interaction.explanation }}</div>
+                        {% endif %}
+                    </div>
+                {% else %}
+                    <p class="noca-print-note">No sample interactions for this problem.</p>
+                {% endfor %}
+            </section>
+        {% else %}
+            <section class="noca-print-section">
+                <h2 class="noca-print-section-title">Samples</h2>
+                {% for sample in data.samples %}
+                    {# One sample never splits across pages (print.css). Short lines sit
+                       side by side; page.py stacks every sample of the problem when a
+                       line would not fit one column. #}
+                    <div class="noca-print-sample">
+                        {% if samples_stacked %}
+                            <div class="noca-print-sample-stacked">
+                                <p class="noca-print-sample-label">Sample input {{ loop.index }}</p>
+                                <pre>{{ sample.input }}</pre>
+                                <p class="noca-print-sample-label">Sample output {{ loop.index }}</p>
+                                <pre>{{ sample.output }}</pre>
+                            </div>
+                        {% else %}
+                            <table class="noca-print-sample-table">
+                                <thead>
+                                    <tr>
+                                        <th>Sample input {{ loop.index }}</th>
+                                        <th>Sample output {{ loop.index }}</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr>
+                                        <td>
+                                            <pre>{{ sample.input }}</pre>
+                                        </td>
+                                        <td>
+                                            <pre>{{ sample.output }}</pre>
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        {% endif %}
+                        {% if sample.explanation %}
+                            <div class="noca-markdown noca-print-markdown noca-print-sample-explanation">{{ sample.explanation }}</div>
+                        {% endif %}
+                    </div>
+                {% else %}
+                    <p class="noca-print-note">No sample test cases for this problem.</p>
+                {% endfor %}
+            </section>
+        {% endif %}
+    </main>
+{% endblock body %}

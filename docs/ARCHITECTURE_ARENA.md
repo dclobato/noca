@@ -80,6 +80,14 @@ successful worker cycles rather than rebuilding them inside the request. It
 forces the next badge pass to be a full reconciliation. Public Arena numbers are
 sequence-backed and never reused.
 
+Arena judgments distinguish contestant outcomes, broken problem assets, and
+worker infrastructure failures. Infrastructure failures keep the judgment
+non-terminal and store only a finite reason code, retry deadline, attempt count,
+and optional operator hold. Participant and teacher reads never expose worker
+tracebacks. An operator resumes a held judgment by explicit id after repairing
+the worker; the account, submission, and judgment locks prevent that recovery
+from racing account deletion or a replacement rejudge.
+
 When `NOCA_ARENA_GOOGLE_OAUTH_ENABLED` is set, Arena additionally serves Google
 sign-in under `/auth/google` (`arena/routes/auth_google.py` for start, callback,
 link and unlink; `arena/routes/auth_google_complete.py` for the step that collects
@@ -771,3 +779,16 @@ the `ArenaUser.password` setter -- the single path in the codebase that writes
 to remember. `ArenaUser.has_usable_password` is simply its negation. Backfilling
 `false` is correct rather than merely convenient: every account predating the column
 was created by a path that wrote a real password.
+
+
+## Problem PDF printing
+
+Arena's authenticated `/problems/{arena_number}/print` route produces an inline
+A4 PDF through the renderer worker. Arena resolves problem access and snapshots
+public content and attribution into a content-addressed job in `NOCA_SPOOL_DIR`.
+It releases its database read transaction before waiting for the PDF. Only the
+renderer launches Chromium, with no database access or network. The reusable
+problem template supplies the Web booklet's sample layout and adds Arena's
+existing logo/brand header and problem metadata. No Arena-to-Web import or HTTP
+call is involved. See [Arena services](../arena/docs/SERVICES.md#problem_print_servicepy)
+and [renderer architecture](ARCHITECTURE_RENDERER.md).

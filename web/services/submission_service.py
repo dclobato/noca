@@ -305,6 +305,10 @@ async def list_submissions(
             .options(*judge_opts)
         )
 
+    # Teams have no verdict-filter controls. Ignore forged filter parameters
+    # rather than querying current verdicts behind the silence projection.
+    if actor.role == RoleEnum.TEAM:
+        filters = SubmissionFilters(problem_id=filters.problem_id)
     stmt = _apply_submission_filters(stmt, filters).order_by(*order)
     result = await session.execute(stmt)
     return list(result.scalars().all())

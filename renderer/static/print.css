@@ -1,0 +1,364 @@
+/*
+ * NOCA -- Next Online Contest Administrator
+ * Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ *
+ * Print layout for the renderer. Markdown content styling comes from
+ * shared/static/css/common.css (the `:is(.noca-markdown, .editor-preview)`
+ * rules), so a printed statement matches the screen; this file only adds page
+ * geometry, print typography, and page-break control.
+ */
+
+@page {
+  size: A4;
+  margin: 20mm 18mm;
+}
+
+html,
+body {
+  background: #fff;
+  color: #000;
+}
+
+body.noca-print {
+  font-family: "Inter", system-ui, sans-serif;
+  font-size: 11pt;
+  line-height: 1.45;
+  margin: 0;
+}
+
+/* Keep blocks that are unreadable when split on one page. */
+.noca-print-markdown :is(pre, table, figure, blockquote, .mermaid, .katex-display, img) {
+  break-inside: avoid;
+}
+
+.noca-print-markdown :is(h1, h2, h3, h4) {
+  break-after: avoid;
+}
+
+/* A line introducing a code block ("Compile:", "Run:") stays with it. */
+.noca-print-markdown p:has(+ pre) {
+  break-after: avoid;
+}
+
+/* Heading scale relative to the 11pt body. Bootstrap sizes headings in rem
+   (off the 16px root), which made an author's `##` outrank the 20pt problem
+   title; these keep every Markdown heading below it. */
+.noca-print-markdown h1 {
+  font-size: 16pt;
+  font-weight: 700;
+  margin: 0.9rem 0 0.5rem;
+}
+
+.noca-print-markdown h2 {
+  font-size: 13.5pt;
+  font-weight: 700;
+  margin: 0.8rem 0 0.4rem;
+}
+
+.noca-print-markdown h3 {
+  font-size: 12pt;
+  font-weight: 700;
+  margin: 0.7rem 0 0.35rem;
+}
+
+.noca-print-markdown :is(h4, h5, h6) {
+  font-size: 11pt;
+  font-weight: 700;
+  margin: 0.6rem 0 0.3rem;
+}
+
+.noca-print-markdown > :first-child {
+  margin-top: 0;
+}
+
+.noca-print-markdown pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.noca-print-markdown img {
+  max-width: 100%;
+}
+
+/* ----- Contest timing timeline -----
+ * The print counterpart of web/template/_timing_timeline.html, with the same
+ * phase colours from shared/static/css/tokens.css. Producers draw the bar as
+ * SVG geometry, so no width travels as an inline style. */
+
+.noca-print-timeline {
+  break-inside: avoid;
+  margin: 0 0 1rem;
+}
+
+.noca-print-timeline-bar {
+  border-radius: 0.375rem;
+  display: block;
+  height: 5mm;
+  width: 100%;
+}
+
+.noca-print-timeline-legend {
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 9.5pt;
+  gap: 0.35rem 1.25rem;
+  margin-top: 0.4rem;
+}
+
+.noca-print-timeline-swatch {
+  border-radius: 3px;
+  display: inline-block;
+  height: 0.75rem;
+  margin-right: 0.3rem;
+  vertical-align: -0.1rem;
+  width: 0.75rem;
+}
+
+rect.noca-print-phase-live {
+  fill: var(--noca-state-live);
+}
+
+rect.noca-print-phase-frozen {
+  fill: var(--noca-state-frozen);
+}
+
+rect.noca-print-phase-silence {
+  fill: var(--noca-state-silence);
+}
+
+.noca-print-timeline-swatch.noca-print-phase-live {
+  background-color: var(--noca-state-live);
+}
+
+.noca-print-timeline-swatch.noca-print-phase-frozen {
+  background-color: var(--noca-state-frozen);
+}
+
+.noca-print-timeline-swatch.noca-print-phase-silence {
+  background-color: var(--noca-state-silence);
+}
+
+/* ----- Problem -----
+ * Figure and interaction-transcript styling comes from the shared
+ * stylesheet's own classes (the partials are shared with Web and Arena). */
+
+/* Arena's standalone print header: logo and brand, then the problem title. */
+.noca-print-page-header {
+  align-items: center;
+  border-bottom: 1px solid var(--bs-border-color);
+  display: flex;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+  padding-bottom: 0.75rem;
+  break-inside: avoid;
+  break-after: avoid;
+}
+
+.noca-print-page-brand {
+  align-items: center;
+  display: flex;
+  flex-shrink: 0;
+  font-size: 12pt;
+  font-weight: 600;
+  gap: 0.5rem;
+}
+
+.noca-print-page-logo {
+  height: 42px;
+  width: 42px;
+}
+
+.noca-print-page-title {
+  border-left: 1px solid var(--bs-border-color);
+  font-size: 10pt;
+  font-weight: 600;
+  padding-left: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.noca-print-problem-header {
+  align-items: flex-start;
+  border-bottom: 1px solid var(--bs-border-color);
+  display: flex;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+  padding-bottom: 0.6rem;
+}
+
+.noca-print-problem-color {
+  flex-shrink: 0;
+  height: 1.5rem;
+  margin-top: 0.2rem;
+  width: 1.5rem;
+}
+
+.noca-print-problem-eyebrow {
+  font-size: 10pt;
+  font-weight: 700;
+  letter-spacing: 0.15em;
+  margin-bottom: 0.1rem;
+  text-transform: uppercase;
+}
+
+.noca-print-problem-title {
+  font-size: 20pt;
+  font-weight: 800;
+  margin-bottom: 0;
+}
+
+.noca-print-problem-author,
+.noca-print-problem-meta {
+  color: var(--bs-secondary-color);
+  font-size: 10pt;
+  margin: 0.2rem 0 0;
+}
+
+.noca-print-note {
+  color: var(--bs-secondary-color);
+  font-style: italic;
+}
+
+.noca-print-section {
+  margin-top: 1.25rem;
+}
+
+.noca-print-section-title {
+  break-after: avoid;
+  font-size: 13.5pt;
+  font-weight: 700;
+  margin-bottom: 0.5rem;
+}
+
+.noca-print-limits {
+  break-inside: avoid;
+  font-size: 9.5pt;
+  width: auto;
+}
+
+/* A sample (input, output, and explanation) never splits across pages: the
+   break moves before it. Only a sample taller than a whole page still splits,
+   because nothing else can print it. */
+.noca-print-sample {
+  break-inside: avoid;
+  margin-bottom: 1rem;
+}
+
+/* Screen transcripts scroll at a capped height; print every protocol line and
+   let transcripts taller than a page continue at row boundaries. */
+.noca-print .noca-transcript {
+  max-height: none;
+  overflow: visible;
+}
+
+.noca-print .noca-transcript-table tr {
+  break-inside: avoid;
+}
+
+.noca-print-sample-title {
+  break-after: avoid;
+  font-size: 11pt;
+  font-weight: 700;
+}
+
+.noca-print-sample-table {
+  border-collapse: collapse;
+  table-layout: fixed;
+  width: 100%;
+}
+
+.noca-print-sample-table th {
+  font-size: 9.5pt;
+  font-weight: 700;
+  padding: 0 0 0.2rem;
+  text-align: left;
+}
+
+.noca-print-sample-table td {
+  padding: 0;
+  vertical-align: top;
+  width: 50%;
+}
+
+.noca-print-sample-table td + td,
+.noca-print-sample-table th + th {
+  padding-left: 0.5rem;
+}
+
+.noca-print-sample-label {
+  font-size: 9.5pt;
+  font-weight: 700;
+  margin: 0 0 0.2rem;
+}
+
+.noca-print-sample-stacked pre + .noca-print-sample-label {
+  margin-top: 0.5rem;
+}
+
+.noca-print-sample-table pre,
+.noca-print-sample-stacked pre {
+  background: var(--bs-tertiary-bg);
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.25rem;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 9pt;
+  margin: 0;
+  min-height: 2rem;
+  padding: 0.4rem 0.5rem;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.noca-print-sample-explanation {
+  font-size: 10pt;
+  margin-top: 0.4rem;
+}
+
+/* ----- Cover ----- */
+
+.noca-print-cover {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 250mm;
+  text-align: center;
+}
+
+/* The auto margins split the free space above the title and above the footer. */
+.noca-print-cover-title-block {
+  margin-bottom: 18mm;
+  margin-top: auto;
+}
+
+.noca-print-cover-eyebrow {
+  font-size: 12pt;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  margin-bottom: 8mm;
+  text-transform: uppercase;
+}
+
+.noca-print-cover-title {
+  font-size: 30pt;
+  font-weight: 800;
+  line-height: 1.15;
+  margin-bottom: 8mm;
+}
+
+.noca-print-cover-subtitle {
+  font-size: 14pt;
+  margin-bottom: 0;
+}
+
+.noca-print-cover-notes {
+  text-align: left;
+}
+
+.noca-print-cover-footer {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11pt;
+  margin-top: auto;
+  word-break: break-all;
+}

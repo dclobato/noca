@@ -32,6 +32,7 @@ from web.dependencies import get_uberadmin as get_uberadmin_dependency
 from web.models.contest import Contest
 from web.models.users import UberAdmin, User
 from web.routes import (
+    contest_admin_booklet,
     contest_admin_export,
     contest_admin_problem_io,
     contest_admin_user_edit,
@@ -64,6 +65,8 @@ _EXPECTED: tuple[tuple[Any, str, Guard], ...] = (
     (contest_admin_export.router, "export_animeitor", web_admin_export_rate_limit),
     (contest_admin_export.router, "export_contest_timeline", web_admin_export_rate_limit),
     (contest_admin_export.router, "users_per_site_report", web_admin_export_rate_limit),
+    (contest_admin_booklet.router, "request_problem_booklet", web_admin_export_rate_limit),
+    (contest_admin_booklet.router, "download_problem_booklet", web_admin_export_rate_limit),
     (contest_admin_user_edit.router, "export_users", web_admin_export_rate_limit),
     (contest_reports.router, "contest_reports", web_contest_report_rate_limit),
     (contest_submissions.router, "team_submissions_download", web_team_download_rate_limit),

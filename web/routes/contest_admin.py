@@ -225,7 +225,7 @@ async def release_scoreboard(
 ) -> Response:
     """Release the final scoreboard for an ended contest.
 
-    Sets ``Contest.release_scoreboard_after_end`` to True, pre-warms the permanent
+    Sets ``Contest.release_scoreboard_after_end`` to True, pre-warms the bounded
     Valkey cache with all results revealed, and commits. After this, every scoreboard
     request for the contest returns the final standings with no freeze applied.
 
@@ -258,6 +258,7 @@ async def release_scoreboard(
         # that undoes it. There is no revoke half to record at info level.
         severity="warning",
     )
+    await _score_service.invalidate_cache(str(ctx.contest.id), request.app.state.valkey_runtime)
     await _score_service.get_or_compute_final(ctx.contest, ctx.session, request.app.state.valkey_runtime)
     await ctx.session.commit()
 

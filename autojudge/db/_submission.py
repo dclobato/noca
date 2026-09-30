@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -18,7 +18,7 @@ from typing import cast
 from sqlalchemy import select
 
 from autojudge.db._base import JUDGMENT_DISPATCHABLE_STATUSES, _DatabaseBase
-from autojudge.types import QueuedSubmission, RecoverableSubmissionJob
+from autojudge.types import JobIdentityNotFound, JobNotDispatchable, QueuedSubmission, RecoverableSubmissionJob
 from shared.db_schema import contests as _contest
 from shared.db_schema import problems as _problem
 from shared.db_schema import submission_judgments as _submission_judgment
@@ -66,11 +66,11 @@ class _SubmissionMixin(_DatabaseBase):
         )
         result = row.mappings().first()
         if result is None:
-            raise LookupError(f"Judgment '{judgment_id}' not found in database")
+            raise JobIdentityNotFound(f"Judgment '{judgment_id}' not found in database")
 
         status = cast(JudgmentStatus, result["status"])
         if status in {JudgmentStatus.DONE, JudgmentStatus.FAILED, JudgmentStatus.SUPERSEDED}:
-            raise LookupError(f"Judgment '{judgment_id}' is not judgeable (status={status})")
+            raise JobNotDispatchable(f"Judgment '{judgment_id}' is not judgeable (status={status})")
 
         return QueuedSubmission(
             judgment_id=cast(str, result["judgment_id"]),

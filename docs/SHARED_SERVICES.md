@@ -1682,7 +1682,7 @@ them via `request.url_for('static_shared_js', path='<file>.js')`.
   `.editor-preview` containers -- the same hook the renderer and the shared CSS
   use, so the three cannot drift apart.
 - `print-page.js`: binds any `[data-print-page]` control to the browser's print
-  dialog; used by the standalone print-friendly problem pages in web and arena.
+  dialog; used by Web's standalone print-friendly problem page.
 - `row-href.js`: makes list/table rows navigable through their row link, skipping
   interactive elements, `.arena-favorite-icon`, and any `[data-no-row-link]`
   opt-out inside the row.
@@ -2138,9 +2138,173 @@ Notes:
   the worker's identity
 - a filesystem error is reported as stale rather than raised: a healthcheck that cannot read
   the heartbeat has not observed a healthy worker
-- used by `rating` (`NOCA_RATING_HEARTBEAT_*`) and `aiassistant` (`NOCA_AI_HEARTBEAT_*`);
+- used by `rating` (`NOCA_RATING_HEARTBEAT_*`), `aiassistant` (`NOCA_AI_HEARTBEAT_*`), and
+  `renderer` (`NOCA_RENDERER_HEARTBEAT_*`);
   the autojudge predates it and keeps its own equivalent in `autojudge/heartbeat.py`
   (`NOCA_JUDGE_HEARTBEAT_*`)
+
+---
+
+## `render_spool.py`
+
+Purpose:
+- the content-addressed job directory and PDF cache shared by render producers
+  (Web and Arena) and the `renderer` worker; see
+  [ARCHITECTURE_RENDERER.md](ARCHITECTURE_RENDERER.md)
+
+Canonical location:
+- `shared/services/render_spool.py`
+
+Main types:
+- `RenderTemplate` — the print templates the renderer knows: `document`, `cover`, and
+  `problem`
+- `RenderJobSpec` — frozen dataclass with `template`, `markdown`, plain-text `fields`,
+  JSON-serializable `data`, and `images` (bytes by safe file name); `render_hash` is the
+  job's content address
+- `RenderSpool(root)` — paths and operations on one `NOCA_SPOOL_DIR`
+
+Main entrypoints:
+- `RenderSpool.materialize(spec) -> str` — writes `jobs/<hash>/` through a flushed
+  temporary sibling and a rename; idempotent, and a no-op for a cached job; reusing an
+  existing job directory refreshes its mtime so the prune keeps it
+- `RenderSpool.load_job(render_hash) -> RenderJobSpec` — raises `RenderSpoolError` for a
+  missing directory or an invalid manifest
+- `RenderSpool.publish_pdf(render_hash, content) -> Path` — PDF first, `.sha256` sidecar last
+- `RenderSpool.cached_pdf(render_hash) -> Path | None` — the PDF only while its sidecar
+  matches; a hit refreshes the sidecar's mtime as the entry's last use
+- `RenderSpool.discard_job(render_hash) -> None`
+- `RenderSpool.prune(*, cache_max_age_seconds, now=None) -> SpoolPruneResult` — deletes
+  cached PDFs idle longer than the age (`None` keeps them; sidecar first, so readers see
+  the entry as absent) and job directories, staging directories, and temporary files older
+  than `STALE_JOB_AGE_SECONDS` (one day); safe to run from several renderers at once
+- `is_render_hash(value) -> bool`
+
+Notes:
+- images are written to `jobs/<hash>/img/` and verified against the manifest digest on
+  load; names must match `[a-z0-9][a-z0-9_-]*` with a png, jpg, gif, or webp extension
+- the hash covers the template, fields, data, image digests, Markdown, and
+  `RENDER_TEMPLATE_VERSION`; bump
+  that constant whenever a print template or `renderer/static/print.css` changes the
+  output, or stale PDFs keep being served
+- every path accessor rejects a value that is not 64 lowercase hex characters, so a hash
+  read from Valkey can never become a path outside the spool
+- field values are placed verbatim (escaped) by the templates; only `markdown` goes
+  through the Markdown pipeline
+
+---
+
+## `render_queue.py`
+
+Purpose:
+- Valkey signalling between render producers and the `renderer` worker; carries the
+  render hash only, never content
+
+Canonical location:
+- `shared/services/render_queue.py`
+
+Keys:
+- `render:queue:pending` — list of `<hash>:<attempt token>` entries
+- `render:job:<hash>` — deadline marker holding the current attempt's token, set `NX`
+  with the job TTL; deduplicates enqueues and expires when nobody is waiting any more
+- `render:error:<hash>` — short-lived failure note
+
+Main entrypoints:
+- `enqueue_render(runtime, render_hash, *, ttl_seconds) -> bool` — `False` when the job
+  is already waiting; clears a stale failure note; raises `RenderQueueUnavailableError`
+  when Valkey is down
+- `dequeue_render(runtime) -> str | None` — the raw entry; `RenderAttempt.parse(entry)`
+  splits it into `render_hash` and `token`
+- `render_pending(runtime, render_hash) -> bool` — the producer's view: any attempt waits
+- `attempt_is_current(runtime, attempt) -> bool` — the worker's view: this attempt still
+  owns the marker
+- `finish_render(runtime, attempt, *, error, error_ttl_seconds) -> bool` — settles only the
+  attempt that owns the marker, compare-and-act in one script; `False` for a stale one
+- `render_error(runtime, render_hash) -> str | None`
+- `render_queue_size(runtime) -> int | None` — the Arena worker dashboard's queue length
+
+Notes:
+- built only on `ValkeyRuntime.eval()` and `get()`, so it adds nothing to the runtime
+- the attempt token keeps a late worker from settling a retry: if an attempt's marker
+  expires while it renders and an admin retries, the old worker's finish neither deletes
+  the new marker nor stamps its failure over the retry
+- no inflight list and no reaper: a job lost to a crash keeps its marker until the TTL,
+  after which the next request enqueues it again
+
+---
+
+## `render_settings.py`
+
+Purpose:
+- `RenderProducerSettings`, the settings mixin every render producer's `Settings`
+  inherits: `NOCA_SPOOL_DIR` (optional; blank disables rendering) and
+  `NOCA_RENDER_JOB_TTL_SECONDS`
+
+Canonical location:
+- `shared/render_settings.py`
+
+Notes:
+- `web.config.Settings` and `arena.config.Settings` inherit it; the renderer defines its own required
+  `NOCA_SPOOL_DIR` in `renderer/config.py`
+
+---
+
+## `language_command_display.py`
+
+Purpose:
+- contestant-facing rendering of a language's stored compile and run commands, used by
+  the Web problem booklet's rules page
+
+Canonical location:
+- `shared/services/language_command_display.py`
+
+Main entrypoints:
+- `display_command(argv, *, run=False) -> list[str]` — one line per step; empty for a
+  language without a compile step
+
+Notes:
+- the printed command is the judge's own and runs as printed from the directory holding
+  the source file: executables print by name, `/sandbox/...` paths print relative to the
+  directory each step runs in, and a sandbox binary runs as `./name`
+- a `sh -c` script prints one line per top-level step (split by `shell_steps.split_steps`,
+  so quoted or nested separators and compound commands stay whole), **setup steps included**, because
+  later steps depend on what they create (C# publishes with the `NuGet.Config` its script
+  writes; Swift builds from the `Package.swift` its script writes). Steps stay shell text,
+  so quoting, redirections, and command substitutions survive; a `cd` in the script moves
+  the directory later paths are relative to (Swift's final copy targets `../solution`)
+- a script that ends in another directory gets a final `cd` back (`cd ..` for Swift and
+  Scala). The judge runs compile and run in separate processes, but a contestant pasting
+  both into one shell would otherwise run from the wrong directory
+- `cd`, `pushd`, and `popd` are followed, also when they come from a `;`-joined step. A
+  directory the text cannot tell (`cd "$(mktemp -d)"`, `cd -`, `cd` alone, a path outside
+  the sandbox) wraps the whole script in a `( … )` subshell instead, which returns to the
+  start whatever happened inside; paths after it stay relative to the last known directory
+- nothing here names a language: the rules act on the stored command's shape, and the
+  tests run them over every language in the default registry, so a new language is
+  covered without new code or tests
+
+---
+
+## `shell_steps.py`
+
+Purpose:
+- split a POSIX shell script into the steps a person would type one by one, for display;
+  used by `language_command_display.py`
+
+Canonical location:
+- `shared/services/shell_steps.py`
+
+Main entrypoints:
+- `split_steps(script) -> list[str]` — the top-level steps, stripped, empty ones dropped
+
+Notes:
+- splits at `&&`, `;`, and newlines only where the shell separates two commands: never
+  inside single or double quotes, backslash escapes, `$(...)`, `(...)`, or backticks,
+  and never inside a compound command (`if … fi`, `for`/`while`/`until … done`,
+  `case … esac`, `{ … }`), recognized only at command position
+- `||` and `|` never split: a fallback or a pipeline belongs to the command it follows
+- a presentation lexer, not a shell parser: anything it does not recognize stays inside a
+  step rather than being cut
+- flags are kept verbatim
 
 ---
 
@@ -3409,6 +3573,15 @@ Main entrypoints:
 
 ## `scoreboard_cache.py`
 
+`scoreboard_snapshot_key` builds versioned keys from viewer, phase, scoring-policy
+fingerprint, and the existing contest-report generation. Public live snapshots
+expire after 180 s; full, frozen, and released-final snapshots expire after 5 s.
+`invalidate_scoreboard_cache` and `invalidate_contest_result_caches` both rotate
+that generation and delete legacy live/final keys. Legacy frozen/final keys are
+retained only for cleanup and are never read by the Web service. A verdict for
+an eligible pre-freeze submission can update both public boards during silence;
+post-freeze submissions stay pending. Released-final corrections invalidate too.
+
 Purpose:
 - scoreboard cache invalidation helpers shared by web, the autojudge worker, and
   contest purge
@@ -3492,11 +3665,9 @@ Why it is shared:
   other on the staff's screen
 
 Why the answer is **not** carried on `ScoreboardSnapshot`:
-- that projection is cached under keys written once and never invalidated (the
-  frozen and final scoreboards in `scoreboard_cache.py`), so a presence flag
-  stored inside one would freeze along with the standings and stay permanently
-  wrong. Each surface reads this beside its snapshot and merges the two at
-  render time
+- presence has its own short lifetime, separate from result-cache generations
+  and scoring policy. Each surface reads it beside its snapshot and merges the
+  two at render time
 
 ---
 
@@ -3535,7 +3706,7 @@ Key types and functions:
   and participant-facing rules summaries consume this helper, so displayed
   rules cannot drift from scoreboard behavior
 - `compute_icpc(contest, teams, problems, submissions, judgments, freeze_at_seconds, viewer_sees_frozen)` — pure standings calculation; honors per-contest `wa_penalty`, `accept_pe`, and `ce_adds_penalty`, the strict freeze predicate (`timestamp_seconds > freeze_at_seconds`), pending cells, position-based tied ranks, and first-balloon marking ordered by `(timestamp_seconds, created_at, id)`
-- `snapshot_to_dict(snapshot)` / `snapshot_from_dict(data)` — JSON-compatible cache serialization; tolerant of legacy payloads missing `team_fullname`, `is_first_balloon`, or `last_accepted_seconds` (a payload carrying the pre-seconds `last_accepted_minutes` is widened back to seconds, so a permanently stored frozen or final snapshot stays comparable with freshly computed rows)
+- `snapshot_to_dict(snapshot)` / `snapshot_from_dict(data)` — JSON-compatible cache serialization; tolerant of legacy payloads missing `team_fullname`, `is_first_balloon`, or `last_accepted_seconds` (a payload carrying the pre-seconds `last_accepted_minutes` is widened back to seconds, keeping older snapshot payloads comparable with freshly computed rows)
 
 ### Ranking rules
 
@@ -4721,3 +4892,13 @@ answers from a **per-process memo** rather than rebuilding the ZIP in a worker t
   costs a bodyless `304` (via `StaticFiles.is_not_modified`, as the image helper does), and a
   redeploy is picked up on the next request. `private` because the routes are authenticated.
 - `clear_sample_problem_package_memo()` exists for tests only.
+
+
+## `render_problem_image.py`
+
+`render_problem_image(content_base64, mime, caption)` normalizes an optional
+problem figure for Web booklet and Arena print jobs. It accepts the existing
+PNG, JPEG, GIF, and WebP MIME types, validates base64, and returns the template
+image descriptor plus the corresponding image bytes. Missing or invalid images
+are omitted. Producers embed the same figure through the renderer's shared
+problem template; the renderer infers MIME from the validated file extension.

@@ -38,6 +38,7 @@ from arena.services.arena_problem_set_service import (
     _needs_feedback,
     _set_problem_ids,
 )
+from arena.services.judgment_diagnostic_service import participant_compile_log
 from arena.services.output_diff import (
     EXPECTED_PREFIX_BYTES,
     OUTPUT_MISMATCH_VERDICTS,
@@ -257,7 +258,7 @@ async def _most_recent_rows_for_set(
                 created_at=row.created_at,
                 judgment_id=row.judgment_id,
                 verdict=row.final_verdict,
-                compile_log=row.compile_log,
+                compile_log=participant_compile_log(row.compile_log),
                 student_name=row.student_name,
                 source_code=row.source_code or "",
                 ai_response=row.ai_response,
@@ -396,7 +397,7 @@ async def get_batch_feedback_data(
                 submitted_at=row.created_at,
                 highlight_language=highlight_language,
                 source_code=row.source_code,
-                compile_log=row.compile_log,
+                compile_log=participant_compile_log(row.compile_log),
                 test_result=test_result,
                 ai_review=ai_review,
                 existing_feedback_text=row.feedback_text,

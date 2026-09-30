@@ -179,6 +179,10 @@ class JobNotDispatchable(LookupError):
     """
 
 
+class JobIdentityNotFound(LookupError):
+    """Raised only when a dequeued id does not exist in the requested domain."""
+
+
 class JudgmentOwnershipLost(RuntimeError):
     """Raised when this attempt no longer holds the judgment's claim.
 
@@ -294,6 +298,17 @@ class QueuedArenaSubmission:
 
 
 @dataclass(frozen=True)
+class ArenaSubmissionRecoveryIdentity:
+    """Lightweight Arena identity used to rebuild queue state safely."""
+
+    judgment_id: str
+    submission_id: str
+    user_id: str
+    problem_id: str
+    language_id: str
+
+
+@dataclass(frozen=True)
 class RecoverableSubmissionJob:
     """A non-terminal submission judgment that can be re-enqueued at startup."""
 
@@ -322,7 +337,7 @@ class RecoverableArenaSubmissionJob:
     """A non-terminal Arena submission judgment that can be re-enqueued."""
 
     status: JudgmentStatus
-    payload: QueuedArenaSubmission
+    payload: ArenaSubmissionRecoveryIdentity | QueuedArenaSubmission
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,15 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  A flowing Markdown document on A4 pages.
+#}
+{% extends "_base.html" %}
+{% block body %}
+    <main class="noca-print-document">
+        <div class="noca-markdown noca-print-markdown">{{ markdown }}</div>
+    </main>
+{% endblock body %}

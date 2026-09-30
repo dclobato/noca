@@ -130,7 +130,7 @@ if job_kind == "profiling" and tonumber(score) > profiling_cutoff then
 end
 local requeue_count = tonumber(redis.call("HGET", KEYS[3], "requeue_count") or "0") or 0
 if requeue_count >= max_requeues then
-    if job_kind == "custom_validator_validation" or job_kind == "solution_test" then
+    if job_kind == "custom_validator_validation" or job_kind == "solution_test" or job_kind == "arena_submission" then
         redis.call("HSET", KEYS[3], "requeue_count", requeue_count, "reaper_dropped", "true")
     else
         redis.call("DEL", KEYS[3])

@@ -1,0 +1,90 @@
+#  NOCA -- Next Online Contest Administrator
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+"""Authenticated Arena problem printing through the PDF renderer."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from arena.config import settings
+from arena.database import get_db
+from arena.dependencies.auth import require_arena_user
+from arena.dependencies.problem_export_rate_limit import arena_problem_export_rate_limit
+from arena.dependencies.user_read_rate_limit import arena_user_read_rate_limit
+from arena.models.arena_users import ArenaUser
+from arena.services.problem_browse_service import get_enabled_problem_by_number
+from arena.services.problem_print_service import ProblemPrintError, build_problem_print_spec, ensure_problem_pdf
+from shared.http_params import DbId
+from shared.services.render_spool import RenderSpool
+
+router = APIRouter(
+    tags=["arena-problems"],
+    dependencies=[Depends(arena_user_read_rate_limit), Depends(arena_problem_export_rate_limit)],
+)
+
+
+@router.get("/problems/{arena_number:dbid}/print", response_class=FileResponse, name="arena_problem_print")
+async def arena_problem_print(
+    request: Request,
+    arena_number: DbId,
+    current_user: Annotated[ArenaUser, Depends(require_arena_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> FileResponse:
+    """Open an accessible problem's A4 PDF in the browser.
+
+    Args:
+        request: The current HTTP request.
+        arena_number: The public Arena problem number.
+        current_user: The authenticated viewer.
+        session: Database session used to check access and snapshot content.
+
+    Returns:
+        An inline PDF rendered and cached by the renderer worker.
+    """
+    result = await get_enabled_problem_by_number(
+        session,
+        arena_number,
+        viewer_id=current_user.id,
+        viewer_role=current_user.role,
+        viewer_can_edit=current_user.can_edit,
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail="Problem not found")
+    if settings.SPOOL_DIR is None:
+        raise HTTPException(status_code=503, detail="PDF rendering is not configured.")
+    problem, author = result
+    try:
+        spec = await build_problem_print_spec(
+            session,
+            problem,
+            author,
+            brand_name=settings.BRAND_NAME,
+            testcase_dir=settings.PROBLEM_TESTCASE_DIR,
+        )
+        # The job is now plain data. Release the read transaction before waiting
+        # for a worker rather than holding a database connection in the queue.
+        await session.rollback()
+        path = await ensure_problem_pdf(
+            request.app.state.valkey_runtime,
+            RenderSpool(settings.SPOOL_DIR),
+            spec,
+            ttl_seconds=settings.RENDER_JOB_TTL_SECONDS,
+        )
+    except (ProblemPrintError, OSError) as exc:
+        detail = str(exc) if isinstance(exc, ProblemPrintError) else "The problem PDF is temporarily unavailable."
+        raise HTTPException(status_code=503, detail=detail, headers={"Retry-After": "5"}) from exc
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        filename=f"arena-problem-{arena_number}.pdf",
+        content_disposition_type="inline",
+        headers={"Cache-Control": "private, no-store"},
+    )

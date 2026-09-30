@@ -125,7 +125,9 @@ The snapshot defaults to the global scope; a validated site scope filters teams
 and submissions before scoring. Animator loads `release_scoreboard_after_end` into
 its immutable contest record: post-freeze submissions stay hidden while the
 contest runs and after an unreleased end, while an ended, released contest
-scores every final result and reports `is_frozen=false`, matching Web. The
+scores every final result and reports `is_frozen=false`, matching Web. Before
+release, verdicts for pre-freeze submissions can still settle during full
+silence on both public boards; later submissions remain pending. The
 final presentation keeps the existing **Ended** timer state, hides the
 connection badge, and starts neither SSE nor polling.
 
@@ -335,10 +337,10 @@ default, far too coarse to tell an occupied seat from an empty one. A Valkey
 outage reports everyone offline, which lands back on the sign-in window alone
 rather than on a screen of false alarms.
 
-The flag is deliberately **not** carried on `ScoreboardSnapshot`. That
-projection is cached under the `:frozen` and `:final` keys, which are written
-once and never invalidated, so a presence flag stored inside one would freeze
-along with the standings and stay permanently wrong. Web reads it beside the
+The flag is deliberately **not** carried on `ScoreboardSnapshot`.
+Presence has a separate lifetime from result snapshots. Web uses versioned
+phase/policy/generation keys with bounded TTLs, so presence decoration remains
+independent of result invalidations. Web reads it beside the
 snapshot, on the existing short-lived display-cache entry; the animator carries
 it as `absent` on its own `TeamStandingResponse` and computes it only
 while `is_running_at` holds, which keeps it out of the long-lived

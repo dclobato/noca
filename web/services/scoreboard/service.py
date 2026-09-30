@@ -18,12 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
 from shared.enumerations import JudgmentStatus, RoleEnum
+from shared.services.contest_report_cache import get_contest_report_generation
 from shared.services.scoreboard_cache import (
     invalidate_contest_result_caches,
-    scoreboard_final_key,
     scoreboard_frozen_key,
-    scoreboard_full_key,
-    scoreboard_public_key,
+    scoreboard_snapshot_key,
 )
 from shared.services.scoreboard_projection import (
     ScoreboardSnapshot,
@@ -88,24 +87,9 @@ class ScoreboardService:
         """Return a cached scoreboard snapshot or compute a fresh one."""
         is_full = viewer_role in ("admin", "judge")
 
-        if not is_full and contest.is_scoreboard_frozen:
-            frozen_key = scoreboard_frozen_key(str(contest.id))
-            try:
-                cached = await valkey.get(frozen_key)
-                if cached is not None:
-                    return snapshot_from_dict(json.loads(cached))
-            except Exception as exc:
-                logger.warning("Frozen scoreboard cache read failed for %s: %s", frozen_key, exc)
-
-            snapshot = await self.compute_standings(contest, viewer_role, db)
-            try:
-                await valkey.set(frozen_key, json.dumps(snapshot_to_dict(snapshot)))
-            except Exception as exc:
-                logger.warning("Frozen scoreboard cache write failed for %s: %s", frozen_key, exc)
-            return snapshot
-
-        cache_key = scoreboard_full_key(str(contest.id)) if is_full else scoreboard_public_key(str(contest.id))
-        ttl = _TTL_FULL_S if is_full else _TTL_PUBLIC_S
+        phase = "frozen" if contest.is_scoreboard_frozen else "live"
+        cache_key = await self._snapshot_key(contest, "full" if is_full else "public", phase, valkey)
+        ttl = _TTL_FULL_S if is_full or contest.is_scoreboard_frozen else _TTL_PUBLIC_S
 
         try:
             cached = await valkey.get(cache_key)
@@ -127,8 +111,8 @@ class ScoreboardService:
         db: AsyncSession,
         valkey: Any,
     ) -> ScoreboardSnapshot:
-        """Return the permanent final scoreboard or compute and store it."""
-        cache_key = scoreboard_final_key(str(contest.id))
+        """Return released standings, allowing later corrections to reach every viewer."""
+        cache_key = await self._snapshot_key(contest, "final", "released", valkey)
 
         try:
             cached = await valkey.get(cache_key)
@@ -141,7 +125,7 @@ class ScoreboardService:
         snapshot.is_frozen = False
 
         try:
-            await valkey.set(cache_key, json.dumps(snapshot_to_dict(snapshot)))
+            await valkey.set(cache_key, json.dumps(snapshot_to_dict(snapshot)), ex=_TTL_FULL_S)
         except Exception as exc:
             logger.warning("Final scoreboard cache write failed for %s: %s", cache_key, exc)
 
@@ -150,6 +134,26 @@ class ScoreboardService:
         except Exception as exc:
             logger.warning("Frozen scoreboard cache deletion failed for %s: %s", contest.id, exc)
         return snapshot
+
+    async def _snapshot_key(self, contest: Contest, view: str, phase: str, valkey: Any) -> str:
+        """Build a policy-specific key under the shared result generation."""
+        generation = await get_contest_report_generation(valkey, str(contest.id))
+        # An unavailable generation gets a fresh key that cannot hit old data.
+        from uuid import uuid4
+
+        return scoreboard_snapshot_key(
+            str(contest.id),
+            view,
+            phase,
+            generation if generation is not None else uuid4().hex,
+            start_time=contest.start_time,
+            duration_minutes=contest.duration_minutes,
+            freeze_minutes=contest.stop_updating_scoreboard,
+            wa_penalty=contest.wa_penalty,
+            accept_pe=contest.accept_pe,
+            ce_adds_penalty=contest.ce_adds_penalty,
+            released=contest.release_scoreboard_after_end,
+        )
 
     async def invalidate_cache(self, contest_id: str, valkey: Any) -> None:
         """Invalidate the short-lived scoreboard cache keys for a contest."""

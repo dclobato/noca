@@ -136,7 +136,7 @@ async def view(
     During the contest: admin/judge see the live scoreboard; others see the frozen view.
 
     After the contest ends:
-    - If ``Contest.release_scoreboard_after_end`` is True: everyone sees the permanent
+    - If ``Contest.release_scoreboard_after_end`` is True: everyone sees the released
       final scoreboard (all results revealed, "Contest Final Scoreboard" badge).
     - Otherwise: everyone sees the frozen scoreboard ("SCOREBOARD FROZEN" badge).
     """

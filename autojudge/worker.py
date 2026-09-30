@@ -57,11 +57,11 @@ from autojudge.queue_ops import (
     Valkey_Client,
     dequeue_job_id,
     get_job_kind,
-    remove_from_inflight,
 )
 from autojudge.reaper import reaper_loop as _reaper_loop_impl
 from autojudge.reconcile import reconcile_loop as _reconcile_loop
 from autojudge.reconcile import reconcile_queue_state as _reconcile_queue_state
+from autojudge.worker_cooldown import OperationalCooldown
 from shared.app_logging import log_settings
 from shared.language_registry import registry_from_rows
 from shared.services.startup_wait import wait_for_db, wait_for_valkey
@@ -162,6 +162,7 @@ async def _worker_loop(
     executor: ThreadPoolExecutor,
     wid: str,
     pause_flag: LivePauseFlag,
+    operational_cooldown: OperationalCooldown | None = None,
 ) -> None:
     """
     Single worker coroutine — runs until shutdown_event is set.
@@ -182,8 +183,15 @@ async def _worker_loop(
         pause_flag: Live pause state shared by all worker slots.
     """
     logger.info("- Worker slot %s started", slot)
+    cooldown = operational_cooldown or OperationalCooldown(
+        base_seconds=settings.REAPER_INTERVAL_S,
+        maximum_seconds=settings.REAPER_STALE_THRESHOLD_MINUTES * 60,
+    )
 
     while not shutdown_event.is_set():
+        await cooldown.wait(shutdown_event)
+        if shutdown_event.is_set():
+            break
         if pause_flag.paused:
             await asyncio.sleep(1)
             continue
@@ -208,26 +216,38 @@ async def _worker_loop(
             await valkey.zadd(settings.queue_inflight_times_key, {job_id: _time.time()})
         except Exception as exc:
             logger.warning(f"Worker slot {slot}: failed to record inflight timestamp for job {job_id}: {str(exc)}")
+            cooldown.note_failure()
+            continue
 
         try:
             kind = await get_job_kind(valkey, job_id)
         except Exception as exc:
             logger.warning(f"Worker slot {slot}: failed to read job kind for {job_id}: {str(exc)}")
-            await remove_from_inflight(valkey, job_id)
+            cooldown.note_failure()
             continue
 
-        async with open_db(db_engine) as db:
-            await _dispatch_job(
-                job_id=job_id,
-                job_kind=kind,
-                db=db,
-                valkey=valkey,
-                pool_manager=pool_manager,
-                language_registry=language_registry,
-                docker_client=docker_client,
-                executor=executor,
-                wid=wid,
+        try:
+            async with open_db(db_engine) as db:
+                await _dispatch_job(
+                    job_id=job_id,
+                    job_kind=kind,
+                    db=db,
+                    valkey=valkey,
+                    pool_manager=pool_manager,
+                    language_registry=language_registry,
+                    docker_client=docker_client,
+                    executor=executor,
+                    wid=wid,
+                    operational_cooldown=cooldown,
+                )
+        except Exception as exc:
+            logger.exception(
+                "Worker slot %s could not open or use its database session for job %s: %s",
+                slot,
+                job_id,
+                exc,
             )
+            cooldown.note_failure()
 
     logger.info(f"Worker slot {slot} stopped")
 
@@ -353,6 +373,10 @@ async def run_worker() -> None:
             await _reconcile_queue_state(db, valkey, phase="Startup")
 
         pause_flag = LivePauseFlag()
+        operational_cooldown = OperationalCooldown(
+            base_seconds=settings.REAPER_INTERVAL_S,
+            maximum_seconds=settings.REAPER_STALE_THRESHOLD_MINUTES * 60,
+        )
         command_secret = settings.WORKER_COMMAND_SECRET
         if command_secret:
             await _restore_startup_pause_state(db_engine, wid, pause_flag)
@@ -391,6 +415,7 @@ async def run_worker() -> None:
                     executor=executor,
                     wid=wid,
                     pause_flag=pause_flag,
+                    operational_cooldown=operational_cooldown,
                 ),
                 name=f"worker-slot-{i}",
             )

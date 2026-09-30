@@ -442,6 +442,29 @@ loop when `NOCA_WORKER_COMMAND_SECRET` is set.
 
 Single replica by design: the pace is per process.
 
+### `renderer/`
+
+The renderer module is a standalone async worker that renders spooled Markdown
+jobs to A4 PDF in headless Chromium. It runs the dequeue loop over
+`render:queue:pending` and the heartbeat and worker-presence loops. It has no
+database connection, no HTTP surface, and no pause/resume loop.
+
+- `worker.py`: `main` / `run_renderer_worker` entrypoint for `noca-renderer`;
+  `process_job` skips a job past its deadline, reuses a cached PDF, and
+  otherwise prints the job and publishes it to the spool cache, or leaves a
+  failure note
+- `browser.py`: `PdfPrinter`, one long-lived Chromium with a fresh context per
+  job, request interception, and the page ceiling
+- `page.py`: builds the print page from `templates/` and resolves the asset
+  allowlist served under the fictitious render origin
+- `static/print.js` / `static/print.css`: render the Markdown through the shared
+  pipeline, signal completion, and set the A4 print layout
+- `config.py` / `healthcheck.py`: `NOCA_SPOOL_DIR`, the `NOCA_RENDERER_*` knobs,
+  and the container probe
+
+Several replicas may share one spool and queue. See
+[ARCHITECTURE_RENDERER.md](ARCHITECTURE_RENDERER.md).
+
 ### `healthmonitor/`
 
 The healthmonitor module is a standalone FastAPI server (default port 8002) with a
@@ -632,6 +655,12 @@ Current usage:
 - `autojudge` reads problem test case files during execution
 
 The filesystem contract matters because the database stores the metadata and ordinals, while the actual test case bytes live on disk using stable ordinal-based filenames.
+
+A separate root, `NOCA_SPOOL_DIR`, is shared by `web` and the `renderer` worker
+only. Web writes render jobs to `jobs/<hash>/` and reads PDFs from
+`cache/<hash>.pdf`; the renderer does the reverse. It holds only derived,
+disposable data and is never nested inside the problem storage roots. See
+[ARCHITECTURE_RENDERER.md](ARCHITECTURE_RENDERER.md).
 
 ## 3. Judging architecture
 

@@ -147,6 +147,9 @@ def build_contest_rules_summary(contest: Contest) -> ContestRulesSummary:
     local_start = contest.local_start_time
     local_freeze = local_start + timedelta(minutes=contest.stop_updating_scoreboard)
     local_blind = local_start + timedelta(minutes=contest.stop_answers_after)
+    # A contest that spans days needs the date on its freeze and blind moments,
+    # or "22:12" cannot say which day the scoreboard freezes on.
+    clock = "%Y-%m-%d %H:%M" if contest.local_end_time.date() != local_start.date() else "%H:%M"
 
     return ContestRulesSummary(
         printing_enabled=bool(contest.allow_print_requests),
@@ -154,8 +157,8 @@ def build_contest_rules_summary(contest: Contest) -> ContestRulesSummary:
         start_time_text=local_start.strftime("%Y-%m-%d %H:%M"),
         end_time_text=contest.local_end_time.strftime("%Y-%m-%d %H:%M"),
         timezone_text=contest.contest_timezone,
-        freeze_at_text=f"{local_freeze:%H:%M} (after {contest.stop_updating_scoreboard} min)",
-        blind_at_text=f"{local_blind:%H:%M} (after {contest.stop_answers_after} min)",
+        freeze_at_text=f"{local_freeze.strftime(clock)} (after {contest.stop_updating_scoreboard} min)",
+        blind_at_text=f"{local_blind.strftime(clock)} (after {contest.stop_answers_after} min)",
         wa_penalty_minutes=int(contest.wa_penalty),
         penalty_verdicts=tuple(
             verdict.value for verdict in penalizing_verdicts(contest.accept_pe, contest.ce_adds_penalty)

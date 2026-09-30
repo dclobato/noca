@@ -16,7 +16,10 @@ same keys.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+from datetime import datetime
 from typing import Any
 
 from shared.services.contest_report_cache import invalidate_contest_report_cache
@@ -37,23 +40,49 @@ def scoreboard_public_key(contest_id: str) -> str:
 
 
 def scoreboard_frozen_key(contest_id: str) -> str:
-    """Cache key for the public view locked at freeze time (no TTL).
-
-    Written once when the scoreboard first freezes and kept until the admin
-    releases the final standings or changes ``stop_updating_scoreboard``.
-    Regular cache invalidation (new verdicts, new submissions) does NOT touch
-    this key so the snapshot remains completely static during the freeze window.
-    """
+    """Legacy frozen key, retained for cleanup but never read by the service."""
     return f"{_PREFIX}:{contest_id}:frozen"
 
 
 def scoreboard_final_key(contest_id: str) -> str:
-    """Cache key for the permanently released final scoreboard (no TTL)."""
+    """Legacy final key, retained for cleanup but never read by the service."""
     return f"{_PREFIX}:{contest_id}:final"
 
 
+def scoreboard_snapshot_key(
+    contest_id: str,
+    view: str,
+    phase: str,
+    generation: str,
+    *,
+    start_time: datetime,
+    duration_minutes: int,
+    freeze_minutes: int,
+    wa_penalty: int,
+    accept_pe: bool,
+    ce_adds_penalty: bool,
+    released: bool,
+) -> str:
+    """Key snapshots by policy and the existing contest-result generation.
+
+    Generation rotation avoids scanning Valkey on every verdict. Old data
+    expires naturally, including a computation racing an invalidation.
+    """
+    policy = [
+        start_time.isoformat(),
+        duration_minutes,
+        freeze_minutes,
+        wa_penalty,
+        accept_pe,
+        ce_adds_penalty,
+        released,
+    ]
+    fingerprint = hashlib.sha256(json.dumps(policy).encode()).hexdigest()[:16]
+    return f"scoreboard:v2:{contest_id}:{view}:{phase}:{fingerprint}:{generation}"
+
+
 async def invalidate_scoreboard_cache(valkey: Any, contest_id: str) -> None:
-    """Delete both scoreboard cache keys for *contest_id*. Best-effort.
+    """Invalidate current snapshots and retire legacy live/final entries. Best-effort.
 
     Accepts any object with an async ``delete(*keys)`` method — works with
     both ``shared.services.valkey_service.ValkeyRuntime`` and a raw
@@ -64,14 +93,16 @@ async def invalidate_scoreboard_cache(valkey: Any, contest_id: str) -> None:
         contest_id: The contest UUID string whose cache should be cleared.
     """
     try:
-        await valkey.delete(scoreboard_full_key(contest_id), scoreboard_public_key(contest_id))
+        await valkey.delete(
+            scoreboard_full_key(contest_id), scoreboard_public_key(contest_id), scoreboard_final_key(contest_id)
+        )
     except Exception as exc:
         logger.warning(
             f"Scoreboard cache for contest 'contest_id' invalidation failed (best-effort, ignored): {str(exc)}"
         )
+    await invalidate_contest_report_cache(valkey, contest_id)
 
 
 async def invalidate_contest_result_caches(valkey: Any, contest_id: str) -> None:
     """Invalidate scoreboard snapshots and rotate the report generation."""
     await invalidate_scoreboard_cache(valkey, contest_id)
-    await invalidate_contest_report_cache(valkey, contest_id)

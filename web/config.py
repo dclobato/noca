@@ -10,9 +10,10 @@ from ipaddress import ip_address, ip_network
 from pathlib import Path
 
 from pydantic import DirectoryPath, Field, ValidationInfo, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import SettingsConfigDict
 
 from shared.enumerations import Environment
+from shared.render_settings import RenderProducerSettings
 from shared.services.imageprocessing_service import MAX_IMAGE_FILE_SIZE
 from shared.services.testcase_files import CONTEST_TC_SUBDIR
 from shared.session_keepalive import (
@@ -23,7 +24,7 @@ from shared.session_keepalive import (
 from web.audio_upload_limits import DEFAULT_AUDIO_MAX_FILE_SIZE, MAX_AUDIO_FILE_SIZE
 
 
-class Settings(BaseSettings):
+class Settings(RenderProducerSettings):
     model_config = SettingsConfigDict(
         env_prefix="NOCA_",
         env_file=".env",

@@ -223,6 +223,27 @@ arena_submission_judgments = Table(
             "was taken over by a reaper requeue cannot mutate the run."
         ),
     ),
+    Column(
+        "operational_attempt_count",
+        Integer,
+        nullable=False,
+        server_default=text("0"),
+        comment="Durable number of Arena judge attempts claimed for infrastructure recovery.",
+    ),
+    Column(
+        "last_operational_reason",
+        String(32),
+        nullable=True,
+        comment="Low-cardinality reason for the latest infrastructure failure; never a traceback.",
+    ),
+    Column("retry_not_before", DateTime(timezone=True), nullable=True),
+    Column("held_at", DateTime(timezone=True), nullable=True),
+    Column(
+        "hold_reason",
+        String(32),
+        nullable=True,
+        comment="Machine-readable reason for an operator-recoverable hold.",
+    ),
     Column("started_at", DateTime(timezone=True), nullable=True),
     Column("finished_at", DateTime(timezone=True), nullable=True),
     _created_at_column(),

@@ -22,6 +22,7 @@ _storage_label = _xdist_worker or "serial"
 _test_run_id = os.environ.setdefault("NOCA_TEST_RUN_ID", str(os.getpid()))
 _tmp_stmt = tempfile.mkdtemp(prefix=f"noca-test-statements-{_storage_label}-")
 _tmp_tc = tempfile.mkdtemp(prefix=f"noca-testcases-{_storage_label}-")
+_tmp_spool = tempfile.mkdtemp(prefix=f"noca-render-spool-{_storage_label}-")
 
 os.environ.setdefault("NOCA_DB_USER", "test")
 os.environ.setdefault("NOCA_DB_PASSWORD", "test")
@@ -54,9 +55,11 @@ if _xdist_worker:
     # reconcile another worker's in-flight filesystem artifacts.
     os.environ["NOCA_WEB_PROBLEM_STATEMENT_DIR"] = _tmp_stmt
     os.environ["NOCA_PROBLEM_TESTCASE_DIR"] = _tmp_tc
+    os.environ["NOCA_SPOOL_DIR"] = _tmp_spool
 else:
     os.environ.setdefault("NOCA_WEB_PROBLEM_STATEMENT_DIR", _tmp_stmt)
     os.environ.setdefault("NOCA_PROBLEM_TESTCASE_DIR", _tmp_tc)
+    os.environ.setdefault("NOCA_SPOOL_DIR", _tmp_spool)
 os.environ.setdefault("NOCA_VALKEY_SERVER", "127.0.0.1")
 os.environ.setdefault("NOCA_VALKEY_PORT", "6379")
 # Each pytest-xdist worker gets its own Valkey logical DB so per-test

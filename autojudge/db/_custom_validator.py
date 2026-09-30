@@ -353,14 +353,54 @@ class _CustomValidatorMixin(_ArenaSolverMixin):
         await self._conn.commit()
         return bool(result.rowcount)
 
-    async def contain_arena_validator_crash(self, problem_id: str, triggering_judgment_id: str) -> list[str]:
-        """Disable a crashed validator/problem and fail other queued judgments."""
+    async def contain_arena_validator_crash(
+        self,
+        problem_id: str,
+        triggering_judgment_id: str,
+        *,
+        attempt_token: str | None = None,
+        validator_language_id: str | None = None,
+        validator_source: str | None = None,
+        queued_message: str = "Custom validator disabled after repeated runtime failure.",
+        owner_message: str = "The validator failed twice without a clean exit. Upload new source.",
+    ) -> list[str]:
+        """Disable the still-active broken validator and fail queued judgments."""
         now = _utcnow()
-        await self._conn.execute(
+        if attempt_token is not None:
+            triggering_id = await self._conn.scalar(
+                select(arena_submission_judgments.c.id)
+                .where(
+                    self._claim_predicate(
+                        AttemptClaim(arena_submission_judgments, triggering_judgment_id, attempt_token)
+                    ),
+                    arena_submission_judgments.c.status.in_(
+                        (JudgmentStatus.DISPATCHED.value, JudgmentStatus.JUDGING.value)
+                    ),
+                )
+                .with_for_update()
+            )
+            if triggering_id is None:
+                await self._conn.rollback()
+                raise JudgmentOwnershipLost(
+                    f"Arena judgment {triggering_judgment_id} is no longer owned by this attempt"
+                )
+
+        validator_predicates = [
+            arena_problem_custom_validators.c.problem_id == problem_id,
+            arena_problem_custom_validators.c.active_state == CustomValidatorActiveState.VALID,
+        ]
+        if validator_language_id is not None:
+            validator_predicates.append(arena_problem_custom_validators.c.active_language_id == validator_language_id)
+        if validator_source is not None:
+            validator_predicates.append(arena_problem_custom_validators.c.active_source == validator_source)
+        validator_update = await self._conn.execute(
             update(arena_problem_custom_validators)
-            .where(arena_problem_custom_validators.c.problem_id == problem_id)
+            .where(*validator_predicates)
             .values(active_state=CustomValidatorActiveState.RUNTIME_FAILED, updated_at=now)
         )
+        if validator_update.rowcount == 0:
+            await self._conn.rollback()
+            return []
         owner_id = await self._conn.scalar(
             update(arena_problems)
             .where(arena_problems.c.id == problem_id)
@@ -388,7 +428,7 @@ class _CustomValidatorMixin(_ArenaSolverMixin):
                 .where(arena_submission_judgments.c.id.in_(queued_ids))
                 .values(
                     status=JudgmentStatus.FAILED.value,
-                    error_message="Custom validator disabled after repeated runtime failure.",
+                    error_message=queued_message,
                     finished_at=now,
                 )
             )
@@ -402,7 +442,7 @@ class _CustomValidatorMixin(_ArenaSolverMixin):
                 user_id=str(owner_id),
                 notification_kind=ArenaNotificationKind.CUSTOM_VALIDATOR_DISABLED,
                 title="Custom validator disabled",
-                message="The validator failed twice without a clean exit. Upload new source.",
+                message=owner_message,
                 target_url=f"/admin/problems/{problem_id}/edit",
                 source_ref=f"custom-validator-disabled:{problem_id}",
                 context={"problem_id": problem_id, "judgment_id": triggering_judgment_id},

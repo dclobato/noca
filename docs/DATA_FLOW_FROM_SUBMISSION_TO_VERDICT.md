@@ -106,8 +106,13 @@ mass rejudge actions (Web's limit-change batches, Arena's `rejudge-all`) are
 idempotent -- a batch row is consumed once, and Arena skips any submission
 whose judgment is still in flight -- and sit behind a per-problem cooldown, so
 a repeated request never stacks duplicate jobs on either queue.
-Judge-side failures transition the judgment to `FAILED`; they do not become
-contestant verdicts or publish final-verdict events.
+Broken problem assets transition the affected judgment to `FAILED` without a
+contestant verdict and contain the problem for administrator repair. Worker
+infrastructure failures follow a different path: the attempt aborts, no
+completion event or notification is published, and the judgment remains
+non-terminal for bounded recovery. Dispatch resets partial case results before
+each retry. After retry exhaustion the judgment stays on an explicit operator
+hold rather than becoming `FAILED` or disappearing.
 
 An Arena rejudge has a side effect beyond the verdict itself. Every Arena
 judgment that finishes with a verdict or `FAILED` reconciles the submitter's `arena_problem_solvers` row against

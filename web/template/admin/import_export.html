@@ -1,8 +1,20 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
 {% extends "_base.html" %}
 {% from "_macros.html" import admin_breadcrumb, render_icon with context %}
 {% block title_suffix %}
     - Export/Import
 {% endblock title_suffix %}
+{% block extra_head %}
+    {# The problem booklet card loads and polls its status through HTMX. #}
+    <script src="{{ request.url_for('static_vendor', path='htmx.min.js') }}"
+            defer></script>
+{% endblock extra_head %}
 {% block breadcrumb %}
     {% call admin_breadcrumb() %}
         Export/Import
@@ -59,6 +71,32 @@
                             {{ render_icon(icon="description", classes="me-1") }}
                             Download events
                         </a>
+                    </div>
+                </div>
+                <div class="card shadow-sm mt-4">
+                    <div class="card-body">
+                        <h5 class="card-title d-flex align-items-center gap-2">
+                            {{ render_icon(icon="picture_as_pdf", filled=True, classes="fs-4") }}
+                            Problem booklet
+                        </h5>
+                        <p class="text-muted small mb-3">
+                            Generate an A4 PDF with a cover page, a page of contest rules and
+                            language compile/run commands (both in English), and then every
+                            problem as authored, with its public samples. Uploaded PDF statements
+                            are inserted as they are, scaled to A4, and their samples start on
+                            the next page.
+                        </p>
+                        <p class="text-muted small mb-3">
+                            Rendering runs in the background. The booklet reflects the contest
+                            settings at the moment it is generated; generate it again after
+                            changing them.
+                        </p>
+                        <div id="booklet-status"
+                             hx-get="{{ request.url_for('problem_booklet_status', slug=contest.login_slug) }}"
+                             hx-trigger="load"
+                             hx-swap="outerHTML">
+                            <span class="text-muted small">Checking booklet status…</span>
+                        </div>
                     </div>
                 </div>
             </div>

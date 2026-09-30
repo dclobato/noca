@@ -8,7 +8,7 @@
 #
 # Internal build artifact — NOT a runtime contract image.
 # Shared base for webapp, arena, autojudge, rating, aiassistant, mailer, healthmonitor,
-# and animator service images.
+# animator, and renderer service images.
 # Holds only package-independent layers; the per-service uv sync
 # and source COPY steps remain in each service Dockerfile.
 #
@@ -41,7 +41,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock alembic.ini /app/
 
 RUN mkdir -p /tmp/uv-cache /app/shared /app/web /app/arena /app/autojudge \
-    /app/rating /app/aiassistant /app/mailer /app/healthmonitor /app/animator /app/scripts
+    /app/rating /app/aiassistant /app/mailer /app/healthmonitor /app/animator /app/renderer /app/scripts
 
 COPY shared/pyproject.toml /app/shared/pyproject.toml
 COPY web/pyproject.toml /app/web/pyproject.toml
@@ -52,3 +52,4 @@ COPY aiassistant/pyproject.toml /app/aiassistant/pyproject.toml
 COPY mailer/pyproject.toml /app/mailer/pyproject.toml
 COPY healthmonitor/pyproject.toml /app/healthmonitor/pyproject.toml
 COPY animator/pyproject.toml /app/animator/pyproject.toml
+COPY renderer/pyproject.toml /app/renderer/pyproject.toml

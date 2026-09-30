@@ -887,6 +887,23 @@ Loads the submission's most recent judgment `FOR UPDATE` (so an overlapping seco
 
 Forces a fresh judgment for a submission in any active state (used by the ARENA_ADMIN "Force rejudgment" action). Marks the active (most recent non-superseded) judgment `SUPERSEDED` and inserts a new `QUEUED` judgment, then returns a fresh `ArenaSubmissionJob` (requeue_count 0) to enqueue. Unlike `reenqueue_failed_submission`, it supersedes rather than resetting in place, so it works on a `DONE` submission that already produced a verdict while preserving the previous judgment's history; the Arena detail page shows the most recent non-superseded judgment, so the new queued judgment becomes the displayed one. Returns `None`, leaving the session unchanged, when the submission is missing or has no non-superseded judgment. The caller owns the transaction: commit first, then call `enqueue_arena_submission_job`.
 
+### Judgment infrastructure recovery
+
+`judgment_recovery_service.py` lists non-terminal judgments held after exhausted
+infrastructure retries and resumes one explicit judgment id. Resume follows the
+Arena lifecycle lock order, verifies that the row is still the active held
+judgment, clears its claim and recovery budget, and returns an
+`ArenaSubmissionJob`. The caller commits before enqueueing; periodic
+reconciliation repairs an enqueue outage. It never resumes a completed,
+superseded, deleted, or replacement judgment.
+
+`judgment_diagnostic_service.py` defines the participant read policy for legacy
+infrastructure text. It hides only anchored internal formats and the exact
+September 15, 2026, SecretsManager signature. Genuine compiler output remains
+visible even when it contains ordinary words such as "error" or "Docker". Arena
+admins retain the raw operator diagnostic; held participants receive a fixed
+repair message.
+
 ---
 
 ### `admin_user_service.py`
@@ -2988,3 +3005,42 @@ leave the imported problem disabled until its owner explicitly enables it.
 problems with a configured validator: interactive judgments never read
 test-case files, so such a problem may legitimately ship zero test cases. The
 validator must still be `VALID` before any submission is accepted.
+
+
+## `problem_print_service.py`
+
+Arena uses the isolated renderer worker for `/problems/{arena_number}/print`.
+The route checks authentication and problem access before reading or generating
+any PDF and applies the existing per-user problem-download budget.
+
+`build_problem_print_spec(...)` snapshots the statement, figure, public test
+cases or visible sample interactions, resource limits, and public metadata. It
+preserves the standalone print page's logo, brand, and problem title. Attribution
+follows the browse service's owner/free-text author resolution and source-only
+visibility setting. Last update is printed in UTC, never in the viewer's
+timezone: the PDF is cached by content, so every viewer must share one PDF per
+problem version. Collection and categories appear when set. The job uses the same `problem` template and sample
+layout as Web's booklet without importing Web or starting a browser in Arena.
+
+`ensure_problem_pdf(runtime, spool, spec, *, ttl_seconds)` returns an
+integrity-checked cached PDF or materializes and queues one render job, then
+waits asynchronously for its result. Concurrent callers share the queue's
+attempt marker. Each waiter checks the cache and failure note once per second.
+The HTTP wait ends after `min(NOCA_RENDER_JOB_TTL_SECONDS, 30)` seconds;
+queue outages, worker failures, and timeouts produce `ProblemPrintError`.
+The queue marker keeps its configured TTL after the request ends, so a later
+request can reuse a PDF completed in the meantime. The route releases its
+database read transaction before waiting and returns `503` with
+`Retry-After: 5` on failure. Worker error details remain private. Successful
+responses use `application/pdf`, inline disposition, and
+`Cache-Control: private, no-store`.
+
+Set your reverse proxy's upstream response timeout above the 30-second render
+wait, with headroom for authentication and content preparation. A shorter
+proxy timeout can return a gateway error before Arena's friendly retry response.
+For example, nginx's [`proxy_read_timeout`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_read_timeout)
+defaults to 60 seconds between reads. The queue TTL controls worker deadlines;
+increasing it does not increase Arena's HTTP wait.
+
+Configure `NOCA_SPOOL_DIR` with the same spool mounted by the renderer. Changes
+to printed content, metadata, brand, or logo create a new render hash. The old browser-print HTML template is no longer used.

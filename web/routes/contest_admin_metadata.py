@@ -9,7 +9,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi_flash import FlashCategory, FlashDep
 from pydantic import ValidationError
 
-from shared.services.contest_report_cache import invalidate_contest_report_cache
+from shared.services.scoreboard_cache import invalidate_contest_result_caches
 from shared.timezone import Timezone
 from web.dependencies import ContestAdminContext, get_contest_admin_context
 from web.routes.contest_admin_helpers import _clear_frozen_scoreboard_snapshot, _html
@@ -244,6 +244,6 @@ async def edit_metadata_submit(
         )
 
     await _clear_frozen_scoreboard_snapshot(request, str(ctx.contest.id))
-    await invalidate_contest_report_cache(getattr(request.app.state, "valkey_runtime", None), str(ctx.contest.id))
+    await invalidate_contest_result_caches(getattr(request.app.state, "valkey_runtime", None), str(ctx.contest.id))
     flash("Changes saved successfully.", FlashCategory.SUCCESS)
     return RedirectResponse(request.url_for("edit_metadata", slug=ctx.contest.login_slug), status_code=303)

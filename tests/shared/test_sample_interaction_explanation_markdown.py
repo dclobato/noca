@@ -20,7 +20,6 @@ PARTIAL = ROOT / "shared/template/_partials/sample_interaction_display.html"
 #: Every page that includes the partial, and therefore needs the vendor libs.
 INCLUDING_TEMPLATES = (
     ROOT / "arena/template/problems/problem_detail.html",
-    ROOT / "arena/template/problems/problem_print.html",
     ROOT / "web/template/contest/problem_detail.html",
     ROOT / "web/template/contest/problem_print.html",
 )

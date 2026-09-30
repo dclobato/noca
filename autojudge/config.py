@@ -536,8 +536,9 @@ class Settings(NocaSettings):
         le=20,
         description=(
             "Maximum number of times the reaper will requeue a stale job before "
-            "giving up and removing it from the inflight list entirely. Prevents "
-            "poison-pill jobs from cycling indefinitely."
+            "stopping automatic recovery. Arena submissions then enter a durable "
+            "operator-recoverable hold; other job kinds retain their documented "
+            "exhaustion policy. Prevents poison-pill jobs from cycling indefinitely."
         ),
     )
 

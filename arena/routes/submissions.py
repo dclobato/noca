@@ -46,6 +46,7 @@ from arena.services.ai_review_request_service import (
 from arena.services.ai_turnaround_stats_service import get_batch_turnaround_stats
 from arena.services.arena_problem_set_report_service import can_teacher_view_submission
 from arena.services.arena_teacher_feedback_service import delete_teacher_feedback, upsert_teacher_feedback
+from arena.services.judgment_diagnostic_service import participant_judgment_diagnostics
 from arena.services.output_diff import (
     EXPECTED_PREFIX_BYTES,
     OUTPUT_MISMATCH_VERDICTS,
@@ -367,6 +368,7 @@ async def arena_submission_detail(
                 arena_submission_judgments.c.compile_log,
                 arena_submission_judgments.c.error_message,
                 arena_submission_judgments.c.max_output_bytes,
+                arena_submission_judgments.c.held_at,
             ).select_from(
                 arena_submission_judgments.join(
                     active_j_sq,
@@ -379,10 +381,24 @@ async def arena_submission_detail(
         )
     ).one_or_none()
 
+    judgment_for_view: Any = judgment_row
+    if judgment_row is not None and not is_admin:
+        visible_diagnostics = participant_judgment_diagnostics(
+            compile_log=judgment_row[5],
+            error_message=judgment_row[6],
+            held_at=judgment_row[8],
+        )
+        judgment_values = list(judgment_row)
+        judgment_values[5] = visible_diagnostics.compile_log
+        judgment_values[6] = visible_diagnostics.error_message
+        judgment_for_view = tuple(judgment_values)
+
     language_id = submission_row[2]
     highlight_language = highlightjs_language_for_language_id(language_id)
     watch_submission_status = bool(
-        is_owner and (judgment_row is None or judgment_row[1] not in TERMINAL_JUDGMENT_STATUSES)
+        is_owner
+        and (judgment_row is None or judgment_row[1] not in TERMINAL_JUDGMENT_STATUSES)
+        and (judgment_row is None or judgment_row[8] is None)
     )
 
     # Load submit_to_ai flag, AI review row, batch job status, and teacher feedback (all LEFT JOINs)
@@ -560,7 +576,7 @@ async def arena_submission_detail(
                 "class_id": submission_row[16],
                 "class_name": submission_row[17],
                 # Judgment
-                "judgment": judgment_row,
+                "judgment": judgment_for_view,
                 # Syntax highlighting
                 "highlight_language_class": f"language-{highlight_language}",
                 "highlight_language": highlight_language,

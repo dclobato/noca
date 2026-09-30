@@ -41,6 +41,7 @@ from arena.models.arena_ai_credit_transactions import ArenaAiCreditTransaction
 from arena.models.arena_problems import ArenaProblem
 from arena.models.arena_users import ArenaUser
 from arena.routes.legal import router as arena_legal_router
+from arena.routes.problem_print import router as arena_problem_print_router
 from arena.routes.problems import router as arena_problems_router
 from arena.routes.ranking import router as arena_ranking_router
 from arena.routes.submissions import router as arena_submissions_router
@@ -220,6 +221,7 @@ def _build_app(session: AsyncSession, *, valkey_runtime: object | None = None) -
         return Response("help_languages")
 
     app.include_router(arena_problems_router)
+    app.include_router(arena_problem_print_router)
     app.include_router(arena_submissions_router)
     app.include_router(arena_ranking_router)
     app.include_router(arena_legal_router)

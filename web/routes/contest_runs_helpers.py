@@ -28,6 +28,7 @@ from web.services.assorted_utils import format_site_identity
 from web.services.chief_judge_permissions import is_chief_judge
 from web.services.first_solve_service import first_accepted_submission_ids_by_problem
 from web.services.judgment_utils import get_active_judgment
+from web.services.team_result_visibility import silence_cutoff
 from web.services.valkey_service import ValkeyRuntime
 
 logger = logging.getLogger(__name__)
@@ -118,7 +119,7 @@ def _access_blocked(actor: UberAdmin | User, contest: Contest) -> bool:
 
 
 def _team_runs_are_blind(actor: UberAdmin | User, contest: Contest) -> bool:
-    return isinstance(actor, User) and actor.role == RoleEnum.TEAM and contest.are_submissions_blind
+    return isinstance(actor, User) and actor.role == RoleEnum.TEAM and silence_cutoff(contest) is not None
 
 
 def _can_filter_runs_by_team(actor: UberAdmin | User, contest: Contest) -> bool:

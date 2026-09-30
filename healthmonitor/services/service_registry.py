@@ -30,4 +30,5 @@ MONITORED_SERVICES: tuple[MonitoredService, ...] = (
     MonitoredService(WorkerClass.AIASSISTANT, "AI Assistant", "smart_toy"),
     MonitoredService(WorkerClass.ANIMATOR, "Animator", "slideshow"),
     MonitoredService(WorkerClass.MAILER, "Mailer", "outgoing_mail"),
+    MonitoredService(WorkerClass.RENDERER, "Renderer", "picture_as_pdf"),
 )

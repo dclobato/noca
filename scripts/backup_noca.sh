@@ -261,7 +261,7 @@ trap cleanup EXIT INT TERM HUP
 
 ensure_restic_repository
 
-for service in web arena autojudge rating aiassistant mailer healthmonitor; do
+for service in web arena autojudge rating aiassistant mailer renderer healthmonitor; do
     for running_service in "${RUNNING_SERVICES[@]}"; do
         if [[ "$running_service" == "$service" ]]; then
             STOPPED_SERVICES+=("$service")

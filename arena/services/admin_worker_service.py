@@ -31,6 +31,7 @@ from arena.services.valkey_service import (
 )
 from shared.db_schema.arena import arena_ai_batch_jobs, arena_worker_command_audit
 from shared.enumerations import ARENA_AI_BATCH_JOB_TERMINAL_STATUSES
+from shared.services.render_queue import render_queue_size
 from shared.services.valkey_service import (
     WorkerCommandType,
     build_command,
@@ -38,7 +39,8 @@ from shared.services.valkey_service import (
 )
 from shared.services.worker_pause_state import bump_worker_pause_state, read_worker_pause_state
 
-# Worker classes that expose pause/resume controls (rating is always-on).
+# Worker classes that expose pause/resume controls (rating and renderer are always-on;
+# the renderer holds no database credentials, so it has no pause state).
 PAUSABLE_CLASSES = (WorkerClass.AUTOJUDGE, WorkerClass.AIASSISTANT, WorkerClass.MAILER)
 
 # Worker classes that expose one-shot trigger controls (flush/poll now).
@@ -52,6 +54,7 @@ _CARD_METADATA = {
     WorkerClass.RATING: ("Rating workers", "monitoring"),
     WorkerClass.AIASSISTANT: ("AI assistant workers", "smart_toy"),
     WorkerClass.MAILER: ("Mailer workers", "outgoing_mail"),
+    WorkerClass.RENDERER: ("Renderer workers", "picture_as_pdf"),
 }
 
 # Worker classes shown on the admin dashboard (card display order). The
@@ -61,6 +64,7 @@ DASHBOARD_CLASSES = (
     WorkerClass.AUTOJUDGE,
     WorkerClass.AIASSISTANT,
     WorkerClass.MAILER,
+    WorkerClass.RENDERER,
     WorkerClass.RATING,
 )
 
@@ -125,10 +129,12 @@ async def list_worker_cards(
     autojudge_queue_size = await valkey_runtime.get_autojudge_arena_queue_size()
     ai_queue_size = await valkey_runtime.get_ai_review_queue_size()
     mail_queue_size = await valkey_runtime.get_mail_queue_size()
+    render_queue_size_value = await render_queue_size(valkey_runtime)
     queue_sizes: dict[WorkerClass, int | None] = {
         WorkerClass.AUTOJUDGE: autojudge_queue_size,
         WorkerClass.AIASSISTANT: ai_queue_size,
         WorkerClass.MAILER: mail_queue_size,
+        WorkerClass.RENDERER: render_queue_size_value,
         WorkerClass.RATING: None,
     }
 

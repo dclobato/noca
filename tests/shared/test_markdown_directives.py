@@ -26,10 +26,7 @@ _BASE_TEMPLATES = (
     _ROOT / "arena" / "template" / "_base.html",
     _ROOT / "web" / "template" / "_base.html",
 )
-_PRINT_TEMPLATES = (
-    _ROOT / "arena" / "template" / "problems" / "problem_print.html",
-    _ROOT / "web" / "template" / "contest" / "problem_print.html",
-)
+_PRINT_TEMPLATES = (_ROOT / "web" / "template" / "contest" / "problem_print.html",)
 _NODE = shutil.which("node")
 
 

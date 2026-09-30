@@ -56,4 +56,5 @@ def test_display_order_is_stable() -> None:
         WorkerClass.AIASSISTANT,
         WorkerClass.ANIMATOR,
         WorkerClass.MAILER,
+        WorkerClass.RENDERER,
     ]

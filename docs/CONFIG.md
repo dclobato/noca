@@ -21,6 +21,7 @@ Every variable is prefixed to make its scope explicit:
 | `NOCA_AI_` | AI assistant worker only (`aiassistant/config.py`) |
 | `NOCA_RATING_` | Rating worker only (`rating/config.py`) |
 | `NOCA_MAILER_` | Mailer worker only (`mailer/config.py`) |
+| `NOCA_RENDERER_` | Renderer worker only (`renderer/config.py`) |
 | `NOCA_HEALTHMON_` | Health monitor only (`healthmonitor/config.py`) |
 | `NOCA_ANIMATOR_` | Animator presentation runtime only (`animator/config.py`) |
 | `NOCA_LANDINGPAGE_` | Standalone landing page only (`landingpage/`) |
@@ -613,6 +614,13 @@ templates that silently stopped tracking upstream wording.
 | `NOCA_JUDGE_OUTPUT_LIMIT_BYTES` | `67108864` (64 MiB) | Global hard ceiling for stdout handling per test case (minimum 1024). This is a **hard ceiling**, never a fallback: every problem states an output limit of its own (the column is NOT NULL, defaulting to 65536), so the effective limit is always `min(problem_or_language_output_limit, NOCA_JUDGE_OUTPUT_LIMIT_BYTES)`. Web and Arena read the value to warn authors when an expected output reaches an effective limit; Autojudge enforces it. The variable belongs to `.env.storage.full`, whose readers are exactly those three services. |
 | `NOCA_WEB_PUBLIC_PROBLEM_PACK_PATH` | *(required in production)* | Cache directory backing **two** problem-package caches: the post-contest problem-set archives served by the anonymous `GET /problem-set/{slug}.zip`, and the per-problem contestant packages served by `GET /c/{slug}/problems/{label}/export` (in a `problem-export/` subdirectory). When set, it must be an absolute path; both directories are created at startup if missing, and an existing one must be readable and writable by the web process. Each archive is built once into a temporary sibling file, published atomically by rename, and reused while its `.sha256` sidecar matches the file on disk; concurrent first-hit requests are serialized by a per-key lock, so one problem or contest costs at most one build at a time per process. **Web refuses to start in production when this is unset**, because the per-problem export is contestant-facing during a live contest and would otherwise answer `503` mid-contest; outside production, unset means every download rebuilds from scratch. The two caches invalidate differently: the problem-set archive has no automatic invalidation (its release gate is re-checked per request, and revoking a release discards the file), while the per-problem export is keyed on `problems.public_export_generation` and rebuilds itself whenever a problem changes. |
 
+### Problem PDF rendering
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NOCA_SPOOL_DIR` | *(empty)* | Absolute render spool shared with the [renderer worker](#renderer-worker) (`.env.render.full`, read by Web, Arena, and the renderer). Web and Arena write render jobs to `jobs/<hash>/` and read rendered PDFs from `cache/<hash>.pdf`. While empty, Web disables the problem booklet (the Export/Import card says so), and Arena problem printing returns `503`. Keep it apart from the problem storage roots: it holds only derived, disposable data, and the renderer must never mount the problem roots. The cache grows with each distinct rendered input and is not pruned yet; deleting its contents is always safe. |
+| `NOCA_RENDER_JOB_TTL_SECONDS` | `300` | Deadline of one render job (30–3600), defined in `.env.webarena.full` and read by Web and Arena. Arena waits at most `min(this value, 30)` seconds for a problem PDF, returning `503` with `Retry-After: 5` on timeout while the queued job continues. Keep reverse-proxy response timeouts above this wait with headroom for content preparation (see [Arena print service](../arena/docs/SERVICES.md#problem_print_servicepy)). The renderer skips a job nobody has been waiting for this long, and a job lost to a renderer crash is re-enqueued by the next request once it passes. |
+
 ### Clarification Reaper
 
 | Variable | Default | Description |
@@ -857,16 +865,17 @@ streams are outside it and are bounded by connection leases instead.
 
 ### Arena per-problem download limiting and cache
 
-`GET /problems/{n}/export` and `GET /problems/{n}/sample-testcases.zip` build an artifact
-per request and are reachable by every logged-in user -- the Arena twin of the Web export
-that #152 cached. Both carry a tight per-user budget (bucket `arena:problem-export`) stacked
-under the loose ceiling above, charged whether or not the artifact is served from cache, and
-both are served from an on-disk cache keyed on `arena_problems.public_export_generation`
-when `NOCA_ARENA_PUBLIC_PROBLEM_PACK_PATH` is set. **Arena refuses to start in production
-without it**, as Web does for its own cache path; the routes keep a `503` as the
-per-request guard. It is deliberately Arena's own variable rather than a reuse of
-`NOCA_WEB_PUBLIC_PROBLEM_PACK_PATH`: nothing needs to agree on one location, and a
-`NOCA_WEB_`-prefixed name read by Arena would mislead forever.
+`GET /problems/{n}/print`, `GET /problems/{n}/export`, and
+`GET /problems/{n}/sample-testcases.zip` share a tight per-user budget (bucket
+`arena:problem-export`) under the loose read ceiling above. The budget applies
+whether the artifact is cached or newly generated. The PDF route uses the
+content-addressed renderer spool described under [Problem PDF rendering](#problem-pdf-rendering).
+
+The public export and sample ZIP use an on-disk cache keyed on
+`arena_problems.public_export_generation` when
+`NOCA_ARENA_PUBLIC_PROBLEM_PACK_PATH` is set. Arena requires that path in
+production; those routes return `503` if it becomes unset. Arena uses its own
+cache path because its packages don't need to share a location with Web's.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -1270,6 +1279,33 @@ queue, into its log, which is what a development install wants.
 
 ---
 
+## Renderer worker
+
+The `noca-renderer` worker renders spooled Markdown jobs to A4 PDF in headless
+Chromium, running the shared `noca-markdown.js` pipeline. It reads the common
+Valkey settings and `NOCA_SPOOL_DIR` (required here) and **no database
+settings**: it hosts a real browser over author-supplied content, so it holds no
+credentials. Chromium never reaches the network; see
+[the renderer architecture](ARCHITECTURE_RENDERER.md). Several replicas may run
+against the same spool and queue.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NOCA_RENDERER_POLL_INTERVAL_SECONDS` | `1` | Seconds between queue polls while the pending queue is empty (0.2–60). |
+| `NOCA_RENDERER_RENDER_TIMEOUT_SECONDS` | `30` | Budget for loading, rendering, and printing one job (5–300); a job that exceeds it fails. |
+| `NOCA_RENDERER_MAX_PAGES` | `100` | Rendered PDFs with more pages than this are rejected instead of cached (1–2000). |
+| `NOCA_RENDERER_ERROR_TTL_SECONDS` | `600` | Seconds a render failure note stays readable, so Web and Arena can report the failure instead of waiting for the deadline (10–86400). |
+| `NOCA_RENDERER_CACHE_MAX_AGE_DAYS` | `30` | Days a cached PDF may go unrequested before the renderer deletes it (0–3650); `0` keeps cached PDFs forever. Every cache hit restarts the clock, and a deleted PDF is simply re-rendered on its next request. Abandoned job directories are pruned after a day either way. |
+| `NOCA_RENDERER_CHROMIUM_SANDBOX` | `true` | Run Chromium with its sandbox. Disable only on hosts where the sandbox cannot start, such as Ubuntu 23.10+ development machines that restrict unprivileged user namespaces; the renderer processes untrusted content. |
+| `NOCA_RENDERER_WORKER_ID` | *(empty)* | Stable worker identifier; defaults to `<fqdn>:<pid>`. |
+| `NOCA_RENDERER_PRESENCE_INTERVAL_SECONDS` | `30` | Seconds between Valkey worker-presence heartbeats (1–300). |
+| `NOCA_RENDERER_PRESENCE_TTL_SECONDS` | `60` | TTL of the presence live marker; must exceed the interval (2–3600). |
+| `NOCA_RENDERER_HEARTBEAT_FILE` | `/tmp/renderer-heartbeat` | Absolute path the worker touches while healthy; the container healthcheck (`python -m renderer.healthcheck`) reads it. |
+| `NOCA_RENDERER_HEARTBEAT_INTERVAL_SECONDS` | `10` | How often the heartbeat file is refreshed (1–300). |
+| `NOCA_RENDERER_HEARTBEAT_STALE_SECONDS` | `30` | Heartbeat age after which the container is unhealthy; must exceed the interval (2–3600). |
+
+---
+
 ## Landing page
 
 These variables configure the standalone `noca/landingpage` Caddy container.
@@ -1525,7 +1561,7 @@ The reaper is a background coroutine that detects in-flight jobs that were never
 | `NOCA_JUDGE_REAPER_INTERVAL_S` | `30` | How often the reaper scans the in-flight sorted set for stale jobs (minimum 5 s). |
 | `NOCA_JUDGE_REAPER_STALE_THRESHOLD_MINUTES` | `5` | A dispatched job older than this many minutes is considered stale and requeued. Must be longer than the longest legitimate judge run — `compile_timeout + n_test_cases x time_limit` (minimum 1 min). |
 | `NOCA_JUDGE_PROFILING_REAPER_STALE_THRESHOLD_MINUTES` | `10` | Staleness threshold for **profiling** jobs only. Profiling needs its own because its runtime has a shape no submission has: it runs the reference implementation over every test case *repetitions* times, so where a submission is bounded by `n_test_cases × time_limit`, a profiling run is bounded by `n_test_cases × repetitions × runtime` — a factor of 10 for the languages whose `profiling_repetitions_default` is 10. Sharing the submission threshold meant a legitimately slow reference implementation on a many-case problem could be reaped mid-run and retried until it hit `NOCA_JUDGE_REAPER_MAX_REQUEUE_COUNT`. Must stay below `NOCA_JUDGE_LOCK_TTL_SECONDS`, which is validated at startup for both thresholds. |
-| `NOCA_JUDGE_REAPER_MAX_REQUEUE_COUNT` | `3` | Maximum number of times the reaper will requeue a stale job before giving up and dropping it entirely. Prevents poison-pill jobs from cycling indefinitely (1–20). |
+| `NOCA_JUDGE_REAPER_MAX_REQUEUE_COUNT` | `3` | Maximum stale-attempt requeues after the first attempt (1–20). An exhausted Arena judgment remains non-terminal on a durable operator-recoverable hold; reconciliation does not recreate it until an operator explicitly resumes it. Other job kinds retain their documented exhaustion policy. |
 | `NOCA_JUDGE_RECONCILER_INTERVAL_S` | `120` | How often the reconciler re-scans the database for non-terminal jobs (QUEUED/DISPATCHED/JUDGING) missing from the Valkey queue and re-enqueues them. Recovers jobs lost between a web/arena DB commit and the follow-up Valkey enqueue without waiting for a worker restart (minimum 10 s). |
 
 ### Heartbeat

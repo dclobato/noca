@@ -376,10 +376,6 @@
     width: 100%;
 }
 
-.arena-filter-more-grid .arena-filter-narrow {
-    width: auto;
-}
-
 /* Active refinements stay visible while their tier is closed. Without this the
    disclosure would hide state, and an operator would read a filtered list as
    the whole list. */

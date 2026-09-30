@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import cast
+from datetime import timedelta
+from typing import Literal, cast
 
 from sqlalchemy import delete, or_, select, true, update
 
@@ -21,9 +22,12 @@ from autojudge.db._base import (
     AttemptClaim,
     _utcnow,
 )
+from autojudge.operational import JudgeConfigurationError, OperationalFailureReason
 from autojudge.runtime_utils import decode_for_text_column
 from autojudge.types import (
     ArenaQueuedTestCase,
+    ArenaSubmissionRecoveryIdentity,
+    JobIdentityNotFound,
     JobNotDispatchable,
     JudgmentOwnershipLost,
     ProblemLimits,
@@ -82,11 +86,11 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
         )
         result = row.mappings().first()
         if result is None:
-            raise LookupError(f"Arena judgment '{judgment_id}' not found in database")
+            raise JobIdentityNotFound(f"Arena judgment '{judgment_id}' not found in database")
 
         status = str(result["status"])
         if status in {JudgmentStatus.DONE.value, JudgmentStatus.FAILED.value, JudgmentStatus.SUPERSEDED.value}:
-            raise LookupError(f"Arena judgment '{judgment_id}' is not judgeable (status={status})")
+            raise JobNotDispatchable(f"Arena judgment '{judgment_id}' is not judgeable (status={status})")
 
         problem_id = cast(str, result["problem_id"])
         strategy = await self._conn.scalar(
@@ -103,7 +107,10 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
             require_expected_output=not interactive,
         )
         if not test_cases:
-            raise LookupError(f"Arena problem '{result['problem_id']}' has no test cases")
+            raise JudgeConfigurationError(
+                OperationalFailureReason.UNEXPECTED,
+                f"Arena problem '{result['problem_id']}' has no test cases",
+            )
 
         return QueuedArenaSubmission(
             judgment_id=cast(str, result["judgment_id"]),
@@ -124,20 +131,45 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
         )
 
     async def list_recoverable_arena_submission_jobs(self) -> list[RecoverableArenaSubmissionJob]:
-        """Return non-terminal Arena submission judgments that can be re-enqueued."""
+        """Return recoverable Arena identities without loading problem assets."""
         rows = await self._conn.execute(
-            select(_arena_submission_judgment.c.id, _arena_submission_judgment.c.status)
-            .where(_arena_submission_judgment.c.status.in_(_DISPATCHABLE_STATUSES))
+            select(
+                _arena_submission_judgment.c.id,
+                _arena_submission_judgment.c.status,
+                _arena_submission_judgment.c.submission_id,
+                _arena_submission.c.user_id,
+                _arena_submission.c.problem_id,
+                _arena_submission.c.language_id,
+            )
+            .select_from(
+                _arena_submission_judgment.join(
+                    _arena_submission,
+                    _arena_submission.c.id == _arena_submission_judgment.c.submission_id,
+                )
+            )
+            .where(
+                _arena_submission_judgment.c.status.in_(_DISPATCHABLE_STATUSES),
+                _arena_submission_judgment.c.held_at.is_(None),
+                or_(
+                    _arena_submission_judgment.c.retry_not_before.is_(None),
+                    _arena_submission_judgment.c.retry_not_before <= _utcnow(),
+                ),
+            )
             .order_by(_arena_submission_judgment.c.created_at)
         )
 
         result: list[RecoverableArenaSubmissionJob] = []
         for row in rows.mappings().all():
-            payload = await self.get_arena_submission_for_judging(cast(str, row["id"]))
             result.append(
                 RecoverableArenaSubmissionJob(
                     status=JudgmentStatus(cast(str, row["status"])),
-                    payload=payload,
+                    payload=ArenaSubmissionRecoveryIdentity(
+                        judgment_id=cast(str, row["id"]),
+                        submission_id=cast(str, row["submission_id"]),
+                        user_id=cast(str, row["user_id"]),
+                        problem_id=cast(str, row["problem_id"]),
+                        language_id=cast(str, row["language_id"]),
+                    ),
                 )
             )
         return result
@@ -174,11 +206,17 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
             .where(
                 _arena_submission_judgment.c.id == judgment_id,
                 _arena_submission_judgment.c.status.in_(_DISPATCHABLE_STATUSES),
+                _arena_submission_judgment.c.held_at.is_(None),
+                or_(
+                    _arena_submission_judgment.c.retry_not_before.is_(None),
+                    _arena_submission_judgment.c.retry_not_before <= now,
+                ),
             )
             .values(
                 status=JudgmentStatus.DISPATCHED.value,
                 worker_id=worker_id,
                 attempt_token=attempt_token,
+                operational_attempt_count=_arena_submission_judgment.c.operational_attempt_count + 1,
                 started_at=now,
                 finished_at=None,
                 autojudge_verdict=None,
@@ -204,6 +242,75 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
             )
         )
         await self._conn.commit()
+
+    async def record_arena_operational_failure(
+        self,
+        judgment_id: str,
+        *,
+        attempt_token: str,
+        reason: str,
+        max_requeues: int,
+        retry_delay_seconds: float,
+    ) -> Literal["retry", "held"]:
+        """Persist bounded Arena recovery state without assigning a verdict.
+
+        Args:
+            judgment_id: Judgment whose current attempt failed operationally.
+            attempt_token: Claim held by the failing attempt.
+            reason: Low-cardinality machine-readable operational reason.
+            max_requeues: Retries allowed after the initial attempt.
+            retry_delay_seconds: Minimum delay before another dispatch.
+
+        Returns:
+            ``held`` after exhausting the attempt budget, otherwise ``retry``.
+
+        Raises:
+            JudgmentOwnershipLost: If the row is terminal or another attempt owns it.
+        """
+        await self._conn.rollback()
+        claim = AttemptClaim(_arena_submission_judgment, judgment_id, attempt_token)
+        attempt_count = await self._conn.scalar(
+            select(_arena_submission_judgment.c.operational_attempt_count)
+            .where(self._claim_predicate(claim), _arena_submission_judgment.c.status.in_(_DISPATCHABLE_STATUSES))
+            .with_for_update()
+        )
+        if attempt_count is None:
+            await self._conn.rollback()
+            raise JudgmentOwnershipLost(f"Arena judgment {judgment_id} is no longer owned by this attempt")
+
+        now = _utcnow()
+        held = int(attempt_count) >= max_requeues + 1
+        values: dict[str, object] = {
+            "last_operational_reason": reason,
+            "retry_not_before": None if held else now + timedelta(seconds=retry_delay_seconds),
+        }
+        if held:
+            values.update(held_at=now, hold_reason="retry_exhausted")
+        await self._conn.execute(
+            update(_arena_submission_judgment).where(self._claim_predicate(claim)).values(**values)
+        )
+        await self._conn.commit()
+        return "held" if held else "retry"
+
+    async def hold_exhausted_arena_judgment(self, judgment_id: str) -> bool:
+        """Put a non-terminal Arena judgment on an operator-recoverable hold."""
+        result = await self._conn.execute(
+            update(_arena_submission_judgment)
+            .where(
+                _arena_submission_judgment.c.id == judgment_id,
+                _arena_submission_judgment.c.status.in_(_DISPATCHABLE_STATUSES),
+                _arena_submission_judgment.c.held_at.is_(None),
+            )
+            .values(
+                held_at=_utcnow(),
+                hold_reason="retry_exhausted",
+                retry_not_before=None,
+                attempt_token=None,
+                worker_id=None,
+            )
+        )
+        await self._conn.commit()
+        return bool(result.rowcount)
 
     async def set_arena_judgment_judging(self, judgment_id: str, attempt_token: str) -> None:
         """Mark an Arena judgment as JUDGING, if this attempt still owns it.
@@ -277,6 +384,9 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
                 max_wall_time_ms=max_wall_time_ms,
                 max_memory_kb=max_memory_kb,
                 max_output_bytes=max_output_bytes,
+                retry_not_before=None,
+                held_at=None,
+                hold_reason=None,
                 finished_at=now,
             )
         )

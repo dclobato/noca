@@ -36,6 +36,7 @@ from arena.models.arena_problems import ArenaCategory, ArenaCollection, ArenaPro
 from arena.models.arena_users import ArenaUser
 from arena.routes.legal import router as arena_legal_router
 from arena.routes.problem_editorial import router as arena_problem_editorial_router
+from arena.routes.problem_print import router as arena_problem_print_router
 from arena.routes.problem_problem_sets import router as arena_problem_problem_sets_router
 from arena.routes.problems import router as arena_problems_router
 from arena.services import admin_problem_interaction_service, admin_problem_service, admin_problem_tc_service
@@ -194,6 +195,7 @@ def _build_problem_detail_app(session: AsyncSession) -> FastAPI:
 
     app.include_router(arena_problem_problem_sets_router)
     app.include_router(arena_problems_router)
+    app.include_router(arena_problem_print_router)
     app.include_router(arena_problem_editorial_router)
     app.include_router(arena_legal_router)
     return app
@@ -947,37 +949,6 @@ async def test_sidebar_manage_problems_visibility(session: AsyncSession) -> None
     assert await can_see_manage_problems(judge_with_edit) is True
     assert await can_see_manage_problems(judge_no_edit) is False
     assert await can_see_manage_problems(regular_user) is False
-
-
-@pytest.mark.asyncio
-async def test_problem_print_renders_statement_samples_and_limits(session: AsyncSession) -> None:
-    """The print view renders a standalone page with statement, samples, and limits."""
-    app = _build_problem_detail_app(session)
-    author = await _create_user(
-        session,
-        name="Print Author",
-        email="print-author@test.example",
-        role=ArenaRole.ARENA_JUDGE,
-    )
-    problem = await _create_enabled_problem(session, author, title="Printable Problem")
-
-    async with AsyncClient(
-        transport=ASGITransport(app=app),
-        base_url="http://testserver",
-        cookies={"arena_access_token": _login_token(app, author)},
-    ) as client:
-        response = await client.get(f"/problems/{problem.arena_number}/print")
-
-    assert response.status_code == 200
-    body = response.text
-    assert "Resource Limits" in body
-    # Author attribution is shown when the problem does not hide it.
-    assert "Print Author" in body
-    assert "md-statement-src" in body
-    assert "data-print-page" in body
-    assert "print-page.js?v=test" in body
-    # Standalone shell: no sidebar / workspace resizer from the detail page.
-    assert "data-problem-workspace-resizer" not in body
 
 
 @pytest.mark.asyncio

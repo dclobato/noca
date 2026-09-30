@@ -35,6 +35,7 @@ NOCA_SERVICES = (
     "rating",
     "aiassistant",
     "mailer",
+    "renderer",
     "healthmonitor",
     "animator",
 )
@@ -45,6 +46,7 @@ WORKER_PROBES = {
     "rating": "rating.healthcheck",
     "aiassistant": "aiassistant.healthcheck",
     "mailer": "mailer.healthcheck",
+    "renderer": "renderer.healthcheck",
 }
 
 

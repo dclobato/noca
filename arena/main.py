@@ -93,6 +93,7 @@ from arena.routes.presence import ARENA_PRESENCE_DOMAIN
 from arena.routes.presence import router as arena_presence_router
 from arena.routes.problem_collections import router as arena_problem_collections_router
 from arena.routes.problem_editorial import router as arena_problem_editorial_router
+from arena.routes.problem_print import router as arena_problem_print_router
 from arena.routes.problem_problem_sets import router as arena_problem_problem_sets_router
 from arena.routes.problem_sets import router as arena_problem_sets_router
 from arena.routes.problem_sets_autocomplete import router as arena_problem_sets_autocomplete_router
@@ -660,6 +661,7 @@ app.include_router(arena_announcements_router)
 app.include_router(arena_help_router)
 app.include_router(arena_problem_problem_sets_router)
 app.include_router(arena_problems_router)
+app.include_router(arena_problem_print_router)
 app.include_router(arena_problem_collections_router)
 app.include_router(arena_problem_editorial_router)
 app.include_router(arena_users_router)

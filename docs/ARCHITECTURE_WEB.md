@@ -336,6 +336,41 @@ also discards that contest's cached archive, so a later re-release cannot serve
 an archive built before the problems were edited; the gate, not the discard, is
 what makes the withdrawal effective everywhere.
 
+## Problem booklet
+
+Contest admins generate an A4 problem booklet from the Export/Import page
+(#269). Web never runs a browser for it. It's the first producer for the
+[renderer worker](ARCHITECTURE_RENDERER.md):
+
+1. `web/services/problem_booklet/` turns the contest into booklet parts. Each
+   part is a render job written to `NOCA_SPOOL_DIR`, or an uploaded PDF
+   statement, which is never rendered.
+2. It enqueues the hashes of the render jobs that aren't cached yet.
+3. The Export/Import card polls until the renderer has published every part.
+4. The download concatenates the parts with pypdf, scaling uploaded pages that
+   aren't A4 to fit.
+
+The booklet opens with a cover page (contest name, start date, and URL) and a
+page of contest rules and language commands, both in English. The rules page
+repeats the dashboard's coloured phase timeline (live, frozen, and silent),
+drawn as SVG so no width travels as an inline style. Every problem follows in
+label order, printed like its contestant print view: header with the balloon
+colour, figure, statement as authored, resource limits when the contest shows
+them, and the public samples, or the visible sample interactions of an
+interactive problem. Each problem starts on a new page. An uploaded PDF
+statement is inserted as it is, and the rest of that problem starts on the page
+after it. Pages are numbered in the bottom-right corner from 1, starting on the
+rules page. The numbers are stamped when the parts are merged, because only the
+merged booklet knows each page's position, so the numbering runs through
+uploaded statement pages too.
+
+Web stores no booklet state. The parts are recomputed from the database on
+every request, and each part's content hash names its PDF, so a changed contest
+setting simply shows as **Not generated** until the admin generates the booklet
+again. The rules page reuses `build_contest_rules_summary`, the view model
+behind the dashboard's rules banner, so the printed rules and the screen agree.
+With `NOCA_SPOOL_DIR` unset, the card reports that rendering is not configured.
+
 ## Contest backups
 
 Contest **backups** are versioned independently, and the format is now at **version 6** —
@@ -412,3 +447,18 @@ Runs reuse `JudgmentStatus` so the autojudge state machine is reused verbatim.
 They share the contestant queues and the `priority=contest.is_running` rule, are
 retained for the life of the contest and purged only by permanent contest removal,
 and are **excluded from contest backups** exactly as Auto-Limit profiling runs are.
+
+## Result visibility and scoreboard refresh
+
+The public Web and animator boards withhold submissions after
+`stop_updating_scoreboard`; verdicts for earlier submissions remain live during
+full silence. Team Runs remain live until `stop_answers_after`, then withhold
+only later submissions. `team_result_visibility.py` supplies sanitized Runs
+result objects and the dashboard's SQL eligibility predicate. The solved shelf,
+first-solve stars, pending counter, HTML attributes, and forged query filters
+follow that same private rule. Final release after the end removes it.
+
+Scoreboard keys include phase, policy, and the shared result generation. Frozen
+and released-final entries expire after 5 s and receive result invalidations.
+HTMX swaps the full dynamic region every 30 s while running and 60 s after an
+unreleased end, preserving the site filter outside it. Final release stops polling.

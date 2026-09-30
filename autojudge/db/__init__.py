@@ -17,6 +17,7 @@ from autojudge.db.access import DatabaseAccess
 from autojudge.db.engine import create_worker_engine, open_db
 from autojudge.types import (
     ArenaQueuedTestCase,
+    ArenaSubmissionRecoveryIdentity,
     ProfilingObservedLimits,
     QueuedArenaSubmission,
     QueuedProfilingRun,
@@ -29,6 +30,7 @@ from autojudge.types import (
 __all__ = [
     "DatabaseAccess",
     "ArenaQueuedTestCase",
+    "ArenaSubmissionRecoveryIdentity",
     "create_worker_engine",
     "open_db",
     "ProfilingObservedLimits",

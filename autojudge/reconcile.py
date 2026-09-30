@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -287,6 +287,10 @@ def _solution_test_spec() -> _RecoverableKind:
 
 
 def _arena_submission_spec() -> _RecoverableKind:
+    async def hold_exhausted(db: DatabaseAccess, payload: Any) -> None:
+        """Persist an operator-recoverable hold before deleting the tombstone."""
+        await db.hold_exhausted_arena_judgment(payload.judgment_id)
+
     return _RecoverableKind(
         job_kind=JobKind.ARENA_SUBMISSION,
         list_jobs=lambda db: db.list_recoverable_arena_submission_jobs(),
@@ -301,6 +305,7 @@ def _arena_submission_spec() -> _RecoverableKind:
             "requeue_count": str(requeue_count),
             "job_kind": JobKind.ARENA_SUBMISSION,
         },
+        terminalize_exhausted=hold_exhausted,
     )
 
 

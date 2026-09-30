@@ -83,6 +83,7 @@ services:
       - .env.email.full
       - .env.storage.full
       - .env.profiling.full
+      - .env.render.full
       - .env.web.full
     environment:
       # Only values that are true *because* this is a container: everything else
@@ -103,6 +104,7 @@ services:
       NOCA_WEB_PROBLEM_STATEMENT_DIR: /data/problem_statements
       NOCA_PROBLEM_TESTCASE_DIR: /data/problem_test_cases
       NOCA_WEB_PUBLIC_PROBLEM_PACK_PATH: /data/problem_packs
+      NOCA_SPOOL_DIR: /data/render_spool
       # Must match the mount below. Overrides are opt-in per file: an empty
       # directory changes nothing, and Web refuses to start if a file in
       # `web/` is invalid.
@@ -131,6 +133,8 @@ services:
       - ${NOCA_DATA_ROOT:-.}/problem_statements:/data/problem_statements
       - ${NOCA_DATA_ROOT:-.}/problem_testcases:/data/problem_test_cases
       - ${NOCA_DATA_ROOT:-.}/problem_packs_web:/data/problem_packs
+      # Derived, disposable render jobs and PDFs shared with `renderer`; not backed up.
+      - ${NOCA_DATA_ROOT:-.}/render_spool:/data/render_spool
       # Read-write, so `docker compose exec web python
       # scripts/validate_email_templates.py web /data/email_overrides --export`
       # can seed this directory without a checkout. Must be the same host
@@ -157,6 +161,7 @@ services:
       - .env.storage.full
       - .env.aireview.full
       - .env.workers.full
+      - .env.render.full
       - .env.arena.full
     environment:
       PUID: ${PUID:-1000}
@@ -175,6 +180,7 @@ services:
       NOCA_CRYPTO_ENV_FILE: /app/.env.crypto
       NOCA_PROBLEM_TESTCASE_DIR: /data/problem_test_cases
       NOCA_ARENA_PUBLIC_PROBLEM_PACK_PATH: /data/problem_packs
+      NOCA_SPOOL_DIR: /data/render_spool
       # Must match the mount below. Overrides are opt-in per file: an empty
       # directory changes nothing, and Arena refuses to start if a file in
       # `arena/` is invalid.
@@ -202,6 +208,8 @@ services:
       # setting is a DirectoryPath: without the mount Arena refuses to start.
       - ${NOCA_DATA_ROOT:-.}/problem_testcases:/data/problem_test_cases
       - ${NOCA_DATA_ROOT:-.}/problem_packs_arena:/data/problem_packs
+      # Derived PDFs shared with the isolated renderer worker.
+      - ${NOCA_DATA_ROOT:-.}/render_spool:/data/render_spool
       # Read-write, for the same in-container `--export` reason as Web's mount
       # above, and the same host directory Web mounts: each module reads only
       # its own namespace under it. See docs/CONFIG.md.
@@ -368,6 +376,43 @@ services:
       start_period: 30s
     volumes:
       - ${NOCA_DATA_ROOT:-.}/email_log:/data/email_log
+    networks:
+      - noca-network
+    restart: unless-stopped
+
+  renderer:
+    image: noca/renderer
+    build:
+      context: .
+      dockerfile: containers/renderer/Dockerfile
+    env_file:
+      - .env.common.full
+      - .env.render.full
+      - .env.renderer.full
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-100}
+      NOCA_VALKEY_SERVER: valkey
+      # Must match the volume mount below, and the path `web` uses.
+      NOCA_SPOOL_DIR: /data/render_spool
+    depends_on:
+      valkey:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "/app/.venv/bin/python -m renderer.healthcheck",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    # Chromium needs more shared memory than Docker's 64 MiB default.
+    shm_size: 256m
+    volumes:
+      # The renderer mounts only the spool: never the problem storage roots.
+      - ${NOCA_DATA_ROOT:-.}/render_spool:/data/render_spool
     networks:
       - noca-network
     restart: unless-stopped

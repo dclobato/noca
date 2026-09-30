@@ -15,6 +15,7 @@ members = [
     "noca-healthmonitor",
     "noca-mailer",
     "noca-rating",
+    "noca-renderer",
     "noca-shared",
     "noca-web",
     "noca-workspace",
@@ -1018,6 +1019,22 @@ dependencies = [
 requires-dist = [{ name = "noca-shared", editable = "shared" }]
 
 [[package]]
+name = "noca-renderer"
+source = { editable = "renderer" }
+dependencies = [
+    { name = "jinja2" },
+    { name = "noca-shared" },
+    { name = "playwright" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "jinja2", specifier = "==3.1.6" },
+    { name = "noca-shared", editable = "shared" },
+    { name = "playwright", specifier = "==1.58.0" },
+]
+
+[[package]]
 name = "noca-shared"
 source = { editable = "shared" }
 dependencies = [
@@ -1099,7 +1116,7 @@ requires-dist = [
 
 [[package]]
 name = "noca-workspace"
-version = "22.3.0"
+version = "22.4.0"
 source = { virtual = "." }
 
 [package.dev-dependencies]

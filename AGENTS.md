@@ -8,7 +8,7 @@ All paths below are relative to the repository root.
 ## Development and commands
 
 This Python 3.14+ uv workspace contains `shared`, `web`, `arena`, `autojudge`,
-`rating`, `aiassistant`, `healthmonitor`, `animator`, and `mailer`. Runtime
+`rating`, `aiassistant`, `healthmonitor`, `animator`, `mailer`, and `renderer`. Runtime
 dependencies belong in the owning module's `pyproject.toml`.
 
 - Install the developer environment: `uv sync --all-packages`.
@@ -47,7 +47,7 @@ Allow generous timeouts. Parallel tests use one Valkey logical database per
 worker and support at most 14 workers; use `-n 14` if auto-detection exceeds that.
 Mypy excludes `tests/`, `scripts/`, `sample_question/`, and `migrations/` in
 `pyproject.toml`; `uv run mypy .` covers the same application surface as listing
-all nine members explicitly.
+all ten members explicitly.
 
 ## Code conventions
 

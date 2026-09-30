@@ -53,6 +53,7 @@ SETTINGS_MODULES = (
     "rating",
     "aiassistant",
     "mailer",
+    "renderer",
     "healthmonitor",
     "animator",
 )

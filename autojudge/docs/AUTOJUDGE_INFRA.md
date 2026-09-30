@@ -175,6 +175,40 @@ judgment tables and unaffected by this fencing.
     - companion probes intentionally do not handle the blocked operation and therefore expect the contestant-visible outcome `RE`
   - `uv run scripts/autojudge/smoke_test_judge.py` validates per-language integration through the same judge path using real sample solutions and test cases. It is the compatibility check for runtime wiring, compile/run images, and language-specific execution details.
 - The reaper scans stale inflight jobs and requeues them up to a configured retry limit.
+- Arena operational failures preserve the inflight claim instead of writing
+  `FAILED`. Each dispatch increments a PostgreSQL attempt counter before running
+  contestant code. The reaper retries stale work after the configured delay; at
+  exhaustion it leaves a Valkey tombstone until reconciliation has persisted an
+  operator-recoverable PostgreSQL hold. The reconciler excludes holds and honors
+  `retry_not_before`, including after restart or Valkey loss.
+- `scripts/arena/recover_judgments.py --list-held` inventories holds. An explicit
+  `--resume JUDGMENT_ID --apply` clears one active hold under the Arena account,
+  submission, and judgment locks, commits, and then enqueues it. A failed enqueue
+  is repaired by reconciliation. The command also provides a dry-run inventory
+  for the September 15 incident, filtered by time window, active `FAILED` state,
+  and the exact SecretsManager signature; applying recovery still requires every
+  judgment id to be named.
+  Inventory the September 15 incident with an explicit offset-aware window:
+
+  ```bash
+  uv run python scripts/arena/recover_judgments.py --inventory-incident \
+    --incident-start 2026-09-15T00:00:00-03:00 \
+    --incident-end 2026-09-16T00:00:00-03:00
+  ```
+
+  Recovery remains a dry run unless both the filtered judgment ids and
+  `--apply` are supplied with `--recover-incident`.
+- Deploy recovery support by pausing Autojudge intake, migrating PostgreSQL,
+  replacing every Autojudge worker, and only then resuming intake. An old worker
+  does not understand durable holds and must never run against this schema
+  during a mixed-version rollout. Recover held or incident judgments only after
+  the new workers are healthy. Production incident recovery additionally needs
+  a reviewed concrete id list; local validation does not prove those judgments
+  were repaired.
+- Repeated operational failures activate one process-wide intake cooldown across
+  all worker slots. It starts at `NOCA_JUDGE_REAPER_INTERVAL_S`, doubles for
+  consecutive failures, is capped by the stale threshold, and resets after a
+  successful job.
 - The reconciler periodically (and at startup) re-scans the database for non-terminal jobs (QUEUED/DISPATCHED/JUDGING) that are missing from the Valkey queue and re-enqueues them. This recovers jobs lost between a producer's DB commit and its follow-up Valkey enqueue (the web/arena submission and rejudge paths commit first, then enqueue) without waiting for a worker restart.
 
 ## Standard output comparison
@@ -238,6 +272,19 @@ for that distinction.
 ## Recovery boundary: reconciler vs reaper
 
 The two loops recover different failures and must not overlap:
+
+Infrastructure recovery exports
+`autojudge_operational_failures_total{job_kind,reason}`,
+`autojudge_operational_retries_total{reason}`, and
+`autojudge_operational_held_total{reason}`. Labels contain only finite reason
+codes. Alert when held jobs increase, for example:
+
+```promql
+increase(autojudge_operational_held_total[10m]) > 0
+```
+
+Use worker logs, keyed by job and worker id, for the corresponding traceback.
+Never add exception text to a metric label.
 
 - **The reconciler rebuilds *missing* queue state.** Its discriminator is queue membership, never the database status. An initial snapshot can conservatively skip a known queued job for one pass, but every repair or enqueue reads current membership and mutates it in one Lua script. The script cannot interleave with a worker's atomic dequeue: an inflight or locked job is left alone, an already-queued job is never pushed twice, and only a job absent from every queue and unlocked is rebuilt and enqueued.
 - **The reaper reclaims *stale inflight* work.** It is the only loop that requeues a job a worker was executing. Candidate discovery from `judge:queue:inflight:times` is advisory; one Lua transition revalidates the current score and inflight membership before deleting a lock or requeueing. Multiple worker replicas therefore cannot requeue the same stale attempt twice, and an old candidate cannot delete a replacement attempt's fresh lock. When the reconciler finds an inflight job with no timestamp, it writes one without moving an existing score forward.

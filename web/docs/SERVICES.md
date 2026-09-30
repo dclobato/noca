@@ -796,9 +796,9 @@ Main types:
 
 Main entrypoints:
 - `ScoreboardService.compute_standings(contest, viewer_role, db) -> ScoreboardSnapshot` — computes a fresh snapshot from the database; `viewer_role` is `"admin"`, `"judge"`, or `"public"`
-- `ScoreboardService.get_cached_or_compute(contest, viewer_role, db, valkey) -> ScoreboardSnapshot` — role-aware scoreboard with freeze rules and Valkey caching; uses three cache variants: `:full` (admin/judge, 5 s TTL), `:public` (team/staff, 180 s TTL), and `:frozen` (public viewers during freeze, no TTL)
-- `ScoreboardService.get_or_compute_final(contest, db, valkey) -> ScoreboardSnapshot` — released final scoreboard with all results visible and permanent cache entry; also deletes the `:frozen` key
-- `ScoreboardService.invalidate_cache(contest_id, valkey) -> None` — invalidates the `:full` and `:public` cache keys via `shared.services.scoreboard_cache`
+- `ScoreboardService.get_cached_or_compute(contest, viewer_role, db, valkey) -> ScoreboardSnapshot` — role-aware scoreboard with freeze rules and Valkey caching; uses versioned keys containing viewer, phase, scoring policy, and the shared contest-report generation; public live TTL is 180 s, full/frozen TTL is 5 s. Post-freeze submissions stay pending; earlier submissions can still receive verdicts during full silence
+- `ScoreboardService.get_or_compute_final(contest, db, valkey) -> ScoreboardSnapshot` — released final scoreboard with all results visible and a 5 s cache entry; later corrections rotate the generation and reach the next render
+- `ScoreboardService.invalidate_cache(contest_id, valkey) -> None` — rotates the shared result generation and retires legacy live/final keys via `shared.services.scoreboard_cache`
 
 Reuse this module when:
 - rendering contest scoreboard pages
@@ -810,6 +810,29 @@ Do not reimplement:
 - scoreboard freeze visibility rules
 - cache-key selection for admin/judge vs public/final/frozen views
 - ICPC ranking aggregation logic
+
+---
+
+## `team_result_visibility.py`
+
+Purpose:
+- apply the team's submission-time silence boundary to Runs and dashboard data
+- provide sanitized result objects for visible badges and HTML data attributes
+
+Main entrypoints:
+- `silence_cutoff(contest)` — active full-silence boundary, or `None` before
+  silence and after an ended contest's final scoreboard is released
+- `team_result_eligibility(contest)` — SQL predicate allowing submissions at or
+  before `stop_answers_after * 60`; eligible results continue to settle
+- `team_run_views(session, contest, submissions)` — current eligible verdicts
+  and first-solve IDs; later runs expose only uniform pending status, no final
+  verdict, and no automatic verdict
+
+The dashboard applies the same eligibility predicate to its solved shelf and
+pending counter. First-solve queries use the same optional submission cutoff.
+TEAM verdict/team query filters are ignored by `submission_service`, preventing
+hidden outcomes from being inferred through row counts. Admin/judge views retain
+current verdicts and their filters. Final release removes the silence restriction.
 
 ---
 
@@ -1282,7 +1305,7 @@ Main types:
 - `SubmissionFilters` — optional Problem, Team, Autojudge verdict, and Final verdict predicates for server-side Runs filtering
 
 Main entrypoints:
-- `list_submissions(session, contest, actor, sort_by="time_desc", *, filters=None) -> list[Submission]` — applies role visibility, optional `SubmissionFilters`, and Time or Problem SQL ordering, with eager-loaded team, team site, judgments, judge confirmations, judge sites, overrides, and reviewer site
+- `list_submissions(session, contest, actor, sort_by="time_desc", *, filters=None) -> list[Submission]` — applies role visibility, optional `SubmissionFilters`, and Time or Problem SQL ordering, with eager-loaded team, team site, judgments, judge confirmations, judge sites, overrides, and reviewer site. TEAM requests ignore verdict/team filters, retaining only the problem filter so hidden outcomes cannot be inferred from row counts.
 - `list_submission_teams(session, contest) -> list[User]` — returns teams that have contest submissions for an independently populated Team filter
 - `create_submission(session, actor, contest, problem_id, language_id, source_code, source_hash, source_size, *, rate_limit_window_seconds=60, rate_limit_max_submissions=3) -> tuple[Submission, SubmissionJudgment]` — checks the per-team rate limit (raises `SubmissionRateLimitError` if exceeded), refuses the submission with a `ValueError` when the problem cannot be judged, via the shared `shared.services.problem_judgeability` contract decided from the problem's **stored strategy** (a standard problem needs cases that all carry an expected output; an interactive one needs an active `VALID` validator and at least one secret case; the reserved output checker is never judgeable), creates `Submission` plus initial `SubmissionJudgment(status=QUEUED)`, and inserts the explicit WEB audit row
 - `write_team_submissions_zip(session, contest, team, *, statement_dir, destination) -> str` — writes a ZIP archive to the caller-owned path and returns its download filename; submissions are organized by problem with statement PDFs/MDs, AC/PE solutions in an `AC/` folder, and other submissions in `Other/`; ZIP assembly runs via `anyio.to_thread.run_sync` for request safety
@@ -1344,7 +1367,7 @@ Notes:
 
 Purpose:
 - generates a markdown-formatted report of contest users grouped by site
-- designed as a human-readable document for contest logistics and later PDF conversion
+- designed as a human-readable document for contest logistics; PDF conversion can reuse the renderer worker (see `problem_booklet/`)
 
 Main entrypoints:
 - `build_users_per_site_report(session, contest, login_url) -> tuple[str, str]` — async orchestrator that loads all users and sites, then produces `(filename, markdown_text)`
@@ -1387,6 +1410,66 @@ Notes:
 - uses `assorted_utils.render_prettytable()` with per-column `max_width`, top vertical alignment, and right-aligned time column so wrapped cells remain readable within the 90-character width budget
 - includes contest boundary rows for start, scoreboard freeze, answer freeze, and end even when no user-generated events exist at those moments
 - problem labels reuse `_label()` from `contest_admin_problem_helpers.py` for consistency with admin UI problem lettering
+
+---
+
+## `problem_booklet/`
+
+Purpose:
+- builds the contest problem booklet (#269): an A4 PDF rendered by the renderer
+  worker from render jobs Web writes to `NOCA_SPOOL_DIR` (see
+  [ARCHITECTURE_RENDERER.md](../../docs/ARCHITECTURE_RENDERER.md))
+- the parts, in print order: a cover page, a rules-and-languages page, then every problem
+  in label order; an uploaded PDF statement is its own part, inserted as it is
+
+Internal structure:
+- `content.py` — the render jobs: `build_cover_spec(contest)` (contest name, start date,
+  URL) and `build_rules_spec(contest, languages)` (schedule with the dashboard's coloured
+  phase timeline drawn as SVG geometry, ranking, penalty, printing, and each allowed
+  language's neutral compile and run commands), always in English
+- `problems.py` — `problem_parts(...)`: one `problem` render job per problem (header,
+  figure, Markdown statement as authored, per-language limits when `show_limits` is set,
+  and the public samples, or the visible sample interactions of an interactive problem);
+  for a PDF statement, the PDF itself and then a render job with the rest of the problem.
+  Figure normalization uses `shared.services.render_problem_image`, also used by Arena printing.
+  Loads only test cases, sample interactions, and language limits, because the status
+  partial recomputes the parts on every poll
+- `parts.py` — `BookletPart`: exactly one of a `RenderJobSpec` or an uploaded `pdf_path`
+- `pdf_pages.py` — `fit_to_a4(page)` and `append_a4(writer, pdf)`: pages that aren't
+  portrait A4 are scaled to fit, centred, onto a blank A4 page;
+  `stamp_page_numbers(writer, *, first_page)`: numbers every page from the one after the
+  cover, bottom right in 9 pt Helvetica (a standard PDF font, so nothing is embedded),
+  uploaded statement pages included. Numbering happens at merge time because only the
+  merged booklet knows each page's final position
+- `service.py` — `booklet_parts`, `booklet_status`, `request_booklet`, and `write_booklet`
+
+Main entrypoints:
+- `booklet_parts(session, contest) -> list[BookletPart]` — the parts in print order,
+  recomputed from the database on every call
+- `request_booklet(runtime, spool, parts, *, job_ttl_seconds) -> BookletStatus` —
+  materializes every part and enqueues the uncached ones; raises
+  `RenderQueueUnavailableError` when Valkey is down
+- `booklet_status(runtime, spool, parts) -> BookletStatus` — read-only; a part is
+  `ready`, `pending`, `failed`, or `stalled`; an uploaded PDF is `ready` while its file
+  exists
+- `write_booklet(spool, parts, destination, *, title)` — concatenates the parts with
+  pypdf, fitting uploaded pages to A4; raises `BookletAssemblyError` when a rendered part
+  left the cache or an uploaded PDF is missing or unreadable
+
+Reuse this module when:
+- adding more booklet parts (a table of contents, clarification answers): each is one more
+  `BookletPart`
+
+Notes:
+- no state is stored: each part's content hash says where its PDF is or will be, so a
+  contest change produces new hashes and shows as not generated
+- the rules page draws every value from `contest_service.presentation.build_contest_rules_summary`,
+  the view model behind the dashboard's `contest/_rules_summary.html`, and repeats that
+  banner's labels and ranking keys, so the printed rules can't drift from the screen
+- language commands go through `shared.services.language_command_display`, which strips
+  sandbox paths and `sh -c` housekeeping
+- administrator-entered text (language names and versions) is escaped for Markdown and
+  KaTeX before it enters a job
 
 ---
 
@@ -1557,7 +1640,7 @@ Purpose:
 - put a per-actor budget on every Web route that builds something per request and grows with the contest, and had no cap but the actor's patience before #157: the contest-admin downloads, the reports page, the team's own-submissions ZIP, and the UberAdmin security-events CSV
 
 Main entrypoints:
-- `web_admin_export_rate_limit` — bucket `web:admin-export`, on `GET /c/{slug}/admin/problems/{id}/export`, `/export-animeitor`, `/export-events`, `/users-per-site-report`, and `/users/export.json`
+- `web_admin_export_rate_limit` — bucket `web:admin-export`, on `GET /c/{slug}/admin/problems/{id}/export`, `/export-animeitor`, `/export-events`, `/users-per-site-report`, `/users/export.json`, `POST /booklet`, and `GET /booklet.pdf`
 - `web_contest_report_rate_limit` — bucket `web:contest-report`, on `GET /c/{slug}/reports/`; looser, because staff refresh and re-scope it by site during a contest
 - `web_team_download_rate_limit` — bucket `web:team-download`, on `GET /c/{slug}/submissions/download-all`, the one route here a team reaches
 - `web_uberadmin_export_rate_limit` — bucket `web:uberadmin-export`, on `GET /uberadmin/security-events.csv`
@@ -1702,7 +1785,7 @@ Main entrypoints:
 
 Invalidation:
 - `shared.services.contest_report_cache.invalidate_contest_report_cache` rotates one generation token after report-relevant commits; data written by a racing old computation stays unreachable under its former generation and expires naturally
-- submission/verdict paths share `invalidate_contest_result_caches` with the scoreboard; problem, roster/site, profile-name, and contest-metadata writes rotate the report generation directly
+- submission/verdict paths share `invalidate_contest_result_caches` with the scoreboard; problem, roster/site, profile-name, and contest-metadata writes rotate the shared result generation
 - the 600-second TTL is the maximum stale interval after a missed invalidation, not the normal refresh interval
 
 ---

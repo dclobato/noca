@@ -10,7 +10,7 @@ The control reveals every result held back by the freeze, and the flag it writes
 is what the scoreboard, the team-submissions download and the animator all read.
 It had no coverage of its own, which is what made the dashboard card that posts
 to it unattractive to touch. The tests below pin the guards (ended contest only,
-idempotent), the pre-warm of the permanent cache, the audit trail an irreversible
+idempotent), the pre-warm of the bounded cache, the audit trail an irreversible
 reveal must leave, and the dashboard states that reach the endpoint.
 """
 
@@ -23,7 +23,6 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.services.admin_audit import ADMIN_ACTION_EVENT_TYPE
-from shared.services.scoreboard_cache import scoreboard_final_key
 from shared.services.security_events import list_recent_security_events
 from tests.web._contest_admin_test_support import actor_token, admin_on, build_contest_admin_app, dashboard_html
 from web.models.contest import Contest
@@ -70,16 +69,16 @@ async def test_release_reveals_the_final_standings(
     stopped_contest: Contest,
     uberadmin: UberAdmin,
 ) -> None:
-    """An ended contest's scoreboard is released and the permanent cache pre-warmed."""
+    """An ended contest's scoreboard is released and a bounded cache pre-warmed."""
     admin = await admin_on(session, stopped_contest, uberadmin, "admin_sb")
 
     valkey = await _post(session, stopped_contest, admin)
 
     assert stopped_contest.release_scoreboard_after_end is True
-    # Pre-warmed under the permanent key, so the first public request is not the
-    # one that pays for the computation.
-    written = {call.args[0] for call in valkey.set.await_args_list}
-    assert scoreboard_final_key(str(stopped_contest.id)) in written
+    written = [call for call in valkey.set.await_args_list if ":final:released:" in call.args[0]]
+    assert len(written) == 1
+    assert written[0].args[0].startswith(f"scoreboard:v2:{stopped_contest.id}:")
+    assert written[0].kwargs["ex"] == 5
 
 
 @pytest.mark.asyncio

@@ -96,12 +96,12 @@ async def test_invalidate_deletes_full_and_public_keys() -> None:
     assert scoreboard_public_key(cid) in fake.deleted
 
 
-async def test_invalidate_does_not_delete_frozen_or_final_keys() -> None:
+async def test_invalidate_deletes_legacy_final_but_leaves_unused_frozen_key() -> None:
     fake = _FakeAsyncValkey()
     cid = str(uuid4())
     await invalidate_scoreboard_cache(fake, cid)
     assert scoreboard_frozen_key(cid) not in fake.deleted
-    assert scoreboard_final_key(cid) not in fake.deleted
+    assert scoreboard_final_key(cid) in fake.deleted
 
 
 async def test_invalidate_swallows_exception() -> None:
@@ -147,7 +147,7 @@ async def test_invalidate_removes_keys_from_real_valkey(valkey_client: aivalkey.
     assert await valkey_client.get(scoreboard_public_key(cid)) is None
 
 
-async def test_invalidate_leaves_frozen_and_final_keys_intact(valkey_client: aivalkey.Valkey) -> None:
+async def test_invalidate_removes_legacy_final_from_real_valkey(valkey_client: aivalkey.Valkey) -> None:
     cid = str(uuid4())
     await valkey_client.set(scoreboard_frozen_key(cid), "frozen-data")
     await valkey_client.set(scoreboard_final_key(cid), "final-data")
@@ -155,7 +155,7 @@ async def test_invalidate_leaves_frozen_and_final_keys_intact(valkey_client: aiv
     await invalidate_scoreboard_cache(valkey_client, cid)
 
     assert await valkey_client.get(scoreboard_frozen_key(cid)) == "frozen-data"
-    assert await valkey_client.get(scoreboard_final_key(cid)) == "final-data"
+    assert await valkey_client.get(scoreboard_final_key(cid)) is None
 
 
 async def test_invalidate_is_idempotent_on_missing_keys(valkey_client: aivalkey.Valkey) -> None:

@@ -1,0 +1,281 @@
+#  NOCA -- Next Online Contest Administrator
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+"""Arena PDF content, asynchronous rendering, and authenticated delivery."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+import valkey.asyncio as aivalkey
+from httpx import ASGITransport, AsyncClient
+from pypdf import PdfReader
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from arena.config import settings
+from arena.services import problem_print_service as service
+from arena.services.problem_browse_service import AuthorInfo
+from renderer.browser import PdfPrinter
+from renderer.page import build_page
+from shared.enumerations import ArenaRole, ProblemValidatorType
+from shared.services.render_queue import RenderAttempt, dequeue_render, finish_render
+from shared.services.render_spool import RenderJobSpec, RenderSpool, RenderTemplate
+from tests.arena.test_arena_problem_detail_routes import (
+    _build_problem_detail_app,
+    _create_enabled_problem,
+    _create_user,
+    _login_token,
+)
+from tests.shared.test_render_queue import _runtime
+
+pytestmark = pytest.mark.asyncio
+
+
+def _problem(**overrides: Any) -> SimpleNamespace:
+    """Return a printable snapshot with one public and one secret test case."""
+    values = dict(
+        id="problem",
+        arena_number=12,
+        title="Sum <two>",
+        hide_author_show_source=False,
+        source="Original source",
+        updated_at=datetime(2026, 9, 29, 12, tzinfo=UTC),
+        collection=SimpleNamespace(name="ICPC"),
+        categories=[SimpleNamespace(name="Math"), SimpleNamespace(name="Arrays")],
+        validator_type=ProblemValidatorType.STANDARD,
+        problem_image_base64=None,
+        problem_image_mime=None,
+        problem_image_caption=None,
+        problem_statement="# Statement\n\nAdd $a+b$.",
+        time_limit_ms=1000,
+        memory_limit_kb=262144,
+        pids_limit=64,
+        output_limit_in_bytes=65536,
+        test_cases=[
+            SimpleNamespace(is_sample=False, ordinal=2, explanation="SECRET"),
+            SimpleNamespace(is_sample=True, ordinal=1, explanation="Because $1+2=3$."),
+        ],
+    )
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+async def _spec(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **overrides: Any) -> RenderJobSpec:
+    """Build real render content while checking which filesystem samples are read."""
+
+    def read(problem_id: str, ordinal: int, directory: Path) -> tuple[str, str]:
+        assert (problem_id, ordinal, directory) == ("problem", 1, tmp_path)
+        return "1 2\n", "3\n"
+
+    monkeypatch.setattr(service, "read_testcase_full", read)
+    return await service.build_problem_print_spec(
+        AsyncMock(),
+        _problem(**overrides),
+        AuthorInfo("Ada <L>", "University", None, None),
+        brand_name="NOCA Arena",
+        testcase_dir=tmp_path,
+    )
+
+
+async def test_pdf_content_preserves_header_metadata_and_public_samples(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = await _spec(tmp_path, monkeypatch)
+    assert spec.template is RenderTemplate.PROBLEM
+    assert spec.data["page_header"] == {"brand": "NOCA Arena", "title": "Problem #12: Sum <two>"}
+    assert spec.data["author"] == "Ada <L>"
+    metadata = {row["label"]: row["value"] for row in spec.data["metadata"]}
+    assert metadata["Affiliation"] == "University"
+    assert metadata["Collection"] == "ICPC"
+    assert metadata["Categories"] == "Arrays, Math"
+    assert metadata["Last updated at"] == "2026-09-29 12:00 UTC"
+    assert spec.data["samples"] == [{"input": "1 2\n", "output": "3\n", "explanation": "Because $1+2=3$."}]
+    assert "SECRET" not in str(spec.manifest())
+    assert "arena-logo.png" in spec.images
+    html = build_page(spec)
+    assert "Sum &lt;two&gt;" in html and "Ada &lt;L&gt;" in html
+    assert "noca-print-sample-table" in html
+    assert "<th>Language</th>" not in html
+
+
+async def test_source_only_problem_omits_author_and_affiliation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = await _spec(tmp_path, monkeypatch, hide_author_show_source=True)
+    assert spec.data["author"] is None
+    assert all(row["label"] != "Affiliation" for row in spec.data["metadata"])
+    assert "University" not in build_page(spec)
+    assert "Original source" in build_page(spec)
+
+
+async def test_interactive_pdf_uses_visible_interactions_and_never_reads_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    interaction = SimpleNamespace(
+        ordinal=1,
+        transcript={"lines": [{"dir": "user", "line": "RESPOSTA 1"}], "truncated": False},
+        explanation="Final reply",
+    )
+    listed = AsyncMock(return_value=[interaction])
+    monkeypatch.setattr(service, "list_interactions", listed)
+    spec = await _spec(tmp_path, monkeypatch, validator_type=ProblemValidatorType.INTERACTIVE)
+    assert spec.data["samples"] == []
+    assert spec.data["interactions"][0]["transcript"] == interaction.transcript
+    listed.assert_awaited_once()
+    assert "Sample interaction 1" in build_page(spec)
+
+
+async def test_cache_changes_when_printed_metadata_or_samples_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = await _spec(tmp_path, monkeypatch)
+    renamed = await _spec(tmp_path, monkeypatch, title="New title")
+    retagged = await _spec(tmp_path, monkeypatch, categories=[])
+    moved = await _spec(tmp_path, monkeypatch, collection=None)
+    revised = await _spec(tmp_path, monkeypatch, problem_statement="New statement")
+    assert len({spec.render_hash for spec in [original, renamed, retagged, moved, revised]}) == 5
+
+
+async def test_cached_pdf_does_not_need_valkey(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = await _spec(tmp_path, monkeypatch)
+    spool = RenderSpool(tmp_path)
+    cached = spool.publish_pdf(spec.render_hash, b"cached PDF")
+    enqueue = AsyncMock()
+    monkeypatch.setattr(service, "enqueue_render", enqueue)
+    assert await service.ensure_problem_pdf(AsyncMock(), spool, spec, ttl_seconds=30) == cached
+    enqueue.assert_not_awaited()
+
+
+async def test_concurrent_waiters_share_one_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, valkey_client: aivalkey.Valkey
+) -> None:
+    spec = await _spec(tmp_path, monkeypatch)
+    spool = RenderSpool(tmp_path)
+    runtime = _runtime(valkey_client)
+    tasks = [asyncio.create_task(service.ensure_problem_pdf(runtime, spool, spec, ttl_seconds=30)) for _ in range(2)]
+    try:
+        async with asyncio.timeout(5):
+            entry = None
+            while entry is None:
+                entry = await dequeue_render(runtime)
+                await asyncio.sleep(0.01)
+            attempt = RenderAttempt.parse(entry)
+            assert attempt is not None
+            # Give both callers a chance to reach the existing pending marker.
+            await asyncio.sleep(0.05)
+            assert await dequeue_render(runtime) is None
+            assert spool.load_job(spec.render_hash).data == spec.data
+            cached = spool.publish_pdf(spec.render_hash, b"rendered PDF")
+            await finish_render(runtime, attempt, error=None, error_ttl_seconds=60)
+            assert await asyncio.gather(*tasks) == [cached, cached]
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.parametrize("failure", ["queue", "renderer", "timeout"])
+async def test_render_failures_are_bounded_and_do_not_expose_worker_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    spec = await _spec(tmp_path, monkeypatch)
+    runtime = AsyncMock()
+    runtime.eval.return_value = None if failure == "queue" else 1
+    runtime.get.return_value = "private /worker/path error" if failure == "renderer" else None
+    with pytest.raises(service.ProblemPrintError) as caught:
+        await service.ensure_problem_pdf(runtime, RenderSpool(tmp_path), spec, ttl_seconds=0.05)
+    assert "private /worker/path" not in str(caught.value)
+
+
+async def test_real_arena_pdf_renders_metadata_markdown_and_booklet_samples(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = await _spec(tmp_path, monkeypatch)
+    printer = PdfPrinter(sandbox=False, timeout_seconds=30, max_pages=5)
+    try:
+        await printer.start()
+    except Exception as exc:
+        await printer.stop()
+        pytest.skip(f"Chromium cannot launch here: {exc}")
+    try:
+        pdf = await printer.print_page(build_page(spec))
+    finally:
+        await printer.stop()
+    reader = PdfReader(io.BytesIO(pdf))
+    text = "\n".join(page.extract_text() for page in reader.pages)
+    for expected in [
+        "NOCA Arena",
+        "Problem #12: Sum <two>",
+        "Ada <L>",
+        "Affiliation: University",
+        "Collection: ICPC",
+        "Categories: Arrays, Math",
+        "2026-09-29 12:00 UTC",
+        "Statement",
+        "Sample input 1",
+        "Sample output 1",
+    ]:
+        assert expected in text
+    assert "$a+b$" not in text and "$1+2=3$" not in text
+    assert len(reader.pages[0].images) >= 1
+    box = reader.pages[0].mediabox
+    assert (round(float(box.width)), round(float(box.height))) == (595, 842)
+
+
+@pytest.mark.parametrize("scenario", ["ready", "disabled", "missing", "unconfigured", "failure"])
+async def test_print_route_authorizes_before_rendering_and_serves_inline_pdf(
+    session: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
+) -> None:
+    import arena.routes.problem_print as route
+
+    app = _build_problem_detail_app(session)
+    author = await _create_user(
+        session, name="Print Author", email="print-author@test.example", role=ArenaRole.ARENA_JUDGE
+    )
+    problem = await _create_enabled_problem(session, author, title="Printable Problem")
+    number = problem.arena_number
+    if scenario == "disabled":
+        problem.enabled = False
+        await session.commit()
+        viewer = await _create_user(
+            session, name="Student", email="print-student@test.example", role=ArenaRole.ARENA_USER
+        )
+    else:
+        viewer = author
+    if scenario == "missing":
+        number += 1000
+    monkeypatch.setattr(settings, "SPOOL_DIR", None if scenario == "unconfigured" else tmp_path)
+    pdf_path = tmp_path / "print.pdf"
+    pdf_path.write_bytes(b"%PDF-print-test")
+    ensure = AsyncMock(return_value=pdf_path)
+    if scenario == "failure":
+        ensure.side_effect = service.ProblemPrintError("Temporarily unavailable")
+    monkeypatch.setattr(route, "ensure_problem_pdf", ensure)
+    app.state.valkey_runtime = AsyncMock()
+    token = _login_token(app, viewer)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", cookies={"arena_access_token": token}
+    ) as client:
+        response = await client.get(f"/problems/{number}/print")
+    expected = {"ready": 200, "disabled": 404, "missing": 404, "unconfigured": 503, "failure": 503}[scenario]
+    assert response.status_code == expected
+    if scenario == "ready":
+        assert response.headers["content-type"] == "application/pdf"
+        assert response.headers["content-disposition"].startswith("inline;")
+        assert response.headers["cache-control"] == "private, no-store"
+        assert response.content == b"%PDF-print-test"
+        ensure.assert_awaited_once()
+    elif scenario == "failure":
+        assert response.headers["retry-after"] == "5"
+    else:
+        ensure.assert_not_awaited()

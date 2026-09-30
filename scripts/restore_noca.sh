@@ -204,7 +204,7 @@ service_exists postgres || die "Backed-up Compose file has no 'postgres' service
 service_exists valkey || die "Backed-up Compose file has no 'valkey' service"
 
 APPLICATION_SERVICES=()
-for service in web arena autojudge rating aiassistant mailer healthmonitor; do
+for service in web arena autojudge rating aiassistant mailer renderer healthmonitor; do
     if service_exists "$service"; then
         APPLICATION_SERVICES+=("$service")
     fi

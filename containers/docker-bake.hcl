@@ -44,6 +44,7 @@ group "release" {
     "rating",
     "aiassistant",
     "mailer",
+    "renderer",
     "healthmonitor",
     "animator",
     "landingpage",
@@ -289,6 +290,23 @@ target "mailer" {
         "${ALT_REPO}${ALT_NAME_SEPARATOR}mailer",
         "${ALT_REPO}${ALT_NAME_SEPARATOR}mailer:${VERSION}",
       ] : ["${ALT_REPO}${ALT_NAME_SEPARATOR}mailer"]
+    ) : [],
+  )
+}
+
+target "renderer" {
+  inherits = ["_app-consumer", "_assets-consumer"]
+  dockerfile = "containers/renderer/Dockerfile"
+  tags = concat(
+    VERSION != "" ? [
+      "${REPO}${NAME_SEPARATOR}renderer",
+      "${REPO}${NAME_SEPARATOR}renderer:${VERSION}",
+    ] : ["${REPO}${NAME_SEPARATOR}renderer"],
+    ALT_REPO != "" ? (
+      VERSION != "" ? [
+        "${ALT_REPO}${ALT_NAME_SEPARATOR}renderer",
+        "${ALT_REPO}${ALT_NAME_SEPARATOR}renderer:${VERSION}",
+      ] : ["${ALT_REPO}${ALT_NAME_SEPARATOR}renderer"]
     ) : [],
   )
 }

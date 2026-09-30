@@ -1,0 +1,65 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  Problem booklet status (Export/Import page). Self-terminating HTMX poll: the
+  polling attributes are emitted only while a part is still rendering.
+  Expects `contest`, `booklet` (BookletStatus or None), `booklet_error`,
+  `booklet_enabled`, and `PartState`.
+#}
+{% from "_macros.html" import render_icon with context %}
+{% set part_badges = {
+    PartState.READY: ("Ready", "text-bg-success"),
+    PartState.PENDING: ("Rendering", "text-bg-info"),
+    PartState.FAILED: ("Failed", "text-bg-danger"),
+    PartState.STALLED: ("Not generated", "text-bg-secondary"),
+} %}
+<div id="booklet-status"
+     {% if booklet and booklet.state == PartState.PENDING %} hx-get="{{ request.url_for('problem_booklet_status', slug=contest.login_slug) }}" hx-trigger="every 2s" hx-swap="outerHTML" {% endif %}>
+    {% if not booklet_enabled %}
+        <div class="alert alert-secondary small mb-0">
+            PDF rendering is not configured on this server. Set <code>NOCA_SPOOL_DIR</code> and run the
+            renderer worker (<code>noca-renderer</code>).
+        </div>
+    {% else %}
+        {% if booklet_error %}<div class="alert alert-danger small py-2">{{ booklet_error }}</div>{% endif %}
+        {% if booklet %}
+            <ul class="list-unstyled small mb-3">
+                {% for status in booklet.parts %}
+                    {% set badge = part_badges[status.state] %}
+                    <li class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                        <span class="badge {{ badge[1] }}">{{ badge[0] }}</span>
+                        {{ status.part.label }}
+                        {% if status.error %}<span class="text-danger">— {{ status.error }}</span>{% endif %}
+                    </li>
+                {% endfor %}
+            </ul>
+        {% endif %}
+        <div class="d-flex flex-wrap gap-2 align-items-center">
+            {% if booklet and booklet.state == PartState.READY %}
+                <a href="{{ request.url_for('download_problem_booklet', slug=contest.login_slug) }}"
+                   class="btn btn-primary">
+                    {{ render_icon(icon="download", classes="me-1") }}
+                    Download booklet
+                </a>
+            {% elif booklet and booklet.state == PartState.PENDING %}
+                <span class="text-muted small d-inline-flex align-items-center gap-2">
+                    {{ render_icon(icon="hourglass_top") }}
+                    Rendering {{ booklet.ready_count }} of {{ booklet.parts | length }} parts. This panel refreshes automatically.
+                </span>
+            {% else %}
+                <button type="button"
+                        class="btn btn-outline-primary"
+                        hx-post="{{ request.url_for('request_problem_booklet', slug=contest.login_slug) }}"
+                        hx-target="#booklet-status"
+                        hx-swap="outerHTML">
+                    {{ render_icon(icon="picture_as_pdf", classes="me-1") }}
+                    {{ "Retry" if booklet and booklet.state == PartState.FAILED else "Generate booklet" }}
+                </button>
+            {% endif %}
+        </div>
+    {% endif %}
+</div>

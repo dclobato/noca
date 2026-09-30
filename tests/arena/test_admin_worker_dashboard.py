@@ -95,7 +95,13 @@ class _FakeValkeyRuntime:
         return 0
 
     async def eval(self, script: str, numkeys: int, *args: str) -> int:
-        """Apply the remove script used by the route (2- or 3-key variant)."""
+        """Apply the remove script used by the route (2- or 3-key variant).
+
+        The single-key script is the renderer card's queue-length read; the
+        render queue is empty here.
+        """
+        if numkeys == 1:
+            return 0
         keys = args[:numkeys]
         argv = args[numkeys:]
         registry_key, live_key = keys[0], keys[1]
@@ -172,14 +178,14 @@ def _build_app(
 
 @pytest.mark.asyncio
 async def test_worker_fragment_groups_status_and_polls_with_htmx(session) -> None:
-    """Render four cards with online/offline rows and ten-second polling."""
+    """Render five cards with online/offline rows and ten-second polling."""
     app = _build_app(session)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get("/admin/dashboard/workers")
 
     assert response.status_code == 200
-    assert response.text.count('class="arena-card h-100"') == 4
-    assert response.text.count('class="col-12"') == 4
+    assert response.text.count('class="arena-card h-100"') == 5
+    assert response.text.count('class="col-12"') == 5
     assert "col-xl-4" not in response.text
     assert 'hx-trigger="every 10s"' in response.text
     assert "judge-online" in response.text
@@ -190,7 +196,7 @@ async def test_worker_fragment_groups_status_and_polls_with_htmx(session) -> Non
     assert "Last start" in response.text
     assert "Last seen" in response.text
     assert 'class="d-block text-muted"' in response.text
-    assert response.text.count("No workers seen.") == 3
+    assert response.text.count("No workers seen.") == 4
 
 
 @pytest.mark.asyncio
@@ -280,7 +286,7 @@ async def test_service_status_page_renders_worker_cards(session) -> None:
 
     assert response.status_code == 200
     assert rendered["name"] == "admin/dashboard_service_status.html"
-    assert len(rendered["context"]["worker_cards"]) == 4  # type: ignore[arg-type]
+    assert len(rendered["context"]["worker_cards"]) == 5  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio

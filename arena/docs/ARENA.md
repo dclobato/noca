@@ -463,7 +463,7 @@ Important problem-model behavior:
 | Table | Notes |
 |---|---|
 | `arena_submissions` | one row per submission attempt |
-| `arena_submission_judgments` | autojudge-only judgment lifecycle |
+| `arena_submission_judgments` | autojudge-only judgment lifecycle, including durable infrastructure retry deadlines, attempt counts, and operator holds |
 | `arena_submission_test_results` | at most one row per judgment: the first non-AC test case |
 | `arena_problem_solvers` | source of truth for first accepted solve per `(user, problem)` |
 | `arena_problem_tried` | latest attempt timestamp per `(user, problem)` |

@@ -222,6 +222,11 @@ class ArenaSubmissionJudgment(ArenaBase):
         max_memory_kb: Peak memory usage across all test cases.
         error_message: Internal judge error message (nullable).
         worker_id: Identifying string of the worker that processed the job.
+        operational_attempt_count: Durable number of claimed judging attempts.
+        last_operational_reason: Machine-readable latest infrastructure failure.
+        retry_not_before: Earliest time at which recovery may retry the judgment.
+        held_at: Timestamp when automatic retry exhaustion placed the judgment on hold.
+        hold_reason: Machine-readable reason for the operator-recoverable hold.
         started_at: Timestamp when the worker began processing.
         finished_at: Timestamp when the worker finished.
         created_at: Record creation timestamp.
@@ -242,6 +247,11 @@ class ArenaSubmissionJudgment(ArenaBase):
     error_message: Mapped[str | None]
     worker_id: Mapped[str | None]
     attempt_token: Mapped[str | None]
+    operational_attempt_count: Mapped[int]
+    last_operational_reason: Mapped[str | None]
+    retry_not_before: Mapped[datetime | None]
+    held_at: Mapped[datetime | None]
+    hold_reason: Mapped[str | None]
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
     created_at: Mapped[datetime]

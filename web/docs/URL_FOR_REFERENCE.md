@@ -111,6 +111,14 @@ The authenticated navbar polls the contest clock endpoint for a JSON snapshot.
 
 ## Contest Module Routes
 
+`contest_score` preserves `site_id` through whole-region HTMX refreshes: every
+30 s while running, every 60 s after an unreleased end, and no polling after
+final release. Both public scoreboards use the scoreboard submission deadline.
+`contest_runs` and `contest_runs_list` use the later full-silence submission
+deadline for TEAM results; eligible submissions can still settle. TEAM verdict
+and team-filter parameters do not query hidden outcomes. Dashboard solved and
+pending data follow the Runs visibility rule. URL names and paths are unchanged.
+
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
 | `GET /c/{slug}/scoreboard/` | `contest_score` | `slug=`, `site_id=` | `contest_score.py` |
@@ -190,6 +198,9 @@ credentials.
 | `GET /c/{slug}/admin/export-animeitor` | `export_animeitor` | `slug=` | `contest_admin_export.py` (temporary-file stream) |
 | `GET /c/{slug}/admin/export-events` | `export_contest_timeline` | `slug=` | `contest_admin_export.py` |
 | `GET /c/{slug}/admin/users-per-site-report` | `users_per_site_report` | `slug=` | `contest_admin_export.py` |
+| `POST /c/{slug}/admin/booklet` | `request_problem_booklet` | `slug=` | `contest_admin_booklet.py` (HTMX partial) |
+| `GET /c/{slug}/admin/booklet/status` | `problem_booklet_status` | `slug=` | `contest_admin_booklet.py` (HTMX partial) |
+| `GET /c/{slug}/admin/booklet.pdf` | `download_problem_booklet` | `slug=` | `contest_admin_booklet.py` (temporary-file stream) |
 | `POST /c/{slug}/admin/start-now` | `contest_start_now` | `slug=` | `contest_admin.py` |
 | `POST /c/{slug}/admin/end-now` | `contest_end_now` | `slug=` | `contest_admin.py` |
 | `POST /c/{slug}/admin/chief-judge` | `contest_admin_set_chief_judge` | `slug=` | `contest_admin.py` |

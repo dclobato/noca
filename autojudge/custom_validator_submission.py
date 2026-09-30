@@ -55,6 +55,7 @@ class PreparedCustomValidator:
 
     language: LanguageConfig
     compile_result: CompileResult
+    source_code: str | None = None
 
 
 class CustomValidatorUnavailableError(RuntimeError):
@@ -153,7 +154,7 @@ async def prepare_custom_validator(
         docker_client,
         executor,
     )
-    return PreparedCustomValidator(language, compile_result)
+    return PreparedCustomValidator(language, compile_result, state.active.source_code)
 
 
 class _ContainerPair:

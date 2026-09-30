@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -32,6 +32,7 @@ import docker.errors
 from autojudge.container_io import _get_file_bytes, _put_bytes
 from autojudge.languages import SANDBOX_DIR, LanguageConfig
 from autojudge.metrics import COMPILE_DURATION_SECONDS, COMPILE_TOTAL
+from autojudge.operational import JudgeConfigurationError, JudgeOperationalError, OperationalFailureReason
 from autojudge.runtime_utils import decode_for_text_column
 from autojudge.types import CompileResult, SubmissionSource
 
@@ -78,17 +79,15 @@ async def compile_submission(
             ),
             timeout=language.compile_timeout_s,
         )
-    except TimeoutError:
+    except TimeoutError as exc:
         wall_ms = int((time.monotonic() - start) * 1000)
         logger.warning(f"Compile phase timed out for submission '{submission.submission_id}' after {wall_ms} ms")
         COMPILE_TOTAL.labels(language_id=language.id, outcome="timeout").inc()
         COMPILE_DURATION_SECONDS.labels(language_id=language.id, outcome="timeout").observe(wall_ms / 1000)
-        return CompileResult(
-            success=False,
-            exit_code=-1,
-            compile_log=f"Compilation timed out after {language.compile_timeout_s:.0f}s",
-            wall_time_ms=wall_ms,
-        )
+        raise JudgeOperationalError(
+            OperationalFailureReason.COMPILE_TIMEOUT,
+            f"Compile container operation exceeded {language.compile_timeout_s:.0f}s",
+        ) from exc
 
     result.wall_time_ms = int((time.monotonic() - start) * 1000)
     _outcome = "success" if result.success else "failure"
@@ -185,21 +184,17 @@ def _sync_compile(
             artifact_data=artifact_data,
         )
 
-    except docker.errors.ImageNotFound:
-        return CompileResult(
-            success=False,
-            exit_code=-1,
-            compile_log=(
-                f"Compile image '{language.compile_image}' not found. Build the judge images before running the worker."
-            ),
-        )
+    except docker.errors.ImageNotFound as exc:
+        raise JudgeConfigurationError(
+            OperationalFailureReason.MISSING_IMAGE,
+            f"Compile image '{language.compile_image}' is unavailable",
+        ) from exc
     except Exception as exc:
         logger.exception(f"Unexpected error in compile phase for submission '{submission_id}': {str(exc)}")
-        return CompileResult(
-            success=False,
-            exit_code=-1,
-            compile_log=f"Internal judge error during compilation: {exc}",
-        )
+        raise JudgeOperationalError(
+            OperationalFailureReason.DOCKER,
+            f"Compile infrastructure failed for submission '{submission_id}': {exc}",
+        ) from exc
     finally:
         if container is not None:
             with suppress(Exception):

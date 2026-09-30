@@ -130,12 +130,15 @@
                         </thead>
                         <tbody>
                             {% for s in submissions %}
-                                {% set newest_judgment = s.judgments | sort(attribute='created_at') | last if s.judgments else none %}
+                                {% if current_user.role == RoleEnum.TEAM.value %}
+                                    {% set newest_judgment = team_results.get(s.id) if team_results is defined else none %}
+                                {% else %}
+                                    {% set newest_judgment = s.judgments | sort(attribute='created_at') | last if s.judgments else none %}
+                                {% endif %}
                                 {% set team_label = format_site_identity(
                                                                     s.team.site.sitename if s.team and s.team.site else none,
                                                                     s.team.fullname or s.team.username,
                                                                 ) %}
-                                {% set team_hidden_pending = team_runs_are_blind and newest_judgment and not newest_judgment.final_verdict %}
                                 {% set status_val = newest_judgment.status.value if newest_judgment else '' %}
                                 {% set autojudge_val = newest_judgment.autojudge_verdict.value if (newest_judgment and newest_judgment.autojudge_verdict) else '' %}
                                 {% set final_val = newest_judgment.final_verdict.value if (newest_judgment and newest_judgment.final_verdict) else '' %}
@@ -151,13 +154,10 @@
                                         {% if newest_judgment %}
                                             {% set s_val = newest_judgment.status.value %}
                                             {% set mask_done = (
-                                                                                            team_hidden_pending
-                                                                                            or (
                                                                                             not contest.autojudge_only
                                                                                             and newest_judgment.status == JudgmentStatus.DONE
                                                                                             and not newest_judgment.final_verdict
                                                                                             and current_user.role in (RoleEnum.TEAM.value, RoleEnum.STAFF.value, RoleEnum.USER.value)
-                                                                                            )
                                                                                         ) %}
                                             {% if mask_done %}
                                                 {% set judging_val = JudgmentStatus.JUDGING.value %}
@@ -266,9 +266,7 @@
                                                     <span class="badge {{ badge_class }}">{{ v }}</span>
                                                 </span>
                                             {% else %}
-                                                {% if team_hidden_pending %}
-                                                    <span class="text-muted">—</span>
-                                                {% elif (
+                                                {% if (
                                                     newest_judgment
                                                     and not contest.autojudge_only
                                                     and newest_judgment.status == JudgmentStatus.DONE

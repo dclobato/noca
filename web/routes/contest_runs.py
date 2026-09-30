@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -10,6 +10,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse
 
+from shared.enumerations import RoleEnum
 from web.config import settings
 from web.dependencies import ContestContext, ensure_allowed_role, get_contest_context
 from web.routes.contest_admin_problem_helpers import _label
@@ -33,6 +34,7 @@ from web.services.submission_service import (
     list_submissions,
     normalize_submission_sort,
 )
+from web.services.team_result_visibility import TeamRunResult, team_run_views
 from web.services.user_read_rate_limit import web_user_read_rate_limit
 
 router = APIRouter(prefix="/c/{slug}/runs", tags=["contest_runs"], dependencies=[Depends(web_user_read_rate_limit)])
@@ -85,7 +87,11 @@ async def view(
 
     problems = await get_contest_problems(ctx.session, ctx.contest)
     problem_map = {p.id: _label(p.ordinal) for p in problems}
-    first_balloon_submission_ids = await _build_first_balloon_submission_ids(ctx.session, ctx.contest)
+    first_balloon_submission_ids: set[str] = (
+        set()
+        if ctx.actor.role == RoleEnum.TEAM
+        else await _build_first_balloon_submission_ids(ctx.session, ctx.contest)
+    )
     problem_labels = {p.id: f"{_label(p.ordinal)}: {p.title}" for p in problems}
     languages = await get_contest_languages(ctx.session, ctx.contest)
     lang_map = {lang.id: lang.name for lang in languages}
@@ -136,6 +142,10 @@ async def view(
             final_verdict=final_verdict,
         ),
     )
+    team_results: dict[str, TeamRunResult] = {}
+    if ctx.actor.role == RoleEnum.TEAM:
+        team_results, visible_first = await team_run_views(ctx.session, ctx.contest, submissions)
+        first_balloon_submission_ids = visible_first
     lock_service_available, review_lock_map = await _build_review_lock_context(request, ctx.contest, submissions)
 
     return _html(
@@ -156,6 +166,7 @@ async def view(
                 "problem_labels": problem_labels,
                 "submit_limits": submit_limits,
                 "submissions": submissions,
+                "team_results": team_results,
                 "first_balloon_submission_ids": first_balloon_submission_ids,
                 "lock_service_available": lock_service_available,
                 "review_lock_map": review_lock_map,
@@ -231,7 +242,15 @@ async def list_partial(
             final_verdict=final_verdict,
         ),
     )
-    first_balloon_submission_ids = await _build_first_balloon_submission_ids(ctx.session, ctx.contest)
+    first_balloon_submission_ids: set[str] = (
+        set()
+        if ctx.actor.role == RoleEnum.TEAM
+        else await _build_first_balloon_submission_ids(ctx.session, ctx.contest)
+    )
+    team_results: dict[str, TeamRunResult] = {}
+    if ctx.actor.role == RoleEnum.TEAM:
+        team_results, visible_first = await team_run_views(ctx.session, ctx.contest, submissions)
+        first_balloon_submission_ids = visible_first
     lock_service_available, review_lock_map = await _build_review_lock_context(request, ctx.contest, submissions)
 
     return _html(
@@ -244,6 +263,7 @@ async def list_partial(
                 "team_runs_are_blind": _team_runs_are_blind(ctx.actor, ctx.contest),
                 "problem_map": problem_map,
                 "submissions": submissions,
+                "team_results": team_results,
                 "first_balloon_submission_ids": first_balloon_submission_ids,
                 "lock_service_available": lock_service_available,
                 "review_lock_map": review_lock_map,

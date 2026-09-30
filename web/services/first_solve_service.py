@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.enumerations import JudgmentStatus, Verdict
@@ -25,8 +25,10 @@ def accepted_verdicts(*, accept_pe: bool) -> tuple[Verdict, ...]:
 async def first_accepted_submission_ids_by_problem(
     session: AsyncSession,
     contest: Contest,
+    *,
+    submitted_before_seconds: int | None = None,
 ) -> dict[str, str]:
-    """Return the earliest accepted submission id for each problem in a contest."""
+    """Return each problem's first accepted submission, optionally within a cutoff."""
     result = await session.execute(
         select(Submission.problem_id, Submission.id)
         .join(Problem, Submission.problem_id == Problem.id)
@@ -38,6 +40,9 @@ async def first_accepted_submission_ids_by_problem(
             Problem.contest_id == contest.id,
             SubmissionJudgment.status != JudgmentStatus.SUPERSEDED,
             SubmissionJudgment.final_verdict.in_(accepted_verdicts(accept_pe=contest.accept_pe)),
+            Submission.timestamp_seconds <= submitted_before_seconds
+            if submitted_before_seconds is not None
+            else true(),
         )
         .order_by(Submission.problem_id, Submission.timestamp_seconds, Submission.created_at, Submission.id)
     )

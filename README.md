@@ -35,6 +35,7 @@ noca/
 |-- rating/                 # Arena rating, statistics, and badge worker
 |-- aiassistant/            # Arena AI review worker
 |-- mailer/                 # Outbound-email worker (the only mail sender)
+|-- renderer/               # Markdown-to-A4-PDF worker (headless Chromium)
 |-- healthmonitor/          # Public health-monitoring server
 |-- animator/               # Contest live scoreboard and reveal runtime
 |   |-- routes/             # HTTP endpoints
@@ -106,6 +107,7 @@ The modules and their entry points are:
 | `rating/` | `noca-rating` | `uv run noca-rating` | Arena rating worker |
 | `aiassistant/` | `noca-aiassistant` | `uv run noca-aiassistant` | Arena AI review worker |
 | `mailer/` | `noca-mailer` | `uv run noca-mailer` | Outbound-email worker: drains the mail queue Web and Arena fill; the only process that talks to a mail provider |
+| `renderer/` | `noca-renderer` | `uv run noca-renderer` | PDF renderer worker: prints spooled Markdown jobs to A4 in headless Chromium, for the Contest problem booklet |
 | `healthmonitor/` | `noca-healthmonitor` | `uv run noca-healthmonitor` | Public health-monitoring server |
 | `animator/` | `noca-animator` | `uv run noca-animator` | Live scoreboard and reveal presentation runtime |
 | `landingpage/` | Container only | `./containers/build.sh landingpage` | Standalone environment landing page |
@@ -491,8 +493,10 @@ are:
   `noca-rating`.
 - Arena with AI feedback: `noca-arena` + `noca-autojudge` + `noca-mailer` +
   `noca-aiassistant`.
+- Contest problem booklet (PDF): add `noca-renderer` to a Contest combination,
+  with `NOCA_SPOOL_DIR` set for both (see [BOOTSTRAP.md](docs/BOOTSTRAP.md)).
 - Public status dashboards: add `noca-healthmonitor` to any combination.
-- Full ecosystem: all nine runtime modules. Run the eight Python entry points
+- Full ecosystem: all ten runtime modules. Run the nine Python entry points
   below and the `landingpage` container.
 
 For example, start the complete ecosystem with:
@@ -504,6 +508,7 @@ uv run noca-autojudge
 uv run noca-rating
 uv run noca-aiassistant
 uv run noca-mailer
+uv run noca-renderer
 uv run noca-healthmonitor
 uv run noca-animator
 ```
@@ -583,7 +588,7 @@ change:
 ```bash
 uv run ruff format .
 uv run ruff check --fix .
-uv run mypy web shared autojudge arena rating aiassistant healthmonitor animator mailer
+uv run mypy web shared autojudge arena rating aiassistant healthmonitor animator mailer renderer
 uv run pytest
 ```
 

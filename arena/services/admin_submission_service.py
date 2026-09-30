@@ -185,6 +185,12 @@ async def reenqueue_failed_submission(session: AsyncSession, *, submission_id: s
     judgment.compile_log = None
     judgment.error_message = None
     judgment.worker_id = None
+    judgment.attempt_token = None
+    judgment.operational_attempt_count = 0
+    judgment.last_operational_reason = None
+    judgment.retry_not_before = None
+    judgment.held_at = None
+    judgment.hold_reason = None
     judgment.started_at = None
     judgment.finished_at = None
     judgment.max_wall_time_ms = None

@@ -1,0 +1,23 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  A single cover page. Fields are plain text placed verbatim (escaped):
+  `eyebrow`, `title`, `subtitle`, and `footer`. The optional Markdown body
+  is printed beneath the title block.
+#}
+{% extends "_base.html" %}
+{% block body %}
+    <main class="noca-print-cover">
+        <div class="noca-print-cover-title-block">
+            {% if fields.eyebrow %}<p class="noca-print-cover-eyebrow">{{ fields.eyebrow }}</p>{% endif %}
+            <h1 class="noca-print-cover-title">{{ fields.title }}</h1>
+            {% if fields.subtitle %}<p class="noca-print-cover-subtitle">{{ fields.subtitle }}</p>{% endif %}
+        </div>
+        <div class="noca-markdown noca-print-markdown noca-print-cover-notes">{{ markdown }}</div>
+        {% if fields.footer %}<p class="noca-print-cover-footer">{{ fields.footer }}</p>{% endif %}
+    </main>
+{% endblock body %}

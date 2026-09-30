@@ -72,6 +72,7 @@ from web.routes.assets import router as assets_router
 from web.routes.auth import router as login_logout_router
 from web.routes.contest_admin import router as contest_admin_router
 from web.routes.contest_admin_animator import router as contest_admin_animator_router
+from web.routes.contest_admin_booklet import router as contest_admin_booklet_router
 from web.routes.contest_admin_export import router as contest_admin_export_router
 from web.routes.contest_admin_metadata import router as contest_admin_metadata_router
 from web.routes.contest_admin_problem import router as contest_admin_problem_router
@@ -627,6 +628,7 @@ app.include_router(contest_admin_animator_router)
 app.include_router(contest_admin_metadata_router)
 app.include_router(contest_admin_reports_router)
 app.include_router(contest_admin_export_router)
+app.include_router(contest_admin_booklet_router)
 app.include_router(profile_router)
 app.include_router(user_media_router)
 

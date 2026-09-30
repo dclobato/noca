@@ -31,8 +31,8 @@ is a template with defaults and inline documentation; keep the `.full` originals
 in the repository and edit your copies.
 
 ```sh
-for layer in common database http webarena email storage profiling workers aireview \
-             web arena autojudge rating aiassistant mailer healthmonitor animator; do
+for layer in common database http webarena email storage profiling workers aireview render \
+             web arena autojudge rating aiassistant mailer renderer healthmonitor animator; do
   cp ".env.$layer.full" ".env.$layer"
 done
 cp .env.compose.full .env      # Compose interpolation + entrypoint knobs
@@ -52,7 +52,7 @@ a value for `NOCA_AI_OPENAI_API_KEY` or `NOCA_ARENA_GOOGLE_OAUTH_CLIENT_SECRET`.
 | Layer | Holds | Read by |
 |---|---|---|
 | `common` | Environment, log level, Valkey connection, startup wait | every module |
-| `database` | PostgreSQL connection | every module except the health monitor |
+| `database` | PostgreSQL connection | every module except the health monitor and the renderer |
 | `http` | Proxy trust, security headers, `/health` limit, status-page link | web, arena, animator, healthmonitor |
 | `webarena` | Cookies, JWT, auth throttling, password policy, images, API keys | web, arena |
 | `email` | Sender identity, queue TTL, per-actor budget | web, arena, mailer |
@@ -60,7 +60,8 @@ a value for `NOCA_AI_OPENAI_API_KEY` or `NOCA_ARENA_GOOGLE_OAUTH_CLIENT_SECRET`.
 | `profiling` | The Auto-Limit cap the judge enforces and the Web Limits tab states | web, autojudge |
 | `workers` | Worker pause/resume HMAC secret | arena, autojudge, aiassistant, mailer |
 | `aireview` | The two settings Arena and the AI worker must agree on | arena, aiassistant |
-| `web`, `arena`, `autojudge`, `rating`, `aiassistant`, `mailer`, `healthmonitor`, `animator`, `landingpage` | that module's own settings | that module |
+| `render` | The render spool directory | web, arena, renderer |
+| `web`, `arena`, `autojudge`, `rating`, `aiassistant`, `mailer`, `renderer`, `healthmonitor`, `animator`, `landingpage` | that module's own settings | that module |
 | `postgres` | the bundled database server, in `POSTGRES_*` names | the bundled `postgres` service |
 
 Three further templates are **not** layers and never belong in an `env_file:`:
@@ -81,12 +82,13 @@ sets it to `.` because `scripts/backup_noca.sh` archives `problem_statements`,
 
 | Service | Layers, broad to narrow |
 |---|---|
-| web | common, database, http, webarena, email, storage, profiling, web |
-| arena | common, database, http, webarena, email, storage, aireview, workers, arena |
+| web | common, database, http, webarena, email, storage, profiling, render, web |
+| arena | common, database, http, webarena, email, storage, aireview, workers, render, arena |
 | autojudge | common, database, storage, profiling, workers, autojudge |
 | rating | common, database, rating |
 | aiassistant | common, database, aireview, workers, aiassistant |
 | mailer | common, database, email, workers, mailer |
+| renderer | common, render, renderer |
 | healthmonitor | common, http, healthmonitor |
 | animator | common, database, http, animator |
 | landingpage | landingpage |

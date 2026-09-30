@@ -24,7 +24,7 @@ Related references:
 
 ## 1. High-level design
 
-NOCA is split into nine main runtime modules:
+NOCA is split into ten main runtime modules:
 
 - `web/`: the FastAPI application that serves HTML pages, handles authentication, enforces authorization, manages contests/problems/users, and creates judging work
 - `autojudge/`: the asynchronous judge worker that consumes queued judgments, compiles and runs submissions inside containers, and writes results back
@@ -39,6 +39,9 @@ NOCA is split into nine main runtime modules:
 - `mailer/`: the single-replica outbound-email worker that drains the Valkey
   mail queue the Web and Arena processes fill with fully rendered messages and
   delivers them through the configured provider at the deployment's own pace
+- `renderer/`: the PDF renderer worker that turns spooled Markdown jobs into A4
+  PDFs in headless Chromium, running the shared `noca-markdown.js` pipeline;
+  its consumers are the Web contest problem booklet and Arena problem printing
 - `healthmonitor/`: the public health-monitoring FastAPI server that probes the
   other modules through their Valkey worker-presence keys and renders a 30-day
   uptime heatmap dashboard with live per-service statuses
@@ -58,11 +61,20 @@ they run exactly once regardless of how many Arena replicas are deployed; the
 aiassistant worker owns
 external AI provider calls and cost recording; the mailer owns every
 conversation with the email provider, so no HTTP process blocks on SMTP and the
-deployment's sending rate is set in exactly one place; the health monitor owns
+deployment's sending rate is set in exactly one place; the renderer owns the
+only browser in NOCA, over author-supplied content, holding no database
+credentials and reaching no network; the health monitor owns
 availability observation and uptime history without participating in any
 business workflow; the animator owns public scoreboard and reveal presentation,
 reading the shared schema directly through SQLAlchemy Core; the landing page
 owns only public navigation into an environment and has no data-plane access.
+
+Both public scoreboards (Web and animator) use the shared submission-time freeze
+rule. Earlier submissions can still receive verdicts during full silence.
+Private team Runs and dashboard results use the later `stop_answers_after`
+submission deadline. An ended contest's final release reveals all results.
+Web caches include phase, scoring policy, and the shared result generation;
+cache loss does not change visibility.
 
 Between them there is one important shared module:
 
@@ -131,6 +143,17 @@ holds. These pages never parse, validate, or write the host-managed directory,
 so deployment operators remain responsible for publishing overrides and the
 mailer's boundary remains unchanged.
 
+PDF rendering crosses the same boundary, with the bytes kept off Valkey. A
+producer (Web today) normalizes what it wants printed into a job directory
+under `NOCA_SPOOL_DIR`, named by a content hash, and pushes only that hash onto
+`render:queue:pending`. The `renderer` worker prints the job in headless
+Chromium and publishes the PDF to the same spool's cache under the same hash.
+The spool is a shared-filesystem root of its own, apart from the problem
+storage roots: it holds only derived, disposable data, and the renderer mounts
+nothing else. The renderer holds no database credentials and knows nothing
+about the schema, so each producer does its own reading and normalizing. See
+[ARCHITECTURE_RENDERER.md](ARCHITECTURE_RENDERER.md).
+
 User online-presence (the green dot on avatars) lives entirely on the Valkey
 side of the boundary: the shared `user_presence` service writes a short-TTL live
 key per user and reads presence in batch, best-effort with no database writes, so
@@ -138,7 +161,7 @@ a Valkey outage simply shows everyone as offline.
 
 Authenticated worker pause/resume follows the boundary too. The Arena admin can
 pause or resume the queue-consuming workers (autojudge, aiassistant, mailer;
-rating is always-on) from the dashboard. PostgreSQL is the authoritative, monotonic source
+rating and renderer are always-on) from the dashboard. PostgreSQL is the authoritative, monotonic source
 of truth (`arena_worker_pause_state`); the Arena route commits the pause-state
 bump and an `arena_worker_command_audit` row before publishing a signed
 `HMAC-SHA256` command over Valkey. That command is only an authenticated *nudge*:
@@ -160,6 +183,12 @@ Valkey at all. See [SHARED_SERVICES.md](SHARED_SERVICES.md).
 
 Runtime isolation:
 
+The PostgreSQL boundary also makes Arena judge recovery durable. Valkey owns the
+live claim and stale deadline, while PostgreSQL owns the attempt budget, retry
+deadline, and operator hold. If either service restarts, reconciliation rebuilds
+only judgments that PostgreSQL still permits; held judgments cannot be silently
+resurrected from missing queue state.
+
 - **web**: FastAPI server with async database and Valkey connections, serving HTTP requests (default port 8000)
 - **autojudge**: Independent async worker process with fixed-width concurrency, processing judge jobs
 - **arena**: FastAPI server with async database and Valkey connections, serving the Arena platform (default port 8001)
@@ -170,6 +199,9 @@ Runtime isolation:
 - **mailer**: Independent single-replica async worker draining the Valkey mail
   queue and delivering through SMTP off any request path; pausable from the
   Arena dashboard like the other queue consumers
+- **renderer**: Independent async worker with a Valkey connection and the render
+  spool only (no database, no HTTP surface), keeping one headless Chromium for
+  its lifetime; several replicas may share one queue
 - **healthmonitor**: FastAPI server with a Valkey connection only (no database),
   serving the public uptime dashboard (default port 8002)
 - **animator**: FastAPI server with async database (SQLAlchemy Core) and Valkey
@@ -194,6 +226,7 @@ It provides shared development tooling and resolves these workspace packages:
 - `noca-healthmonitor` from `healthmonitor/`
 - `noca-animator` from `animator/`
 - `noca-mailer` from `mailer/`
+- `noca-renderer` from `renderer/`
 
 Each runtime module has its own `pyproject.toml`, build metadata, dependency list, and console script. The runtime entrypoints are:
 
@@ -205,11 +238,12 @@ Each runtime module has its own `pyproject.toml`, build metadata, dependency lis
 - `uv run noca-healthmonitor`
 - `uv run noca-animator`
 - `uv run noca-mailer`
+- `uv run noca-renderer`
 
 The module packages use Hatchling `dev-mode-dirs = [".."]` and `packages = ["."]`
 so workspace installs are true live editable installs. Console scripts resolve
 `web`, `arena`, `shared`, `autojudge`, `rating`, `aiassistant`,
-`healthmonitor`, `animator`, and `mailer` from the repository workspace rather than copied
+`healthmonitor`, `animator`, `mailer`, and `renderer` from the repository workspace rather than copied
 package directories in the virtual environment.
 
 The runtime packages depend on `noca-shared` through the uv workspace source
@@ -249,7 +283,8 @@ their entrypoints instead run `scripts/wait_for_migrations.py`, which blocks unt
 revision the image does not recognize counts as "ahead", i.e. newer than the
 worker). This keeps a mismatched worker image from driving the schema during a
 rolling deploy. The optional `NOCA_WAIT_FOR_MIGRATIONS_TIMEOUT` (seconds, default
-300) bounds that wait.
+300) bounds that wait. The `renderer` is neither: it has no database
+connection, so it runs no migration wait and only waits for Valkey at startup.
 
 That guard is one-directional, and the asymmetry decides how a release is
 deployed. It stops a *new* worker from running against a database that has not
@@ -321,6 +356,8 @@ updates this one.
   worker and its batch, reaper, and reconciler loops
 - [ARCHITECTURE_MAILER.md](ARCHITECTURE_MAILER.md) -- the outbound-email worker
   and the mail queue it drains
+- [ARCHITECTURE_RENDERER.md](ARCHITECTURE_RENDERER.md) -- the PDF renderer
+  worker, its render spool and queue, and its network isolation
 - [ARCHITECTURE_HEALTHMONITOR.md](ARCHITECTURE_HEALTHMONITOR.md) -- the public
   uptime dashboard, its prober, and its amplification guards
 - [ARCHITECTURE_ANIMATOR.md](ARCHITECTURE_ANIMATOR.md) -- the live scoreboard
@@ -334,7 +371,7 @@ updates this one.
 
 ## 6. Summary
 
-NOCA is a nine-process contest platform:
+NOCA is a ten-process contest platform:
 
 - `web` manages contest and business workflows (default port 8000)
 - `autojudge` manages sandboxed compilation and execution
@@ -343,6 +380,7 @@ NOCA is a nine-process contest platform:
 - `aiassistant` manages the Arena AI code review pipeline (OpenAI Responses API
   and Batch API)
 - `mailer` manages outbound email delivery, at the deployment's pace, off every request path
+- `renderer` renders Markdown to A4 PDF for the other modules, off every request path
 - `healthmonitor` manages the public uptime dashboard (default port 8002)
 - `animator` manages the public live scoreboard and reveal presentation (default port 8003)
 - `landingpage` serves the environment entry point and public module links

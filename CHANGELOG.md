@@ -4,6 +4,28 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [22.4.0] - 2026-09-30
+
+### Features
+
+- **web:** Generate the contest problem booklet as an A4 PDF
+- **arena:** Render problem print pages as PDFs
+- **renderer:** Prune idle cached PDFs and abandoned spool jobs
+
+### Bug Fixes
+
+- **contest:** Enforce submission cutoffs during freeze and silence
+- **arena:** Keep filter selects within grid columns
+- **ci:** Install Playwright Chromium and mount the print route in tests
+- **arena:** Print the problem's last update in UTC
+- **autojudge:** Recover Arena infrastructure failures
+
+### Documentation
+
+- Add the v22.4.0 upgrade runbook for the PDF renderer
+
+
+
 ## [22.3.0] - 2026-09-29
 
 ### Features

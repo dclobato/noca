@@ -47,10 +47,11 @@ entrypoints read:
 
 ```bash
 cat .env.common.full .env.database.full .env.http.full .env.webarena.full \
-    .env.email.full .env.storage.full .env.workers.full .env.aireview.full \
-    .env.web.full .env.arena.full .env.autojudge.full .env.rating.full \
-    .env.aiassistant.full .env.mailer.full .env.healthmonitor.full \
-    .env.animator.full .env.compose.full .env.devtools.full > .env
+    .env.email.full .env.storage.full .env.profiling.full .env.workers.full \
+    .env.aireview.full .env.render.full .env.web.full .env.arena.full \
+    .env.autojudge.full .env.rating.full .env.aiassistant.full .env.mailer.full \
+    .env.renderer.full .env.healthmonitor.full .env.animator.full \
+    .env.compose.full .env.devtools.full > .env
 ```
 
 A container deployment keeps them separate instead and lists each service's stack
@@ -291,6 +292,7 @@ Important variable guidance:
 | `NOCA_DATA_ROOT` | Compose-only root for bind-mounted data. The sample container stack uses `.` to match `scripts/backup_noca.sh`; direct development paths can remain under `.docker`. |
 | `NOCA_WEB_PROBLEM_STATEMENT_DIR` | Usually `<NOCA_DATA_ROOT>/problem_statements` |
 | `NOCA_PROBLEM_TESTCASE_DIR` | Usually `<NOCA_DATA_ROOT>/problem_test_cases`; shared root for web, arena, and autojudge (subdirs `contest/` and `arena/`). Must support atomic same-directory renames; hardlinks are used when available (see above) |
+| `NOCA_SPOOL_DIR` | Optional in Web and Arena; required by the renderer. Usually `<NOCA_DATA_ROOT>/render_spool`. Keep it outside the problem storage roots: it holds only derived, disposable data |
 | `NOCA_VALKEY_USER` | Leave empty in development when using the local container without auth |
 | `NOCA_VALKEY_PASSWORD` | Leave empty in development when using the local container without auth |
 
@@ -497,6 +499,28 @@ the mailer's `wait_for_migrations` clears on that. Do not add a compose
 `depends_on` from `web`/`arena` to the mailer's healthcheck: the mailer only
 becomes healthy after a steward migrated.
 
+### Renderer bootstrap on the host
+
+The renderer prints Markdown to PDF for the Web problem booklet. Install its
+browser once, then run it:
+
+```bash
+uv run playwright install chromium
+uv run noca-renderer
+```
+
+What the worker requires before startup:
+
+- reachable Valkey
+- `NOCA_SPOOL_DIR` set to the same absolute directory Web uses
+- a Chromium that can start its sandbox, or `NOCA_RENDERER_CHROMIUM_SANDBOX=false`
+  on hosts that can't (for example, Ubuntu 23.10 and later, which restrict
+  unprivileged user namespaces)
+
+The worker has no database connection and doesn't wait for migrations. Web
+doesn't wait for it: while no renderer runs, a requested booklet stays
+**Rendering** until its deadline and then offers to generate again.
+
 ### Host-run worker checklist:
 
 - Valkey is reachable (`NOCA_VALKEY_*`)
@@ -506,6 +530,7 @@ becomes healthy after a steward migrated.
 - `NOCA_JUDGE_DOCKER_BASE_URL` matches the daemon you want to use (for `autojudge` only)
 - `NOCA_JUDGE_DOCKER_NETWORK=none` unless you are intentionally debugging (for `autojudge` only)
 - AI API credentials are set (for `aiassistant` only)
+- Playwright Chromium is installed and `NOCA_SPOOL_DIR` matches Web (for `renderer` only)
 
 ### Pytest integration markers
 
@@ -644,6 +669,22 @@ assistant one: wait for PostgreSQL, wait for Valkey, wait for the schema to
 reach the latest migration via `scripts/wait_for_migrations.py`, then exec the
 worker command (`noca-mailer`). The worker never migrates: it reads PostgreSQL
 only to reconcile its pause state.
+
+### Renderer container bootstrap
+
+`containers/renderer/entrypoint.sh` drops to the runtime user and execs the
+worker command (`noca-renderer`). The worker waits for Valkey itself. It has no
+database connection and never waits for migrations. The container mounts only
+the render spool, and the sample stack gives it `shm_size: 256m`, because
+Chromium needs more shared memory than Docker's 64 MiB default.
+
+<!-- prettier-ignore -->
+> [!IMPORTANT]
+> The image runs Chromium with its sandbox (`NOCA_RENDERER_CHROMIUM_SANDBOX=true`).
+> If the worker exits at startup with a "No usable sandbox" error, the host or
+> Docker's seccomp profile is blocking the user namespaces the sandbox needs.
+> Prefer allowing them over disabling the sandbox: the renderer processes
+> untrusted author content.
 
 ### Health monitor container bootstrap
 

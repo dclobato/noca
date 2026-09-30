@@ -16,6 +16,7 @@
 #   ./containers/build.sh autojudge    # build only autojudge worker
 #   ./containers/build.sh rating       # build only rating worker
 #   ./containers/build.sh aiassistant  # build only aiassistant worker
+#   ./containers/build.sh renderer     # build only the PDF renderer worker
 #   ./containers/build.sh healthmonitor
 #                                  # build only healthmonitor server
 #   ./containers/build.sh animator # build only animator server
@@ -81,7 +82,7 @@ BUILDX_BUILDER="${NOCA_BUILDX_BUILDER:-noca-builder}"
 BAKE_BUILDER_ARGS=()
 
 # The application images, as opposed to the per-language judge images.
-APP_TARGETS=(webapp arena autojudge rating aiassistant mailer healthmonitor animator landingpage)
+APP_TARGETS=(webapp arena autojudge rating aiassistant mailer renderer healthmonitor animator landingpage)
 
 # Languages whose compile image is built FROM noca/judge-compile-base. Single source
 # of truth for both the prerequisite detection and the per-language build loop below;
@@ -490,7 +491,7 @@ build_with_bake() {
 
     for target in "${TARGETS[@]}"; do
         case "$target" in
-            webapp|arena|autojudge|rating|aiassistant|mailer|healthmonitor|animator|landingpage)
+            webapp|arena|autojudge|rating|aiassistant|mailer|renderer|healthmonitor|animator|landingpage)
                 bake_targets+=("$target")
                 ;;
             *)
@@ -611,12 +612,12 @@ for target in "${TARGETS[@]}"; do
     if [[ "$target" == "webapp" || "$target" == "arena" \
        || "$target" == "autojudge" || "$target" == "rating" \
        || "$target" == "aiassistant" || "$target" == "mailer" || "$target" == "healthmonitor" \
-       || "$target" == "animator" ]]; then
+       || "$target" == "animator" || "$target" == "renderer" ]]; then
         NEED_APP_BASE=1
     fi
     if [[ "$target" == "webapp" || "$target" == "arena" \
        || "$target" == "healthmonitor" || "$target" == "animator" \
-       || "$target" == "landingpage" ]]; then
+       || "$target" == "landingpage" || "$target" == "renderer" ]]; then
         NEED_ASSETS_BASE=1
     fi
     lang_dir="$SCRIPT_DIR/languages/$target"
@@ -717,6 +718,14 @@ for target in "${TARGETS[@]}"; do
     if [[ "$target" == "mailer" ]]; then
         build_image "$(image_name mailer)" "$SCRIPT_DIR/.." "$SCRIPT_DIR/mailer/Dockerfile" \
             "APP_BASE_REF=${APP_BASE_REF}"
+        continue
+    fi
+
+    if [[ "$target" == "renderer" ]]; then
+        build_image "$(image_name renderer)" "$SCRIPT_DIR/.." "$SCRIPT_DIR/renderer/Dockerfile" \
+            "APP_BASE_REF=${APP_BASE_REF}" \
+            "ASSETS_BASE_REF=${ASSETS_BASE_REF}" \
+            "ASSETS_PLATFORM=${ASSETS_PLATFORM}"
         continue
     fi
 

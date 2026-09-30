@@ -84,12 +84,17 @@ async def test_purge_removes_only_target_contest_runtime_state(valkey_client) ->
     await valkey_client.set(orphan_workflow_lock, "target")
     await valkey_client.set(unrelated_workflow_lock, "unrelated")
 
+    target_snapshots = ("scoreboard:v2:contest-target:public:frozen:policy:generation",)
+    for key in target_snapshots:
+        await valkey_client.set(key, "target")
+
     unrelated_scoreboards = (
         contest_report_generation_key("contest-unrelated"),
         scoreboard_full_key("contest-unrelated"),
         scoreboard_public_key("contest-unrelated"),
         scoreboard_frozen_key("contest-unrelated"),
         scoreboard_final_key("contest-unrelated"),
+        "scoreboard:v2:contest-unrelated:final:released:policy:generation",
     )
     for key in unrelated_scoreboards:
         await valkey_client.set(key, "unrelated")
@@ -107,6 +112,7 @@ async def test_purge_removes_only_target_contest_runtime_state(valkey_client) ->
     assert await valkey_client.zscore(QUEUE_INFLIGHT_TIMES_KEY, unrelated_id) == 2
     assert await valkey_client.exists(*contest_runtime_keys(targets)) == 0
     assert await valkey_client.exists(orphan_workflow_lock) == 0
+    assert await valkey_client.exists(*target_snapshots) == 0
     assert await valkey_client.get(unrelated_workflow_lock) == "unrelated"
     assert await valkey_client.hgetall(f"{QUEUE_JOB_HASH_PREFIX}:{unrelated_id}")
     assert await valkey_client.get(f"judge:lock:{unrelated_id}") == "worker"

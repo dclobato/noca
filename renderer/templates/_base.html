@@ -1,0 +1,38 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  Print page skeleton. Served from the renderer's fictitious origin, so every
+  URL below is resolved by renderer/page.py:resolve_asset and nothing reaches
+  the network. The Markdown body is an in-place source (decoded by the HTML
+  parser) without `data-noca-markdown`, so the module's auto-init leaves it
+  alone and print.js owns the render and its completion signal.
+#}
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <title>{{ fields.title or "NOCA print" }}</title>
+        <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
+        <link rel="stylesheet" href="/static/vendor/noca-fonts.css">
+        <link rel="stylesheet" href="/static/vendor/katex.min.css">
+        <link rel="stylesheet" href="/static/shared-css/common.css">
+        <link rel="stylesheet" href="/renderer/print.css">
+    </head>
+    <body class="noca-print">
+        {% block body %}
+        {% endblock body %}
+        <script src="/static/vendor/marked.min.js"></script>
+        <script src="/static/vendor/purify.min.js"></script>
+        <script src="/static/vendor/katex.min.js"></script>
+        <script src="/static/vendor/auto-render.min.js"></script>
+        <script src="/static/vendor/mermaid.tiny.min.js"></script>
+        <script src="/static/js/markdown-directives.js"></script>
+        <script src="/static/js/noca-math-shield.js"></script>
+        <script src="/static/js/noca-markdown.js"></script>
+        <script src="/renderer/print.js"></script>
+    </body>
+</html>
