@@ -59,6 +59,15 @@ trusted local health-check CIDRs bypass this limit.
 | `GET` | `/auth/accept-terms` | Render the Terms of Service and Privacy Policy acceptance form. Requires a `pending_tos_uid` session key set by the login handler; redirects to login if absent. |
 | `POST` | `/auth/accept-terms` | Process the ToS/PP acceptance form. Validates checkbox presence, updates `aceitou_termos_privacidade` and `dta_aceitacao_termos_privacidade` for the pending user, commits, and redirects to login with a success message. Every attempt with a pending session counts against an IP-scoped window (`accept_terms` bucket); over-limit requests get a `429` lockout page with `Retry-After` and perform no write. |
 
+`POST /auth/signup` checks user and guardian addresses against the normal
+upstream disposable-domain list before account lookup or creation. A listed
+domain or subdomain returns the signup form with HTTP 422 and a field-specific
+message. `POST /auth/update-parental-email` applies the same check in the
+central guardian-email service before changing consent state or sending mail;
+a refusal redirects to login with an explanatory flash. Resending to an
+unchanged address is unaffected. With no valid domain snapshot, registration
+remains available and the service logs the degraded check.
+
 ## Google sign-in (`arena/routes/auth_google.py`, `arena/routes/auth_google_complete.py`)
 
 Google is an alternative login door, off by default. When
@@ -99,6 +108,19 @@ the request base URL) rather than configured separately.
 | `POST` | `/auth/google/complete/existing-account` | The "I already have an account" exit from the completion form (`auth_google_existing.py`). Requires the `pending_google_signup_uid` marker and a never-completed (`needs_completion`) Google-first account; swaps that marker for `pending_google_existing_uid` (time-stamped, 30-minute lifetime) and redirects to the password login. Writes nothing: the orphan stays exactly as the callback left it until the confirmation below decides its fate, so abandoning here changes nothing. |
 | `GET` | `/auth/google/link-existing` | Requires a logged-in Arena user and a live `pending_google_existing_uid` marker naming an orphan that is still `needs_completion` and still holds its identity; otherwise clears the marker and redirects to the profile's Linked Accounts tab with a warning. Renders a confirmation that names the Google address and the signed-in account. Reached through the login's `next`, so the whole ordinary chain — terms, 2FA, forced password change — has already run before anything can be linked; no `GET` mutates. |
 | `POST` | `/auth/google/link-existing` | Form `decision`. `link` re-creates the orphan's Google identity under the signed-in account and deletes the orphan row in one transaction (`google_signup_service.transfer_pending_signup_identity`), records `google_account_linked` (`source=existing_account`) and a warning-severity `google_signup_discarded` naming the discarded id, emails the user, clears the marker, and redirects to Linked Accounts. A signed-in account that already has a Google identity is a stated conflict (`google_link_conflict`, `source=existing_account`): the savepoint rolls the deletion back with the failed insert, so nothing is deleted. Any other `decision` clears the marker and changes nothing, so the Google door can still finish that signup as a separate account later. |
+
+For a new Google-first account, `GET /auth/google/callback` checks the
+verified email before creating either the user or its Google identity. It
+checks existing canonical email collisions first: an existing Arena account
+produces `google_link_conflict` and instructions to link Google from the
+profile, even if the domain is disposable. Only new addresses receive the
+disposable-domain refusal. Google has verified ownership, so this explicit
+conflict does not create the password signup's enumeration risk. Existing
+Google logins and linking are unaffected. `POST /auth/google/complete` checks
+the guardian email before date-of-birth and terms mutations. A disposable
+guardian returns the form with HTTP 422; malformed addresses retain the
+existing HTTP 200 form response. Later guardian replacements are checked by
+the same central service used in the password flow.
 
 An account resuming through `/auth/google/callback` after leaving the flow mid-way
 lands on whichever of `arena_google_complete`, `arena_google_pending_consent`, or

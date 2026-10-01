@@ -183,12 +183,23 @@ pipeline.
 
 [Open `docs-rendering` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=52&state=open)
 
-## Arena ideas
+## Arena
 
-One recorded idea, not an accepted contract: a Telegram bot, both for pushing
+One accepted item and one idea.
+
+The accepted item simplifies the disposable-email check that now guards Arena
+signup. Instead of a per-process copy of the domain list kept in step by a
+five-minute polling loop, the list would live as a Valkey set queried directly,
+published atomically, and refreshed on demand in the background once it is
+older than 72 hours — keeping the last valid list when a download fails rather
+than letting a TTL discard it. It carries no module label, so it does not
+appear under the `arena` filter.
+
+The idea, not an accepted contract, is a Telegram bot, both for pushing
 notifications to users and as a second-factor device.
 
-[Open `arena` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=51&state=open)
+[Open `arena` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=51&state=open) ·
+[all open issues](https://git.lobato.org:10880/dclobato/noca/issues?state=open)
 
 ## What has landed
 

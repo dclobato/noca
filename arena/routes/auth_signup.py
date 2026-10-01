@@ -53,6 +53,7 @@ from arena.services import (
     user_service,
 )
 from arena.services.session_service import write_flash_message
+from arena.services.signup_email_policy import signup_email_failure_message
 from arena.services.token_service import ArenaTokenAction
 from shared.age_check import AgeStatus, check_age
 from shared.services.auth_rate_limit import (
@@ -454,6 +455,7 @@ async def arena_signup_submit(
         jwt_service=request.app.state.jwt_service,
         email_service=request.app.state.email_service,
         url_base=_base_url(request),
+        disposable_email_service=request.app.state.disposable_email_service,
         ativo=False,
         enviar_email=False,
         dta_nascimento=parsed_date_of_birth,
@@ -488,7 +490,13 @@ async def arena_signup_submit(
         flash(_SIGNUP_SUCCESS_MESSAGE, FlashCategory.SUCCESS)
         return _redirect_to(request, "arena_login")
     if result.status != user_service.UserOperationStatus.SUCCESS or result.user is None:
-        flash(_signup_failure_message(result.status), FlashCategory.DANGER)
+        message = (
+            signup_email_failure_message(result)
+            if result.status
+            in (user_service.UserOperationStatus.INVALID_EMAIL, user_service.UserOperationStatus.DISPOSABLE_EMAIL)
+            else _signup_failure_message(result.status)
+        )
+        flash(message, FlashCategory.DANGER)
         # A username clash is a conflict, not a malformed submission: the form
         # was fine and resubmitting it unchanged is the correct response, so it
         # must not be reported as the 422 every other failure uses.

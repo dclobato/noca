@@ -46,7 +46,7 @@ from arena.services.token_service import (
 from shared.db_schema import security_events
 from shared.enumerations import ArenaRole
 from shared.services.email_service import EmailConfig, EmailService
-from tests.arena.conftest import install_arena_templates, mount_arena_base_routes
+from tests.arena.conftest import attach_reputation_services, install_arena_templates, mount_arena_base_routes
 
 GUARDIAN_EMAIL = "guardian@test.example"
 CHILD_EMAIL = "child@test.example"
@@ -70,6 +70,7 @@ def build_parental_consent_app(session: AsyncSession) -> FastAPI:
     app.add_middleware(SessionMiddleware, secret_key="test-secret-key")
     install_arena_templates(app)
     mount_arena_base_routes(app)
+    attach_reputation_services(app)
     app.state.arena_db_session = async_sessionmaker(session.bind, expire_on_commit=False)
     app.state.jwt_service = JWTService(
         config=load_token_config_from_dict(

@@ -25,8 +25,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from arena.config import settings
 from arena.services import problem_print_service as service
 from arena.services.problem_browse_service import AuthorInfo
+from arena.version import APP_VERSION
 from renderer.browser import PdfPrinter
 from renderer.page import build_page
+from renderer.worker import _with_footer
 from shared.enumerations import ArenaRole, ProblemValidatorType
 from shared.services.render_queue import RenderAttempt, dequeue_render, finish_render
 from shared.services.render_spool import RenderJobSpec, RenderSpool, RenderTemplate
@@ -92,7 +94,8 @@ async def test_pdf_content_preserves_header_metadata_and_public_samples(
 ) -> None:
     spec = await _spec(tmp_path, monkeypatch)
     assert spec.template is RenderTemplate.PROBLEM
-    assert spec.data["page_header"] == {"brand": "NOCA Arena", "title": "Problem #12: Sum <two>"}
+    assert spec.data["heading"] == "Problem #12: Sum <two>"
+    assert spec.images == {}
     assert spec.data["author"] == "Ada <L>"
     metadata = {row["label"]: row["value"] for row in spec.data["metadata"]}
     assert metadata["Affiliation"] == "University"
@@ -101,7 +104,8 @@ async def test_pdf_content_preserves_header_metadata_and_public_samples(
     assert metadata["Last updated at"] == "2026-09-29 12:00 UTC"
     assert spec.data["samples"] == [{"input": "1 2\n", "output": "3\n", "explanation": "Because $1+2=3$."}]
     assert "SECRET" not in str(spec.manifest())
-    assert "arena-logo.png" in spec.images
+    assert spec.footer_credit == f"Powered by NOCA Arena v{APP_VERSION}"
+    assert spec.number_pages
     html = build_page(spec)
     assert "Sum &lt;two&gt;" in html and "Ada &lt;L&gt;" in html
     assert "noca-print-sample-table" in html
@@ -208,13 +212,13 @@ async def test_real_arena_pdf_renders_metadata_markdown_and_booklet_samples(
         await printer.stop()
         pytest.skip(f"Chromium cannot launch here: {exc}")
     try:
-        pdf = await printer.print_page(build_page(spec))
+        pdf = _with_footer(await printer.print_page(build_page(spec)), spec)
     finally:
         await printer.stop()
     reader = PdfReader(io.BytesIO(pdf))
     text = "\n".join(page.extract_text() for page in reader.pages)
     for expected in [
-        "NOCA Arena",
+        f"Powered by NOCA Arena v{APP_VERSION}",
         "Problem #12: Sum <two>",
         "Ada <L>",
         "Affiliation: University",
@@ -227,14 +231,18 @@ async def test_real_arena_pdf_renders_metadata_markdown_and_booklet_samples(
     ]:
         assert expected in text
     assert "$a+b$" not in text and "$1+2=3$" not in text
-    assert len(reader.pages[0].images) >= 1
+    assert not reader.pages[0].images
     box = reader.pages[0].mediabox
     assert (round(float(box.width)), round(float(box.height))) == (595, 842)
 
 
-@pytest.mark.parametrize("scenario", ["ready", "disabled", "missing", "unconfigured", "failure"])
+@pytest.mark.parametrize("scenario", ["ready", "disabled", "missing", "unconfigured", "failure", "spool_error"])
 async def test_print_route_authorizes_before_rendering_and_serves_inline_pdf(
-    session: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
+    session: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    scenario: str,
 ) -> None:
     import arena.routes.problem_print as route
 
@@ -260,6 +268,8 @@ async def test_print_route_authorizes_before_rendering_and_serves_inline_pdf(
     ensure = AsyncMock(return_value=pdf_path)
     if scenario == "failure":
         ensure.side_effect = service.ProblemPrintError("Temporarily unavailable")
+    if scenario == "spool_error":
+        ensure.side_effect = FileNotFoundError("/data/render_spool/jobs")
     monkeypatch.setattr(route, "ensure_problem_pdf", ensure)
     app.state.valkey_runtime = AsyncMock()
     token = _login_token(app, viewer)
@@ -267,7 +277,14 @@ async def test_print_route_authorizes_before_rendering_and_serves_inline_pdf(
         transport=ASGITransport(app=app), base_url="http://testserver", cookies={"arena_access_token": token}
     ) as client:
         response = await client.get(f"/problems/{number}/print")
-    expected = {"ready": 200, "disabled": 404, "missing": 404, "unconfigured": 503, "failure": 503}[scenario]
+    expected = {
+        "ready": 200,
+        "disabled": 404,
+        "missing": 404,
+        "unconfigured": 503,
+        "failure": 503,
+        "spool_error": 503,
+    }[scenario]
     assert response.status_code == expected
     if scenario == "ready":
         assert response.headers["content-type"] == "application/pdf"
@@ -275,7 +292,12 @@ async def test_print_route_authorizes_before_rendering_and_serves_inline_pdf(
         assert response.headers["cache-control"] == "private, no-store"
         assert response.content == b"%PDF-print-test"
         ensure.assert_awaited_once()
-    elif scenario == "failure":
+    elif scenario in ("failure", "spool_error"):
         assert response.headers["retry-after"] == "5"
+        # Both failures must reach the log: the viewer only sees a short 503.
+        assert any(record.name == "arena.routes.problem_print" for record in caplog.records)
+        if scenario == "spool_error":
+            assert response.json()["detail"] == "The problem PDF is temporarily unavailable."
+            assert "/data/render_spool/jobs" not in response.text
     else:
         ensure.assert_not_awaited()

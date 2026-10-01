@@ -515,7 +515,8 @@ What the worker requires before startup:
 - `NOCA_SPOOL_DIR` set to the same absolute directory Web uses
 - a Chromium that can start its sandbox, or `NOCA_RENDERER_CHROMIUM_SANDBOX=false`
   on hosts that can't (for example, Ubuntu 23.10 and later, which restrict
-  unprivileged user namespaces)
+  unprivileged user namespaces; in Docker, use the renderer's seccomp profile
+  instead)
 
 The worker has no database connection and doesn't wait for migrations. Web
 doesn't wait for it: while no renderer runs, a requested booklet stays
@@ -681,10 +682,13 @@ Chromium needs more shared memory than Docker's 64 MiB default.
 <!-- prettier-ignore -->
 > [!IMPORTANT]
 > The image runs Chromium with its sandbox (`NOCA_RENDERER_CHROMIUM_SANDBOX=true`).
-> If the worker exits at startup with a "No usable sandbox" error, the host or
-> Docker's seccomp profile is blocking the user namespaces the sandbox needs.
-> Prefer allowing them over disabling the sandbox: the renderer processes
-> untrusted author content.
+> Docker's default seccomp profile blocks the user namespaces the sandbox needs,
+> so the sample stack runs the renderer with
+> `security_opt: [seccomp=./containers/renderer/seccomp.json]`. That profile is
+> Docker's default plus `clone` and `unshare`. Without it the worker exits at
+> startup with a "No usable sandbox" error. Keep the profile next to the Compose
+> file rather than disabling the sandbox: the renderer processes untrusted
+> author content.
 
 ### Health monitor container bootstrap
 

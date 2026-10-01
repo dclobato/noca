@@ -1423,8 +1423,9 @@ Purpose:
   in label order; an uploaded PDF statement is its own part, inserted as it is
 
 Internal structure:
-- `content.py` — the render jobs: `build_cover_spec(contest)` (contest name, start date,
-  URL) and `build_rules_spec(contest, languages)` (schedule with the dashboard's coloured
+- `content.py` — the render jobs: `build_cover_spec(contest)` (contest name, start date
+  and time in the contest timezone, URL, and a "Powered by" credit with the brand name and web
+  version) and `build_rules_spec(contest, languages)` (schedule with the dashboard's coloured
   phase timeline drawn as SVG geometry, ranking, penalty, printing, and each allowed
   language's neutral compile and run commands), always in English
 - `problems.py` — `problem_parts(...)`: one `problem` render job per problem (header,
@@ -1438,8 +1439,8 @@ Internal structure:
 - `pdf_pages.py` — `fit_to_a4(page)` and `append_a4(writer, pdf)`: pages that aren't
   portrait A4 are scaled to fit, centred, onto a blank A4 page;
   `stamp_page_numbers(writer, *, first_page)`: numbers every page from the one after the
-  cover, bottom right in 9 pt Helvetica (a standard PDF font, so nothing is embedded),
-  uploaded statement pages included. Numbering happens at merge time because only the
+  cover, bottom right, through `shared.services.pdf_footer.stamp_footer`, uploaded
+  statement pages included. Numbering happens at merge time because only the
   merged booklet knows each page's final position
 - `service.py` — `booklet_parts`, `booklet_status`, `request_booklet`, and `write_booklet`
 

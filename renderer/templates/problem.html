@@ -12,7 +12,6 @@
     limits [{language, time_limit_ms, memory_limit_kb, pids_limit, output_limit_in_bytes}]
     samples [{input, output, explanation}]
     interactive, interactions [{ordinal, transcript, explanation}]
-    page_header {brand, title}, page_logo {name}  optional Arena page header
     heading, metadata [{label, value}]           optional Arena problem metadata
   The statement and every explanation are author Markdown, each in its own
   container so one author's unclosed construct cannot swallow the rest.
@@ -20,19 +19,6 @@
 #}
 {% extends "_base.html" %}
 {% block body %}
-    {% if data.page_header %}
-        <header class="noca-print-page-header">
-            <div class="noca-print-page-brand">
-                {% if page_logo %}
-                    <img class="noca-print-page-logo"
-                         src="data:{{ page_logo.mime }};base64,{{ page_logo.b64 }}"
-                         alt="">
-                {% endif %}
-                <span>{{ data.page_header.brand }}</span>
-            </div>
-            <span class="noca-print-page-title">{{ data.page_header.title }}</span>
-        </header>
-    {% endif %}
     <main class="noca-print-problem">
         <header class="noca-print-problem-header">
             {% if color %}

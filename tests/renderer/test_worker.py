@@ -9,19 +9,22 @@
 Contract: a rendered job is published, its marker cleared, and its directory
 discarded; an already-cached job costs no render; an attempt past its deadline
 (or superseded by a retry) is skipped without launching Chromium; a failure
-leaves a note and no PDF, unless a newer attempt owns the job.
+leaves a note and no PDF, unless a newer attempt owns the job; a requested
+footer is stamped, with page numbers only past one page.
 """
 
 from __future__ import annotations
 
 import asyncio
+import io
 from pathlib import Path
 
 import pytest
 import valkey.asyncio as aivalkey
+from pypdf import PdfReader, PdfWriter
 
 from renderer.browser import RenderError
-from renderer.worker import JobOutcome, _prune_loop, process_job
+from renderer.worker import JobOutcome, _prune_loop, _with_footer, process_job
 from shared.services.render_queue import dequeue_render, enqueue_render, marker_key, render_error, render_pending
 from shared.services.render_spool import RenderJobSpec, RenderSpool, RenderTemplate, SpoolPruneResult
 from shared.services.valkey_service import ValkeyRuntime
@@ -202,3 +205,26 @@ async def test_a_failing_prune_does_not_stop_the_loop(tmp_path: Path, monkeypatc
     loop = _prune_loop(RenderSpool(tmp_path), stop, cache_max_age_days=1, interval_seconds=0.01)
     await asyncio.wait_for(loop, timeout=5)
     assert calls == 2
+
+
+def _blank_pdf(pages: int) -> bytes:
+    writer = PdfWriter()
+    for _ in range(pages):
+        writer.add_blank_page(width=595.276, height=841.89)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize(("pages", "numbered"), [(1, False), (3, True)])
+async def test_footer_numbers_pages_only_past_one_page(pages: int, numbered: bool) -> None:
+    spec = RenderJobSpec(RenderTemplate.PROBLEM, footer_credit="Powered by NOCA v1.0", number_pages=True)
+
+    texts = [page.extract_text() for page in PdfReader(io.BytesIO(_with_footer(_blank_pdf(pages), spec))).pages]
+
+    assert all("Powered by NOCA v1.0" in text for text in texts)
+    assert all(text.endswith(str(number)) == numbered for number, text in enumerate(texts, start=1))
+
+
+async def test_a_job_without_footer_is_published_as_printed() -> None:
+    assert _with_footer(b"%PDF-1.7 rendered", SPEC) == b"%PDF-1.7 rendered"

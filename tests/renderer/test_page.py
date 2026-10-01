@@ -71,6 +71,15 @@ def test_cover_page_escapes_fields_and_omits_empty_ones() -> None:
     assert "A &lt;b&gt;&amp;&lt;/b&gt; B" in html
     assert "noca-print-cover-footer" not in html
     assert "noca-print-cover-eyebrow" not in html
+    assert "noca-print-cover-colophon" not in html
+
+
+def test_cover_page_prints_the_colophon_beneath_the_footer() -> None:
+    fields = {"title": "T", "footer": "https://example.org", "colophon": "Powered by <NOCA> 1.0"}
+    html = build_page(RenderJobSpec(RenderTemplate.COVER, fields=fields))
+
+    assert html.index("noca-print-cover-footer") < html.index("noca-print-cover-colophon")
+    assert "Powered by &lt;NOCA&gt; 1.0" in html
 
 
 def _problem_spec(**data: object) -> RenderJobSpec:

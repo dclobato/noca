@@ -6,7 +6,8 @@
 
 """The contest problem booklet: front-matter content and admin routes (#269).
 
-Contract: the cover carries the contest name, start date, and URL; the rules
+Contract: the cover carries the contest name, start date and time in the
+contest timezone, URL, and the platform credit; the rules
 page states the contest's schedule, ranking, penalty, and each allowed
 language's neutral commands, in English; requesting the booklet enqueues each
 uncached part once; the status reflects the spool and Valkey; the download
@@ -38,6 +39,7 @@ from web.models.users import UberAdmin
 from web.routes.contest_admin_booklet import router as booklet_router
 from web.services.problem_booklet import BookletPart, booklet_parts
 from web.services.problem_booklet.content import build_cover_spec, build_rules_spec
+from web.version import APP_VERSION
 
 pytestmark = pytest.mark.asyncio
 
@@ -103,10 +105,17 @@ async def test_cover_carries_name_date_and_url(running_contest: Contest) -> None
     spec = build_cover_spec(running_contest)
 
     assert spec.template is RenderTemplate.COVER
-    start = running_contest.local_start_time
     assert spec.fields["title"] == "Test Contest"
-    assert spec.fields["subtitle"].endswith(f" {start.day}, {start.year}")
     assert spec.fields["footer"] == "http://test.example.com"
+    assert settings.BRAND_NAME in spec.fields["colophon"]
+    assert APP_VERSION in spec.fields["colophon"]
+
+
+async def test_cover_prints_the_start_in_the_contest_timezone(running_contest: Contest) -> None:
+    running_contest.start_time = datetime(2026, 10, 17, 16, 0, tzinfo=UTC)
+    running_contest.contest_timezone = "America/Sao_Paulo"
+
+    assert build_cover_spec(running_contest).fields["subtitle"] == "October 17, 2026 — 13:00 (America/Sao_Paulo)"
 
 
 async def test_cover_omits_an_empty_url(running_contest: Contest) -> None:

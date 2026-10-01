@@ -25,17 +25,20 @@ import logging
 import secrets
 
 from jwtservice import JWTService
-from sqlalchemy import delete
+from sqlalchemy import delete, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_user_google_identity import ArenaUserGoogleIdentity
 from arena.models.arena_users import ArenaUser
 from arena.services import google_identity_service, user_registration_service
+from arena.services.disposable_email_service import DisposableEmailService
 from arena.services.google_oauth_service import GoogleIdentityClaims
 from arena.services.user_service import UserOperationStatus, UserServiceResult
 from shared.age_check import AgeStatus, check_age
 from shared.db_schema.arena import arena_users as arena_users_table
 from shared.services.email_service import EmailService
+from shared.services.email_validation import EmailValidationService
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +75,7 @@ async def create_google_first_account(
     jwt_service: JWTService,
     email_service: EmailService,
     url_base: str,
+    disposable_email_service: DisposableEmailService,
 ) -> UserServiceResult:
     """Create an inactive Arena account and link it to a Google identity.
 
@@ -83,12 +87,17 @@ async def create_google_first_account(
     because that function assigns through the ``password`` setter, which clears
     the flag.
 
+    Check existing accounts before disposable policy here: Google has proved
+    ownership of the address, so the visitor can receive linking instructions.
+    Password signup keeps its domain-first order to prevent enumeration.
+
     Args:
         session: Active async database session; the caller commits.
         claims: Verified Google claims.
         jwt_service: Arena JWT service, required by the registration service.
         email_service: Arena email service, required by the registration service.
         url_base: Public base URL, required by the registration service.
+        disposable_email_service: Checker shared with password registration.
 
     Returns:
         UserServiceResult: ``SUCCESS`` with the new user, or the registration
@@ -103,6 +112,18 @@ async def create_google_first_account(
             error_message="Google did not provide an email address.",
         )
 
+    try:
+        canonical = EmailValidationService.canonicalize(claims.email)
+    except ValueError:
+        return UserServiceResult(status=UserOperationStatus.INVALID_EMAIL)
+    try:
+        existing = await session.execute(select(ArenaUser.id).where(ArenaUser.email_canonical == canonical))
+    except SQLAlchemyError as exc:
+        logger.error("Database error checking Google signup email: %s", exc)
+        return UserServiceResult(status=UserOperationStatus.DATABASE_ERROR, error_message=str(exc))
+    if existing.scalar_one_or_none() is not None:
+        return UserServiceResult(status=UserOperationStatus.USER_ALREADY_REGISTERED)
+
     result = await user_registration_service.registrar_usuario(
         nome=_display_name(claims),
         email=claims.email,
@@ -111,6 +132,7 @@ async def create_google_first_account(
         jwt_service=jwt_service,
         email_service=email_service,
         url_base=url_base,
+        disposable_email_service=disposable_email_service,
         ativo=False,
         email_confirmado=True,
         enviar_email=False,

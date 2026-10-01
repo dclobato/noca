@@ -51,6 +51,19 @@ class _FakeRevocationStore:
         return None
 
 
+class _FakeDisposableEmailService:
+    def __init__(self, runtime: object) -> None:
+        self.runtime = runtime
+
+    async def start(self) -> None:
+        """Start without loading or downloading the domain list."""
+        return None
+
+    async def stop(self) -> None:
+        """Stop fake disposable email service."""
+        return None
+
+
 class _FakeJWTService:
     def __init__(self, **kwargs: object) -> None:
         self.kwargs = kwargs
@@ -116,6 +129,7 @@ def _configure_lifespan_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(main_module, "ValkeyRevocationStore", _FakeRevocationStore)
     monkeypatch.setattr(main_module, "JWTService", _FakeJWTService)
+    monkeypatch.setattr(main_module, "DisposableEmailService", _FakeDisposableEmailService)
     monkeypatch.setattr(main_module, "load_token_config_from_dict", lambda config: config)
     monkeypatch.setattr(main_module, "EmailService", _FakeEmailService)
     monkeypatch.setattr(main_module, "ImageProcessingService", _FakeImageProcessingService)

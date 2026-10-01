@@ -53,6 +53,16 @@ def test_materialize_round_trips_and_is_idempotent(tmp_path: Path) -> None:
     assert [path.name for path in spool.jobs_dir.iterdir()] == [render_hash]
 
 
+def test_footer_round_trips_and_enters_the_hash_only_when_set(tmp_path: Path) -> None:
+    spool = RenderSpool(tmp_path)
+    plain = _spec()
+    footed = RenderJobSpec(RenderTemplate.DOCUMENT, markdown="# Title", footer_credit="Powered by X", number_pages=True)
+
+    assert "footer_credit" not in plain.manifest() and "number_pages" not in plain.manifest()
+    assert footed.render_hash != plain.render_hash
+    assert spool.load_job(spool.materialize(footed)) == footed
+
+
 def test_materialize_skips_a_cached_job(tmp_path: Path) -> None:
     spool = RenderSpool(tmp_path)
     spec = _spec()

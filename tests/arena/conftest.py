@@ -45,6 +45,7 @@ from arena.routes.auth_common import AUTH_RATE_LIMITER, SIGNUP_RATE_LIMITER, SIG
 from arena.routes.presence import router as arena_presence_router
 from arena.routes.problem_collections import router as arena_problem_collections_router
 from arena.services.ai_review_request_service import AI_REVIEW_RATE_LIMITER
+from arena.services.disposable_email_service import DisposableEmailService
 from arena.services.geocode_service import GEOCODE_USER_RATE_LIMITER
 from arena.services.required_announcement_cache import invalidate_required_announcements_cache
 from arena.template_globals import register_arena_template_globals
@@ -52,6 +53,7 @@ from shared.services.email_reputation import EmailReputationService
 from shared.services.network_utils import NetworkService
 from shared.services.network_utils.ip_reputation import IPQualityScoreIPReputationService
 from shared.services.rejudge_cooldown import reset_local_windows
+from shared.services.valkey_service import ValkeyRuntime
 
 
 def attach_reputation_services(app: FastAPI) -> None:
@@ -66,6 +68,9 @@ def attach_reputation_services(app: FastAPI) -> None:
     )
     app.state.email_reputation_service = EmailReputationService(
         api_key=None, network_service=NetworkService(logger=logger), logger=logger
+    )
+    app.state.disposable_email_service = DisposableEmailService(
+        ValkeyRuntime(valkey_url=settings.valkey_url, healthcheck_interval_s=5)
     )
 
 

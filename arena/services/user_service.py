@@ -53,6 +53,7 @@ class UserOperationStatus(Enum):
         DATABASE_ERROR: An unexpected database error occurred.
         USER_ALREADY_REGISTERED: The email address is already in use.
         INVALID_EMAIL: The supplied email address is not valid.
+        DISPOSABLE_EMAIL: The user or guardian address uses a disposable domain.
         PARENTAL_CONSENT_REQUIRED: The account requires parent/legal guardian consent.
         AGE_RECONFIRMATION_REQUIRED: The account needs date-of-birth regularisation.
         UNDERAGE_BLOCKED: The user is younger than the minimum allowed age.
@@ -75,6 +76,7 @@ class UserOperationStatus(Enum):
     AGE_RECONFIRMATION_REQUIRED = 12
     UNDERAGE_BLOCKED = 13
     USERNAME_CONFLICT = 14
+    DISPOSABLE_EMAIL = 15
     UNKNOWN = 99
 
 

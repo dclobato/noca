@@ -163,7 +163,7 @@ Brazilian origins include the user's UF and local state-flag URL when available.
 | `POST /auth/login` | `arena_login_submit` | Optional form: `next` (same-origin path target) | `auth.py` |
 | `POST /auth/resend-activation` | `arena_resend_activation` | — | `auth.py` |
 | `POST /auth/resend-parental-consent` | `arena_resend_parental_consent` | — | `auth.py` |
-| `POST /auth/update-parental-email` | `arena_update_parental_email` | — | `auth.py` |
+| `POST /auth/update-parental-email` | `arena_update_parental_email` | Form: `email_responsavel_legal` (disposable replacements are refused before mutation; `303` to login with a flash) | `auth.py` |
 | `POST /auth/update-date-of-birth` | `arena_update_date_of_birth` | — (IP-throttled; `429` + `Retry-After` when locked) | `auth.py` |
 | `GET /auth/change-password` | `arena_change_password` | — | `auth.py` |
 | `POST /auth/change-password` | `arena_change_password_submit` | — (password check throttled per user id + IP; `429` + `Retry-After` when locked) | `auth_password.py` |
@@ -171,7 +171,7 @@ Brazilian origins include the user's UF and local state-flag URL when available.
 | `POST /auth/2fa/cancel` | `arena_2fa_cancel` | — | `auth_2fa.py` |
 | `POST /auth/2fa` | `arena_2fa_submit` | — (successful verification clears only the account throttle; IP spray history remains) | `auth_2fa.py` |
 | `GET /auth/signup` | `arena_signup` | — | `auth_signup.py` |
-| `POST /auth/signup` | `arena_signup_submit` | — (the request flood guard runs before form or multipart parsing; `429` + `Retry-After` when locked. `409` when a unique username could not be allocated after retries; `422` for every other validation failure) | `auth_signup.py` |
+| `POST /auth/signup` | `arena_signup_submit` | — (the request flood guard runs before form or multipart parsing; `429` + `Retry-After` when locked. `409` when a unique username could not be allocated after retries; `422` for every other validation failure, including disposable user or guardian domains) | `auth_signup.py` |
 | `POST /auth/logout` | `arena_logout` | — | `auth.py` |
 | `GET /auth/accept-terms` | `arena_accept_terms` | — | `auth.py` |
 | `POST /auth/accept-terms` | `arena_accept_terms_submit` | — (IP-throttled; `429` + `Retry-After` when locked) | `auth_signup.py` |
@@ -182,12 +182,12 @@ Brazilian origins include the user's UF and local state-flag URL when available.
 | `POST /auth/parental-consent/revoke` | `arena_parental_consent_revoke_submit` | Form: `token` (IP-throttled; `429` + `Retry-After` when locked) | `auth_parental_revoke.py`; `303` to `arena_parental_consent_revoked` on success |
 | `GET /auth/parental-consent/revoked` | `arena_parental_consent_revoked` | — | `auth_parental_revoke.py` |
 | `GET /auth/google/login` | `arena_google_login` | Optional query: `next` (same-origin path target). `404` while Google sign-in is disabled | `auth_google.py` |
-| `GET /auth/google/callback` | `arena_google_callback` | — (IP-throttled under the `google-login` action; `429` + `Retry-After` when locked. `404` while disabled) | `auth_google.py` |
+| `GET /auth/google/callback` | `arena_google_callback` | — (IP-throttled under the `google-login` action; `429` + `Retry-After` when locked. `404` while disabled; existing canonical emails produce a linking conflict before disposable policy; new disposable emails are refused before account creation) | `auth_google.py` |
 | `POST /auth/google/link` | `arena_google_link` | — (requires a logged-in Arena user; `404` while disabled) | `auth_google.py` |
 | `POST /auth/google/unlink` | `arena_google_unlink` | — (requires a logged-in Arena user; refused by the last-method guard when the account has no usable password) | `auth_google.py` |
 | `POST /auth/google/avatar-source` | `arena_google_avatar_source` | Form: `source` (`arena` or `google`; requires a logged-in user with a linked Google identity) | `auth_google.py` |
 | `GET /auth/google/complete` | `arena_google_complete` | — (requires a `pending_google_signup_uid` session key) | `auth_google_complete.py` |
-| `POST /auth/google/complete` | `arena_google_complete_submit` | Form: `date_of_birth`, `terms`, optional `email_responsavel_legal` (required for ages 13-17) | `auth_google_complete.py` |
+| `POST /auth/google/complete` | `arena_google_complete_submit` | Form: `date_of_birth`, `terms`, optional `email_responsavel_legal` (required for ages 13-17; disposable guardian domains return `422` before account-completion writes) | `auth_google_complete.py` |
 | `GET /auth/google/blocked` | `arena_google_blocked` | — (stateless; no session required) | `auth_google_complete.py` |
 | `GET /auth/google/pending-consent` | `arena_google_pending_consent` | — (requires a `pending_google_consent_uid` session key) | `auth_google_complete.py` |
 | `POST /auth/google/pending-consent/resend` | `arena_google_pending_consent_resend` | — (IP-throttled under the `resend_google_parental_consent` action) | `auth_google_complete.py` |

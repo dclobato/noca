@@ -19,6 +19,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_users import ArenaUser
+from arena.services.disposable_email_service import DisposableEmailService
+from arena.services.signup_email_policy import validate_signup_email
 from arena.services.token_service import ArenaTokenAction, JWTService
 from arena.services.user_registration_service import (
     _enviar_email_confirmacao,
@@ -141,6 +143,7 @@ async def atualizar_email_responsavel(
     url_base: str,
     *,
     actor_key: str,
+    disposable_email_service: DisposableEmailService,
 ) -> UserServiceResult:
     """Store a parent/legal guardian email and send a consent link.
 
@@ -160,6 +163,7 @@ async def atualizar_email_responsavel(
         email_service: Email delivery service.
         url_base: Base URL used to build the consent link.
         actor_key: Budget identity of the requester (the client IP).
+        disposable_email_service: Checker applied before guardian-state changes.
 
     Returns:
         UserServiceResult: ``SUCCESS`` on dispatch, or an error status.
@@ -168,10 +172,11 @@ async def atualizar_email_responsavel(
     usuario = result.scalar_one_or_none()
     if usuario is None:
         return UserServiceResult(status=UserOperationStatus.USER_NOT_FOUND, error_message="User not found")
-    try:
-        normalized = EmailValidationService.normalize(email_responsavel_legal)
-    except ValueError:
-        return UserServiceResult(status=UserOperationStatus.INVALID_EMAIL, user=usuario)
+    refusal = validate_signup_email(email_responsavel_legal, disposable_email_service, field="email_responsavel_legal")
+    if refusal is not None:
+        refusal.user = usuario
+        return refusal
+    normalized = EmailValidationService.normalize(email_responsavel_legal)
     usuario.email_responsavel_legal = normalized
     usuario.consentimento_responsavel = False
     usuario.dta_consentimento_responsavel = None

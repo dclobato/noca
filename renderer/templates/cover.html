@@ -6,7 +6,8 @@
   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
   A single cover page. Fields are plain text placed verbatim (escaped):
-  `eyebrow`, `title`, `subtitle`, and `footer`. The optional Markdown body
+  `eyebrow`, `title`, `subtitle`, `footer`, and `colophon` (a small credit
+  line beneath the footer). The optional Markdown body
   is printed beneath the title block.
 #}
 {% extends "_base.html" %}
@@ -19,5 +20,6 @@
         </div>
         <div class="noca-markdown noca-print-markdown noca-print-cover-notes">{{ markdown }}</div>
         {% if fields.footer %}<p class="noca-print-cover-footer">{{ fields.footer }}</p>{% endif %}
+        {% if fields.colophon %}<p class="noca-print-cover-colophon">{{ fields.colophon }}</p>{% endif %}
     </main>
 {% endblock body %}

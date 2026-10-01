@@ -23,7 +23,6 @@ import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import uvicorn
@@ -111,6 +110,7 @@ from arena.routes.user_security import router as arena_user_security_router
 from arena.routes.user_submission_status import router as arena_user_submission_status_router
 from arena.routes.user_username_api import router as arena_user_username_api_router
 from arena.routes.users import router as arena_users_router
+from arena.services.disposable_email_service import DisposableEmailService
 from arena.services.google_avatar_service import GoogleAvatarService
 from arena.services.google_oauth_service import build_google_oauth_client
 from arena.services.qrcode_service import QRCodeService
@@ -119,6 +119,7 @@ from arena.services.token_service import ArenaTokenAction, JWTService, load_toke
 from arena.services.user_throttle_hash_service import rebuild_user_throttle_hash_index
 from arena.services.valkey_service import create_arena_valkey_runtime
 from arena.template_globals import register_arena_template_globals
+from arena.version import APP_VERSION
 from shared.app_logging import configure_logging, log_settings
 from shared.db_schema.custom_types import init_encrypted_string
 from shared.enumerations import Environment
@@ -149,11 +150,6 @@ from shared.services.valkey_service import (
     worker_presence_loop,
 )
 from shared.static_files import RevalidatedStaticFiles
-
-try:
-    APP_VERSION = version("noca-arena")
-except PackageNotFoundError:
-    APP_VERSION = "dev"
 
 logger = logging.getLogger(__name__)
 
@@ -504,11 +500,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     else:
         logger.warning("- Security-events reaper disabled (retention=0)")
 
+    app.state.disposable_email_service = DisposableEmailService(valkey_runtime)
+    await app.state.disposable_email_service.start()
+
     logger.info("| Arena running |".center(80, "-"))
 
     yield
 
     logger.info("*" * 80)
+
+    await app.state.disposable_email_service.stop()
 
     app.state.rating_poller_stop.set()
     await asyncio.gather(app.state.rating_poller_task, return_exceptions=True)

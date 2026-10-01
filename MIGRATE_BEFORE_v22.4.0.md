@@ -46,7 +46,7 @@ Settings worth reviewing in `.env.renderer.full`:
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `NOCA_RENDERER_CACHE_MAX_AGE_DAYS` | `30` | Deletes cached PDFs nobody requested for this many days; `0` keeps them forever. |
-| `NOCA_RENDERER_CHROMIUM_SANDBOX` | `true` | Disable only on hosts where the Chromium sandbox cannot start. |
+| `NOCA_RENDERER_CHROMIUM_SANDBOX` | `true` | Keep it on; step 4's seccomp profile lets the sandbox start in Docker. |
 | `NOCA_RENDERER_MAX_PAGES` | `100` | Longer PDFs are rejected instead of cached. |
 
 See `docs/CONFIG.md` for the rest.
@@ -73,6 +73,15 @@ Merge these changes from `docker-compose.yml.sample`:
 - **New `renderer` service:** copy it whole. It loads the `common`, `render`, and `renderer`
   layers, mounts only the spool, and sets `shm_size: 256m` because Chromium needs more shared
   memory than Docker's 64 MiB default.
+- **Seccomp profile for `renderer`:** copy `containers/renderer/seccomp.json` from the release
+  to the same relative path next to your Compose file. The service's `security_opt:` points at
+  it. Docker's default seccomp profile blocks the user namespaces Chromium's sandbox needs, so
+  without this profile the renderer exits at startup with `No usable sandbox!`. The profile is
+  Docker's default plus `clone` and `unshare`.
+
+If you already upgraded and set `NOCA_RENDERER_CHROMIUM_SANDBOX=false` to get past that error,
+add the profile and `security_opt:`, set the variable back to `true`, and run
+`docker compose up -d renderer`. The log should show `Chromium ... launched (sandbox=True)`.
 
 Run `uv run pytest tests/test_env_layers.py` against your copy if it tracks the sample closely.
 It checks each service's `env_file:` order.

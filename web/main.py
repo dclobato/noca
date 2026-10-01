@@ -10,7 +10,6 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import uvicorn
@@ -133,11 +132,7 @@ from web.services.session_lock_reaper import run_session_lock_reaper
 from web.services.task_reaper import run_task_reaper
 from web.services.valkey_service import ValkeyRuntime
 from web.template_globals import register_template_globals
-
-try:
-    APP_VERSION = version("noca-web")
-except PackageNotFoundError:
-    APP_VERSION = "dev"
+from web.version import APP_VERSION
 
 logger = logging.getLogger(__name__)
 

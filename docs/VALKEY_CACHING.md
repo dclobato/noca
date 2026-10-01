@@ -212,6 +212,10 @@ here because its entire purpose is to make the dashboard cheap.
 Several NOCA caches serve the same goal without touching Valkey. Knowing they
 exist prevents a fruitless search for a key that was never written.
 
+The Arena disposable-domain service keeps an immutable domain set in each
+process, backed by the source snapshot described below. Each worker/replica
+uses several MiB for its own set; HTTP signup checks consult only that memory.
+
 - **`shared/services/single_flight_cache.py`** is a process-local keyed TTL
   cache with per-key single-flight: concurrent misses on one key share a single
   build. It is deliberately process-local, so a multi-replica deployment builds
@@ -237,6 +241,23 @@ exist prevents a fruitless search for a key that was never written.
 Every other Valkey write in NOCA exists for correctness, coordination, or
 protection. Do not shorten, lengthen, or drop these entries as if they were
 cache tuning knobs.
+
+Arena's disposable-email source snapshot also controls a signup policy:
+`arena:disposable-email:snapshot` stores the normal upstream list, publication
+time, and version; `arena:disposable-email:version` is the small change marker.
+Both are persistent and published atomically with `MSET` by
+`arena/services/disposable_email_service.py`. The service polls the version
+every five minutes, fetching the blob only when needed, and refreshes upstream
+every 72 hours. A presence lookup detects a missing blob even if the version
+key survives. Losing the snapshot makes a fetch due on the next cycle; local
+copies survive, and a process with no copy permits signup while logging the
+degraded condition. Valkey persistence settings determine whether this source
+snapshot survives a Valkey restart.
+
+`arena:disposable-email:refresh-lock` is a 120-second `SET NX EX` download lease,
+and `arena:disposable-email:retry` is a one-hour failure cooldown. They are
+coordination state, not caches. Publication does not check lock ownership;
+duplicate valid snapshots are safe to publish.
 
 <details>
 <summary>Valkey writes that are not caches</summary>

@@ -145,40 +145,6 @@ rect.noca-print-phase-silence {
  * Figure and interaction-transcript styling comes from the shared
  * stylesheet's own classes (the partials are shared with Web and Arena). */
 
-/* Arena's standalone print header: logo and brand, then the problem title. */
-.noca-print-page-header {
-  align-items: center;
-  border-bottom: 1px solid var(--bs-border-color);
-  display: flex;
-  gap: 1rem;
-  margin-bottom: 1.25rem;
-  padding-bottom: 0.75rem;
-  break-inside: avoid;
-  break-after: avoid;
-}
-
-.noca-print-page-brand {
-  align-items: center;
-  display: flex;
-  flex-shrink: 0;
-  font-size: 12pt;
-  font-weight: 600;
-  gap: 0.5rem;
-}
-
-.noca-print-page-logo {
-  height: 42px;
-  width: 42px;
-}
-
-.noca-print-page-title {
-  border-left: 1px solid var(--bs-border-color);
-  font-size: 10pt;
-  font-weight: 600;
-  padding-left: 1rem;
-  overflow-wrap: anywhere;
-}
-
 .noca-print-problem-header {
   align-items: flex-start;
   border-bottom: 1px solid var(--bs-border-color);
@@ -361,4 +327,16 @@ rect.noca-print-phase-silence {
   font-size: 11pt;
   margin-top: auto;
   word-break: break-all;
+}
+
+/* Without a URL footer, the credit line takes the bottom of the page itself. */
+.noca-print-cover-colophon {
+  color: var(--bs-secondary-color);
+  font-size: 9pt;
+  margin-bottom: 0;
+  margin-top: 6mm;
+}
+
+.noca-print-cover-notes + .noca-print-cover-colophon {
+  margin-top: auto;
 }

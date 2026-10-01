@@ -281,6 +281,7 @@ async def test_changing_the_guardian_email_invalidates_the_former_guardians_link
         email_service=app.state.email_service,
         url_base="http://testserver",
         actor_key="ip:test",
+        disposable_email_service=app.state.disposable_email_service,
     )
     await session.commit()
 

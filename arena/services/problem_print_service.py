@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from arena.models.arena_problems import ArenaProblem
 from arena.services.admin_problem_interaction_service import list_interactions
 from arena.services.problem_browse_service import AuthorInfo
+from arena.version import APP_VERSION
 from shared.enumerations import ProblemValidatorType
 from shared.services.render_problem_image import render_problem_image
 from shared.services.render_queue import RenderQueueUnavailableError, enqueue_render, render_error
@@ -28,8 +29,6 @@ from shared.services.valkey_service import ValkeyRuntime
 
 _MAX_WAIT_SECONDS = 30
 _POLL_INTERVAL_SECONDS = 1
-
-_ARENA_LOGO = Path(__file__).resolve().parents[1] / "static/img/logo-128x128.png"
 
 
 class ProblemPrintError(RuntimeError):
@@ -64,12 +63,12 @@ async def build_problem_print_spec(
         testcase_dir: Arena's test-case directory.
 
     Returns:
-        A normalized job using the booklet's problem template.
+        A normalized job using the booklet's problem template, footed with the
+        platform credit and, past one page, page numbers.
     """
     figure, images = render_problem_image(
         problem.problem_image_base64, problem.problem_image_mime, problem.problem_image_caption
     )
-    images["arena-logo.png"] = await anyio.to_thread.run_sync(_ARENA_LOGO.read_bytes)
     metadata = []
     if not problem.hide_author_show_source and author.affiliation_name:
         metadata.append({"label": "Affiliation", "value": author.affiliation_name})
@@ -98,8 +97,6 @@ async def build_problem_print_spec(
 
     title = f"Problem #{problem.arena_number}: {problem.title}"
     data: dict[str, Any] = {
-        "page_header": {"brand": brand_name, "title": title},
-        "page_logo": {"name": "arena-logo.png"},
         "heading": title,
         "title": problem.title,
         "author": None if problem.hide_author_show_source else (author.name or "—"),
@@ -124,6 +121,8 @@ async def build_problem_print_spec(
         data=data,
         images=images,
         fields={"title": f"{brand_name} - {title}"},
+        footer_credit=f"Powered by {brand_name} v{APP_VERSION}",
+        number_pages=True,
     )
 
 

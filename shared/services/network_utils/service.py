@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any
 
 import requests
@@ -56,55 +57,117 @@ class NetworkService:
         header: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Perform a safe HTTP GET request that returns JSON."""
-        default_headers: dict[str, Any] = {
-            "Accept": "application/json",
-            "Accept-Encoding": "gzip, deflate",
-        }
+        content = self._request_content(
+            url,
+            params,
+            header,
+            accept="application/json",
+            timeout=self.DEFAULT_TIMEOUT,
+            max_response_size=self.MAX_RESPONSE_SIZE,
+        )
+        try:
+            text = content.decode("utf-8")
+        except UnicodeDecodeError:
+            text = self._decode_with_fallback(content)
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            snippet = text[:200] + ("..." if len(text) > 200 else "")
+            raise NetworkServiceError(f"Error while processing JSON: {exc}. Start of response: {snippet}") from exc
+        if not isinstance(data, dict):
+            raise NetworkServiceError(f"JSON response is not an object/dict. Actual type: {type(data).__name__}")
+        return data
+
+    def make_text_request(
+        self,
+        url: str,
+        params: dict[str, Any] | None = None,
+        header: dict[str, Any] | None = None,
+        *,
+        timeout: int = DEFAULT_TIMEOUT,
+        max_response_size: int = MAX_RESPONSE_SIZE,
+    ) -> str:
+        """Download complete UTF-8 text through the shared validated HTTP path.
+
+        Args:
+            url: URL to fetch; redirects are refused for text downloads.
+            params: Optional query parameters.
+            header: Optional request headers.
+            timeout: Positive network timeout and streaming deadline in seconds.
+            max_response_size: Positive maximum decoded response size in bytes.
+
+        Returns:
+            The response decoded strictly as UTF-8.
+
+        Raises:
+            NetworkServiceError: If HTTP, decoding, size, or deadline checks fail.
+            ValueError: If request parameters or download bounds are invalid.
+        """
+        if timeout <= 0 or max_response_size <= 0:
+            raise ValueError("Download timeout and response size must be positive")
+        content = self._request_content(
+            url,
+            params,
+            header,
+            accept="text/plain",
+            timeout=timeout,
+            max_response_size=max_response_size,
+            complete_text=True,
+        )
+        try:
+            return content.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise NetworkServiceError("Text response is not valid UTF-8") from exc
+
+    def _request_content(
+        self,
+        url: str,
+        params: dict[str, Any] | None,
+        header: dict[str, Any] | None,
+        *,
+        accept: str,
+        timeout: int,
+        max_response_size: int,
+        complete_text: bool = False,
+    ) -> bytes:
+        """Stream bounded content with common URL validation and HTTP errors."""
+        default_headers = {"Accept": accept, "Accept-Encoding": "gzip, deflate"}
         validated_url, kwargs, max_redirects = build_safe_request_kwargs(
             url=url,
             params=params,
             headers=header,
-            timeout=self.DEFAULT_TIMEOUT,
+            timeout=timeout,
             default_headers=default_headers,
         )
-
+        if complete_text:
+            kwargs["allow_redirects"] = False
+        deadline = time.monotonic() + timeout if complete_text else None
         try:
-            session = requests.Session()
-            session.max_redirects = max_redirects
-            response = session.get(validated_url, **kwargs)
-            response.raise_for_status()
-
-            content_length = response.headers.get("Content-Length")
-            if content_length and int(content_length) > self.MAX_RESPONSE_SIZE:
-                response.close()
-                raise NetworkServiceError(
-                    f"Response too long ({content_length} bytes, max allowed is {self.MAX_RESPONSE_SIZE})"
-                )
-
-            content = b""
-            for chunk in response.iter_content(chunk_size=8192):
-                content += chunk
-                if len(content) > self.MAX_RESPONSE_SIZE:
-                    response.close()
-                    raise NetworkServiceError(f"Response exceeded max size of {self.MAX_RESPONSE_SIZE} bytes")
-
-            try:
-                text = content.decode("utf-8")
-            except UnicodeDecodeError:
-                text = self._decode_with_fallback(content)
-
-            try:
-                data = json.loads(text)
-            except json.JSONDecodeError as exc:
-                snippet = text[:200] + ("..." if len(text) > 200 else "")
-                raise NetworkServiceError(f"Error while processing JSON: {exc}. Start of response: {snippet}") from exc
-            if not isinstance(data, dict):
-                raise NetworkServiceError(f"JSON response is not an object/dict. Actual type: {type(data).__name__}")
-            return data
+            with requests.Session() as session:
+                session.max_redirects = max_redirects
+                with session.get(validated_url, **kwargs) as response:
+                    try:
+                        response.raise_for_status()
+                    except HTTPError as exc:
+                        # Read any provider error details while the response is open.
+                        raise self._map_http_error(validated_url, exc) from exc
+                    if complete_text and response.status_code != 200:
+                        raise NetworkServiceError(f"Text download returned HTTP {response.status_code}")
+                    content_length = response.headers.get("Content-Length")
+                    if content_length and int(content_length) > max_response_size:
+                        raise NetworkServiceError(f"Response exceeded max size of {max_response_size} bytes")
+                    content = bytearray()
+                    for chunk in response.iter_content(chunk_size=8192):
+                        if deadline is not None and time.monotonic() >= deadline:
+                            raise NetworkServiceError("Text download exceeded its total deadline")
+                        content.extend(chunk)
+                        if len(content) > max_response_size:
+                            raise NetworkServiceError(f"Response exceeded max size of {max_response_size} bytes")
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise NetworkServiceError("Text download exceeded its total deadline")
+                    return bytes(content)
         except Timeout as exc:
-            raise NetworkServiceError(
-                f"Timeout: request to {validated_url} exceeded {self.DEFAULT_TIMEOUT} seconds"
-            ) from exc
+            raise NetworkServiceError(f"Timeout: request to {validated_url} exceeded {timeout} seconds") from exc
         except ConnectionError as exc:
             raise NetworkServiceError(
                 f"Connection error to {validated_url}: check network connectivity and whether the server is reachable"

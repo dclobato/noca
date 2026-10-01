@@ -107,9 +107,8 @@ browser disconnects. For each job, the worker:
    `renderer/templates/` (`document` for flowing Markdown, `cover` for a title
    page, `problem` for one contest problem). Jinja escapes every field, every
    data value, and the Markdown body. Arena also uses `problem` for individual
-   PDFs, with its logo/brand page
-   header and public author, affiliation, source, last-update, collection, and
-   category metadata. The loader also searches
+   PDFs, with its public author, affiliation, source, last-update, collection,
+   and category metadata. The loader also searches
    `shared/template`, so the problem page reuses the partials Web and Arena
    render a problem figure and an interaction transcript with, and the shared
    stylesheet already styles them. An image is embedded as a `data:` URI whose
@@ -118,6 +117,11 @@ browser disconnects. For each job, the worker:
    `data-noca-render` on its root element.
 3. Prints to A4 with `page.pdf()` and rejects output longer than
    `NOCA_RENDERER_MAX_PAGES`.
+4. Stamps the footer the job asks for, if any, with
+   `shared/services/pdf_footer.py`: `footer_credit` bottom left on every page,
+   and, with `number_pages`, the page number bottom right when the PDF has more
+   than one page. The footer is drawn after printing rather than by Chromium's
+   header/footer templates because only the finished PDF knows its page count.
 
 `noca-markdown.js` auto-renders `[data-noca-markdown]` containers but discards
 the promise, so a printer couldn't tell when Mermaid and KaTeX finished. The
@@ -161,8 +165,14 @@ browser reach the network. The isolation has three layers:
 3. Host resolution is disabled.
 
 Chromium runs with its sandbox by default (`NOCA_RENDERER_CHROMIUM_SANDBOX`).
-Some hosts can't start the sandbox, for example Ubuntu 23.10 and later with
-unprivileged user namespaces restricted by AppArmor. Disable it only there.
+The sandbox creates user namespaces, which Docker's default seccomp profile
+blocks without `CAP_SYS_ADMIN`. The sample stack therefore gives the renderer
+`containers/renderer/seccomp.json`: Docker's default profile
+(`moby/profiles`, `seccomp/default.json`) plus one rule allowing `clone` and
+`unshare`. Refresh it from upstream when Docker's default changes, and keep
+that rule. Outside Docker, Ubuntu 23.10 and later can also block the sandbox
+by restricting unprivileged user namespaces with AppArmor. Disable the
+sandbox only where neither fix is possible.
 
 ## Deployment
 

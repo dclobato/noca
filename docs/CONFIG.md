@@ -1296,7 +1296,7 @@ against the same spool and queue.
 | `NOCA_RENDERER_MAX_PAGES` | `100` | Rendered PDFs with more pages than this are rejected instead of cached (1–2000). |
 | `NOCA_RENDERER_ERROR_TTL_SECONDS` | `600` | Seconds a render failure note stays readable, so Web and Arena can report the failure instead of waiting for the deadline (10–86400). |
 | `NOCA_RENDERER_CACHE_MAX_AGE_DAYS` | `30` | Days a cached PDF may go unrequested before the renderer deletes it (0–3650); `0` keeps cached PDFs forever. Every cache hit restarts the clock, and a deleted PDF is simply re-rendered on its next request. Abandoned job directories are pruned after a day either way. |
-| `NOCA_RENDERER_CHROMIUM_SANDBOX` | `true` | Run Chromium with its sandbox. Disable only on hosts where the sandbox cannot start, such as Ubuntu 23.10+ development machines that restrict unprivileged user namespaces; the renderer processes untrusted content. |
+| `NOCA_RENDERER_CHROMIUM_SANDBOX` | `true` | Run Chromium with its sandbox. Disable only on hosts where the sandbox cannot start, such as Ubuntu 23.10+ development machines that restrict unprivileged user namespaces; the renderer processes untrusted content. In Docker, the sandbox needs the seccomp profile the sample stack sets (`containers/renderer/seccomp.json`). |
 | `NOCA_RENDERER_WORKER_ID` | *(empty)* | Stable worker identifier; defaults to `<fqdn>:<pid>`. |
 | `NOCA_RENDERER_PRESENCE_INTERVAL_SECONDS` | `30` | Seconds between Valkey worker-presence heartbeats (1–300). |
 | `NOCA_RENDERER_PRESENCE_TTL_SECONDS` | `60` | TTL of the presence live marker; must exceed the interval (2–3600). |

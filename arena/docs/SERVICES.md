@@ -256,11 +256,71 @@ alternatives.
 
 ---
 
+### `disposable_email_service.py`
+
+`DisposableEmailService` blocks disposable addresses with a process-local
+`frozenset`. It uses the normal
+[upstream domain list](https://raw.githubusercontent.com/disposable/disposable-email-domains/master/domains.txt).
+The strict list was rejected because its greylist also includes permanent
+providers that permit anonymous registration, including Outlook, Hotmail,
+Proton, and Tuta. The normal list does not include the mainstream Brazilian
+and privacy providers checked when this service was introduced.
+
+`check(email) -> bool | None` uses `EmailValidationService.ascii_domain`,
+checks full DNS labels and parent domains, and performs no network or database
+IO. `True` means disposable, `False` means allowed, and `None` means no list
+is available. `ALLOWED_DOMAINS` is an initially empty constant for confirmed
+false positives; exceptions match exact domains, not their subdomains.
+
+The Arena lifespan loads the Valkey snapshot, then starts a background task
+that polls every five minutes. A download is due 72 hours after the last
+successful publication. A missing snapshot is immediately due on the next
+cycle, even when a process still holds a local copy. The loop checks the small
+version key first and reads the blob only when the version changes or the
+process has no copy. An `EXISTS` lookup detects a missing blob independently
+of its version key.
+
+The updater uses a 120-second `SET NX EX` lock to reduce duplicate downloads.
+Snapshot and version are published together with `MSET`, without expiry or
+publication fencing. Duplicate valid publications are harmless. Downloads
+have a total 30-second deadline and a 10 MiB bound. Empty, malformed, partial,
+and non-200 responses are refused, as are lists with fewer than 1,000 unique
+domains or fewer than half the previous snapshot's domains. Failed cycles
+preserve the last valid list and set a shared one-hour retry cooldown. A
+Valkey outage preserves local data and postpones coordinated downloads.
+
+Without any valid snapshot, signup remains available and the checker logs the
+degraded condition once until data becomes available. A valid stale list
+continues to block matching domains. Each process holds its own immutable
+domain set, costing several MiB; memory use multiplies by workers and replicas.
+
+`disposable_email_data.py` owns domain parsing and snapshot validation. HTTP
+downloads use the shared `NetworkService.make_text_request` through
+`asyncio.to_thread`, with an outer 30-second deadline, so synchronous HTTP does
+not block the Arena event loop. Snapshot decoding and revalidation, domain-list
+parsing, and sorting/serialization also run through `asyncio.to_thread`.
+Cached snapshots remain fully validated when loaded; this work does not run
+on the request event loop. `signup_email_policy.py` maps refusals to
+`UserServiceResult`, including the affected form field in `extra_data`, and
+provides user-facing messages. The local policy runs before account creation
+and does not depend on a paid provider. The existing IPQualityScore
+`EmailReputationService.disposable` remains a separate, optional **post-signup**
+reputation signal in `signup_reputation_service`; it neither updates this list
+nor decides this registration policy.
+
 ### `user_registration_service.py`
 
 New user creation, email confirmation, and parental consent email delivery. Handles
 the registration flow including JWT token generation and email dispatch for activation
 and guardian consent links.
+
+`registrar_usuario` requires the lifespan-owned `disposable_email_service`
+keyword argument. It validates both user and supplied guardian addresses
+before duplicate-account lookup, writes, token generation, or email delivery.
+Disposable domains return `DISPOSABLE_EMAIL`; domain refusals do not depend
+on whether an account already exists in the password flow. Google-first
+creation first checks canonical email collisions in its own service, where
+Google has proved address ownership, then passes new addresses to this checker.
 
 | Function | Description |
 |----------|-------------|
@@ -289,6 +349,12 @@ swallowed so the flow can never affect the already-created account.
 ---
 
 ### `user_email_service.py`
+
+`atualizar_email_responsavel` requires the same `disposable_email_service`
+keyword argument and centrally rejects disposable replacements before changing
+the guardian address, consent state or generation, generating tokens, or
+sending email. This covers pending signup flows reached through both password
+and Google. Resending to an unchanged address is unaffected.
 
 Email/consent JWT token validation and revalidation flows. Handles re-sending
 confirmation emails, processing JWT confirmation links, and parental consent
@@ -463,9 +529,16 @@ constraints, never by a lookup-then-insert, which is a TOCTOU. The caller catche
 
 Account creation for a Google-first Arena signup.
 
+`create_google_first_account` checks canonical email collisions before the
+disposable-domain policy. A verified Google address belonging to an existing
+Arena account returns `USER_ALREADY_REGISTERED`, even if its domain is listed,
+so the callback records `google_link_conflict` and directs the visitor to link
+Google from their profile. The password registration service retains its
+domain-first order to prevent account enumeration.
+
 | Function | Description |
 |----------|-------------|
-| `create_google_first_account(session, claims, jwt_service, email_service, url_base)` | Create an inactive account plus its identity row in one transaction |
+| `create_google_first_account(session, claims, jwt_service, email_service, url_base, disposable_email_service)` | Check existing canonical emails, then create an inactive account plus its identity row in one transaction |
 | `describe_pending_google_signup(usuario)` | Classify an inactive account as an in-flight Google-first signup (sync, pure) |
 | `transfer_pending_signup_identity(session, orphan, user_id)` | Fold a never-completed Google-first signup into an existing account: re-create its Google identity under `user_id` and delete the orphan row, in the caller's transaction. Refuses (`ValueError`) anything but a `needs_completion` orphan, so a completed account can never be removed here; lets the target's own `IntegrityError` through as a stated conflict. Deletes with a Core `DELETE` because the ORM relationships on `ArenaUser` cascade through collections the async session cannot lazily load; the database cascades take the orphan's satellites (its reputation row) with it |
 | `admin_unlink_refusal(usuario)` | Why an administrator may not unlink this account's Google identity, or `None` (sync, pure). Built on `describe_pending_google_signup`: every in-flight Google-first signup is refused, because the admin unlink's justification -- the password reset remains a way back in -- is false for a row that neither door could finish afterwards, a 13-17 account held for consent that reaches the consent flow only through Google, or an under-13 refusal whose explanatory page is reached only through Google (without the identity the next Google sign-in ends at a dead-end "already registered" message) |
@@ -3014,13 +3087,16 @@ The route checks authentication and problem access before reading or generating
 any PDF and applies the existing per-user problem-download budget.
 
 `build_problem_print_spec(...)` snapshots the statement, figure, public test
-cases or visible sample interactions, resource limits, and public metadata. It
-preserves the standalone print page's logo, brand, and problem title. Attribution
-follows the browse service's owner/free-text author resolution and source-only
-visibility setting. Last update is printed in UTC, never in the viewer's
+cases or visible sample interactions, resource limits, and public metadata,
+headed by the problem number and title; the brand appears only in the footer.
+Attribution follows the browse service's owner/free-text author resolution and
+source-only visibility setting. Last update is printed in UTC, never in the viewer's
 timezone: the PDF is cached by content, so every viewer must share one PDF per
 problem version. Collection and categories appear when set. The job uses the same `problem` template and sample
 layout as Web's booklet without importing Web or starting a browser in Arena.
+Every page's footer carries `Powered by <brand> v<version>` (the Arena version
+from `arena/version.py`), and a problem longer than one page also gets page
+numbers in the bottom-right corner; the renderer stamps both after printing.
 
 `ensure_problem_pdf(runtime, spool, spec, *, ttl_seconds)` returns an
 integrity-checked cached PDF or materializes and queues one render job, then
@@ -3043,4 +3119,5 @@ defaults to 60 seconds between reads. The queue TTL controls worker deadlines;
 increasing it does not increase Arena's HTTP wait.
 
 Configure `NOCA_SPOOL_DIR` with the same spool mounted by the renderer. Changes
-to printed content, metadata, brand, or logo create a new render hash. The old browser-print HTML template is no longer used.
+to printed content, metadata, brand, or the Arena version create a new
+render hash, so each release prints every problem once more. The old browser-print HTML template is no longer used.

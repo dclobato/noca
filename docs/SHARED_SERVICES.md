@@ -1897,7 +1897,7 @@ of the Arena design-system namespace.
 Purpose:
 - validate and sanitize outbound HTTP requests
 - provide SSRF protection against localhost and private-network targets
-- perform bounded JSON fetches for web and arena integrations
+- perform bounded JSON and UTF-8 TXT fetches for web and arena integrations
 
 Canonical location:
 - `shared/services/network_utils/`
@@ -1924,6 +1924,11 @@ Main types:
 
 Main entrypoints on `NetworkService`:
 - `make_json_request(url, params=None, header=None) -> dict[str, Any]`
+- `make_text_request(url, params=None, header=None, *, timeout=10,
+  max_response_size=10485760) -> str` — bounded, strict UTF-8 TXT download;
+  requires HTTP 200 and refuses redirects and partial content. Call from
+  `asyncio.to_thread` in asynchronous code. Arena's disposable-domain updater
+  passes a 30-second timeout and wraps the call in an async total deadline.
 - `validate_and_parse_url(url, block_private_networks=False, allowed_schemes=None) -> ParseResult`
 - `sanitize_params(params, *, max_params=100, max_depth=5) -> dict[str, Any] | None`
 - `sanitize_headers(headers) -> dict[str, str] | None`
@@ -1934,7 +1939,7 @@ Main entrypoints on `NetworkService`:
 - `IPQualityScoreIPReputationService.check(ip_address) -> IPReputation | None`
 
 Reuse this module when:
-- calling third-party HTTP JSON endpoints from the web or arena layers
+- calling third-party HTTP JSON endpoints or downloading TXT from web or arena
 - validating URLs or proxy-forwarded client IPs
 - adding SSRF-safe outbound request behavior
 - evaluating IPQualityScore IP reputation, proxy, VPN, and Tor signals
@@ -1942,10 +1947,14 @@ Reuse this module when:
 Do not reimplement:
 - private-network blocking and DNS resolution checks
 - request param and header sanitization
-- bounded response-size handling for JSON fetches
+- bounded response-size handling for JSON and TXT fetches
 
 Notes:
 - `make_json_request` streams responses and enforces the `MAX_RESPONSE_SIZE` cap before parsing JSON
+- Both methods use the same validated request and streaming implementation,
+  HTTP error mapping, and context-managed session/response cleanup. TXT adds
+  a streaming deadline and a caller-specified byte bound; JSON retains its
+  existing parsing, redirect, and decoding-fallback behavior.
 - SSRF protection checks both literal IPs and all resolved A/AAAA records for hostnames
 - the package preserves the previous `web.services.network_utils` import surface via `NetworkService`
 - IPQualityScore IP reputation is configured via `NOCA_IPQUALITYSCORE_APIKEY`. When the key is empty, or when
@@ -2009,6 +2018,10 @@ Main types:
 Main entrypoints:
 - `EmailValidationService.is_valid(email) -> bool`
 - `EmailValidationService.normalize(email) -> str` — raises `ValueError` on invalid input
+- `EmailValidationService.ascii_domain(email) -> str` — returns the validator's
+  normalized ASCII/IDNA domain; raises `ValueError` on invalid input. Arena's
+  disposable-domain checker uses this value rather than independently
+  converting submitted email domains.
 - `EmailValidationService.mask(email) -> str` — partial display (e.g. `use***@ex****.com`)
 - `EmailValidationService.montar_destinatario(nome, email) -> str` — RFC 5322 display-name + address string
 - `EmailValidationService.canonicalize(email) -> str` — strips `+tag` subaddressing
@@ -2159,7 +2172,9 @@ Main types:
 - `RenderTemplate` — the print templates the renderer knows: `document`, `cover`, and
   `problem`
 - `RenderJobSpec` — frozen dataclass with `template`, `markdown`, plain-text `fields`,
-  JSON-serializable `data`, and `images` (bytes by safe file name); `render_hash` is the
+  JSON-serializable `data`, `images` (bytes by safe file name), and an optional page
+  footer: `footer_credit` (bottom-left text on every page) and `number_pages` (page
+  numbers, bottom right, when the output has more than one page); `render_hash` is the
   job's content address
 - `RenderSpool(root)` — paths and operations on one `NOCA_SPOOL_DIR`
 
@@ -2182,14 +2197,38 @@ Main entrypoints:
 Notes:
 - images are written to `jobs/<hash>/img/` and verified against the manifest digest on
   load; names must match `[a-z0-9][a-z0-9_-]*` with a png, jpg, gif, or webp extension
-- the hash covers the template, fields, data, image digests, Markdown, and
-  `RENDER_TEMPLATE_VERSION`; bump
+- the hash covers the template, fields, data, image digests, Markdown, the footer, and
+  `RENDER_TEMPLATE_VERSION`; the footer keys enter the manifest only when set, so a job
+  without a footer keeps the hash it had before footers existed; bump
   that constant whenever a print template or `renderer/static/print.css` changes the
   output, or stale PDFs keep being served
 - every path accessor rejects a value that is not 64 lowercase hex characters, so a hash
   read from Valkey can never become a path outside the spool
 - field values are placed verbatim (escaped) by the templates; only `markdown` goes
   through the Markdown pipeline
+
+---
+
+## `pdf_footer.py`
+
+Purpose:
+- stamp a page footer onto finished PDF pages: a credit line and page numbers, drawn
+  after printing because only the finished document knows its page count
+
+Canonical location:
+- `shared/services/pdf_footer.py`
+
+Main entrypoints:
+- `stamp_footer(pages, *, credit=None, number_pages=False) -> None` — stamps each page in
+  place: `credit` bottom left, the page number (from 1) bottom right, both in 9 pt grey
+  Helvetica with the baseline 10 mm above the edge, inside the 18 mm side and 20 mm
+  bottom margins of `renderer/static/print.css`
+
+Notes:
+- Helvetica is a standard PDF font, so nothing is embedded; text uses WinAnsi encoding,
+  and a character outside it prints as `?`
+- consumers: the renderer worker, for a `RenderJobSpec` that asks for a footer, and the
+  Web problem booklet's page numbering
 
 ---
 
@@ -2917,6 +2956,12 @@ Canonical location:
 
 Main entrypoints:
 - `ValkeyRuntime` — owns pool/client lifecycle, periodic ping health checks, reconnect attempts, and local buffering of write commands while Valkey is unavailable
+- `ValkeyRuntime.exists(key) -> bool | None` — lightweight key-presence lookup;
+  `None` distinguishes a storage outage from a missing key.
+- `ValkeyRuntime.set_many(values) -> bool` — publishes persistent string keys
+  atomically with `MSET`; `False` reports an unavailable store. Used by Arena
+  to publish its disposable-domain snapshot and version together. The
+  client-level implementations live in `valkey_service/key_values.py`.
 - `ContestValkeyTargets` — immutable contest, judgment, profiling, validation,
   task, and clarification identifier set for strict cleanup
 - `ValkeyRuntime.purge_contest_runtime_state(targets) ->

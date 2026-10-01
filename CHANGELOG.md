@@ -4,6 +4,20 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [22.5.0] - 2026-10-01
+
+### Features
+
+- Add a "Powered by" credit to the booklet cover and Arena problem PDFs
+- **arena:** Block disposable emails during registration
+
+### Bug Fixes
+
+- **renderer:** Let Chromium start its sandbox under Docker
+- **arena:** Log problem PDF failures instead of swallowing them
+
+
+
 ## [22.4.0] - 2026-09-30
 
 ### Features

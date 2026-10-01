@@ -1116,7 +1116,7 @@ requires-dist = [
 
 [[package]]
 name = "noca-workspace"
-version = "22.4.0"
+version = "22.5.0"
 source = { virtual = "." }
 
 [package.dev-dependencies]

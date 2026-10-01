@@ -33,6 +33,7 @@ from arena.routes.auth_common import (
 from arena.routes.auth_google_common import existing_account_next_path
 from arena.routes.auth_throttle import throttled_response
 from arena.services import arena_auth_service, user_email_service, user_service
+from arena.services.signup_email_policy import signup_email_failure_message
 from shared.age_check import AgeStatus, check_age
 from shared.services.auth_rate_limit import (
     build_auth_throttle_identity,
@@ -405,6 +406,7 @@ async def arena_update_parental_email(
             email_service=request.app.state.email_service,
             url_base=_base_url(request),
             actor_key=_email_actor_key(request),
+            disposable_email_service=request.app.state.disposable_email_service,
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("Parental-consent email update failed for user %s: %s", uid, exc)
@@ -435,6 +437,8 @@ async def arena_update_parental_email(
 
     if result.status == user_service.UserOperationStatus.SUCCESS:
         flash("Consent email sent to the parent or legal guardian.", FlashCategory.SUCCESS)
+    elif result.status == user_service.UserOperationStatus.DISPOSABLE_EMAIL:
+        flash(signup_email_failure_message(result), FlashCategory.DANGER)
     else:
         flash("Enter a valid parent or legal guardian email address.", FlashCategory.DANGER)
     return _redirect_to(request, "arena_login")

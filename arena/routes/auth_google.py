@@ -63,6 +63,7 @@ from arena.services import (
 )
 from arena.services.google_avatar_service import GoogleAvatarError, GoogleAvatarService
 from arena.services.google_oauth_service import GoogleIdentityClaims
+from arena.services.signup_email_policy import signup_email_failure_message
 from arena.services.user_service import UserOperationStatus
 from shared.services.auth_rate_limit import (
     AuthThrottleIdentity,
@@ -592,6 +593,7 @@ async def _start_signup(
         jwt_service=request.app.state.jwt_service,
         email_service=request.app.state.email_service,
         url_base=public_base_url(request),
+        disposable_email_service=request.app.state.disposable_email_service,
     )
 
     if result.status == UserOperationStatus.USER_ALREADY_REGISTERED:
@@ -616,7 +618,12 @@ async def _start_signup(
     if result.status != UserOperationStatus.SUCCESS or result.user is None:
         logger.warning("Google-first signup failed with status %s", result.status.name)
         await session.rollback()
-        flash(GENERIC_FAILURE_MESSAGE, FlashCategory.DANGER)
+        message = (
+            signup_email_failure_message(result)
+            if result.status == UserOperationStatus.DISPOSABLE_EMAIL
+            else GENERIC_FAILURE_MESSAGE
+        )
+        flash(message, FlashCategory.DANGER)
         return _redirect_to(request, "arena_login")
 
     await record_google_event(

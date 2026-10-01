@@ -50,6 +50,7 @@ from shared.services.valkey_service.contest_purge import (
 )
 from shared.services.valkey_service.errors import is_recoverable_valkey_error
 from shared.services.valkey_service.key_scan import delete_keys_with_client, scan_keys_with_client
+from shared.services.valkey_service.key_values import key_exists_with_client, publish_strings_with_client
 from shared.services.valkey_service.pool import create_valkey_pool
 from shared.services.valkey_service.revelation import (
     fenced_publish_script,
@@ -244,6 +245,14 @@ class ValkeyRuntime:
                 logger.warning(f"Valkey key '{key}' set_reporting failed: {str(exc)}")
                 return False
             raise
+
+    async def exists(self, key: str) -> bool | None:
+        """Check key presence without fetching its value; None means unavailable."""
+        return await key_exists_with_client(self._client, key)
+
+    async def set_many(self, values: dict[str, str]) -> bool:
+        """Atomically write persistent string keys; False means unavailable."""
+        return await publish_strings_with_client(self._client, values)
 
     async def set_if_absent(self, key: str, value: str, *, ex: int | None = None) -> bool | None:
         """Set a string value only when absent. Returns None on recoverable error."""

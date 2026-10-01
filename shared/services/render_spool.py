@@ -95,6 +95,10 @@ class RenderJobSpec:
         images: Image bytes by file name (``[a-z0-9_-]+`` plus a png, jpg,
             gif, or webp extension); the template embeds them itself, so
             Chromium never fetches an image.
+        footer_credit: Plain text the renderer stamps in the bottom-left corner
+            of every page after printing (see :mod:`shared.services.pdf_footer`).
+        number_pages: Whether the renderer stamps page numbers in the
+            bottom-right corner when the output has more than one page.
     """
 
     template: RenderTemplate
@@ -102,6 +106,8 @@ class RenderJobSpec:
     fields: dict[str, str] = field(default_factory=dict)
     data: dict[str, Any] = field(default_factory=dict)
     images: dict[str, bytes] = field(default_factory=dict)
+    footer_credit: str = ""
+    number_pages: bool = False
 
     def __post_init__(self) -> None:
         """Reject image names that are not safe file names."""
@@ -110,14 +116,23 @@ class RenderJobSpec:
                 raise RenderSpoolError(f"Invalid render image name: {name!r}")
 
     def manifest(self) -> dict[str, object]:
-        """Return the canonical manifest written to ``job.json`` (without the body)."""
-        return {
+        """Return the canonical manifest written to ``job.json`` (without the body).
+
+        The footer keys appear only when set, so jobs without a footer keep the
+        hashes (and cached PDFs) they had before footers existed.
+        """
+        manifest: dict[str, object] = {
             "template_version": RENDER_TEMPLATE_VERSION,
             "template": self.template.value,
             "fields": dict(sorted(self.fields.items())),
             "data": self.data,
             "images": {name: hashlib.sha256(content).hexdigest() for name, content in sorted(self.images.items())},
         }
+        if self.footer_credit:
+            manifest["footer_credit"] = self.footer_credit
+        if self.number_pages:
+            manifest["number_pages"] = True
+        return manifest
 
     @property
     def render_hash(self) -> str:
@@ -283,6 +298,8 @@ class RenderSpool:
             fields = {str(key): str(value) for key, value in dict(manifest.get("fields") or {}).items()}
             data = dict(manifest.get("data") or {})
             digests = {str(name): str(digest) for name, digest in dict(manifest.get("images") or {}).items()}
+            footer_credit = str(manifest.get("footer_credit") or "")
+            number_pages = manifest.get("number_pages") is True
         except (KeyError, TypeError, ValueError) as exc:
             raise RenderSpoolError(f"Render job {render_hash} has an invalid manifest") from exc
         images: dict[str, bytes] = {}
@@ -296,7 +313,15 @@ class RenderSpool:
             if hashlib.sha256(content).hexdigest() != digest:
                 raise RenderSpoolError(f"Render job {render_hash} image {name} does not match its digest")
             images[name] = content
-        return RenderJobSpec(template=template, markdown=markdown, fields=fields, data=data, images=images)
+        return RenderJobSpec(
+            template=template,
+            markdown=markdown,
+            fields=fields,
+            data=data,
+            images=images,
+            footer_credit=footer_credit,
+            number_pages=number_pages,
+        )
 
     def publish_pdf(self, render_hash: str, content: bytes) -> Path:
         """Publish rendered bytes to the cache, sidecar last.

@@ -410,6 +410,10 @@ services:
       start_period: 30s
     # Chromium needs more shared memory than Docker's 64 MiB default.
     shm_size: 256m
+    # Docker's default seccomp profile blocks the user namespaces Chromium's sandbox
+    # needs. This profile is Docker's default plus `clone` and `unshare`.
+    security_opt:
+      - seccomp=./containers/renderer/seccomp.json
     volumes:
       # The renderer mounts only the spool: never the problem storage roots.
       - ${NOCA_DATA_ROOT:-.}/render_spool:/data/render_spool

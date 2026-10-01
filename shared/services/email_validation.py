@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -71,6 +71,24 @@ class EmailValidationService:
         if not canonical_local:  # e.g. "+tag@x" / ".@x" -- fall back to local
             canonical_local = local
         return f"{canonical_local}@{domain}"
+
+    @staticmethod
+    def ascii_domain(email: str) -> str:
+        """Return email-validator's normalized ASCII domain for an address.
+
+        Args:
+            email: Address to validate and extract a domain from.
+
+        Returns:
+            Lowercase ASCII domain, including IDNA conversion by email-validator.
+
+        Raises:
+            ValueError: If the address is invalid.
+        """
+        validated = EmailValidationService._validated(email)
+        if validated is None:
+            raise ValueError("Endereco de email invalido.")
+        return str(validated.ascii_domain)
 
     @staticmethod
     def montar_destinatario(nome: str | None, email: str) -> str:

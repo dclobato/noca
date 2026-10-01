@@ -55,6 +55,7 @@ from arena.services import (
     user_service,
 )
 from arena.services.consent_timeline import build_consent_timeline
+from arena.services.signup_email_policy import signup_email_failure_message, validate_signup_email
 from arena.services.user_service import UserOperationStatus
 from shared.age_check import AgeStatus, check_age
 from shared.services.network_utils import NetworkService
@@ -224,6 +225,22 @@ async def arena_google_complete_submit(
             terms_checked=terms_checked,
         )
 
+    if age_status == AgeStatus.NEEDS_PARENTAL_CONSENT:
+        refusal = validate_signup_email(
+            guardian_email, request.app.state.disposable_email_service, field="email_responsavel_legal"
+        )
+        if refusal is not None:
+            flash(signup_email_failure_message(refusal), FlashCategory.DANGER)
+            return await _render_form(
+                request,
+                session,
+                usuario=usuario,
+                date_of_birth=date_of_birth,
+                email_responsavel_legal=guardian_email,
+                terms_checked=terms_checked,
+                status_code=422 if refusal.status == UserOperationStatus.DISPOSABLE_EMAIL else 200,
+            )
+
     # Built from the same canonical lifecycle primitives the password-signup and
     # legacy-account-regularization paths use, rather than a Google-only
     # shortcut: regularizar_data_nascimento owns the date-of-birth/consent-state
@@ -331,6 +348,7 @@ async def _hold_for_guardian_consent(
             email_service=request.app.state.email_service,
             url_base=public_base_url(request),
             actor_key=_actor_key(request),
+            disposable_email_service=request.app.state.disposable_email_service,
         )
     except Exception as exc:  # noqa: BLE001 - delivery must never break the signup
         logger.warning("Parental-consent email send failed for user %s: %s", usuario.id, exc)
@@ -347,8 +365,8 @@ async def _hold_for_guardian_consent(
             terms_checked=True,
         )
 
-    if result.status == UserOperationStatus.INVALID_EMAIL:
-        flash("Enter a valid parent or legal guardian email address.", FlashCategory.DANGER)
+    if result.status in (UserOperationStatus.INVALID_EMAIL, UserOperationStatus.DISPOSABLE_EMAIL):
+        flash(signup_email_failure_message(result), FlashCategory.DANGER)
         return await _render_form(
             request,
             session,

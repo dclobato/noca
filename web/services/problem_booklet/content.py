@@ -23,9 +23,11 @@ from html import escape
 
 from shared.services.language_command_display import display_command
 from shared.services.render_spool import RenderJobSpec, RenderTemplate
+from web.config import settings
 from web.models.contest import Contest
 from web.models.language import Language
 from web.services.contest_service.presentation import build_contest_rules_summary
+from web.version import APP_VERSION
 
 _MONTHS = (
     "January",
@@ -66,7 +68,10 @@ def _code_block(lines: Sequence[str]) -> list[str]:
 
 
 def build_cover_spec(contest: Contest) -> RenderJobSpec:
-    """Return the cover page job: contest name, date, and URL.
+    """Return the cover page job: contest name, start, URL, and the platform credit.
+
+    The start is printed in the contest's own timezone, named after the time so
+    a reader in another zone does not misread it.
 
     Args:
         contest: The contest.
@@ -75,10 +80,12 @@ def build_cover_spec(contest: Contest) -> RenderJobSpec:
         The cover render job.
     """
     start = contest.local_start_time
+    timezone_name = getattr(start.tzinfo, "key", "UTC")
     fields = {
         "eyebrow": "Problem booklet",
         "title": contest.contest_name,
-        "subtitle": f"{_MONTHS[start.month - 1]} {start.day}, {start.year}",
+        "subtitle": (f"{_MONTHS[start.month - 1]} {start.day}, {start.year} — {start:%H:%M} ({timezone_name})"),
+        "colophon": f"Powered by {settings.BRAND_NAME} v{APP_VERSION}",
     }
     if contest.contest_url and contest.contest_url.strip():
         fields["footer"] = contest.contest_url.strip()

@@ -350,7 +350,9 @@ Contest admins generate an A4 problem booklet from the Export/Import page
 4. The download concatenates the parts with pypdf, scaling uploaded pages that
    aren't A4 to fit.
 
-The booklet opens with a cover page (contest name, start date, and URL) and a
+The booklet opens with a cover page (contest name, start date and time in the
+contest timezone, URL, and a "Powered by" credit with the brand name and
+version) and a
 page of contest rules and language commands, both in English. The rules page
 repeats the dashboard's coloured phase timeline (live, frozen, and silent),
 drawn as SVG so no width travels as an inline style. Every problem follows in

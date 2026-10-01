@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import logging
 import shlex
 import signal
@@ -25,13 +26,17 @@ from enum import StrEnum
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
+from pypdf import PdfReader, PdfWriter
+from pypdf.errors import PyPdfError
+
 from renderer.browser import PdfPrinter, RenderError
 from renderer.config import settings
 from renderer.page import build_page
 from shared.app_logging import configure_logging, log_settings
 from shared.enumerations import Environment
+from shared.services.pdf_footer import stamp_footer
 from shared.services.render_queue import RenderAttempt, attempt_is_current, dequeue_render, finish_render
-from shared.services.render_spool import RenderSpool, RenderSpoolError, is_render_hash
+from shared.services.render_spool import RenderJobSpec, RenderSpool, RenderSpoolError, is_render_hash
 from shared.services.startup_wait import wait_for_valkey
 from shared.services.valkey_service import (
     ValkeyRuntime,
@@ -63,6 +68,31 @@ class JobOutcome(StrEnum):
     EXPIRED = "expired"
     FAILED = "failed"
     MALFORMED = "malformed"
+
+
+def _with_footer(pdf: bytes, spec: RenderJobSpec) -> bytes:
+    """Stamp the footer ``spec`` asks for onto the printed ``pdf``.
+
+    Page numbers go on only when the output has more than one page: a single
+    page numbered "1" says nothing.
+
+    Raises:
+        RenderError: When the printed PDF cannot be read back.
+    """
+    if not spec.footer_credit and not spec.number_pages:
+        return pdf
+    try:
+        writer = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf)))
+        stamp_footer(
+            writer.pages,
+            credit=spec.footer_credit or None,
+            number_pages=spec.number_pages and len(writer.pages) > 1,
+        )
+        out = io.BytesIO()
+        writer.write(out)
+    except PyPdfError as exc:
+        raise RenderError(f"Could not stamp the page footer: {exc}") from exc
+    return out.getvalue()
 
 
 async def process_job(
@@ -109,7 +139,7 @@ async def process_job(
 
     try:
         spec = spool.load_job(render_hash)
-        pdf = await printer.print_page(build_page(spec))
+        pdf = _with_footer(await printer.print_page(build_page(spec)), spec)
     except (RenderSpoolError, RenderError) as exc:
         logger.warning("Render %s failed: %s", render_hash, exc)
         if not await finish_render(valkey_runtime, attempt, error=str(exc), error_ttl_seconds=error_ttl_seconds):

@@ -27,6 +27,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from arena.config import settings
 from arena.email_templates import render_email
 from arena.models.arena_users import ArenaUser
+from arena.services.disposable_email_service import DisposableEmailService
+from arena.services.signup_email_policy import validate_signup_email
 from arena.services.token_service import ArenaTokenAction, JWTService
 from arena.services.user_service import (
     UserOperationStatus,
@@ -276,6 +278,8 @@ async def registrar_usuario(
     consentimento_responsavel: bool = True,
     aceitou_termos_privacidade: bool = False,
     dta_aceitacao_termos_privacidade: datetime | None = None,
+    *,
+    disposable_email_service: DisposableEmailService,
 ) -> UserServiceResult:
     """Register a new Arena user.
 
@@ -287,6 +291,7 @@ async def registrar_usuario(
         jwt_service: Arena JWT service for confirmation token creation.
         email_service: Email delivery service.
         url_base: Base URL used to build the confirmation link.
+        disposable_email_service: In-memory checker for user and guardian domains.
         role: Arena role to assign (default ``ARENA_USER``).
         ativo: Whether the account starts active.
         email_confirmado: Skip the email confirmation step when ``True``.
@@ -303,6 +308,17 @@ async def registrar_usuario(
         UserServiceResult: ``SUCCESS`` with the new user and confirmation token,
             or an error status.
     """
+    refusal = validate_signup_email(email, disposable_email_service)
+    if refusal is not None:
+        return refusal
+    normalized_guardian_email: str | None = None
+    if email_responsavel_legal:
+        refusal = validate_signup_email(
+            email_responsavel_legal, disposable_email_service, field="email_responsavel_legal"
+        )
+        if refusal is not None:
+            return refusal
+        normalized_guardian_email = EmailValidationService.normalize(email_responsavel_legal)
     try:
         canonical = EmailValidationService.canonicalize(email)
     except ValueError:
@@ -318,15 +334,6 @@ async def registrar_usuario(
                 error_message=f"{email!r} is already registered",
             )
         now = _utcnow()
-        normalized_guardian_email: str | None = None
-        if email_responsavel_legal:
-            try:
-                normalized_guardian_email = EmailValidationService.normalize(email_responsavel_legal)
-            except ValueError:
-                return UserServiceResult(
-                    status=UserOperationStatus.INVALID_EMAIL,
-                    error_message=f"Invalid parent/legal guardian email: {email_responsavel_legal!r}",
-                )
         # An adult is published under the name they gave; a 13-17 year-old, or an
         # account with no recorded date of birth, under their handle. The shield
         # is re-derived on every read regardless -- this only decides the stored

@@ -96,7 +96,6 @@ def build_page(spec: RenderJobSpec) -> str:
         data=spec.data,
         color=_safe_color(spec.data.get("color")),
         image=_embedded_image(spec),
-        page_logo=_embedded_image(spec, "page_logo"),
         samples_stacked=samples_need_stacking(spec.data.get("samples")),
     )
 
@@ -135,13 +134,13 @@ def _safe_color(value: object) -> str | None:
     return value if isinstance(value, str) and _COLOR_PATTERN.fullmatch(value) else None
 
 
-def _embedded_image(spec: RenderJobSpec, key: str = "image") -> dict[str, Any] | None:
+def _embedded_image(spec: RenderJobSpec) -> dict[str, Any] | None:
     """Return the job's figure as a data URI payload, or ``None``.
 
     The MIME type comes from the file extension the spool already validated,
     never from job data, and the bytes travel inline so Chromium fetches nothing.
     """
-    image = spec.data.get(key)
+    image = spec.data.get("image")
     if not isinstance(image, dict):
         return None
     name = image.get("name")
