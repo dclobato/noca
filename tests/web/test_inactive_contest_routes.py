@@ -8,7 +8,6 @@ from typing import cast
 import pytest
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
 from fastapi_flash import setup_flash
 from httpx import ASGITransport, AsyncClient
 from jinja2 import ChoiceLoader, FileSystemLoader
@@ -21,6 +20,7 @@ from shared.db_schema import contests, security_events
 from shared.enumerations import RoleEnum
 from shared.services.geolocation import GeolocationDetails, GeolocationIP
 from shared.services.valkey_service import ContestValkeyPurgeResult
+from tests.web._web_templates import web_templates
 from web.routes.auth import router as auth_router
 from web.routes.generaluser_dashboard import router as contest_dashboard_router
 from web.routes.root import router as root_router
@@ -79,7 +79,7 @@ def _build_app(session: AsyncSession) -> tuple[FastAPI, AuthenticationService]:
 
     web_dir = Path(__file__).resolve().parents[2] / "web"
     shared_dir = Path(__file__).resolve().parents[2] / "shared"
-    templates = Jinja2Templates(directory=web_dir / "template")
+    templates = web_templates()
     # Mirror `web/main.py`: pages include partials owned by `shared/template`, and a
     # bare web-only loader turns that into a TemplateNotFound no production run has.
     templates.env.loader = ChoiceLoader(

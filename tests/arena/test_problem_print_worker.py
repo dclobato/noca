@@ -19,11 +19,11 @@ from pypdf import PdfReader
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.config import settings
-from arena.services import problem_print_service
 from arena.services.admin_problem_tc_service import create_testcase
 from renderer.browser import PdfPrinter
 from renderer.worker import JobOutcome, process_job
 from shared.enumerations import ArenaRole
+from shared.services import render_pdf
 from shared.services.render_queue import RenderAttempt, dequeue_render, marker_key
 from shared.services.render_spool import RenderSpool
 from tests.arena.test_arena_problem_detail_routes import (
@@ -122,7 +122,7 @@ async def test_unfinished_job_returns_retry_response_without_shortening_queue_de
     token = _login_token(app, author)
     monkeypatch.setattr(settings, "SPOOL_DIR", tmp_path)
     monkeypatch.setattr(settings, "RENDER_JOB_TTL_SECONDS", 300)
-    monkeypatch.setattr(problem_print_service, "_MAX_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(render_pdf, "_MAX_WAIT_SECONDS", 0.2)
     runtime = _runtime(valkey_client)
     app.state.valkey_runtime = runtime
     spool = RenderSpool(tmp_path)

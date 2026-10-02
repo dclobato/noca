@@ -17,7 +17,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.db_schema.arena import (
     arena_badge_cycle_state,
-    arena_problem_set_problems,
     arena_problem_solvers,
     arena_submission_judgments,
     arena_submissions,
@@ -26,6 +25,7 @@ from shared.db_schema.arena import (
 )
 from shared.enumerations import ArenaBadge, ArenaRole, JudgmentStatus, Verdict
 from shared.services.arena_badges import compute_badge_awards
+from tests.shared.test_arena_new_badges_service import _new_problem_set
 
 pytestmark = pytest.mark.asyncio
 
@@ -224,11 +224,10 @@ async def test_admin_users_are_not_excluded(session: AsyncSession) -> None:
 async def test_full_clear_when_all_set_problems_solved(session: AsyncSession) -> None:
     """Solving every problem of a set earns FULL_CLEAR; a problem may live in many sets."""
     user = await _new_user(session)
-    set_a, set_b = str(uuid.uuid4()), str(uuid.uuid4())
     p1, p2, p3 = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
     # set_a = {p1, p2}; set_b = {p1, p3}. p1 belongs to both.
-    for ps, problem in [(set_a, p1), (set_a, p2), (set_b, p1), (set_b, p3)]:
-        await session.execute(arena_problem_set_problems.insert().values(problem_set_id=ps, problem_id=problem))
+    await _new_problem_set(session, [p1, p2], members=[user])
+    await _new_problem_set(session, [p1, p3], members=[user])
     base = _WEEKDAY_NOON
     await _submit(session, user, p1, Verdict.AC, base)
     await _submit(session, user, p2, Verdict.AC, base + timedelta(minutes=1))

@@ -23,14 +23,11 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal
 
-from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_classes import ArenaClass
 from arena.models.arena_users import ArenaUser
-from shared.db_schema.arena import arena_class_memberships
 from shared.enumerations import (
-    ArenaClassMembershipStatus,
     ArenaRole,
 )
 
@@ -146,35 +143,6 @@ class StudentAutocompleteRow:
 ClassSort = Literal["name", "starts_on"]
 SortDir = Literal["asc", "desc"]
 MemberSort = Literal["name", "registered_at"]
-
-
-def _active_members_subquery() -> Select[tuple[str, str]]:
-    """Return a subquery of ``(class_id, user_id)`` currently-active memberships.
-
-    The current status for a (class, user) pair is the row with the latest
-    ``event_date``; this resolves it portably without window functions.
-    """
-    latest = (
-        select(
-            arena_class_memberships.c.class_id.label("class_id"),
-            arena_class_memberships.c.user_id.label("user_id"),
-            func.max(arena_class_memberships.c.event_date).label("max_date"),
-        )
-        .group_by(arena_class_memberships.c.class_id, arena_class_memberships.c.user_id)
-        .subquery()
-    )
-    return (
-        select(arena_class_memberships.c.class_id, arena_class_memberships.c.user_id)
-        .select_from(
-            arena_class_memberships.join(
-                latest,
-                (arena_class_memberships.c.class_id == latest.c.class_id)
-                & (arena_class_memberships.c.user_id == latest.c.user_id)
-                & (arena_class_memberships.c.event_date == latest.c.max_date),
-            )
-        )
-        .where(arena_class_memberships.c.status == ArenaClassMembershipStatus.ACTIVE.value)
-    )
 
 
 def _assert_teacher_or_admin(

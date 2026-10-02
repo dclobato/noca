@@ -82,7 +82,9 @@ def _with_footer(pdf: bytes, spec: RenderJobSpec) -> bytes:
     if not spec.footer_credit and not spec.number_pages:
         return pdf
     try:
-        writer = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf)))
+        # Preserve Chromium object IDs; a full clone can allocate extra objects
+        # and trigger pypdf's comparison against the original trailer size.
+        writer = PdfWriter(PdfReader(io.BytesIO(pdf)), incremental=True)
         stamp_footer(
             writer.pages,
             credit=spec.footer_credit or None,

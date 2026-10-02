@@ -23,7 +23,6 @@ from typing import cast
 
 from fastapi import APIRouter, FastAPI
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
 from fastapi_flash import setup_flash
 from httpx import ASGITransport, AsyncClient
 from jwtservice import JWTService, load_token_config_from_dict
@@ -31,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
 from shared.enumerations import RoleEnum
+from tests.web._web_templates import web_templates
 from web.models.contest import Contest
 from web.models.users import UberAdmin, User
 from web.routes.session import router as session_router
@@ -42,7 +42,7 @@ TEST_JWT_SECRET = "test-secret-key-for-tests-only-32bytes"
 _DEFAULT_SCOPED_STUB_NAMES = (
     "manage_users",
     "manage_problems",
-    "import_export",
+    "export_page",
     "users_per_site_report",
     "contest_admin_counters",
     "animator_settings",
@@ -91,7 +91,7 @@ def build_contest_admin_app(
 
     web_dir = Path(__file__).resolve().parents[2] / "web"
     shared_dir = Path(__file__).resolve().parents[2] / "shared"
-    templates = Jinja2Templates(directory=web_dir / "template")
+    templates = web_templates()
     templates.env.globals["app_version"] = "test"
     templates.env.globals["brand_name"] = "NOCA"
     register_template_globals(templates)

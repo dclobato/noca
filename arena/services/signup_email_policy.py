@@ -15,7 +15,7 @@ from arena.services.user_service import UserOperationStatus, UserServiceResult
 from shared.services.email_validation import EmailValidationService
 
 
-def validate_signup_email(
+async def validate_signup_email(
     email: str,
     service: DisposableEmailService,
     *,
@@ -25,7 +25,7 @@ def validate_signup_email(
 
     Args:
         email: Submitted user or guardian address.
-        service: Lifespan-owned disposable domain checker.
+        service: Valkey-backed disposable domain checker.
         field: Form field to identify in the error result.
 
     Returns:
@@ -33,7 +33,7 @@ def validate_signup_email(
     """
     try:
         normalized = EmailValidationService.normalize(email)
-        disposable = service.check(normalized)
+        disposable = await service.check(normalized)
     except ValueError:
         return UserServiceResult(status=UserOperationStatus.INVALID_EMAIL, extra_data={"field": field})
     if disposable is True:

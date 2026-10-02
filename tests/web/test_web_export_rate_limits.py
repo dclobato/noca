@@ -62,7 +62,6 @@ Guard = Callable[..., Awaitable[None]]
 #: (router, route name, budget) for every route the audit named.
 _EXPECTED: tuple[tuple[Any, str, Guard], ...] = (
     (contest_admin_problem_io.router, "export_problem", web_admin_export_rate_limit),
-    (contest_admin_export.router, "export_animeitor", web_admin_export_rate_limit),
     (contest_admin_export.router, "export_contest_timeline", web_admin_export_rate_limit),
     (contest_admin_export.router, "users_per_site_report", web_admin_export_rate_limit),
     (contest_admin_booklet.router, "request_problem_booklet", web_admin_export_rate_limit),

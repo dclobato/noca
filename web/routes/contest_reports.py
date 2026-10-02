@@ -8,19 +8,25 @@
 
 from __future__ import annotations
 
-import json
-from typing import cast
+import logging
+from typing import Annotated, Any, cast
 
-from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse
 
 from shared.enumerations import RoleEnum
+from shared.services.render_pdf import RenderPdfError, ensure_render_pdf
+from shared.services.render_spool import RenderSpool
+from web.config import settings
 from web.dependencies import ContestContext, ensure_allowed_role, get_contest_context
 from web.services.contest_report_cache import get_contest_report_page_data
+from web.services.contest_report_pdf_service import build_contest_report_spec
 from web.services.contest_report_service import ALL_VERDICTS
 from web.services.contest_user_service import count_contest_teams, count_teams_by_site
-from web.services.export_rate_limit import web_contest_report_rate_limit
+from web.services.export_rate_limit import web_admin_export_rate_limit, web_contest_report_rate_limit
 from web.services.site_service import get_site_in_contest, list_contest_sites
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/c/{slug}/reports", tags=["contest_reports"])
 
@@ -63,12 +69,19 @@ async def view(
                     "contest": contest,
                     "access_blocked": True,
                     "report": None,
-                    "chart_data_json": "{}",
+                    "chart_data": {},
                     "all_verdicts": ALL_VERDICTS,
                 },
             )
         )
 
+    context = await _report_context(request, ctx, site)
+    return _html(templates.TemplateResponse(request, "admin/reports.html", context))
+
+
+async def _report_context(request: Request, ctx: ContestContext, site: str | None) -> dict[str, Any]:
+    """Load the report and validate its site scope for both output formats."""
+    contest = ctx.contest
     sites = await list_contest_sites(ctx.session, contest.id)
     team_counts_by_site = await count_teams_by_site(ctx.session, contest)
     total_enrolled_teams = await count_contest_teams(ctx.session, contest)
@@ -83,7 +96,6 @@ async def view(
         enrolled_teams=enrolled_teams,
         valkey=getattr(request.app.state, "valkey_runtime", None),
     )
-    report = page_data.report
     chart_data = {
         **page_data.chart_data,
         "duration_minutes": contest.duration_minutes,
@@ -99,21 +111,74 @@ async def view(
         for contest_site in sites
     ]
 
-    return _html(
-        templates.TemplateResponse(
-            request,
-            "admin/reports.html",
-            {
-                "current_user": ctx.actor,
-                "contest": contest,
-                "access_blocked": False,
-                "report": report,
-                "chart_data_json": json.dumps(chart_data),
-                "all_verdicts": ALL_VERDICTS,
-                "sites": site_tiles,
-                "total_enrolled_teams": total_enrolled_teams,
-                "selected_site_id": site_id,
-                "selected_site_name": selected_site.sitename if selected_site else None,
-            },
+    return {
+        "current_user": ctx.actor,
+        "contest": contest,
+        "access_blocked": False,
+        "report": page_data.report,
+        "chart_data": chart_data,
+        "all_verdicts": ALL_VERDICTS,
+        "sites": site_tiles,
+        "total_enrolled_teams": total_enrolled_teams,
+        "selected_site_id": site_id,
+        "selected_site_name": selected_site.sitename if selected_site else None,
+    }
+
+
+@router.get(
+    "/pdf",
+    response_class=FileResponse,
+    name="contest_reports_pdf",
+    dependencies=[Depends(web_contest_report_rate_limit), Depends(web_admin_export_rate_limit)],
+)
+async def pdf(
+    request: Request,
+    ctx: Annotated[ContestContext, Depends(get_contest_context)],
+    site: Annotated[str | None, Query()] = None,
+) -> FileResponse:
+    """Open an authorized report as a light-theme A4 landscape PDF.
+
+    Args:
+        request: Current HTTP request.
+        ctx: Authorized contest context and database session.
+        site: Optional site scope, validated just like the reports page.
+
+    Returns:
+        An inline PDF from the renderer's content-addressed cache.
+    """
+    ensure_allowed_role(ctx.actor, _ALLOWED)
+    if ctx.contest.upcoming:
+        raise HTTPException(status_code=403, detail="Reports are only available after the contest starts.")
+    if settings.SPOOL_DIR is None:
+        raise HTTPException(status_code=503, detail="PDF rendering is not configured.")
+    context = await _report_context(request, ctx, site)
+    if context["report"]["total_runs"] == 0:
+        raise HTTPException(status_code=409, detail="No judged runs yet for this report.")
+    spec = build_contest_report_spec(ctx.contest, context, brand_name=settings.BRAND_NAME)
+    filename = f"{ctx.contest.login_slug}-reports.pdf"
+    # Release the database connection before waiting on the isolated worker.
+    await ctx.session.rollback()
+    try:
+        path = await ensure_render_pdf(
+            request.app.state.valkey_runtime,
+            RenderSpool(settings.SPOOL_DIR),
+            spec,
+            ttl_seconds=settings.RENDER_JOB_TTL_SECONDS,
+            label="report PDF",
         )
+    except RenderPdfError as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "5"}) from exc
+    except OSError:
+        logger.exception("Contest report PDF failed on the render spool")
+        raise HTTPException(
+            status_code=503,
+            detail="The report PDF is temporarily unavailable.",
+            headers={"Retry-After": "5"},
+        ) from None
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        filename=filename,
+        content_disposition_type="inline",
+        headers={"Cache-Control": "private, no-store"},
     )

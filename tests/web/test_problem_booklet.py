@@ -323,7 +323,7 @@ async def test_export_page_loads_htmx_for_the_booklet_card(
     await session.flush()
     admin = await admin_on(session, running_contest, uberadmin, "booklet_page_admin")
     app, auth_service = build_contest_admin_app(
-        session, routers=(export_router, booklet_router), extra_scoped_stub_names=("view",)
+        session, routers=(export_router, booklet_router), extra_scoped_stub_names=("view", "contest_reports_pdf")
     )
     app.state.valkey_runtime = _runtime(valkey_client)
     await session.commit()
@@ -331,7 +331,7 @@ async def test_export_page_loads_htmx_for_the_booklet_card(
         client.cookies.set(
             "noca_access_token", actor_token(auth_service, username=admin.username, contest_id=running_contest.id)
         )
-        response = await client.get(f"/c/{running_contest.login_slug}/admin/import_export")
+        response = await client.get(f"/c/{running_contest.login_slug}/admin/export")
 
     assert response.status_code == 200
     assert "htmx.min.js" in response.text

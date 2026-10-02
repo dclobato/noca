@@ -13,7 +13,6 @@ from typing import cast
 import pytest
 from fastapi import FastAPI, UploadFile
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
 from fastapi_flash import setup_flash
 from httpx import ASGITransport, AsyncClient
 from jwtservice import JWTService, load_token_config_from_dict
@@ -23,6 +22,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from shared.services.geolocation import GeolocationDetails, GeolocationIP
 from shared.services.imageprocessing_service import ImageProcessingService
+from tests.web._web_templates import web_templates
 from web.audio_upload_limits import DEFAULT_AUDIO_MAX_FILE_SIZE, MAX_AUDIO_FILE_SIZE
 from web.models.site import Site
 from web.models.users import UberAdmin, User, UserMedia
@@ -60,7 +60,7 @@ def _build_profile_app(session: AsyncSession) -> tuple[FastAPI, AuthenticationSe
 
     web_dir = Path(__file__).resolve().parents[2] / "web"
     shared_dir = Path(__file__).resolve().parents[2] / "shared"
-    templates = Jinja2Templates(directory=web_dir / "template")
+    templates = web_templates()
     templates.env.globals["app_version"] = "test"
     register_template_globals(templates)
     # `_base.html` resolves the keepalive route on every authenticated page.

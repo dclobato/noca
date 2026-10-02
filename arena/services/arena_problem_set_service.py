@@ -32,7 +32,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_classes import ArenaClass
 from arena.models.arena_problem_sets import ArenaProblemSet
-from arena.services.arena_class_service import _active_members_subquery
 from shared.db_schema.arena import (
     arena_problem_set_membership_snapshots,
     arena_problem_set_problems,
@@ -41,7 +40,7 @@ from shared.db_schema.arena import (
     arena_submissions,
 )
 from shared.enumerations import ArenaRole, Verdict
-from shared.services.arena_query_helpers import active_arena_judgment_subquery
+from shared.services.arena_query_helpers import active_arena_judgment_subquery, active_class_members_subquery
 
 
 class ArenaProblemSetServiceError(Exception):
@@ -116,7 +115,7 @@ def _assert_teacher(arena_class: ArenaClass, *, actor_id: str, actor_role: Arena
 
 async def _is_active_member(session: AsyncSession, *, class_id: str, user_id: str) -> bool:
     """Return True when the user is a currently-active member of the class."""
-    active = _active_members_subquery().subquery()
+    active = active_class_members_subquery().subquery()
     found = await session.scalar(
         select(active.c.user_id).where(active.c.class_id == class_id, active.c.user_id == user_id)
     )
@@ -727,7 +726,7 @@ async def problem_accepting_set_for_user(
     "Most urgent" is the accepting set with the earliest deadline whose class the
     user is currently an active member of. Drives the problem-detail banner/checkbox.
     """
-    active = _active_members_subquery().subquery()
+    active = active_class_members_subquery().subquery()
     all_rows = (
         await session.execute(
             select(
@@ -768,7 +767,7 @@ async def problem_accepting_set_for_user(
 
 async def problem_in_any_set_for_user(session: AsyncSession, *, problem_id: str, user_id: str) -> bool:
     """Return True when the problem is in any set of a class the user is active in."""
-    active = _active_members_subquery().subquery()
+    active = active_class_members_subquery().subquery()
     found = await session.scalar(
         select(ArenaProblemSet.id)
         .select_from(

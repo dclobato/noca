@@ -134,7 +134,7 @@ class PdfPrinter:
                     state = await page.get_attribute("html", "data-noca-render")
                     if state != "done":
                         reason = await page.get_attribute("html", "data-noca-render-error")
-                        raise RenderError(f"Markdown rendering failed: {reason or 'unknown error'}")
+                        raise RenderError(f"Page rendering failed: {reason or 'unknown error'}")
                     pdf = await page.pdf(format="A4", print_background=True, prefer_css_page_size=True)
             except (TimeoutError, PlaywrightTimeoutError) as exc:
                 raise RenderError(f"Rendering exceeded {self._timeout_seconds:g}s") from exc

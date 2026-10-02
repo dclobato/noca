@@ -25,7 +25,8 @@ def _render_icon(module: str, **kwargs: object) -> str:
         Rendered icon markup.
     """
     environment = Environment(
-        loader=FileSystemLoader(_ROOT / module / "template"),
+        # The Web macro delegates to the shared icon partial, as web/main.py loads it.
+        loader=FileSystemLoader([_ROOT / module / "template", _ROOT / "shared" / "template"]),
         autoescape=select_autoescape(("html",)),
     )
     template = environment.get_template("_macros.html")

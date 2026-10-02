@@ -29,7 +29,6 @@ from sqlalchemy.sql.selectable import Subquery
 
 from arena.config import settings as arena_settings
 from arena.models.arena_problems import ArenaProblem
-from arena.services.arena_class_service import _active_members_subquery
 from arena.services.arena_problem_set_service import (
     ArenaProblemSetNotFoundError,
     FeedbackAttempt,
@@ -56,7 +55,7 @@ from shared.db_schema.arena import (
 )
 from shared.enumerations import VERDICT_LABELS, ArenaRole, Verdict
 from shared.language_registry import highlightjs_language_for_language_id
-from shared.services.arena_query_helpers import active_arena_judgment_subquery
+from shared.services.arena_query_helpers import active_arena_judgment_subquery, active_class_members_subquery
 from shared.services.testcase_files import read_testcase_output_prefix
 from shared.signal_names import describe_signal
 
@@ -192,7 +191,7 @@ async def _submission_rows_for_set(
     and existing teacher feedback context.
     """
     active_j_sq = _most_recent_judgment_subquery()
-    active = _active_members_subquery().subquery()
+    active = active_class_members_subquery().subquery()
     stmt = (
         select(
             arena_submissions.c.problem_id,

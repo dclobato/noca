@@ -565,7 +565,8 @@ Notes:
 
 Purpose:
 - centralize reusable SQLAlchemy Core query fragments over Arena submission judgments
-  so the "active judgment" definition lives in one place and callers cannot drift
+  and class membership, so the "active judgment" and "active class member"
+  definitions live in one place and callers cannot drift
 
 Canonical location:
 - `shared/services/arena_query_helpers.py`
@@ -575,6 +576,11 @@ Main entrypoints:
   judgment timestamp per submission (`submission_id`, `max_created_at`); join it back
   against `arena_submission_judgments` on `(submission_id, created_at)` to pick the
   active row
+- `active_class_members_subquery() -> Select` — `(class_id, user_id)` for every
+  membership whose latest `arena_class_memberships` row (by `event_date`) is
+  `ACTIVE`. Used by the Arena class and problem-set services and by the set
+  badge rules (Full Clear, First to Hand In, Almost Late) in
+  `arena_badge_rules.py` and `arena_badge_rules_sets.py`
 - `counts_toward_problem_rating(user_id_col, owner_id) -> ColumnElement[bool]` —
   whether a submission counts toward problem rating; used by
   `shared/services/arena_rating.py`, `shared/services/arena_problem_stats.py`, and
@@ -2169,8 +2175,9 @@ Canonical location:
 - `shared/services/render_spool.py`
 
 Main types:
-- `RenderTemplate` — the print templates the renderer knows: `document`, `cover`, and
-  `problem`
+- `RenderTemplate` — the print templates the renderer knows: `document`, `cover`,
+  `problem`, `contest_report`, and `contest_records` (administrative
+  clarification and submission lists)
 - `RenderJobSpec` — frozen dataclass with `template`, `markdown`, plain-text `fields`,
   JSON-serializable `data`, `images` (bytes by safe file name), and an optional page
   footer: `footer_credit` (bottom-left text on every page) and `number_pages` (page
@@ -2206,6 +2213,30 @@ Notes:
   read from Valkey can never become a path outside the spool
 - field values are placed verbatim (escaped) by the templates; only `markdown` goes
   through the Markdown pipeline
+
+---
+
+## `render_pdf.py`
+
+`ensure_render_pdf(runtime, spool, spec, *, ttl_seconds, label="PDF")` returns
+an integrity-checked cached PDF, or materializes and enqueues a render job and
+polls once per second. The HTTP wait is capped at `min(ttl_seconds, 30)`;
+concurrent callers share the queue's attempt marker, which retains its full
+TTL after timeout. `RenderPdfError` reports unavailable queues, worker
+failures, and timeouts without exposing worker diagnostics.
+
+Web contest report PDFs and Arena problem PDFs share this helper. Producers
+must validate access and release database transactions before waiting. Arena
+maps its errors to the existing `ProblemPrintError` interface.
+
+The report presentation also shares
+`template/_partials/contest_report/`, `static/css/contest-report.css`, and
+`static/js/reports-charts.js` between Web and the renderer. The generic
+`template/_partials/icons.html` exports the existing `render_icon` macro.
+Problem Race preserves the chart background. Problem colors with less than
+3:1 contrast keep their original color with a contrasting
+outline on the curve and legend swatch, recalculated on theme changes. The
+outline shares the problem's legend toggle and adds no tooltip entry.
 
 ---
 
@@ -2956,12 +2987,17 @@ Canonical location:
 
 Main entrypoints:
 - `ValkeyRuntime` — owns pool/client lifecycle, periodic ping health checks, reconnect attempts, and local buffering of write commands while Valkey is unavailable
-- `ValkeyRuntime.exists(key) -> bool | None` — lightweight key-presence lookup;
-  `None` distinguishes a storage outage from a missing key.
-- `ValkeyRuntime.set_many(values) -> bool` — publishes persistent string keys
-  atomically with `MSET`; `False` reports an unavailable store. Used by Arena
-  to publish its disposable-domain snapshot and version together. The
-  client-level implementations live in `valkey_service/key_values.py`.
+- `ValkeyRuntime.read_set_membership(set_key, stamp_key, values) ->
+  SetMembership | None` — one pipeline returning a published set's stamp, its
+  presence, and `SMISMEMBER` flags for `values`; `None` reports an outage.
+- `ValkeyRuntime.set_cardinality(set_key) -> int | None` — `SCARD`, `0` when
+  absent and `None` on an outage.
+- `ValkeyRuntime.replace_set(set_key, members, *, staging_key, stamp_key,
+  stamp, staging_ttl_seconds) -> bool` — fills an expiring staging set, then
+  `RENAME`s it over `set_key`, removes its expiry, and writes the stamp in one
+  `MULTI`; `False` reports an unavailable store. Used by Arena to publish its
+  disposable-domain list. The client-level implementations live in
+  `valkey_service/key_values.py`.
 - `ContestValkeyTargets` — immutable contest, judgment, profiling, validation,
   task, and clarification identifier set for strict cleanup
 - `ValkeyRuntime.purge_contest_runtime_state(targets) ->

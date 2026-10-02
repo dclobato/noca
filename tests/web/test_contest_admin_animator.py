@@ -17,7 +17,6 @@ from typing import cast
 import pytest
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
 from fastapi_flash import setup_flash
 from httpx import ASGITransport, AsyncClient, Response
 from jwtservice import JWTService, load_token_config_from_dict
@@ -30,6 +29,7 @@ from shared.services.admin_audit import ADMIN_ACTION_EVENT_TYPE
 from shared.services.animator_access_service import AnimatorAccessError, digest_token
 from shared.services.email_service import EmailConfig, EmailService
 from shared.services.security_events import list_recent_security_events
+from tests.web._web_templates import web_templates
 from web.models.contest import Contest
 from web.models.site import Site
 from web.models.users import UberAdmin, User
@@ -58,7 +58,7 @@ def _build_app(session: AsyncSession) -> tuple[FastAPI, AuthenticationService]:
 
     web_dir = Path(__file__).resolve().parents[2] / "web"
     shared_dir = Path(__file__).resolve().parents[2] / "shared"
-    templates = Jinja2Templates(directory=web_dir / "template")
+    templates = web_templates()
     templates.env.globals["app_version"] = "test"
     register_template_globals(templates)
     # `_base.html` resolves the keepalive route on every authenticated page.

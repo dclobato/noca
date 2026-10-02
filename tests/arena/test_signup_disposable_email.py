@@ -19,20 +19,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_user_google_identity import ArenaUserGoogleIdentity
 from arena.models.arena_users import ArenaUser
-from arena.services.disposable_email_data import DomainSnapshot
+from arena.services import disposable_email_service as policy
 from arena.services.google_oauth_service import GoogleIdentityClaims
 from arena.services.google_signup_service import create_google_first_account
 from arena.services.user_service import UserOperationStatus
 from shared.db_schema import security_events
+from shared.services.valkey_service import ValkeyRuntime
 from tests.arena.test_arena_auth_routes import _build_arena_app, _user_by_email
 from tests.arena.test_arena_google_age_gate import _birth_date_for_age
 from tests.arena.test_arena_google_login import GOOGLE_EMAIL, build_google_app, create_arena_user, ensure_affiliation
+from tests.arena.test_disposable_email_service import MemoryValkey
 from tests.arena.test_signup_username import _signup_form
 
 
 def block_domains(app: FastAPI, *domains: str) -> None:
-    """Set a known local snapshot without contacting the network."""
-    app.state.disposable_email_service._snapshot = DomainSnapshot(frozenset(domains), "test", time.time())
+    """Serve a known, fresh published list without contacting Valkey or the network."""
+    store = MemoryValkey()
+    store.sets[policy.DOMAINS_KEY] = frozenset(domains)
+    store.values[policy.FETCHED_AT_KEY] = repr(time.time())
+    app.state.disposable_email_service = policy.DisposableEmailService(cast(ValkeyRuntime, store))
 
 
 @pytest.mark.parametrize("field", ["email", "email_responsavel_legal"])
@@ -72,8 +77,8 @@ async def test_domain_refusal_does_not_depend_on_account_existence(session: Asyn
 
 
 @pytest.mark.asyncio
-async def test_password_signup_without_snapshot_remains_available(session: AsyncSession) -> None:
-    """The no-snapshot condition is deliberately permissive."""
+async def test_password_signup_without_list_remains_available(session: AsyncSession) -> None:
+    """An unavailable list is deliberately permissive."""
     app = _build_arena_app(session)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
         response = await client.post("/auth/signup", data=_signup_form(name="Allowed", email="allowed@test.example"))

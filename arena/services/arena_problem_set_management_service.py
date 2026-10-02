@@ -19,7 +19,6 @@ from sqlalchemy.orm import InstrumentedAttribute
 from arena.models.arena_classes import ArenaClass
 from arena.models.arena_problem_sets import ArenaProblemSet
 from arena.services import arena_problem_set_report_service
-from arena.services.arena_class_service import _active_members_subquery
 from arena.services.arena_problem_set_service import (
     ArenaProblemSetNotFoundError,
     _as_utc,
@@ -43,6 +42,7 @@ from shared.db_schema.arena import (
 )
 from shared.enumerations import ArenaRole
 from shared.services.arena_difficulty_display import DifficultyDisplay, difficulty_display
+from shared.services.arena_query_helpers import active_class_members_subquery
 
 ProblemSetManagementSort = Literal["deadline", "name", "starts_on"]
 SortDir = Literal["asc", "desc"]
@@ -414,7 +414,7 @@ async def build_teacher_problem_set_report(
     """Return UI-ready report data for the teacher problem-set report page."""
     problem_set, arena_class = await _load_set_and_class(session, set_id)
     _assert_teacher(arena_class, actor_id=actor_id, actor_role=actor_role)
-    active = _active_members_subquery().subquery()
+    active = active_class_members_subquery().subquery()
     user_rows = await session.execute(
         select(arena_users.c.id, arena_users.c.nome, arena_users.c.avatar_revision)
         .select_from(active.join(arena_users, arena_users.c.id == active.c.user_id))

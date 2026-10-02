@@ -155,7 +155,7 @@ async def test_cached_pdf_does_not_need_valkey(tmp_path: Path, monkeypatch: pyte
     spool = RenderSpool(tmp_path)
     cached = spool.publish_pdf(spec.render_hash, b"cached PDF")
     enqueue = AsyncMock()
-    monkeypatch.setattr(service, "enqueue_render", enqueue)
+    monkeypatch.setattr("shared.services.render_pdf.enqueue_render", enqueue)
     assert await service.ensure_problem_pdf(AsyncMock(), spool, spec, ttl_seconds=30) == cached
     enqueue.assert_not_awaited()
 

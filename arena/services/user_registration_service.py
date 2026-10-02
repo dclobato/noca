@@ -291,7 +291,7 @@ async def registrar_usuario(
         jwt_service: Arena JWT service for confirmation token creation.
         email_service: Email delivery service.
         url_base: Base URL used to build the confirmation link.
-        disposable_email_service: In-memory checker for user and guardian domains.
+        disposable_email_service: Valkey-backed checker for user and guardian domains.
         role: Arena role to assign (default ``ARENA_USER``).
         ativo: Whether the account starts active.
         email_confirmado: Skip the email confirmation step when ``True``.
@@ -308,12 +308,12 @@ async def registrar_usuario(
         UserServiceResult: ``SUCCESS`` with the new user and confirmation token,
             or an error status.
     """
-    refusal = validate_signup_email(email, disposable_email_service)
+    refusal = await validate_signup_email(email, disposable_email_service)
     if refusal is not None:
         return refusal
     normalized_guardian_email: str | None = None
     if email_responsavel_legal:
-        refusal = validate_signup_email(
+        refusal = await validate_signup_email(
             email_responsavel_legal, disposable_email_service, field="email_responsavel_legal"
         )
         if refusal is not None:

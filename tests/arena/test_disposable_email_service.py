@@ -4,47 +4,43 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""Refresh cadence, coordination, fallback, and memory-only email checks."""
+"""Valkey-set checks, on-demand background refresh, coordination, and fallback."""
 
 from __future__ import annotations
 
 import asyncio
-import json
 import threading
+from collections.abc import Collection, Sequence
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from arena.services import disposable_email_service as policy
-from arena.services.disposable_email_data import DomainSnapshot
 from shared.services.network_utils import NetworkService, NetworkServiceError
 from shared.services.valkey_service import ValkeyRuntime
+from shared.services.valkey_service.key_values import SetMembership
 
 
-class MemoryCache:
-    """Deterministic shared cache with expiry for refresh behavior tests."""
+class MemoryValkey:
+    """Deterministic shared store with expiry mirroring the runtime methods used."""
 
     def __init__(self) -> None:
         self.values: dict[str, str] = {}
+        self.sets: dict[str, frozenset[str]] = {}
         self.expires: dict[str, float] = {}
         self.now = 2_000_000_000.0
-        self.reads: list[str] = []
         self.available = True
+        self.membership_reads = 0
 
     async def get(self, key: str) -> str | None:
         """Read a live key or report a miss/outage."""
-        self.reads.append(key)
         if self.expires.get(key, float("inf")) <= self.now:
             self.values.pop(key, None)
         return self.values.get(key) if self.available else None
 
-    async def exists(self, key: str) -> bool | None:
-        """Report blob presence without reading its payload."""
-        return key in self.values if self.available else None
-
     async def set(self, key: str, value: str, *, ex: int) -> None:
-        """Write a cooldown key if the shared cache is available."""
+        """Write a cooldown key if the store is available."""
         if self.available:
             self.values[key] = value
             self.expires[key] = self.now + ex
@@ -58,44 +54,74 @@ class MemoryCache:
         await self.set(key, value, ex=ex)
         return True
 
-    async def set_many(self, values: dict[str, str]) -> bool:
-        """Publish both values in one indivisible operation."""
+    async def read_set_membership(self, set_key: str, stamp_key: str, values: Sequence[str]) -> SetMembership | None:
+        """Answer stamp, presence, and membership together, like the pipeline."""
+        if not self.available:
+            return None
+        self.membership_reads += 1
+        members = self.sets.get(set_key, frozenset())
+        return SetMembership(
+            stamp=self.values.get(stamp_key),
+            set_present=set_key in self.sets,
+            members=[value in members for value in values],
+        )
+
+    async def set_cardinality(self, set_key: str) -> int | None:
+        """Return the set size, 0 when absent."""
+        return len(self.sets.get(set_key, frozenset())) if self.available else None
+
+    async def replace_set(
+        self,
+        set_key: str,
+        members: Collection[str],
+        *,
+        staging_key: str,
+        stamp_key: str,
+        stamp: str,
+        staging_ttl_seconds: int,
+    ) -> bool:
+        """Swap set and stamp in one step."""
         if not self.available:
             return False
-        self.values.update(values)
+        assert staging_key.startswith(policy.STAGING_KEY_PREFIX)
+        self.sets[set_key] = frozenset(members)
+        self.values[stamp_key] = stamp
         return True
 
 
-def cached_snapshot(cache: MemoryCache, *, count: int = 2_000, age: int = 0) -> None:
+def publish(store: MemoryValkey, *, count: int = 2_000, age: int = 0) -> None:
     """Publish a realistic-sized list whose timestamp can be made stale."""
-    domains = [f"burner{index}.com" for index in range(count)]
-    cache.values[policy.SNAPSHOT_KEY] = json.dumps(
-        {"domains": domains, "version": "original", "updated_at": cache.now - age}
-    )
-    cache.values[policy.VERSION_KEY] = "original"
+    store.sets[policy.DOMAINS_KEY] = frozenset(f"burner{index}.com" for index in range(count))
+    store.values[policy.FETCHED_AT_KEY] = repr(store.now - age)
 
 
 @pytest.fixture
-def cache(monkeypatch: pytest.MonkeyPatch) -> MemoryCache:
+def store(monkeypatch: pytest.MonkeyPatch) -> MemoryValkey:
     """Give every service in a test the same controllable wall clock."""
-    shared = MemoryCache()
+    shared = MemoryValkey()
     monkeypatch.setattr(policy.time, "time", lambda: shared.now)
     return shared
 
 
-def checker(cache: MemoryCache, content: bytes = b"", *, status: int = 200) -> policy.DisposableEmailService:
+def checker(store: MemoryValkey, content: bytes = b"", *, status: int = 200) -> policy.DisposableEmailService:
     """Build a service using in-memory HTTP and Valkey stand-ins."""
     network = MagicMock(spec=NetworkService)
     if status == 200:
         network.make_text_request.return_value = content.decode("utf-8")
     else:
         network.make_text_request.side_effect = NetworkServiceError(f"HTTP {status}")
-    return policy.DisposableEmailService(cast(ValkeyRuntime, cache), network_service=network)
+    return policy.DisposableEmailService(cast(ValkeyRuntime, store), network_service=network)
 
 
 def domain_body(count: int = 2_000) -> bytes:
     """Return a normal list above the sanity threshold."""
     return "\n".join(f"burner{index}.com" for index in range(count)).encode()
+
+
+async def drain(service: policy.DisposableEmailService) -> None:
+    """Wait for any background refresh the check scheduled."""
+    if service._refresh_task is not None:
+        await service._refresh_task
 
 
 @pytest.mark.parametrize(
@@ -109,67 +135,101 @@ def domain_body(count: int = 2_000) -> bytes:
         ("not-an-email", "invalid"),
     ],
 )
-def test_checker_matches_label_boundaries_and_validator_idna(cache: MemoryCache, email: str, expected: object) -> None:
+@pytest.mark.asyncio
+async def test_checker_matches_label_boundaries_and_validator_idna(
+    store: MemoryValkey, email: str, expected: object
+) -> None:
     """Matching must use the validator's ASCII domain and complete labels."""
-    service = checker(cache)
-    service._snapshot = DomainSnapshot(frozenset({"mailinator.com", "xn--bcher-kva.de"}), "v", cache.now)
+    store.sets[policy.DOMAINS_KEY] = frozenset({"mailinator.com", "xn--bcher-kva.de", "com"})
+    store.values[policy.FETCHED_AT_KEY] = repr(store.now)
+    service = checker(store)
     if expected == "invalid":
         with pytest.raises(ValueError):
-            service.check(email)
+            await service.check(email)
     else:
-        assert service.check(email) is expected
-    assert cache.reads == []
+        assert await service.check(email) is expected
+    assert service._refresh_task is None
 
 
-def test_allowlist_is_exact_and_precedes_the_blocklist(cache: MemoryCache, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_check_is_one_round_trip(store: MemoryValkey) -> None:
+    """Domain and every ancestor are probed together, not one read each."""
+    publish(store)
+    assert await checker(store).check("u@a.b.c.burner1.com") is True
+    assert store.membership_reads == 1
+
+
+@pytest.mark.asyncio
+async def test_allowlist_is_exact_and_precedes_the_blocklist(
+    store: MemoryValkey, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A confirmed false positive can be exempted without exempting descendants."""
-    monkeypatch.setattr(policy, "ALLOWED_DOMAINS", frozenset({"permanent.com"}))
-    service = checker(cache)
-    service._snapshot = DomainSnapshot(frozenset({"permanent.com"}), "v", cache.now)
-    assert service.check("u@permanent.com") is False
-    assert service.check("u@sub.permanent.com") is True
+    monkeypatch.setattr(policy, "ALLOWED_DOMAINS", frozenset({"burner1.com"}))
+    publish(store)
+    service = checker(store)
+    assert await service.check("u@burner1.com") is False
+    assert await service.check("u@sub.burner1.com") is True
 
 
-def test_missing_list_is_reported_once_and_fails_open(cache: MemoryCache, caplog: pytest.LogCaptureFixture) -> None:
-    """An outage must neither block signup nor log once per incoming request."""
-    service = checker(cache)
-    assert service.check("u@mailinator.com") is None
-    assert service.check("u@mailinator.com") is None
+@pytest.mark.asyncio
+async def test_valkey_outage_fails_open_and_logs_once(store: MemoryValkey, caplog: pytest.LogCaptureFixture) -> None:
+    """An outage must neither block signup, log per request, nor start downloads."""
+    publish(store)
+    store.available = False
+    service = checker(store, domain_body())
+    assert await service.check("u@burner0.com") is None
+    assert await service.check("u@burner0.com") is None
     assert caplog.text.count("signup checks fail open") == 1
+    assert service._refresh_task is None
 
 
 @pytest.mark.asyncio
-async def test_refresh_is_due_on_first_start_and_at_72_hours(cache: MemoryCache) -> None:
-    """Refresh from successful publication time, independent of traffic."""
-    service = checker(cache, domain_body())
-    await service.refresh()
-    version = cache.values[policy.VERSION_KEY]
-    assert service.check("u@burner0.com") is True
-    assert policy.RETRY_KEY not in cache.values
-    cache.reads.clear()
-    cache.now += policy.REFRESH_SECONDS - 1
-    await service.refresh()
-    assert cache.values[policy.VERSION_KEY] == version
-    assert policy.SNAPSHOT_KEY not in cache.reads
-    cache.now += 1
-    await service.refresh()
-    assert cache.values[policy.VERSION_KEY] != version
+async def test_missing_list_fails_open_and_refreshes_in_background(store: MemoryValkey) -> None:
+    """The first signup is not delayed by the download it triggers."""
+    service = checker(store, domain_body())
+    assert await service.check("u@burner0.com") is None
+    assert policy.DOMAINS_KEY not in store.sets
+    await drain(service)
+    assert await service.check("u@burner0.com") is True
+    assert policy.RETRY_KEY not in store.values
 
 
 @pytest.mark.asyncio
-async def test_replica_adopts_changed_version_without_downloading(cache: MemoryCache) -> None:
-    """A second replica uses the published blob and never contacts upstream."""
-    publisher = checker(cache, domain_body())
-    await publisher.refresh()
-    replica = checker(cache, status=503)
-    await replica.refresh()
-    assert replica.check("u@burner0.com") is True
-    assert policy.RETRY_KEY not in cache.values
+async def test_stale_list_keeps_answering_while_refreshing(store: MemoryValkey) -> None:
+    """Expiry is logical: the old list still answers once 72 hours have passed."""
+    publish(store, count=2_000, age=policy.REFRESH_SECONDS)
+    service = checker(store, domain_body(3_000))
+    assert await service.check("u@burner0.com") is True
+    assert await service.check("u@burner2999.com") is False
+    await drain(service)
+    assert await service.check("u@burner2999.com") is True
+    assert float(store.values[policy.FETCHED_AT_KEY]) == store.now
 
 
 @pytest.mark.asyncio
-async def test_concurrent_refreshes_download_once(cache: MemoryCache) -> None:
-    """The SET NX EX lease suppresses parallel downloads without publication fencing."""
+async def test_fresh_list_does_not_refresh(store: MemoryValkey) -> None:
+    """Below 72 hours the check never schedules a download."""
+    publish(store, age=policy.REFRESH_SECONDS - 1)
+    service = checker(store, domain_body())
+    assert await service.check("u@burner0.com") is True
+    assert service._refresh_task is None
+
+
+@pytest.mark.asyncio
+async def test_one_background_refresh_per_process(store: MemoryValkey) -> None:
+    """Concurrent signups on a stale list share the in-flight refresh task."""
+    publish(store, age=policy.REFRESH_SECONDS)
+    service = checker(store, domain_body())
+    await service.check("u@burner0.com")
+    task = service._refresh_task
+    await service.check("u@burner1.com")
+    assert service._refresh_task is task
+    await drain(service)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_refreshes_download_once(store: MemoryValkey) -> None:
+    """The SET NX EX lease suppresses parallel downloads across replicas."""
     entered = threading.Event()
     finish = threading.Event()
     requests = 0
@@ -183,84 +243,93 @@ async def test_concurrent_refreshes_download_once(cache: MemoryCache) -> None:
 
     network = MagicMock(spec=NetworkService)
     network.make_text_request.side_effect = blocked
-    first = policy.DisposableEmailService(cast(ValkeyRuntime, cache), network_service=network)
+    first = policy.DisposableEmailService(cast(ValkeyRuntime, store), network_service=network)
     pending = asyncio.create_task(first.refresh())
     assert await asyncio.to_thread(entered.wait, 5)
-    await checker(cache, domain_body()).refresh()
+    await checker(store, domain_body()).refresh()
     finish.set()
     await pending
     assert requests == 1
 
 
-@pytest.mark.parametrize("delete_version", [True, False])
 @pytest.mark.asyncio
-async def test_lost_snapshot_is_immediately_due(cache: MemoryCache, delete_version: bool) -> None:
-    """A retained local list must not postpone rebuilding lost Valkey data."""
-    cached_snapshot(cache)
-    service = checker(cache, domain_body())
-    await service.refresh()
-    del cache.values[policy.SNAPSHOT_KEY]
-    if delete_version:
-        del cache.values[policy.VERSION_KEY]
-    await service.refresh()
-    assert policy.SNAPSHOT_KEY in cache.values
-    assert cache.values[policy.VERSION_KEY] != "original"
+async def test_lost_set_is_immediately_due(store: MemoryValkey) -> None:
+    """A surviving stamp must not postpone rebuilding a lost set."""
+    publish(store)
+    del store.sets[policy.DOMAINS_KEY]
+    service = checker(store, domain_body())
+    assert await service.check("u@burner0.com") is None
+    await drain(service)
+    assert await service.check("u@burner0.com") is True
 
 
 @pytest.mark.parametrize("count", [10, 999, 1_000])
 @pytest.mark.asyncio
-async def test_sanity_guards_preserve_previous_list(cache: MemoryCache, count: int) -> None:
+async def test_sanity_guards_preserve_previous_list(store: MemoryValkey, count: int) -> None:
     """Reject tiny lists and a drop exceeding half the previous domain count."""
-    cached_snapshot(cache, count=3_000, age=policy.REFRESH_SECONDS)
-    service = checker(cache, domain_body(count))
+    publish(store, count=3_000, age=policy.REFRESH_SECONDS)
+    stamp = store.values[policy.FETCHED_AT_KEY]
+    service = checker(store, domain_body(count))
     await service.refresh()
-    assert cache.values[policy.VERSION_KEY] == "original"
-    assert service.check("u@burner2999.com") is True
-    assert cache.values[policy.RETRY_KEY] == "1"
+    assert store.values[policy.FETCHED_AT_KEY] == stamp
+    assert await service.check("u@burner2999.com") is True
+    assert store.values[policy.RETRY_KEY] == "1"
 
 
 @pytest.mark.asyncio
-async def test_exactly_half_is_accepted(cache: MemoryCache) -> None:
+async def test_exactly_half_is_accepted(store: MemoryValkey) -> None:
     """The shrink guard refuses below 50%, rather than refusing the boundary."""
-    cached_snapshot(cache, count=2_000, age=policy.REFRESH_SECONDS)
-    await checker(cache, domain_body(1_000)).refresh()
-    assert cache.values[policy.VERSION_KEY] != "original"
+    publish(store, count=2_000, age=policy.REFRESH_SECONDS)
+    await checker(store, domain_body(1_000)).refresh()
+    assert len(store.sets[policy.DOMAINS_KEY]) == 1_000
 
 
 @pytest.mark.asyncio
-async def test_failure_retries_after_one_hour(cache: MemoryCache) -> None:
+async def test_failure_retries_after_one_hour(store: MemoryValkey) -> None:
     """Keep stale data and coordinate retry cooldown across replicas."""
-    cached_snapshot(cache, age=policy.REFRESH_SECONDS)
-    failing = checker(cache, status=503)
-    await failing.refresh()
-    healthy = checker(cache, domain_body())
-    cache.now += policy.RETRY_SECONDS - 1
+    publish(store, age=policy.REFRESH_SECONDS)
+    stamp = store.values[policy.FETCHED_AT_KEY]
+    await checker(store, status=503).refresh()
+    healthy = checker(store, domain_body())
+    store.now += policy.RETRY_SECONDS - 1
     await healthy.refresh()
-    assert cache.values[policy.VERSION_KEY] == "original"
-    cache.now += 1
+    assert store.values[policy.FETCHED_AT_KEY] == stamp
+    store.now += 1
     await healthy.refresh()
-    assert cache.values[policy.VERSION_KEY] != "original"
+    assert store.values[policy.FETCHED_AT_KEY] != stamp
 
 
 @pytest.mark.asyncio
-async def test_valkey_outage_keeps_local_data_without_downloading(cache: MemoryCache) -> None:
-    """A replica serves its last valid list while its coordination store is down."""
-    cached_snapshot(cache)
-    service = checker(cache, status=503)
+async def test_failed_publication_retains_list_and_sets_retry(store: MemoryValkey) -> None:
+    """A downloaded list must not be reported as published on storage failure."""
+    publish(store, age=policy.REFRESH_SECONDS)
+    stamp = store.values[policy.FETCHED_AT_KEY]
+    store.replace_set = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    service = checker(store, domain_body())
     await service.refresh()
-    cache.available = False
-    await service.refresh()
-    assert service.check("u@burner0.com") is True
-    assert policy.RETRY_KEY not in cache.values
+    assert store.values[policy.FETCHED_AT_KEY] == stamp
+    assert store.values[policy.RETRY_KEY] == "1"
+    assert await service.check("u@burner0.com") is True
+
+
+@pytest.mark.parametrize("stamp", ["garbage", "nan", "-1"])
+@pytest.mark.asyncio
+async def test_malformed_stamp_is_treated_as_missing(store: MemoryValkey, stamp: str) -> None:
+    """A corrupt stamp fails open and triggers republication."""
+    publish(store)
+    store.values[policy.FETCHED_AT_KEY] = stamp
+    service = checker(store, domain_body())
+    assert await service.check("u@burner0.com") is None
+    await drain(service)
+    assert await service.check("u@burner0.com") is True
 
 
 @pytest.mark.asyncio
-async def test_lifespan_loads_cache_then_runs_and_cancels_refresh(
-    cache: MemoryCache, monkeypatch: pytest.MonkeyPatch
+async def test_start_schedules_refresh_and_stop_cancels_it(
+    store: MemoryValkey, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Startup does not wait for HTTP, and shutdown cancels in-flight work."""
-    cached_snapshot(cache)
-    service = checker(cache)
+    service = checker(store)
     entered = asyncio.Event()
     cancelled = asyncio.Event()
 
@@ -273,64 +342,47 @@ async def test_lifespan_loads_cache_then_runs_and_cancels_refresh(
 
     monkeypatch.setattr(service, "refresh", blocked_refresh)
     await service.start()
-    assert service.check("u@burner0.com") is True
     await asyncio.wait_for(entered.wait(), timeout=1)
     await service.stop()
     assert cancelled.is_set()
-    assert service._task is None
+    assert service._refresh_task is None
 
 
 @pytest.mark.asyncio
-async def test_upstream_fetch_delegates_to_shared_txt_service(cache: MemoryCache) -> None:
+async def test_background_errors_are_logged_not_raised(
+    store: MemoryValkey, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Unexpected storage errors must not escape the detached task."""
+    service = checker(store)
+    monkeypatch.setattr(store, "set_cardinality", AsyncMock(side_effect=RuntimeError("boom")))
+    await service.start()
+    await drain(service)
+    assert "refresh cycle failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_upstream_fetch_delegates_to_shared_txt_service(store: MemoryValkey) -> None:
     """Arena owns the list policy, while shared owns the HTTP download."""
-    service = checker(cache, domain_body())
+    service = checker(store, domain_body())
     await service.refresh()
-    service._network_service.make_text_request.assert_called_once_with(
+    service._network_service.make_text_request.assert_called_once_with(  # type: ignore[attr-defined]
         policy.DOMAINS_URL, timeout=30, max_response_size=10 * 1024 * 1024
     )
     assert policy.DOMAINS_URL.endswith("/domains.txt")
 
 
 @pytest.mark.asyncio
-async def test_failed_publication_retains_local_list_and_sets_retry(cache: MemoryCache) -> None:
-    """A downloaded list must not be reported as published on storage failure."""
-    cached_snapshot(cache, age=policy.REFRESH_SECONDS)
-    service = checker(cache, domain_body())
-    cache.set_many = AsyncMock(return_value=False)
-    await service.refresh()
-    assert cache.values[policy.VERSION_KEY] == "original"
-    assert cache.values[policy.RETRY_KEY] == "1"
-    assert service.check("u@burner0.com") is True
-
-
-@pytest.mark.asyncio
-async def test_bulk_processing_runs_outside_the_event_loop(cache: MemoryCache, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Loading, normalizing, and serializing a full list must leave the loop free."""
+async def test_parsing_runs_outside_the_event_loop(store: MemoryValkey, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Normalizing a full list must leave the loop free."""
     loop_thread = threading.get_ident()
-    work_threads: dict[str, int] = {}
-    original_decode = DomainSnapshot.from_json
+    work_threads: list[int] = []
     original_parse = policy.parse_domains
-    original_encode = DomainSnapshot.to_json
-
-    def decode(payload: str) -> DomainSnapshot:
-        work_threads["cached_snapshot"] = threading.get_ident()
-        return original_decode(payload)
 
     def parse(content: bytes) -> frozenset[str]:
-        work_threads["downloaded_domains"] = threading.get_ident()
+        work_threads.append(threading.get_ident())
         return original_parse(content)
 
-    def encode(snapshot: DomainSnapshot) -> str:
-        work_threads["publication"] = threading.get_ident()
-        return original_encode(snapshot)
-
-    monkeypatch.setattr(DomainSnapshot, "from_json", staticmethod(decode))
     monkeypatch.setattr(policy, "parse_domains", parse)
-    monkeypatch.setattr(DomainSnapshot, "to_json", encode)
-    cached_snapshot(cache, age=policy.REFRESH_SECONDS)
-    service = checker(cache, domain_body())
-    await service.refresh()
-    assert set(work_threads) == {"cached_snapshot", "downloaded_domains", "publication"}
-    assert all(thread != loop_thread for thread in work_threads.values())
-    assert cache.values[policy.VERSION_KEY] != "original"
-    assert service.check("u@burner0.com") is True
+    await checker(store, domain_body()).refresh()
+    assert work_threads and work_threads[0] != loop_thread
+    assert len(store.sets[policy.DOMAINS_KEY]) == 2_000

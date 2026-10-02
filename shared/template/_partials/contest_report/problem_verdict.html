@@ -1,0 +1,49 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+<section class="w-100">
+  {{ section_heading('grid_on', 'Runs by Problem and Verdict', 'report5-caption') }}
+  {% call caption_collapse("report5-caption") %}
+    <p class="text-muted small mb-3">
+      Per problem, where its runs landed across verdicts. Each cell's percentage is that
+      verdict's share of the problem's runs (the row); footer percentages are shares of all runs.
+    </p>
+  {% endcall %}
+  <div class="overflow-auto d-flex justify-content-center noca-report-table">
+    <table class="table  table-bordered table-hover align-middle mb-0 w-auto">
+      <thead class="noca-reports-thead">
+        <tr>
+          <th class="text-nowrap">Problem</th>
+          {% for v in all_verdicts %}<th class="text-center noca-col-8">{{ v.value }}</th>{% endfor %}
+          <th class="text-end noca-col-6">Total</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for pi in r.problems %}
+          <tr>
+            <td class="text-nowrap">{{ problem_cell(pi) }}</td>
+            {% for v in all_verdicts %}
+              {% set cell = r.problem_verdict[pi.label][v.value] %}
+              <td class="text-center">{{ cv(cell) }}</td>
+            {% endfor %}
+            <td class="text-end fw-semibold">
+              {% set row_total = r.runs_distribution | selectattr('problem.label', 'equalto', pi.label) | map(attribute='count') | first %}
+              {{ row_total }}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+      <tfoot class="noca-reports-thead fw-semibold">
+        <tr>
+          <td>Total</td>
+          {% for v in all_verdicts %}<td class="text-center">{{ cv(r.problem_verdict_totals[v.value]) }}</td>{% endfor %}
+          <td class="text-end">{{ r.total_runs }}</td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+</section>

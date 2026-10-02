@@ -258,49 +258,48 @@ alternatives.
 
 ### `disposable_email_service.py`
 
-`DisposableEmailService` blocks disposable addresses with a process-local
-`frozenset`. It uses the normal
+`DisposableEmailService` blocks disposable addresses with a domain set stored
+in Valkey. It uses the normal
 [upstream domain list](https://raw.githubusercontent.com/disposable/disposable-email-domains/master/domains.txt).
 The strict list was rejected because its greylist also includes permanent
 providers that permit anonymous registration, including Outlook, Hotmail,
 Proton, and Tuta. The normal list does not include the mainstream Brazilian
 and privacy providers checked when this service was introduced.
 
-`check(email) -> bool | None` uses `EmailValidationService.ascii_domain`,
-checks full DNS labels and parent domains, and performs no network or database
-IO. `True` means disposable, `False` means allowed, and `None` means no list
-is available. `ALLOWED_DOMAINS` is an initially empty constant for confirmed
-false positives; exceptions match exact domains, not their subdomains.
+`async check(email) -> bool | None` uses `EmailValidationService.ascii_domain`
+and checks the domain and every parent domain except the bare TLD with one
+`ValkeyRuntime.read_set_membership` pipeline (timestamp, set presence, and
+`SMISMEMBER`). `True` means disposable, `False` means allowed, and `None` means
+Valkey or the list is unavailable. `ALLOWED_DOMAINS` is an initially empty
+constant for confirmed false positives; exceptions match exact domains, not
+their subdomains.
 
-The Arena lifespan loads the Valkey snapshot, then starts a background task
-that polls every five minutes. A download is due 72 hours after the last
-successful publication. A missing snapshot is immediately due on the next
-cycle, even when a process still holds a local copy. The loop checks the small
-version key first and reads the blob only when the version changes or the
-process has no copy. An `EXISTS` lookup detects a missing blob independently
-of its version key.
+Refresh is on demand. When a check finds the list missing, or its
+`fetched-at` timestamp at least 72 hours old, it schedules a background task
+(at most one per process) and answers with the current data without waiting.
+Expiry is logical rather than a TTL, so a stale list keeps blocking until a
+validated replacement is published. The lifespan calls `start()`, which only
+schedules one such refresh check, and `stop()`, which cancels in-flight work.
 
-The updater uses a 120-second `SET NX EX` lock to reduce duplicate downloads.
-Snapshot and version are published together with `MSET`, without expiry or
-publication fencing. Duplicate valid publications are harmless. Downloads
-have a total 30-second deadline and a 10 MiB bound. Empty, malformed, partial,
-and non-200 responses are refused, as are lists with fewer than 1,000 unique
-domains or fewer than half the previous snapshot's domains. Failed cycles
-preserve the last valid list and set a shared one-hour retry cooldown. A
-Valkey outage preserves local data and postpones coordinated downloads.
+The refresh skips work during the shared one-hour retry cooldown, takes a
+120-second `SET NX EX` lock, and rechecks whether another replica already
+published. Downloads have a total 30-second deadline and a 10 MiB bound.
+Empty, malformed, partial, and non-200 responses are refused, as are lists
+with fewer than 1,000 unique domains or fewer than half the published set's
+domains. `ValkeyRuntime.replace_set` fills a staging set, then `RENAME`s it
+over the published set and writes the timestamp in one `MULTI`, without
+expiry or publication fencing; duplicate valid publications are harmless.
+Failed refreshes keep the last valid list and set the retry cooldown.
 
-Without any valid snapshot, signup remains available and the checker logs the
-degraded condition once until data becomes available. A valid stale list
-continues to block matching domains. Each process holds its own immutable
-domain set, costing several MiB; memory use multiplies by workers and replicas.
+With Valkey or the list unavailable, signup remains available and the checker
+logs the degraded condition once until data becomes available. Processes hold
+no copy of the list.
 
-`disposable_email_data.py` owns domain parsing and snapshot validation. HTTP
+`disposable_email_data.py` owns the download limits and domain parsing. HTTP
 downloads use the shared `NetworkService.make_text_request` through
-`asyncio.to_thread`, with an outer 30-second deadline, so synchronous HTTP does
-not block the Arena event loop. Snapshot decoding and revalidation, domain-list
-parsing, and sorting/serialization also run through `asyncio.to_thread`.
-Cached snapshots remain fully validated when loaded; this work does not run
-on the request event loop. `signup_email_policy.py` maps refusals to
+`asyncio.to_thread`, with an outer 30-second deadline, and domain-list parsing
+also runs through `asyncio.to_thread`, so neither blocks the Arena event loop.
+`signup_email_policy.py` provides the async `validate_signup_email` and maps refusals to
 `UserServiceResult`, including the affected form field in `extra_data`, and
 provides user-facing messages. The local policy runs before account creation
 and does not depend on a paid provider. The existing IPQualityScore
@@ -2734,8 +2733,10 @@ in-service via `actor_id` + `actor_role`. The caller owns the transaction.
 UI-facing DTOs: `ClassDetail`, `UserClassRow`, `ManagedClassRow`,
 `ClassMemberManagementRow`, and `TeacherAutocompleteRow`.
 
-**Helpers (shared):** `_assert_teacher_or_admin(...)` and `_active_members_subquery()`
-(latest-`event_date` resolution of the current membership, used by membership listings).
+**Helpers (shared):** `_assert_teacher_or_admin(...)`. The current-membership
+resolution used by membership listings is
+`shared.services.arena_query_helpers.active_class_members_subquery()`
+(latest-`event_date` row per class and user, kept when `ACTIVE`).
 
 | Function | Description |
 |----------|-------------|
@@ -3098,7 +3099,8 @@ Every page's footer carries `Powered by <brand> v<version>` (the Arena version
 from `arena/version.py`), and a problem longer than one page also gets page
 numbers in the bottom-right corner; the renderer stamps both after printing.
 
-`ensure_problem_pdf(runtime, spool, spec, *, ttl_seconds)` returns an
+`ensure_problem_pdf(runtime, spool, spec, *, ttl_seconds)` delegates to the
+shared `render_pdf.ensure_render_pdf` helper and returns an
 integrity-checked cached PDF or materializes and queues one render job, then
 waits asynchronously for its result. Concurrent callers share the queue's
 attempt marker. Each waiter checks the cache and failure note once per second.

@@ -14,7 +14,7 @@ import contextlib
 import json
 import logging
 from collections import deque
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
@@ -50,7 +50,12 @@ from shared.services.valkey_service.contest_purge import (
 )
 from shared.services.valkey_service.errors import is_recoverable_valkey_error
 from shared.services.valkey_service.key_scan import delete_keys_with_client, scan_keys_with_client
-from shared.services.valkey_service.key_values import key_exists_with_client, publish_strings_with_client
+from shared.services.valkey_service.key_values import (
+    SetMembership,
+    read_set_membership_with_client,
+    replace_set_with_client,
+    set_cardinality_with_client,
+)
 from shared.services.valkey_service.pool import create_valkey_pool
 from shared.services.valkey_service.revelation import (
     fenced_publish_script,
@@ -246,13 +251,34 @@ class ValkeyRuntime:
                 return False
             raise
 
-    async def exists(self, key: str) -> bool | None:
-        """Check key presence without fetching its value; None means unavailable."""
-        return await key_exists_with_client(self._client, key)
+    async def read_set_membership(self, set_key: str, stamp_key: str, values: Sequence[str]) -> SetMembership | None:
+        """Read a published set's stamp, presence, and membership in one round trip; None means unavailable."""
+        return await read_set_membership_with_client(self._client, set_key, stamp_key, values)
 
-    async def set_many(self, values: dict[str, str]) -> bool:
-        """Atomically write persistent string keys; False means unavailable."""
-        return await publish_strings_with_client(self._client, values)
+    async def set_cardinality(self, set_key: str) -> int | None:
+        """Return a set's size (0 when absent); None means unavailable."""
+        return await set_cardinality_with_client(self._client, set_key)
+
+    async def replace_set(
+        self,
+        set_key: str,
+        members: Collection[str],
+        *,
+        staging_key: str,
+        stamp_key: str,
+        stamp: str,
+        staging_ttl_seconds: int,
+    ) -> bool:
+        """Atomically replace a persistent set and its stamp; False means unavailable."""
+        return await replace_set_with_client(
+            self._client,
+            set_key,
+            members,
+            staging_key=staging_key,
+            stamp_key=stamp_key,
+            stamp=stamp,
+            staging_ttl_seconds=staging_ttl_seconds,
+        )
 
     async def set_if_absent(self, key: str, value: str, *, ex: int | None = None) -> bool | None:
         """Set a string value only when absent. Returns None on recoverable error."""

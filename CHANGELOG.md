@@ -4,6 +4,34 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [23.0.0] - 2026-10-02
+
+### ⚠ Breaking Changes
+
+- **web:** Remove the Animeitor export
+
+  GET /c/{slug}/admin/export-animeitor no longer exists;
+  contests can no longer be exported as a BOCA webcast ZIP for
+  maratona-animeitor.
+
+### Features
+
+- **web:** Add renderer-backed PDF exports for contest reports
+- **[BREAKING]** **web:** Remove the Animeitor export
+- **web:** Centralize contest PDF reports on the Export page
+
+### Bug Fixes
+
+- **badges:** Require active class membership for problem-set badges
+- **renderer:** Outline the problem colour dot so white balloons stay visible
+
+### Refactoring
+
+- **arena:** Check disposable emails against a Valkey set refreshed on demand
+- **web:** Rename the contest Export/Import page to Export
+
+
+
 ## [22.5.0] - 2026-10-01
 
 ### Features

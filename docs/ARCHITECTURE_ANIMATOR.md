@@ -11,7 +11,6 @@ animator read the shared schema without importing `web`.
 Related references:
 - [ARCHITECTURE.md](ARCHITECTURE.md) for the system overview and the boundary between modules
 - [animator/docs/ROUTES.md](../animator/docs/ROUTES.md) and [animator/docs/SERVICES.md](../animator/docs/SERVICES.md) for the module's routes and services
-- [ANIMEITOR-REVELEITOR.md](ANIMEITOR-REVELEITOR.md) for the presentation concept the module implements
 - [noca-animator/README.md](noca-animator/README.md) for the design and implementation plans
 - [SHARED_SERVICES.md](SHARED_SERVICES.md) for the scoreboard projection, the single-flight cache, and the SSE connection lease
 

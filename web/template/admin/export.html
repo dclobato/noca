@@ -8,7 +8,7 @@
 {% extends "_base.html" %}
 {% from "_macros.html" import admin_breadcrumb, render_icon with context %}
 {% block title_suffix %}
-    - Export/Import
+    - Export
 {% endblock title_suffix %}
 {% block extra_head %}
     {# The problem booklet card loads and polls its status through HTMX. #}
@@ -17,41 +17,60 @@
 {% endblock extra_head %}
 {% block breadcrumb %}
     {% call admin_breadcrumb() %}
-        Export/Import
+        Export
     {% endcall %}
 {% endblock breadcrumb %}
 {% block content %}
     <div class="container py-5">
         <div class="mb-4">
-            <h1 class="h3 mb-1">Export/Import</h1>
+            <h1 class="h3 mb-1">Export</h1>
             <p class="text-muted mb-0">{{ contest.contest_name }}</p>
         </div>
         <div class="row g-4">
             <div class="col-12 col-lg-8">
+                <section class="mb-4" aria-labelledby="contest-reports-heading">
+                    <h2 id="contest-reports-heading" class="h5">Contest reports</h2>
+                    <p class="text-muted small">
+                        Generate separate PDFs for the contest records. Each report covers all sites
+                        and reflects the current data, independently of filters on other pages.
+                    </p>
+                    {% if contest.upcoming %}
+                        <p class="text-muted small">Reports become available after the contest starts.</p>
+                    {% elif not pdf_configured %}
+                        <p class="text-muted small">PDF rendering is not configured.</p>
+                    {% endif %}
+                    <ul class="list-group">
+                        {% for title, description, endpoint in [
+                            ("Statistics", "Contest analytics and charts. Requires judged submissions.", "contest_reports_pdf"),
+                            ("Clarifications", "All questions, answers, and announcements, including authors, private and hidden records.", "export_clarifications_pdf"),
+                            ("Submissions", "All team submissions with current AutoJudge, judge, chief judge, and final verdicts.", "export_submissions_pdf")
+                            ] %}
+                            <li class="list-group-item d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-3 py-3">
+                                <div>
+                                    <h3 class="h6 mb-1">{{ title }}</h3>
+                                    <p class="text-muted small mb-0">{{ description }}</p>
+                                </div>
+                                {% if not contest.upcoming and pdf_configured %}
+                                    <a href="{{ request.url_for(endpoint, slug=contest.login_slug) }}"
+                                       class="btn btn-outline-primary flex-shrink-0 py-2"
+                                       target="_blank"
+                                       rel="noopener">
+                                        {{ render_icon(icon="picture_as_pdf", classes="me-1") }}
+                                        Generate PDF<span class="visually-hidden">: {{ title }} (opens in a new tab)</span>
+                                    </a>
+                                {% else %}
+                                    <button type="button"
+                                            class="btn btn-outline-secondary flex-shrink-0 py-2"
+                                            disabled>
+                                        {{ render_icon(icon="picture_as_pdf", classes="me-1") }}
+                                        Generate PDF<span class="visually-hidden">: {{ title }}</span>
+                                    </button>
+                                {% endif %}
+                            </li>
+                        {% endfor %}
+                    </ul>
+                </section>
                 <div class="card shadow-sm">
-                    <div class="card-body">
-                        <h5 class="card-title d-flex align-items-center gap-2">
-                            {{ render_icon(icon="download", filled=True, classes="fs-4") }}
-                            Export to Animeitor
-                        </h5>
-                        <p class="text-muted small mb-3">
-                            Download a ZIP file compatible with <strong>maratona-animeitor</strong>.
-                            The archive contains <code>contest</code>, <code>runs</code>,
-                            <code>time</code>, <code>version</code>, and <code>icpc</code> files
-                            in the legacy BOCA webcast format.
-                        </p>
-                        <p class="text-muted small mb-3">
-                            The export reflects the current state of the contest and can be
-                            used at any time - during or after the contest.
-                        </p>
-                        <a href="{{ request.url_for('export_animeitor', slug=contest.login_slug) }}"
-                           class="btn btn-primary">
-                            {{ render_icon(icon="download", classes="me-1") }}
-                            Download Animeitor ZIP
-                        </a>
-                    </div>
-                </div>
-                <div class="card shadow-sm mt-4">
                     <div class="card-body">
                         <h5 class="card-title d-flex align-items-center gap-2">
                             {{ render_icon(icon="description", filled=True, classes="fs-4") }}

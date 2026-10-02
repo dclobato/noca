@@ -15,12 +15,12 @@ from pathlib import Path
 
 import pytest
 from fastapi import FastAPI, HTTPException
-from fastapi.templating import Jinja2Templates
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.enumerations import JudgmentStatus, ProblemValidatorType, RoleEnum, Verdict
+from tests.web._web_templates import web_templates
 from web.config import settings
 from web.dependencies import ContestContext, get_contest_context
 from web.models.contest import Contest
@@ -155,7 +155,7 @@ def _zip_names(payload: bytes) -> set[str]:
 
 def _build_dashboard_app(ctx: ContestContext) -> FastAPI:
     app = FastAPI()
-    templates = Jinja2Templates(directory=Path(__file__).resolve().parents[2] / "web" / "template")
+    templates = web_templates()
     templates.env.globals["app_version"] = "test"
     templates.env.globals["contest_minutes"] = lambda seconds: None if seconds is None else seconds // 60
     register_template_globals(templates)

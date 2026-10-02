@@ -338,7 +338,7 @@ what makes the withdrawal effective everywhere.
 
 ## Problem booklet
 
-Contest admins generate an A4 problem booklet from the Export/Import page
+Contest admins generate an A4 problem booklet from the Export page
 (#269). Web never runs a browser for it. It's the first producer for the
 [renderer worker](ARCHITECTURE_RENDERER.md):
 
@@ -346,7 +346,7 @@ Contest admins generate an A4 problem booklet from the Export/Import page
    part is a render job written to `NOCA_SPOOL_DIR`, or an uploaded PDF
    statement, which is never rendered.
 2. It enqueues the hashes of the render jobs that aren't cached yet.
-3. The Export/Import card polls until the renderer has published every part.
+3. The Export card polls until the renderer has published every part.
 4. The download concatenates the parts with pypdf, scaling uploaded pages that
    aren't A4 to fit.
 
@@ -372,6 +372,40 @@ setting simply shows as **Not generated** until the admin generates the booklet
 again. The rules page reuses `build_contest_rules_summary`, the view model
 behind the dashboard's rules banner, so the printed rules and the screen agree.
 With `NOCA_SPOOL_DIR` unset, the card reports that rendering is not configured.
+
+## Contest report PDFs
+
+The Reports page offers **Generate PDF** for its selected site scope. Web
+checks the same admin/judge permissions and report-start gate as the HTML
+report, snapshots its aggregated data, and submits a `contest_report` job to
+the shared render spool. It releases the database transaction before the
+shared PDF waiter polls the renderer, for at most 30 seconds. The route returns
+a private inline PDF or a retryable `503`; empty scopes return `409`.
+
+The renderer reads no contest tables. It reuses the report partials under
+`shared/template/_partials/contest_report`, the shared report stylesheet, and
+`shared/static/js/reports-charts.js`. Its report template fixes the theme to
+light and the page size to A4 landscape. Each section starts on a new page;
+charts stay intact, while long tables repeat their headers across pages.
+
+The admin **Export** page groups three independent PDF actions: the existing
+all-sites statistics report, all clarifications and announcements, and all
+team submissions with current judging decisions. The Reports page retains its
+site-scoped PDF shortcut and existing judge access. Detailed record PDFs use
+admin authorization because they expose author and judge identities, private
+clarifications, and hidden records. They become available after contest start;
+empty record sets produce explicit empty reports.
+
+`contest_records_pdf_service` builds plain-data snapshots without submission
+source code. It uses the existing active-judgment selection and includes only
+that attempt's human confirmations and latest chief override. The renderer
+prints clarification text on flowing A4 portrait pages and submission tables
+on A4 landscape pages with repeated headers. It adds the actual UTC rendering
+time, footer, and page numbers. Identical content reuses the cached document;
+the printed generation time therefore remains the cached PDF's rendering time.
+Both routes release the transaction before the same bounded renderer wait.
+Deploy the updated renderer before exposing the new Web actions: older workers
+do not recognize the `contest_records` template.
 
 ## Contest backups
 

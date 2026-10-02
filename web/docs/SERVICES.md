@@ -1329,40 +1329,6 @@ Notes:
 
 ---
 
-## `animeitor_export_service.py`
-
-Purpose:
-- generates a ZIP file compatible with the legacy BOCA webcast protocol consumed by `maratona-animeitor`
-- isolated export/adaptation layer that does not modify NOCA's internal domain model
-
-Main types:
-- `AnimeitorExportError` — raised when preconditions fail (no teams or no problems)
-- `AnimeitorTeam` — frozen dataclass for a team in the exported `contest` file
-- `AnimeitorRun` — frozen dataclass for a submission in the exported `runs` file
-
-Main entrypoints:
-- `map_verdict(verdict, accept_pe) -> str` — maps NOCA `Verdict` to legacy status (`Y`, `N`, `X`, `?`)
-- `serialize_contest_file(...) -> str` — pure serialization of the `contest` file with `0x1C` delimiters
-- `serialize_runs_file(runs) -> str` — pure serialization of the `runs` file with `0x1C` delimiters
-- `write_animeitor_zip(session, contest, destination) -> str` — async orchestrator that loads teams, problems, and submissions, writes the five-file ZIP (`contest`, `runs`, `time`, `version`, `icpc`) to the caller-owned path via `anyio.to_thread.run_sync`, and returns its download filename
-
-Reuse this module when:
-- adding new export formats for external scoreboard consumers
-- implementing a polling endpoint for live animeitor integration
-
-Do not reimplement:
-- verdict mapping for the legacy protocol — use `map_verdict`
-- `0x1C`-delimited serialization — use `serialize_contest_file` and `serialize_runs_file`
-
-Notes:
-- uses `get_active_judgment` from `judgment_utils` for verdict selection (same semantics as scoreboard)
-- uses `icpc_minutes_from_seconds` from `shared.timing` for ICPC run times, truncated to whole minutes
-- penalty is hardcoded to `20` in the export for strict consumer compatibility
-- institution field uses `contest.contest_name` since NOCA has no institution attribute on User
-- see [ANIMEITOR-REVELEITOR.md](../../docs/ANIMEITOR-REVELEITOR.md) for the full usage guide
-
----
-
 ## `users_per_site_report_service.py`
 
 Purpose:
@@ -1641,7 +1607,7 @@ Purpose:
 - put a per-actor budget on every Web route that builds something per request and grows with the contest, and had no cap but the actor's patience before #157: the contest-admin downloads, the reports page, the team's own-submissions ZIP, and the UberAdmin security-events CSV
 
 Main entrypoints:
-- `web_admin_export_rate_limit` — bucket `web:admin-export`, on `GET /c/{slug}/admin/problems/{id}/export`, `/export-animeitor`, `/export-events`, `/users-per-site-report`, `/users/export.json`, `POST /booklet`, and `GET /booklet.pdf`
+- `web_admin_export_rate_limit` — bucket `web:admin-export`, on `GET /c/{slug}/admin/problems/{id}/export`, `/export-events`, `/users-per-site-report`, `/users/export.json`, `POST /booklet`, and `GET /booklet.pdf`
 - `web_contest_report_rate_limit` — bucket `web:contest-report`, on `GET /c/{slug}/reports/`; looser, because staff refresh and re-scope it by site during a contest
 - `web_team_download_rate_limit` — bucket `web:team-download`, on `GET /c/{slug}/submissions/download-all`, the one route here a team reaches
 - `web_uberadmin_export_rate_limit` — bucket `web:uberadmin-export`, on `GET /uberadmin/security-events.csv`
@@ -1772,6 +1738,61 @@ Main entrypoints:
 
 Constants:
 - `ALL_VERDICTS` — ordered list of all `Verdict` values used as cross-table columns
+
+---
+
+## `contest_report_pdf_service.py`
+
+`build_contest_report_spec(contest, context, *, brand_name)` snapshots the
+same report and chart aggregates as the HTML page, including its validated
+site scope. The PDF header always identifies the scope as **Site: All sites**
+or **Site: <selected site name>**. The explicit site label is part of the job
+data, so cached PDFs without that label are regenerated. The report-specific
+`fields.layout_version` is `2`, invalidating older chart layouts without
+changing the shared render-template version used by other PDF types.
+The job contains plain data and embedded balloons rendered by the
+shared SVG utility. The renderer uses the shared report partials and chart
+builders to produce A4 landscape pages in light theme, with a page break before
+each section, intact charts, a platform footer, and page numbers. Large tables
+continue across pages with repeated headers and intact rows.
+
+The `/reports/pdf` route releases its database transaction before calling
+`shared.services.render_pdf.ensure_render_pdf`. The helper reuses cached PDFs,
+deduplicates pending jobs, and caps the HTTP wait at 30 seconds without removing
+the queue marker on timeout. A later request can retrieve the completed result.
+Changes to report content, site scope, or chart markers change the render hash.
+The page uses **Generate PDF** to open the result in a new tab.
+
+---
+
+## `contest_records_pdf_service.py`
+
+`build_contest_records_spec(session, contest, kind, *, brand_name)` snapshots
+complete administrative records as a `contest_records` renderer job. The
+supported kinds are `clarifications` and `submissions`. Both cover all sites,
+ignore operational page filters, order records chronologically with stable
+tie breakers, and produce an explicit empty report when no records exist.
+
+Clarifications include questions, answers, announcements, actor identities,
+problem references, contest-relative times in minutes:seconds, and visibility
+flags. Private, hidden, and unanswered records remain included. Text is escaped
+and printed verbatim, with multiline questions and answers flowing across A4
+portrait pages.
+
+Submissions include only TEAM-role authors belonging to the selected contest
+and problems in that contest. The query loads metadata and judging decisions
+without loading source code. `get_active_judgment` selects the current attempt;
+human confirmations and the latest chief override come from that attempt only.
+The final column uses the persisted final verdict. Missing decisions read
+**Pending**; human stages in AutoJudge-only contests and unused chief decisions
+read **Not applicable**. A4 landscape tables repeat their headers on each page.
+
+The admin export routes authorize before querying and release their database
+transactions before calling the shared bounded PDF waiter. They reuse the
+content-addressed cache and return private inline PDFs. The timestamp printed
+on the document is its actual rendering time in UTC, so identical record
+snapshots can reuse a cached PDF without changing hashes on every request.
+The reports include the platform footer and page numbers.
 
 ---
 

@@ -26,7 +26,7 @@
             {{ dashboard_card(request.url_for('edit_metadata', slug=contest.login_slug) , "settings", "Edit metadata", "Contest settings", True, filled=True) }}
             {{ dashboard_card(request.url_for('manage_users', slug=contest.login_slug) , "group", "Manage users", "Participants & roles", True, filled=True) }}
             {{ dashboard_card(request.url_for('manage_problems', slug=contest.login_slug) , "description", "Manage problems", "Problem set", True, filled=True) }}
-            {{ dashboard_card(request.url_for('import_export', slug=contest.login_slug) , "upload", "Export/Import", "Data exchange", True, filled=True) }}
+            {{ dashboard_card(request.url_for('export_page', slug=contest.login_slug) , "upload", "Export", "Data exchange", True, filled=True) }}
             {{ dashboard_card(request.url_for('users_per_site_report', slug=contest.login_slug) , "place", "Users per site", "Site assignment report", True, filled=True) }}
             {{ dashboard_card(request.url_for('contest_admin_counters', slug=contest.login_slug) , "monitoring", "Counters", "Contest operational metrics", True, filled=True) }}
             {{ dashboard_card(request.url_for('animator_settings', slug=contest.login_slug) , "slideshow", "Animator", "Reveal access, medals & credentials", True, filled=True) }}

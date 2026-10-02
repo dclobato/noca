@@ -1,0 +1,106 @@
+/*
+ * NOCA -- Next Online Contest Administrator
+ * Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ */
+
+@page submissions {
+  size: A4 landscape;
+  margin: 16mm 12mm 20mm;
+}
+
+.noca-records-submissions {
+  page: submissions;
+}
+
+.noca-records-header h1 {
+  font-size: 18pt;
+  margin: 0 0 3mm;
+}
+
+.noca-records-header {
+  margin-bottom: 6mm;
+}
+
+.noca-records-header p,
+.noca-records-clarification header p {
+  margin: 1mm 0;
+  font-size: 9pt;
+}
+
+.noca-records-clarification {
+  border-top: 1px solid #777;
+  padding-top: 4mm;
+  margin-bottom: 6mm;
+}
+
+.noca-records-clarification header {
+  break-inside: avoid;
+  break-after: avoid;
+}
+
+.noca-records-clarification h2 {
+  font-size: 13pt;
+  margin: 0 0 2mm;
+}
+
+.noca-records-clarification h3 {
+  font-size: 10pt;
+  margin: 3mm 0 1mm;
+  break-after: avoid;
+}
+
+.noca-records-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+  orphans: 3;
+  widows: 3;
+}
+
+.noca-records-table {
+  border-collapse: collapse;
+  table-layout: fixed;
+  width: 100%;
+  font-size: 8pt;
+}
+
+.noca-records-table thead {
+  display: table-header-group;
+}
+
+.noca-records-table tr {
+  break-inside: avoid;
+}
+
+.noca-records-table :is(th, td) {
+  border-bottom: 1px solid #aaa;
+  padding: 2mm 1mm;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.noca-records-decisions {
+  white-space: pre-line;
+}
+
+.noca-records-table th {
+  background: #eee;
+}
+
+.noca-records-table th:nth-child(2) {
+  width: 6%;
+}
+
+.noca-records-id {
+  font-size: 7pt;
+  overflow-wrap: anywhere;
+}
+
+.noca-records-status {
+  display: block;
+  font-size: 7pt;
+}

@@ -330,7 +330,25 @@ document.addEventListener("DOMContentLoaded", function () {
     // line is extended flat to `maxMinute` (the contest duration, or a later
     // solve if one landed after the nominal end) so all curves share the
     // same right edge instead of stopping wherever their last solve fell.
+    function relativeLuminance(color) {
+        var rgb = echarts.color.parse(color);
+        var linear = rgb.slice(0, 3).map(function (channel) {
+            var value = channel / 255;
+            return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+        });
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+    }
+
+    function raceOutline(color, background) {
+        var foregroundLight = relativeLuminance(color);
+        var backgroundLight = relativeLuminance(background);
+        var contrast = (Math.max(foregroundLight, backgroundLight) + 0.05) /
+            (Math.min(foregroundLight, backgroundLight) + 0.05);
+        return contrast < 3 ? NocaECharts.tokens().ink : null;
+    }
+
     function problemRaceOption(problemRace, durationMinutes, acceptLabel, elapsedMinutes) {
+        var background = NocaECharts.tokens().tooltipBg;
         var maxMinute = durationMinutes || 0;
         problemRace.forEach(function (series) {
             if (series.solved_minutes.length > 0) {
@@ -338,7 +356,8 @@ document.addEventListener("DOMContentLoaded", function () {
             }
         });
 
-        var series = problemRace.map(function (p) {
+        var series = [];
+        problemRace.forEach(function (p) {
             var points = [[0, 0]];
             var count = 0;
             p.solved_minutes.forEach(function (minute) {
@@ -349,15 +368,33 @@ document.addEventListener("DOMContentLoaded", function () {
             if (last[0] < maxMinute) {
                 points.push([maxMinute, last[1]]);
             }
-            return {
+            var outline = raceOutline(p.color, background);
+            if (outline) {
+                // The same name lets one legend item toggle both strokes. The
+                // outline carries no additional tooltip entry or solve count.
+                series.push({
+                    name: p.name,
+                    type: "line",
+                    step: "end",
+                    showSymbol: false,
+                    silent: true,
+                    tooltip: { show: false },
+                    z: 1,
+                    lineStyle: { width: 4, color: outline },
+                    itemStyle: { color: outline },
+                    data: points,
+                });
+            }
+            series.push({
                 name: p.name,
                 type: "line",
                 step: "end",
                 showSymbol: false,
+                z: 2,
                 lineStyle: { width: 2, color: p.color },
                 itemStyle: { color: p.color },
                 data: points,
-            };
+            });
         });
 
         // The flat tail every curve carries to the shared right edge is real
@@ -376,11 +413,17 @@ document.addEventListener("DOMContentLoaded", function () {
                 type: "scroll",
                 top: 0,
                 data: problemRace.map(function (p) {
-                    return p.name;
+                    var outline = raceOutline(p.color, background);
+                    if (!outline) return p.name;
+                    return {
+                        name: p.name,
+                        icon: "roundRect",
+                        itemStyle: { color: p.color, borderColor: outline, borderWidth: 1 },
+                    };
                 }),
             },
             grid: {
-                left: "3%",
+                left: 52,
                 right: "4%",
                 // See the equivalent comment in `stackedBarOption`: fixed
                 // pixels, not a percentage, so the axis name has real room
@@ -400,6 +443,9 @@ document.addEventListener("DOMContentLoaded", function () {
             yAxis: {
                 type: "value",
                 name: "Cumulative " + acceptLabel,
+                nameLocation: "center",
+                nameRotate: 90,
+                nameGap: 34,
                 minInterval: 1,
             },
             series: series,

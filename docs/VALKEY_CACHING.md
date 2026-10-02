@@ -212,10 +212,6 @@ here because its entire purpose is to make the dashboard cheap.
 Several NOCA caches serve the same goal without touching Valkey. Knowing they
 exist prevents a fruitless search for a key that was never written.
 
-The Arena disposable-domain service keeps an immutable domain set in each
-process, backed by the source snapshot described below. Each worker/replica
-uses several MiB for its own set; HTTP signup checks consult only that memory.
-
 - **`shared/services/single_flight_cache.py`** is a process-local keyed TTL
   cache with per-key single-flight: concurrent misses on one key share a single
   build. It is deliberately process-local, so a multi-replica deployment builds
@@ -242,22 +238,23 @@ Every other Valkey write in NOCA exists for correctness, coordination, or
 protection. Do not shorten, lengthen, or drop these entries as if they were
 cache tuning knobs.
 
-Arena's disposable-email source snapshot also controls a signup policy:
-`arena:disposable-email:snapshot` stores the normal upstream list, publication
-time, and version; `arena:disposable-email:version` is the small change marker.
-Both are persistent and published atomically with `MSET` by
-`arena/services/disposable_email_service.py`. The service polls the version
-every five minutes, fetching the blob only when needed, and refreshes upstream
-every 72 hours. A presence lookup detects a missing blob even if the version
-key survives. Losing the snapshot makes a fetch due on the next cycle; local
-copies survive, and a process with no copy permits signup while logging the
-degraded condition. Valkey persistence settings determine whether this source
-snapshot survives a Valkey restart.
+Arena's disposable-email list controls a signup policy and is the only copy
+Arena checks against: `arena:disposable-email:domains` is a persistent set of
+the normal upstream list, and `arena:disposable-email:fetched-at` is its
+persistent publication timestamp. `arena/services/disposable_email_service.py`
+fills a uniquely named `arena:disposable-email:staging:<uuid>` set (five-minute
+expiry), then `RENAME`s it over the published set and writes the timestamp in
+one `MULTI` transaction. Each signup check reads the timestamp, set presence,
+and `SMISMEMBER` for the domain and its ancestors in one pipeline. Expiry is
+logical, not a TTL: a list older than 72 hours keeps answering while a
+background refresh replaces it, so a failed download never removes it. A
+missing set or timestamp makes signup fail open and schedules a refresh. Valkey
+persistence settings determine whether the list survives a Valkey restart.
 
 `arena:disposable-email:refresh-lock` is a 120-second `SET NX EX` download lease,
 and `arena:disposable-email:retry` is a one-hour failure cooldown. They are
 coordination state, not caches. Publication does not check lock ownership;
-duplicate valid snapshots are safe to publish.
+duplicate valid publications are safe.
 
 <details>
 <summary>Valkey writes that are not caches</summary>

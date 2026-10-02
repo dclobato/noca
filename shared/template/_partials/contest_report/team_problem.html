@@ -1,0 +1,78 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+<section class="w-100">
+  {{ section_heading('groups', 'Runs by Team and Problem', 'report8-caption') }}
+  {% call caption_collapse("report8-caption") %}
+    <p class="text-muted small mb-3">
+      How each team spread its attempts among the problems. Each cell's percentage is that
+      problem's share of the team's runs; the {{ accept_label }} column is the team's accepted
+      share. Click <strong>Team</strong> to order by name, <strong>Total</strong> to order by
+      busiest teams, or <strong>{{ accept_label }}</strong> to order by most effective —
+      ranked by a sample-size-aware acceptance rate, so a lucky 1/1 does not outrank a solid
+      40/50.
+    </p>
+  {% endcall %}
+  <div class="overflow-auto d-flex justify-content-center noca-report-table">
+    <table class="table  table-bordered table-hover align-middle mb-0 w-auto">
+      <thead class="noca-reports-thead">
+        <tr>
+          <th class="text-nowrap">
+            <button type="button"
+                    class="btn btn-link p-0 text-reset text-decoration-none d-inline-flex align-items-center gap-1 noca-team-sort"
+                    data-sort-key="name">
+              Team
+              {{ render_icon(icon="unfold_more", classes="noca-sort-icon noca-sort-icon--idle") }}
+            </button>
+          </th>
+          {% for pi in r.problems %}
+            <th class="text-center noca-col-8">
+              <img src="{{ balloon_urls[pi.label] if print_report else '/assets/balloon/' ~ pi.color ~ '/' ~ pi.label }}"
+                   alt="Problem {{ pi.label }}: {{ pi.title }}"
+                   class="noca-balloon-report">
+            </th>
+          {% endfor %}
+          <th class="text-end noca-col-5">
+            <button type="button"
+                    class="btn btn-link p-0 text-reset text-decoration-none d-inline-flex align-items-center gap-1 noca-team-sort"
+                    data-sort-key="total">
+              Total
+              {{ render_icon(icon="arrow_downward", classes="noca-sort-icon noca-sort-icon--active") }}
+            </button>
+          </th>
+          <th class="text-end noca-col-8">
+            <button type="button"
+                    class="btn btn-link p-0 text-reset text-decoration-none d-inline-flex align-items-center gap-1 noca-team-sort"
+                    data-sort-key="ac">
+              {{ accept_label }}
+              {{ render_icon(icon="unfold_more", classes="noca-sort-icon noca-sort-icon--idle") }}
+            </button>
+          </th>
+        </tr>
+      </thead>
+      <tbody id="team-problem-body">
+        {% for team in r.team_problem %}
+          <tr data-total="{{ team.total_submissions }}"
+              data-ac-count="{{ team.accepted.count }}"
+              data-name="{{ (team.team_display ~ ' ' ~ team.team_username) | lower }}">
+            <td class="small noca-team-name">
+              {{ team.team_display }}
+              <br />
+              <span class="text-muted small font-monospace">{{ team.team_username }}</span>
+            </td>
+            {% for pi in r.problems %}
+              {% set cell = team.cells[pi.label] %}
+              <td class="text-center small">{{ cv(cell) }}</td>
+            {% endfor %}
+            <td class="text-end fw-semibold">{{ team.total_submissions }}</td>
+            <td class="text-end">{{ cv(team.accepted) }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>

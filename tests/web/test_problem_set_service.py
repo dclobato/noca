@@ -22,6 +22,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shared.enumerations import ProblemValidatorType
+from tests.web._web_templates import web_templates
 from web.config import settings
 from web.models.contest import Contest
 from web.models.problem import Problem, ProblemTestCase
@@ -284,13 +285,12 @@ async def test_contests_page_shows_problem_set_button_only_after_release(
     stopped_contest: Contest,
     uberadmin: UberAdmin,
 ) -> None:
-    from fastapi.templating import Jinja2Templates
 
     from web.routes.root import router as root_router
 
     app = FastAPI()
     app.state.db_session = async_sessionmaker(session.bind, expire_on_commit=False)
-    templates = Jinja2Templates(directory=Path(__file__).resolve().parents[2] / "web" / "template")
+    templates = web_templates()
     templates.env.globals["app_version"] = "test"
     templates.env.globals["brand_name"] = "NOCA"
     register_template_globals(templates)

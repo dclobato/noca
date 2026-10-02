@@ -56,7 +56,7 @@ class _FakeDisposableEmailService:
         self.runtime = runtime
 
     async def start(self) -> None:
-        """Start without loading or downloading the domain list."""
+        """Start without scheduling a domain-list refresh."""
         return None
 
     async def stop(self) -> None:

@@ -1,0 +1,49 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+<section class="w-100">
+  {{ section_heading('code', 'Runs by Problem and Language', 'report6-caption') }}
+  {% call caption_collapse("report6-caption") %}
+    <p class="text-muted small mb-3">
+      The language mix contestants chose for each problem. Each cell's percentage is that
+      language's share of the problem's runs (the row); footer percentages are shares of all runs.
+    </p>
+  {% endcall %}
+  <div class="overflow-auto d-flex justify-content-center noca-report-table">
+    <table class="table table-bordered table-hover align-middle mb-0 w-auto">
+      <thead class="noca-reports-thead">
+        <tr>
+          <th class="text-nowrap">Problem</th>
+          {% for l in r.languages %}<th class="text-center text-nowrap small">{{ lang_header(l) }}</th>{% endfor %}
+          <th class="text-end">Total</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for pi in r.problems %}
+          <tr>
+            <td class="text-nowrap">{{ problem_cell(pi) }}</td>
+            {% for l in r.languages %}
+              {% set cell = r.problem_language[pi.label][l.id] %}
+              <td class="text-center">{{ cv(cell) }}</td>
+            {% endfor %}
+            <td class="text-end fw-semibold">
+              {% set row_total = r.runs_distribution | selectattr('problem.label', 'equalto', pi.label) | map(attribute='count') | first %}
+              {{ row_total }}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+      <tfoot class="noca-reports-thead fw-semibold">
+        <tr>
+          <td>Total</td>
+          {% for l in r.languages %}<td class="text-center">{{ cv(r.problem_language_totals[l.id]) }}</td>{% endfor %}
+          <td class="text-end">{{ r.total_runs }}</td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+</section>

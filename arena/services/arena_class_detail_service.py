@@ -27,7 +27,6 @@ from arena.services.arena_class_service import (
     SortDir,
     StudentAutocompleteRow,
     TeacherAutocompleteRow,
-    _active_members_subquery,
     _assert_teacher_or_admin,
 )
 from arena.services.identity_search_service import prepare_user_search, user_relevance_ordering
@@ -44,6 +43,7 @@ from shared.enumerations import (
     ArenaClassRegistrationStatus,
     ArenaRole,
 )
+from shared.services.arena_query_helpers import active_class_members_subquery
 
 
 def _latest_membership_subquery() -> Select[tuple[str, str, date, str]]:
@@ -74,7 +74,7 @@ def _latest_membership_subquery() -> Select[tuple[str, str, date, str]]:
 
 def _member_count_col() -> Select[tuple[int]]:
     """Return scalar member count query correlated to ``arena_classes``."""
-    active = _active_members_subquery().subquery()
+    active = active_class_members_subquery().subquery()
     return select(func.count()).select_from(active).where(active.c.class_id == arena_classes.c.id)
 
 

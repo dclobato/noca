@@ -9,7 +9,8 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy import select
@@ -17,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.db_schema.arena import (
     arena_badge_cycle_state,
+    arena_class_memberships,
     arena_problem_set_problems,
     arena_problem_sets,
     arena_problem_solvers,
@@ -26,7 +28,14 @@ from shared.db_schema.arena import (
     arena_user_badges,
     arena_users,
 )
-from shared.enumerations import ArenaBadge, ArenaRole, JudgmentStatus, ProblemValidatorType, Verdict
+from shared.enumerations import (
+    ArenaBadge,
+    ArenaClassMembershipStatus,
+    ArenaRole,
+    JudgmentStatus,
+    ProblemValidatorType,
+    Verdict,
+)
 from shared.services.arena_badges import compute_badge_awards
 
 pytestmark = pytest.mark.asyncio
@@ -115,13 +124,20 @@ async def _new_problem_set(
     problem_ids: list[str],
     *,
     deadline: datetime | None = None,
+    members: Sequence[str] = (),
+    class_id: str | None = None,
 ) -> str:
-    """Insert a minimal problem set containing the provided problems."""
+    """Insert a minimal problem set containing the provided problems.
+
+    Set badges count only active members of the set's class, so ``members`` are
+    enrolled as ACTIVE in it. ``class_id`` places the set in an existing class.
+    """
     problem_set_id = str(uuid.uuid4())
+    class_id = class_id or str(uuid.uuid4())
     await session.execute(
         arena_problem_sets.insert().values(
             id=problem_set_id,
-            class_id=str(uuid.uuid4()),
+            class_id=class_id,
             name="Badge Set",
             deadline=deadline,
         )
@@ -130,7 +146,23 @@ async def _new_problem_set(
         await session.execute(
             arena_problem_set_problems.insert().values(problem_set_id=problem_set_id, problem_id=problem_id)
         )
+    for user_id in members:
+        await _set_membership(session, class_id, user_id, ArenaClassMembershipStatus.ACTIVE)
     return problem_set_id
+
+
+async def _set_membership(
+    session: AsyncSession,
+    class_id: str,
+    user_id: str,
+    status: ArenaClassMembershipStatus,
+    *,
+    on: date = _WEEKDAY_NOON.date(),
+) -> None:
+    """Record a membership status for ``user_id`` in ``class_id`` effective on ``on``."""
+    await session.execute(
+        arena_class_memberships.insert().values(class_id=class_id, user_id=user_id, event_date=on, status=status.value)
+    )
 
 
 async def _badges(session: AsyncSession, user_id: str) -> set[ArenaBadge]:
@@ -205,7 +237,7 @@ async def test_first_to_hand_in_requires_problem_set_opt_in(session: AsyncSessio
     second = await _new_user(session)
     private_first = await _new_user(session)
     problem = str(uuid.uuid4())
-    problem_set = await _new_problem_set(session, [problem])
+    problem_set = await _new_problem_set(session, [problem], members=[first, second])
     await _submit(session, private_first, problem, Verdict.AC, _WEEKDAY_NOON)
     await _submit(session, first, problem, Verdict.AC, _WEEKDAY_NOON + timedelta(minutes=1), problem_set_id=problem_set)
     await _submit(
@@ -226,7 +258,7 @@ async def test_almost_late_waits_for_deadline_and_awards_last_on_time_ac(session
     too_late = await _new_user(session)
     problem = str(uuid.uuid4())
     deadline = _WEEKDAY_NOON + timedelta(hours=1)
-    problem_set = await _new_problem_set(session, [problem], deadline=deadline)
+    problem_set = await _new_problem_set(session, [problem], deadline=deadline, members=[early, late, too_late])
     await _submit(session, early, problem, Verdict.AC, _WEEKDAY_NOON, problem_set_id=problem_set)
     await _submit(session, late, problem, Verdict.AC, _WEEKDAY_NOON + timedelta(minutes=30), problem_set_id=problem_set)
     await _submit(

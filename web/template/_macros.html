@@ -199,16 +199,9 @@
         </ol>
     </nav>
 {% endmacro %}
+{% from "_partials/icons.html" import render_icon as shared_render_icon %}
 {% macro render_icon(icon=None, filled=False, classes=None, title=None, label=None) %}
-    {% if classes is string %}
-        {% set base_classes = classes.split() %}
-    {% else %}
-        {% set base_classes = classes or [] %}
-    {% endif %}
-    {% set final_classes = base_classes + (['material-symbols-filled'] if filled else []) %}
-    <span class="material-symbols-outlined {{ final_classes | join(" ") }}"
-          {% if label %}role="img" aria-label="{{ label }}"{% else %}aria-hidden="true"{% endif %}
-          {% if title %}title="{{ title }}"{% endif %}>{{ icon }}</span>
+  {{ shared_render_icon(icon=icon, filled=filled, classes=classes, title=title, label=label) }}
 {% endmacro %}
 {# Server-side sortable column header. `sort_by` is the page's current combined
    "<field>_<asc|desc>" value; `base_url` is the *full page* URL the link should

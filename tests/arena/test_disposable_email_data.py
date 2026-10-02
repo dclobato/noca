@@ -8,8 +8,6 @@
 
 from __future__ import annotations
 
-import json
-
 import pytest
 
 from arena.services import disposable_email_data as data
@@ -36,21 +34,3 @@ def test_parser_refuses_invalid_dns_names(domain: str) -> None:
     """Only concrete multi-label DNS names are usable for suffix matching."""
     with pytest.raises(ValueError):
         data.normalize_domain(domain)
-
-
-@pytest.mark.parametrize(
-    "snapshot",
-    [
-        None,
-        [],
-        {"version": "v", "domains": [], "updated_at": 1},
-        {"version": "v", "domains": ["mailinator.com"], "updated_at": True},
-        {"version": "v", "domains": ["mailinator.com"], "updated_at": float("nan")},
-        {"version": "v", "domains": [123], "updated_at": 1},
-        {"version": "v", "domains": ["<html>"], "updated_at": 1},
-    ],
-)
-def test_snapshot_refuses_invalid_cached_data(snapshot: object) -> None:
-    """Cached metadata and domain contents must both be usable."""
-    with pytest.raises(ValueError):
-        data.DomainSnapshot.from_json(json.dumps(snapshot))

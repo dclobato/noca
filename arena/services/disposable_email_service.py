@@ -4,12 +4,13 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""Memory-only email checks with a replica-coordinated background list refresh."""
+"""Disposable-domain checks against a Valkey set refreshed on demand in the background."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 import uuid
 
@@ -17,7 +18,6 @@ from arena.services.disposable_email_data import (
     DOMAINS_URL,
     DOWNLOAD_TIMEOUT_SECONDS,
     MAX_DOWNLOAD_BYTES,
-    DomainSnapshot,
     parse_domains,
 )
 from shared.services.email_validation import EmailValidationService
@@ -26,14 +26,15 @@ from shared.services.valkey_service import ValkeyRuntime
 
 logger = logging.getLogger(__name__)
 
-SNAPSHOT_KEY = "arena:disposable-email:snapshot"
-VERSION_KEY = "arena:disposable-email:version"
+DOMAINS_KEY = "arena:disposable-email:domains"
+FETCHED_AT_KEY = "arena:disposable-email:fetched-at"
+STAGING_KEY_PREFIX = "arena:disposable-email:staging:"
 LOCK_KEY = "arena:disposable-email:refresh-lock"
 RETRY_KEY = "arena:disposable-email:retry"
 REFRESH_SECONDS = 72 * 60 * 60
-POLL_SECONDS = 5 * 60
 RETRY_SECONDS = 60 * 60
 LOCK_SECONDS = 120
+STAGING_TTL_SECONDS = 5 * 60
 
 MIN_DOMAIN_COUNT = 1_000
 
@@ -42,8 +43,23 @@ MIN_DOMAIN_COUNT = 1_000
 ALLOWED_DOMAINS: frozenset[str] = frozenset()
 
 
+def _parse_fetched_at(stamp: str | None) -> float | None:
+    """Return a usable publication timestamp, treating malformed values as absent."""
+    if stamp is None:
+        return None
+    try:
+        value = float(stamp)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
 class DisposableEmailService:
-    """Own the local domain snapshot and its lifespan-managed refresh task."""
+    """Check domains against the shared Valkey set and refresh it when stale.
+
+    The set is never expired by TTL: a stale list keeps answering until a
+    validated replacement is published, so a failed download never removes it.
+    """
 
     def __init__(
         self,
@@ -54,99 +70,103 @@ class DisposableEmailService:
         """Initialize with the application's existing Valkey runtime.
 
         Args:
-            valkey_runtime: Shared runtime for snapshots and coordination.
+            valkey_runtime: Shared runtime holding the set and coordination keys.
             network_service: Shared text downloader; defaults to NetworkService.
         """
         self._runtime = valkey_runtime
         self._network_service = network_service or NetworkService(logger=logger)
-        self._snapshot: DomainSnapshot | None = None
-        self._shared_snapshot_present = False
-        self._task: asyncio.Task[None] | None = None
+        self._refresh_task: asyncio.Task[None] | None = None
         self._warned_unavailable = False
 
-    def check(self, email: str) -> bool | None:
-        """Classify a syntactically validated email without network or database IO.
+    async def check(self, email: str) -> bool | None:
+        """Classify a syntactically validated email with one Valkey round trip.
+
+        A missing or stale list schedules a background refresh; this call never
+        waits for the download.
 
         Args:
             email: An address already validated by EmailValidationService.
 
         Returns:
             True for a listed domain or descendant, False otherwise, or None
-            when no snapshot is available. Callers allow signup on None.
+            when Valkey or the list is unavailable. Callers allow signup on None.
         """
         domain = EmailValidationService.ascii_domain(email)
         if domain in ALLOWED_DOMAINS:
             return False
-        if self._snapshot is None:
-            if not self._warned_unavailable:
-                logger.warning("Disposable email list unavailable; signup checks fail open")
-                self._warned_unavailable = True
-            return None
         labels = domain.split(".")
-        return any(".".join(labels[index:]) in self._snapshot.domains for index in range(len(labels) - 1))
+        candidates = [".".join(labels[index:]) for index in range(len(labels) - 1)]
+        if not candidates:
+            return False
+        state = await self._runtime.read_set_membership(DOMAINS_KEY, FETCHED_AT_KEY, candidates)
+        if state is None:
+            self._warn_unavailable("Valkey unavailable")
+            return None
+        fetched_at = _parse_fetched_at(state.stamp)
+        if fetched_at is None or not state.set_present:
+            self._schedule_refresh()
+            self._warn_unavailable("list not published yet")
+            return None
+        if time.time() - fetched_at >= REFRESH_SECONDS:
+            self._schedule_refresh()
+        self._warned_unavailable = False
+        return any(state.members)
+
+    def _warn_unavailable(self, reason: str) -> None:
+        """Log one warning per outage rather than one per signup."""
+        if not self._warned_unavailable:
+            logger.warning("Disposable email list unavailable (%s); signup checks fail open", reason)
+            self._warned_unavailable = True
+
+    def _schedule_refresh(self) -> None:
+        """Start at most one background refresh per process."""
+        if self._refresh_task is None or self._refresh_task.done():
+            self._refresh_task = asyncio.create_task(self._refresh_logged(), name="disposable-email-refresh")
+
+    async def _refresh_logged(self) -> None:
+        """Run a refresh whose unexpected errors must not escape a detached task."""
+        try:
+            await self.refresh()
+        except Exception:
+            logger.exception("Disposable email refresh cycle failed")
 
     async def start(self) -> None:
-        """Load the cached snapshot and start refreshing without awaiting HTTP."""
-        await self._sync_snapshot()
-        self._task = asyncio.create_task(self._run(), name="disposable-email-refresh")
+        """Schedule one startup refresh check so the first signup finds a list."""
+        self._schedule_refresh()
 
     async def stop(self) -> None:
         """Cancel refresh work before the application's Valkey runtime closes."""
-        if self._task is not None:
-            self._task.cancel()
-            await asyncio.gather(self._task, return_exceptions=True)
-            self._task = None
+        if self._refresh_task is not None:
+            self._refresh_task.cancel()
+            await asyncio.gather(self._refresh_task, return_exceptions=True)
+            self._refresh_task = None
 
-    async def _sync_snapshot(self) -> None:
-        """Read small metadata first and load the blob only when it changes.
+    async def _published_count_if_due(self) -> int | None:
+        """Return the current set size when a refresh is due, else None.
 
-        A presence lookup detects a lost blob even if its version key survived.
-        Missing shared data never discards an already loaded local snapshot.
+        Returns:
+            The published domain count (0 when absent) if the list is missing
+            or older than REFRESH_SECONDS; None when fresh or Valkey is down.
         """
-        self._shared_snapshot_present = False
-        version = await self._runtime.get(VERSION_KEY)
-        if version is not None and self._snapshot is not None and version == self._snapshot.version:
-            self._shared_snapshot_present = await self._runtime.exists(SNAPSHOT_KEY) is True
-            return
-        payload = await self._runtime.get(SNAPSHOT_KEY)
-        if payload is None:
-            return
-        try:
-            snapshot = await asyncio.to_thread(DomainSnapshot.from_json, payload)
-        except ValueError, TypeError, UnicodeError:
-            logger.warning("Invalid cached disposable email list; keeping the local snapshot")
-            return
-        self._shared_snapshot_present = True
-        if self._snapshot is not None and self._snapshot.version == snapshot.version:
-            return
-        self._snapshot = snapshot
-        self._warned_unavailable = False
-        logger.info(
-            "Loaded disposable email list: domains=%d age_seconds=%.0f",
-            len(snapshot.domains),
-            max(0, time.time() - snapshot.updated_at),
-        )
-
-    def _refresh_due(self) -> bool:
-        """Treat a missing shared snapshot as immediately due, even with local data."""
-        return (
-            not self._shared_snapshot_present
-            or self._snapshot is None
-            or time.time() - self._snapshot.updated_at >= REFRESH_SECONDS
-        )
+        count = await self._runtime.set_cardinality(DOMAINS_KEY)
+        if count is None:
+            return None
+        fetched_at = _parse_fetched_at(await self._runtime.get(FETCHED_AT_KEY))
+        if count > 0 and fetched_at is not None and time.time() - fetched_at < REFRESH_SECONDS:
+            return None
+        return count
 
     async def refresh(self) -> None:
-        """Synchronize replicas and download only when the shared list is due."""
-        await self._sync_snapshot()
-        if not self._refresh_due() or await self._runtime.get(RETRY_KEY) is not None:
+        """Download and publish a new list when due, coordinated across replicas."""
+        if await self._published_count_if_due() is None or await self._runtime.get(RETRY_KEY) is not None:
             return
         # Let the short lock expire naturally. Duplicate valid publications are
         # harmless; owner fencing and release scripts are unnecessary here.
         if not await self._runtime.set_if_absent(LOCK_KEY, "1", ex=LOCK_SECONDS):
             return
         # Another replica may have published between our check and acquisition.
-        await self._sync_snapshot()
-        if not self._refresh_due():
+        previous_count = await self._published_count_if_due()
+        if previous_count is None:
             return
         try:
             async with asyncio.timeout(DOWNLOAD_TIMEOUT_SECONDS):
@@ -159,25 +179,19 @@ class DisposableEmailService:
             domains = await asyncio.to_thread(parse_domains, text.encode("utf-8"))
             if len(domains) < MIN_DOMAIN_COUNT:
                 raise ValueError("Disposable domain list is below the minimum domain count")
-            if self._snapshot is not None and len(domains) * 2 < len(self._snapshot.domains):
+            if len(domains) * 2 < previous_count:
                 raise ValueError("Disposable domain list lost more than half its domains")
-            snapshot = DomainSnapshot(domains=domains, version=uuid.uuid4().hex, updated_at=time.time())
-            payload = await asyncio.to_thread(snapshot.to_json)
-            if not await self._runtime.set_many({SNAPSHOT_KEY: payload, VERSION_KEY: snapshot.version}):
+            published = await self._runtime.replace_set(
+                DOMAINS_KEY,
+                domains,
+                staging_key=f"{STAGING_KEY_PREFIX}{uuid.uuid4().hex}",
+                stamp_key=FETCHED_AT_KEY,
+                stamp=repr(time.time()),
+                staging_ttl_seconds=STAGING_TTL_SECONDS,
+            )
+            if not published:
                 raise RuntimeError("Disposable domain list could not be published")
-            self._snapshot = snapshot
-            self._shared_snapshot_present = True
-            self._warned_unavailable = False
-            logger.info("Updated disposable email list: domains=%d age_seconds=0", len(domains))
-        except Exception:  # The loop must keep serving the last known valid list.
+            logger.info("Updated disposable email list: domains=%d", len(domains))
+        except Exception:  # A background task must keep the last valid list and never raise.
             logger.exception("Disposable email refresh failed; retaining the last valid list")
             await self._runtime.set(RETRY_KEY, "1", ex=RETRY_SECONDS)
-
-    async def _run(self) -> None:
-        """Poll independently of signup traffic until lifespan shutdown."""
-        while True:
-            try:
-                await self.refresh()
-            except Exception:
-                logger.exception("Disposable email refresh cycle failed")
-            await asyncio.sleep(POLL_SECONDS)

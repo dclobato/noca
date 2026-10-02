@@ -24,7 +24,6 @@ from typing import cast
 import pytest
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
 from fastapi_flash import setup_flash
 from httpx import ASGITransport, AsyncClient
 from jwtservice import JWTService, load_token_config_from_dict
@@ -34,6 +33,7 @@ from starlette.routing import NoMatchFound
 
 from shared.enumerations import RoleEnum
 from shared.services.geolocation import GeolocationDetails, GeolocationIP
+from tests.web._web_templates import web_templates
 from web.config import settings
 from web.dependencies import enforce_web_default_auth
 from web.main import app as web_app
@@ -297,7 +297,7 @@ def _build_render_app(session: AsyncSession) -> tuple[FastAPI, AuthenticationSer
     web_dir = Path(__file__).resolve().parents[2] / "web"
     shared_dir = Path(__file__).resolve().parents[2] / "shared"
 
-    templates = Jinja2Templates(directory=web_dir / "template")
+    templates = web_templates()
     templates.env.globals.update(
         {"app_version": "test", "brand_name": "NOCA", "healthmon_url": "", **template_globals()}
     )

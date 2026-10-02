@@ -36,7 +36,6 @@ from arena.services.arena_class_service import (
     MemberSort,
     SortDir,
     UserClassRow,
-    _active_members_subquery,
 )
 from arena.services.pagination_service import Pagination, PaginationParams
 from shared.db_schema.arena import (
@@ -52,6 +51,7 @@ from shared.enumerations import (
     ArenaClassRegistrationStatus,
     ArenaRole,
 )
+from shared.services.arena_query_helpers import active_class_members_subquery
 
 
 def normalize_class_sort(value: str | None, default: ClassSort = "name") -> ClassSort:
@@ -191,7 +191,7 @@ async def list_classes(
     Returns:
         A list of ``ClassSummary`` ordered by start date.
     """
-    active = _active_members_subquery().subquery()
+    active = active_class_members_subquery().subquery()
     count_col = select(func.count()).select_from(active).where(active.c.class_id == arena_classes.c.id)
     stmt = (
         select(
@@ -232,7 +232,7 @@ async def list_user_classes(
     Returns:
         A list of ``ClassSummary`` ordered by start date.
     """
-    active = _active_members_subquery().subquery()
+    active = active_class_members_subquery().subquery()
     user_active = select(active.c.class_id).where(active.c.user_id == user_id).subquery()
     count_col = select(func.count()).select_from(active).where(active.c.class_id == arena_classes.c.id)
     stmt = (
@@ -406,7 +406,7 @@ async def list_open_class_rows_paginated(
     Returns:
         A paginated ``Pagination[ClassDetail]``.
     """
-    active = _active_members_subquery().subquery()
+    active = active_class_members_subquery().subquery()
     pending = _latest_request_subquery(ArenaClassRegistrationStatus.PENDING).subquery()
     stmt = (
         _base_class_detail_stmt(today)

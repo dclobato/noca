@@ -1,0 +1,46 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+<section class="w-100">
+  {{ section_heading('code', 'Runs by Language and Verdict', 'report7-caption') }}
+  {% call caption_collapse("report7-caption") %}
+    <p class="text-muted small mb-3">
+      How each language fared across verdicts. Each cell's percentage is that verdict's
+      share of the language's runs (the row); footer percentages are shares of all runs.
+    </p>
+  {% endcall %}
+  <div class="overflow-auto d-flex justify-content-center noca-report-table">
+    <table class="table  table-bordered table-hover align-middle mb-0 w-auto">
+      <thead class="noca-reports-thead">
+        <tr>
+          <th class="text-nowrap">Language</th>
+          {% for v in all_verdicts %}<th class="text-center noca-col-8">{{ v.value }}</th>{% endfor %}
+          <th class="text-end noca-col-6">Total</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for l in r.languages %}
+          <tr>
+            <td class="text-nowrap">{{ lang_header(l) }}</td>
+            {% for v in all_verdicts %}
+              {% set cell = r.language_verdict[l.id][v.value] %}
+              <td class="text-center">{{ cv(cell) }}</td>
+            {% endfor %}
+            <td class="text-end fw-semibold">{{ r.problem_language_totals[l.id].count }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+      <tfoot class="noca-reports-thead fw-semibold">
+        <tr>
+          <td>Total</td>
+          {% for v in all_verdicts %}<td class="text-center">{{ cv(r.language_verdict_totals[v.value]) }}</td>{% endfor %}
+          <td class="text-end">{{ r.total_runs }}</td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+</section>

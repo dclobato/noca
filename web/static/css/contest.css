@@ -6,6 +6,7 @@
 
 /* Shared styles common to the web (contest) and arena modules. */
 @import url('/static/shared-css/common.css');
+@import url('/static/shared-css/contest-report.css');
 
 @import url('./contest/_fonts.css');
 @import url('./contest/_page.css');

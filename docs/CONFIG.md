@@ -618,7 +618,7 @@ templates that silently stopped tracking upstream wording.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `NOCA_SPOOL_DIR` | *(empty)* | Absolute render spool shared with the [renderer worker](#renderer-worker) (`.env.render.full`, read by Web, Arena, and the renderer). Web and Arena write render jobs to `jobs/<hash>/` and read rendered PDFs from `cache/<hash>.pdf`. While empty, Web disables the problem booklet (the Export/Import card says so), and Arena problem printing returns `503`. Keep it apart from the problem storage roots: it holds only derived, disposable data, and the renderer must never mount the problem roots. The cache grows with each distinct rendered input and is not pruned yet; deleting its contents is always safe. |
+| `NOCA_SPOOL_DIR` | *(empty)* | Absolute render spool shared with the [renderer worker](#renderer-worker) (`.env.render.full`, read by Web, Arena, and the renderer). Web and Arena write render jobs to `jobs/<hash>/` and read rendered PDFs from `cache/<hash>.pdf`. While empty, Web disables the problem booklet (the Export card says so), and Arena problem printing returns `503`. Keep it apart from the problem storage roots: it holds only derived, disposable data, and the renderer must never mount the problem roots. The cache grows with each distinct rendered input and is not pruned yet; deleting its contents is always safe. |
 | `NOCA_RENDER_JOB_TTL_SECONDS` | `300` | Deadline of one render job (30–3600), defined in `.env.webarena.full` and read by Web and Arena. Arena waits at most `min(this value, 30)` seconds for a problem PDF, returning `503` with `Retry-After: 5` on timeout while the queued job continues. Keep reverse-proxy response timeouts above this wait with headroom for content preparation (see [Arena print service](../arena/docs/SERVICES.md#problem_print_servicepy)). The renderer skips a job nobody has been waiting for this long, and a job lost to a renderer crash is re-enqueued by the next request once it passes. |
 
 ### Clarification Reaper
@@ -942,7 +942,7 @@ including one the route's own role check then refuses.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `NOCA_WEB_ADMIN_EXPORT_RATE_LIMIT_ENABLED` | `true` | Enable the contest-admin downloads budget (bucket `web:admin-export`): `GET /c/{slug}/admin/problems/{id}/export`, `/export-animeitor`, `/export-events`, `/users-per-site-report`, and `/users/export.json`. |
+| `NOCA_WEB_ADMIN_EXPORT_RATE_LIMIT_ENABLED` | `true` | Enable the contest-admin downloads budget (bucket `web:admin-export`): `GET /c/{slug}/admin/problems/{id}/export`, `/export-events`, `/users-per-site-report`, and `/users/export.json`. |
 | `NOCA_WEB_ADMIN_EXPORT_RATE_LIMIT_MAX_REQUESTS` | `20` | Contest-admin downloads accepted per actor in each window. |
 | `NOCA_WEB_ADMIN_EXPORT_RATE_LIMIT_WINDOW_SECONDS` | `600` | Fixed-window length in seconds. |
 | `NOCA_WEB_CONTEST_REPORT_RATE_LIMIT_ENABLED` | `true` | Enable the reports-page budget (bucket `web:contest-report`) on `GET /c/{slug}/reports/`, which aggregates every submission per hit. |

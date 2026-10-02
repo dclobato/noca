@@ -1,0 +1,26 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+<section class="w-100">
+  {% set window_size = r.time_window_minutes if (r and r.time_window_minutes) else 10 %}
+  {{ section_heading('bar_chart', 'Runs by Time (' ~ window_size ~ '-minute windows)', 'report4-caption') }}
+  {% call caption_collapse("report4-caption") %}
+    <p class="text-muted small mb-3">
+      All judged runs bucketed into {{ window_size }}-minute windows by contest-relative time. Each bar's
+      total height is that window's run volume, split into {{ accept_label }} and non-{{ accept_label }}
+      runs so you can see when accepted solutions arrived relative to overall activity. The
+      two lines (see legend) track the running total of runs and of {{ accept_label }}
+      solutions through the contest; the gap between them is overall activity that hasn't
+      converted into an accepted solution yet.
+    </p>
+  {% endcall %}
+  <div id="chart-runs-time"
+       class="noca-reports-time-chart"
+       aria-label="Runs by time chart">
+    <p class="text-muted small text-center noca-chart-placeholder">Chart unavailable. Reload the page to try again.</p>
+  </div>
+</section>

@@ -23,6 +23,7 @@ from pypdf import PdfReader
 
 from renderer.browser import PdfPrinter, RenderError
 from renderer.page import build_page
+from renderer.worker import _with_footer
 from shared.services.render_spool import RenderJobSpec, RenderTemplate
 
 pytestmark = pytest.mark.asyncio
@@ -142,3 +143,35 @@ async def test_interaction_transcripts_print_every_row(line_count: int) -> None:
         assert holding[0] > 0, "the fixture no longer forces a page break"
     else:
         assert len(holding) > 1, "a transcript taller than a page must flow onto subsequent pages"
+
+
+async def test_footer_preserves_chromium_document_without_object_count_warning(
+    printer: PdfPrinter, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Stamp a valid Chromium PDF without reporting its cloned objects as malformed."""
+    spec = RenderJobSpec(
+        RenderTemplate.DOCUMENT,
+        markdown=(
+            "# Contest rules\n\n[Contest website](https://example.org/contest)\n\n"
+            "| Team | Solved |\n| --- | --- |\n| A | 3 |"
+        ),
+        footer_credit="Powered by NOCA v1.0",
+        number_pages=True,
+    )
+    pdf = await printer.print_page(build_page(spec))
+    original = PdfReader(io.BytesIO(pdf), strict=True)
+    caplog.clear()
+
+    result = _with_footer(pdf, spec)
+
+    assert not any("Object count" in record.message for record in caplog.records)
+    stamped = PdfReader(io.BytesIO(result), strict=True)
+    assert len(stamped.pages) == len(original.pages) == 1
+    assert stamped.metadata == original.metadata
+    assert stamped.root_object["/ViewerPreferences"] == original.root_object["/ViewerPreferences"]
+    assert stamped.pages[0].mediabox == original.pages[0].mediabox
+    text = stamped.pages[0].extract_text()
+    assert "Contest rules" in text
+    assert "Powered by NOCA v1.0" in text
+    links = [annotation.get_object()["/A"]["/URI"] for annotation in stamped.pages[0]["/Annots"]]
+    assert links == ["https://example.org/contest"]

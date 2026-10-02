@@ -128,11 +128,11 @@ and a bumped contest-backup format that preserves authored sources together
 with the mode. The umbrella still carries `idea`, but it has been split into
 six dependency-ordered children — storage, calibration, packages, validation
 batches, the limits-page action and history, and backups — which do not, and
-which are milestoned for the next release. Those children carry no module
+which are grouped under a release milestone. Those children carry no module
 label, so the milestone is the way to reach them.
 
 [Open `web` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=50&state=open) ·
-[next milestone](https://git.lobato.org:10880/dclobato/noca/issues?milestone=12&state=open)
+[their milestone](https://git.lobato.org:10880/dclobato/noca/issues?milestone=12&state=open)
 
 ## Shared problem data and packages
 
@@ -171,8 +171,10 @@ The idea is adding APL as a judge language.
 ## Document rendering
 
 The PDF renderer has landed. It is a schema-free Playwright worker that prints
-Markdown to A4, and it already backs the Web contest problem booklet and Arena's
-problem print. Its accepted issue stays open for the consumers and options it
+Markdown to A4, and it already backs the Web contest problem booklet, the Web
+contest close-out documents (the statistics report, the clarification record,
+and the full submission record with its judging decisions), and Arena's problem
+print. Its accepted issue stays open for the consumers and options it
 has not reached yet: converting contest logistics documents, offering editorials
 as PDF downloads, and moving rendered output to S3-compatible object storage.
 The issue also records why an existing open-source service (`pdfoid`) was
@@ -185,21 +187,20 @@ pipeline.
 
 ## Arena
 
-One accepted item and one idea.
+Beyond the token and API work above, one idea, not an accepted contract: a
+Telegram bot, both for pushing notifications to users and as a second-factor
+device.
 
-The accepted item simplifies the disposable-email check that now guards Arena
-signup. Instead of a per-process copy of the domain list kept in step by a
-five-minute polling loop, the list would live as a Valkey set queried directly,
-published atomically, and refreshed on demand in the background once it is
-older than 72 hours — keeping the last valid list when a download fails rather
-than letting a TTL discard it. It carries no module label, so it does not
-appear under the `arena` filter.
+[Open `arena` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=51&state=open)
 
-The idea, not an accepted contract, is a Telegram bot, both for pushing
-notifications to users and as a second-factor device.
+## Duplicate-account detection
 
-[Open `arena` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=51&state=open) ·
-[all open issues](https://git.lobato.org:10880/dclobato/noca/issues?state=open)
+A bare note, not yet shaped into a contract and carrying no label at all:
+explore whether browser fingerprinting could identify one person holding
+several accounts. It names no module, no signal to act on, and no policy for
+what a match would trigger.
+
+[All open issues](https://git.lobato.org:10880/dclobato/noca/issues?state=open)
 
 ## What has landed
 

@@ -15,7 +15,6 @@ import pytest
 import valkey.asyncio as aivalkey
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
 from fastapi_flash import setup_flash
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
@@ -23,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
 from shared.enumerations import RoleEnum, TaskType
+from tests.web._web_templates import web_templates
 from web.config import settings
 from web.dependencies import ContestContext, get_contest_context
 from web.models.contest import Contest, Task
@@ -104,7 +104,7 @@ def _build_app(session: AsyncSession, ctx: ContestContext, valkey_client: aivalk
 
     web_dir = Path(__file__).resolve().parents[2] / "web"
     shared_dir = Path(__file__).resolve().parents[2] / "shared"
-    templates = Jinja2Templates(directory=web_dir / "template")
+    templates = web_templates()
     templates.env.globals["app_version"] = "test"
     templates.env.globals["brand_name"] = "NOCA"
     templates.env.globals["TaskType"] = TaskType

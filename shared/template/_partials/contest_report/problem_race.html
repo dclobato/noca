@@ -1,0 +1,26 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+<section class="w-100">
+  {{ section_heading('show_chart', 'Problem Race', 'report3-caption') }}
+  {% call caption_collapse("report3-caption") %}
+    <p class="text-muted small mb-3">
+      One line per problem: the cumulative number of teams that had solved it by each
+      moment in the contest. Steeper, earlier-rising lines are problems teams found and
+      cracked fast; lines that stay flat for a long stretch before climbing show a
+      problem nobody found the trick to until well into the contest. Reading the curves'
+      relative order over time is a better sense of real difficulty than a single
+      end-of-contest solve count, since it also shows <b>when</b> the field figured each
+      problem out.
+    </p>
+  {% endcall %}
+  <div id="chart-problem-race"
+       class="noca-reports-time-chart"
+       aria-label="Problem race chart">
+    <p class="text-muted small text-center noca-chart-placeholder">Chart unavailable. Reload the page to try again.</p>
+  </div>
+</section>

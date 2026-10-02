@@ -116,7 +116,7 @@ async def download_problem_booklet(
     ctx: ContestAdminContext = Depends(get_contest_admin_context),
 ) -> Response:
     """Merge the rendered parts and download the booklet."""
-    back = RedirectResponse(url=str(request.url_for("import_export", slug=ctx.contest.login_slug)), status_code=303)
+    back = RedirectResponse(url=str(request.url_for("export_page", slug=ctx.contest.login_slug)), status_code=303)
     spool = _spool()
     if spool is None:
         flash("PDF rendering is not configured (NOCA_SPOOL_DIR).", FlashCategory.DANGER)

@@ -7,7 +7,7 @@
 """Per-actor budgets for Web's heavy exports and reports (#157).
 
 Every route here builds something per request that grows with the contest --
-a full problem package, the Animeitor archive, a timeline or per-site report,
+a full problem package, a timeline or per-site report,
 the users JSON, the security-events CSV, the team's own-submissions ZIP, or
 the reports page's aggregate over every submission -- and until now none of
 them had any cap but the actor's patience. They are authenticated and mostly
@@ -19,7 +19,7 @@ honest usage, and a shared allowance would let ordinary report navigation
 spend the budget of an unrelated administrative download:
 
 - ``web:admin-export`` -- contest-admin *downloads*: problem export,
-  Animeitor, timeline, users-per-site report, users JSON, and the problem
+  timeline, users-per-site report, users JSON, and the problem
   booklet (both the request that enqueues its render and the download)
 - ``web:contest-report`` -- the reports *page*, which staff refresh and
   re-scope by site while a contest runs, so it is looser

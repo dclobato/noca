@@ -1,0 +1,101 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{% from "_partials/icons.html" import render_icon %}
+{# ── Macro: balloon + problem label ── #}
+{% macro problem_cell(p) %}
+  <img src="{{ balloon_urls[p.label] if print_report else '/assets/balloon/' ~ p.color ~ '/' ~ p.label }}"
+       alt="Problem {{ p.label }}: {{ p.title }}"
+       class="noca-balloon-report me-1">
+{% endmacro %}
+{# ── Macro: balloon above the problem's title ──
+         Used by the first table only, which is where the page now
+         states what each letter means -- the standalone "Problems"
+         legend that used to do it is gone. Every later table keeps
+         the bare balloon, since the reader has met the names by
+         then and repeating them would widen six tables. ── #}
+{% macro problem_cell_named(p) %}
+  <span class="noca-problem-named">
+    <img src="{{ balloon_urls[p.label] if print_report else '/assets/balloon/' ~ p.color ~ '/' ~ p.label }}"
+         alt="Problem {{ p.label }}: {{ p.title }}"
+         class="noca-balloon-report">
+    <span class="noca-problem-named-title" title="{{ p.title }}">{{ p.title }}</span>
+  </span>
+{% endmacro %}
+{# ── Macro: language icon + name ── #}
+{% macro lang_header(l) %}
+  {% if l.icon %}<i class="{{ l.icon }} me-1"></i>{% endif %}
+  {{ l.name }}
+{% endmacro %}
+{# ── Macro: cell with count and percentage ── #}
+{% macro cv(cell) %}
+  {% if cell.count == 0 %}
+    <span class="text-muted">-</span>
+  {% else %}
+    {{ cell.count }}
+    <br />
+    <span class="text-muted small">({{ "%.1f"|format(cell.pct) }}%)</span>
+  {% endif %}
+{% endmacro %}
+{# ── Macro: nullable contest-minute value, one decimal, "'" suffix ── #}
+{% macro mins(value) %}
+  {% if value is none %}
+    <span class="text-muted">-</span>
+  {% else %}
+    {{ "%.1f"|format(value) }}'
+  {% endif %}
+{% endmacro %}
+{# ── Macro: nullable contest-minute value, whole minutes, "'" suffix ── #}
+{% macro mins_int(value) %}
+  {% if value is none %}
+    <span class="text-muted">-</span>
+  {% else %}
+    {{ value }}'
+  {% endif %}
+{% endmacro %}
+{# ── Macro: nullable percentage, one decimal ── #}
+{% macro pctval(value) %}
+  {% if value is none %}
+    <span class="text-muted">-</span>
+  {% else %}
+    {{ "%.1f"|format(value) }}%
+  {% endif %}
+{% endmacro %}
+{# ── Macro: nullable plain number, configurable decimals ── #}
+{% macro numval(value, decimals=1) %}
+  {% if value is none %}
+    <span class="text-muted">-</span>
+  {% else %}
+    {{ ("%." ~ decimals ~ "f")|format(value) }}
+  {% endif %}
+{% endmacro %}
+{# ── Macro: flush-left section heading, no caption to toggle ── #}
+{% macro plain_heading(icon, title, mb="mb-3") %}
+  <h2 class="h4 fw-semibold {{ mb }}">
+    <span class="noca-report-heading">{{ render_icon(icon=icon, classes=["noca-report-icon", "me-1"]) }} {{ title }}</span>
+  </h2>
+{% endmacro %}
+{# ── Macro: flush-left section heading whose button toggles the
+         caption collapse below it (same mechanism as the site picker,
+         collapsed by default) ── #}
+{% macro section_heading(icon, title, collapse_id, mb="mb-3") %}
+  <h2 class="h4 fw-semibold {{ mb }}">
+    <button class="btn btn-link text-decoration-none fw-semibold text-body p-0 d-inline-flex align-items-center gap-1 noca-report-heading-btn"
+            type="button"
+            data-bs-toggle="collapse"
+            data-bs-target="#{{ collapse_id }}"
+            aria-expanded="false"
+            aria-controls="{{ collapse_id }}">
+      <span class="noca-report-heading">{{ render_icon(icon=icon, classes=["noca-report-icon", "me-1"]) }} {{ title }}</span>
+      {{ render_icon(icon="expand_more", classes="noca-collapse-caret") }}
+    </button>
+  </h2>
+{% endmacro %}
+{# ── Macro: the collapse target a `section_heading` button opens ── #}
+{% macro caption_collapse(collapse_id) %}
+  <div id="{{ collapse_id }}" class="collapse">{{ caller() }}</div>
+{% endmacro %}

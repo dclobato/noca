@@ -160,6 +160,7 @@ pending data follow the Runs visibility rule. URL names and paths are unchanged.
 | `GET /c/{slug}/tasks/{task_id}/source` | `contest_tasks_source` | `slug=`, `task_id=` | `contest_tasks_source.py` |
 | `GET /c/{slug}/tasks/{task_id}/printout` | `contest_tasks_printout` | `slug=`, `task_id=` | `contest_tasks_source.py` |
 | `GET /c/{slug}/reports/` | `contest_reports` | `slug=`, `site=` | `contest_reports.py` (generation-keyed 10-minute aggregate cache) |
+| `GET /c/{slug}/reports/pdf` | `contest_reports_pdf` | `slug=`, `site=` | `contest_reports.py` (private inline A4 landscape PDF, always light theme) |
 | `GET /c/{slug}/team-status` | `contest_team_status` | `slug=`, `site=`, `show=` | `contest_team_status.py` |
 | `GET /c/{slug}/solution-tests/` | `contest_solution_tests` | `slug=` | `contest_solution_tests.py` |
 | `POST /c/{slug}/solution-tests/submit` | `contest_solution_tests_submit` | `slug=` | `contest_solution_tests.py` |
@@ -194,8 +195,9 @@ credentials.
 | `GET /c/{slug}/admin/metadata` | `edit_metadata` | `slug=` | `contest_admin_metadata.py` |
 | `POST /c/{slug}/admin/metadata` | `edit_metadata_submit` | `slug=` | `contest_admin_metadata.py` |
 | `GET /c/{slug}/admin/users` | `manage_users` | `slug=` | `contest_admin_reports.py` |
-| `GET /c/{slug}/admin/import_export` | `import_export` | `slug=` | `contest_admin_export.py` |
-| `GET /c/{slug}/admin/export-animeitor` | `export_animeitor` | `slug=` | `contest_admin_export.py` (temporary-file stream) |
+| `GET /c/{slug}/admin/export` | `export_page` | `slug=` | `contest_admin_export.py` |
+| `GET /c/{slug}/admin/export/clarifications.pdf` | `export_clarifications_pdf` | `slug=` | `contest_admin_export.py` |
+| `GET /c/{slug}/admin/export/submissions.pdf` | `export_submissions_pdf` | `slug=` | `contest_admin_export.py` |
 | `GET /c/{slug}/admin/export-events` | `export_contest_timeline` | `slug=` | `contest_admin_export.py` |
 | `GET /c/{slug}/admin/users-per-site-report` | `users_per_site_report` | `slug=` | `contest_admin_export.py` |
 | `POST /c/{slug}/admin/booklet` | `request_problem_booklet` | `slug=` | `contest_admin_booklet.py` (HTMX partial) |

@@ -24,7 +24,6 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
 from fastapi_flash import setup_flash
 from httpx import ASGITransport, AsyncClient
 from jinja2 import ChoiceLoader, FileSystemLoader
@@ -35,6 +34,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from shared.enumerations import CustomValidatorActiveState, ProblemValidatorType
 from shared.services.imageprocessing_service import ImageProcessingService
+from tests.web._web_templates import web_templates
 from web.dependencies import ContestAdminContext, get_contest_admin_context
 from web.models.contest import Contest
 from web.models.problem import Problem, ProblemCustomValidator
@@ -105,7 +105,7 @@ def _build_app(session: AsyncSession, contest: Contest, actor: UberAdmin, tmp_pa
     app = FastAPI()
     app.add_middleware(SessionMiddleware, secret_key="test-secret-key")
 
-    templates = Jinja2Templates(directory=REPO_ROOT / "web" / "template")
+    templates = web_templates()
     # Mirror web/main.py so shared/_partials (the image field) resolve.
     templates.env.loader = ChoiceLoader(
         [

@@ -94,8 +94,8 @@ link and unlink; `arena/routes/auth_google_complete.py` for the step that collec
 the date of birth and terms Google cannot supply). The trust model, the gate reuse,
 and the placeholder-password decision are described below under [Google sign-in](#google-sign-in).
 
-Public account creation checks user and guardian email domains against a local
-disposable-domain snapshot before account writes. Guardian replacements use
+Public account creation checks user and guardian email domains against a
+disposable-domain set in Valkey before account writes. Guardian replacements use
 the same policy in `user_email_service.atualizar_email_responsavel`, covering
 pending password and Google signup flows. The normal upstream `domains.txt`
 list is used instead of `domains_strict.txt`: the strict greylist includes
@@ -106,16 +106,15 @@ enumeration. Google-first signup checks canonical email collisions first,
 because Google has verified ownership; an existing account receives linking
 instructions even when its domain is disposable.
 
-The lifespan owns `DisposableEmailService` and its five-minute background
-poller. Snapshot/version publication is atomic in Valkey, downloads are due
-every 72 hours or when the shared snapshot is missing, and a short `SET NX EX`
-lease suppresses duplicate fetches. Checks use a per-process immutable set;
-each worker/replica therefore consumes several MiB for the list. Snapshot
-decoding, domain parsing, and sorting/serialization run in worker
-threads through `asyncio.to_thread`, retaining cached-data validation while
-keeping bulk processing off the request event loop. Failed
-updates retain stale data; a process with no list permits signup and logs the
-degraded state. This pre-creation check is independent of optional paid IPQS
+The lifespan creates `DisposableEmailService`, which schedules one startup
+refresh check and cancels in-flight refresh work at shutdown; there is no
+periodic loop. Each check is one pipelined Valkey round trip. A missing list,
+or one older than 72 hours, schedules a background refresh that the request
+never awaits; a short `SET NX EX` lease suppresses duplicate fetches across
+replicas, and a staging-set `RENAME` publishes atomically. Processes hold no
+copy of the list, and domain parsing runs in a worker thread through
+`asyncio.to_thread`. Failed updates retain the stale list; with Valkey or the
+list unavailable, signup is permitted and the degraded state is logged. This pre-creation check is independent of optional paid IPQS
 reputation analysis, which still runs after signup. See
 [Arena services](../arena/docs/SERVICES.md#disposable_email_servicepy) and
 [Valkey state](VALKEY_CACHING.md#what-is-not-a-cache) for refresh and fallback

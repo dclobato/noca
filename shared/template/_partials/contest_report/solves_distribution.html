@@ -1,0 +1,48 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+<section class="w-100">
+    {{ section_heading("pie_chart", accept_label ~ " Solves Distribution by Problem", "report2-caption") }}
+    {% call caption_collapse("report2-caption") %}
+        <p class="text-muted small mb-3">
+            How many distinct teams solved each problem — unlike Runs Distribution above,
+            a team that submits {{ accept_label }} more than once to the same problem (a
+            cleaner rewrite, a second language) is still counted once here. % Total is each
+            problem's share of all solves in the contest (sums to 100%).
+        </p>
+    {% endcall %}
+    <div class="overflow-auto d-flex justify-content-center noca-report-table">
+        <table class="table  table-bordered table-hover align-middle mb-0 w-auto">
+            <thead class="noca-reports-thead">
+                <tr>
+                    <th></th>
+                    {% for row in r.accepted_distribution %}<th class="text-center">{{ problem_cell(row.problem) }}</th>{% endfor %}
+                    <th class="text-end noca-col-6">Total</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <th class="text-nowrap">Teams Solved</th>
+                    {% for row in r.accepted_distribution %}<td class="text-end">{{ row.count }}</td>{% endfor %}
+                    <td class="text-end fw-semibold">{{ r.accepted_distribution | sum(attribute="count") }}</td>
+                </tr>
+                <tr>
+                    <th class="text-nowrap">% Total</th>
+                    {% for row in r.accepted_distribution %}
+                        <td class="text-end">{{ "%.2f"|format(row.pct) }}%</td>
+                    {% endfor %}
+                    <td class="text-end fw-semibold">100.00%</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+    <div id="chart-accepted-dist" class="noca-reports-pie-chart">
+        <p class="text-muted small text-center noca-chart-placeholder">
+            Chart unavailable — the table above has the same figures.
+        </p>
+    </div>
+</section>

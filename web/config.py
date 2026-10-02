@@ -463,7 +463,7 @@ class Settings(RenderProducerSettings):
     ADMIN_EXPORT_RATE_LIMIT_ENABLED: bool = Field(
         default=True,
         validation_alias="NOCA_WEB_ADMIN_EXPORT_RATE_LIMIT_ENABLED",
-        description="Enable the per-actor budget on contest-admin exports (package, Animeitor, timeline, users).",
+        description="Enable the per-actor budget on contest-admin exports (package, timeline, users).",
     )
     ADMIN_EXPORT_RATE_LIMIT_MAX_REQUESTS: int = Field(
         default=20,

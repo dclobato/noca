@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -21,14 +20,11 @@ from arena.services.admin_problem_interaction_service import list_interactions
 from arena.services.problem_browse_service import AuthorInfo
 from arena.version import APP_VERSION
 from shared.enumerations import ProblemValidatorType
+from shared.services.render_pdf import RenderPdfError, ensure_render_pdf
 from shared.services.render_problem_image import render_problem_image
-from shared.services.render_queue import RenderQueueUnavailableError, enqueue_render, render_error
 from shared.services.render_spool import RenderJobSpec, RenderSpool, RenderTemplate
 from shared.services.testcase_files import read_testcase_full
 from shared.services.valkey_service import ValkeyRuntime
-
-_MAX_WAIT_SECONDS = 30
-_POLL_INTERVAL_SECONDS = 1
 
 
 class ProblemPrintError(RuntimeError):
@@ -143,22 +139,7 @@ async def ensure_problem_pdf(
     Raises:
         ProblemPrintError: On a queue outage, rendering failure, or timeout.
     """
-    render_hash = spec.render_hash
-    cached = await anyio.to_thread.run_sync(spool.cached_pdf, render_hash)
-    if cached is not None:
-        return cached
     try:
-        async with asyncio.timeout(min(ttl_seconds, _MAX_WAIT_SECONDS)):
-            await anyio.to_thread.run_sync(spool.materialize, spec)
-            await enqueue_render(runtime, render_hash, ttl_seconds=ttl_seconds)
-            while True:
-                cached = await anyio.to_thread.run_sync(spool.cached_pdf, render_hash)
-                if cached is not None:
-                    return cached
-                if await render_error(runtime, render_hash):
-                    raise ProblemPrintError("The problem PDF could not be rendered. Please try again.")
-                await asyncio.sleep(_POLL_INTERVAL_SECONDS)
-    except RenderQueueUnavailableError as exc:
-        raise ProblemPrintError("PDF rendering is temporarily unavailable. Please try again.") from exc
-    except TimeoutError as exc:
-        raise ProblemPrintError("The problem PDF is still being generated. Please try again shortly.") from exc
+        return await ensure_render_pdf(runtime, spool, spec, ttl_seconds=ttl_seconds, label="problem PDF")
+    except RenderPdfError as exc:
+        raise ProblemPrintError(str(exc)) from exc

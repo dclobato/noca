@@ -4,10 +4,12 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""Reusable SQLAlchemy Core query fragments for Arena submission judgments.
+"""Reusable SQLAlchemy Core query fragments for Arena judgments and class membership.
 
 Centralizes query idioms that several Arena consumers would otherwise open-code,
-keeping the "active judgment" definition in one place so callers cannot drift.
+keeping the "active judgment" and "active class member" definitions in one place
+so callers -- the Arena web services and the rating worker's badge rules -- cannot
+drift.
 """
 
 from __future__ import annotations
@@ -18,8 +20,8 @@ from typing import Any, cast
 from sqlalchemy import ColumnElement, Select, and_, func, select
 from sqlalchemy.sql.selectable import Join, Subquery
 
-from shared.db_schema.arena import arena_submission_judgments, arena_submissions
-from shared.enumerations import JudgmentStatus, Verdict
+from shared.db_schema.arena import arena_class_memberships, arena_submission_judgments, arena_submissions
+from shared.enumerations import ArenaClassMembershipStatus, JudgmentStatus, Verdict
 
 _SUPERSEDED = JudgmentStatus.SUPERSEDED.value
 
@@ -81,6 +83,38 @@ def active_arena_judgment_subquery() -> Subquery:
         .where(arena_submission_judgments.c.status != _SUPERSEDED)
         .group_by(arena_submission_judgments.c.submission_id)
         .subquery()
+    )
+
+
+def active_class_members_subquery() -> Select[tuple[str, str]]:
+    """Return a select of ``(class_id, user_id)`` currently-active memberships.
+
+    The current status for a (class, user) pair is the row with the latest
+    ``event_date``; this resolves it portably without window functions.
+
+    Returns:
+        Select: Yields one ``(class_id, user_id)`` row per active membership.
+    """
+    latest = (
+        select(
+            arena_class_memberships.c.class_id.label("class_id"),
+            arena_class_memberships.c.user_id.label("user_id"),
+            func.max(arena_class_memberships.c.event_date).label("max_date"),
+        )
+        .group_by(arena_class_memberships.c.class_id, arena_class_memberships.c.user_id)
+        .subquery()
+    )
+    return (
+        select(arena_class_memberships.c.class_id, arena_class_memberships.c.user_id)
+        .select_from(
+            arena_class_memberships.join(
+                latest,
+                (arena_class_memberships.c.class_id == latest.c.class_id)
+                & (arena_class_memberships.c.user_id == latest.c.user_id)
+                & (arena_class_memberships.c.event_date == latest.c.max_date),
+            )
+        )
+        .where(arena_class_memberships.c.status == ArenaClassMembershipStatus.ACTIVE.value)
     )
 
 

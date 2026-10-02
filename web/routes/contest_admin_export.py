@@ -4,21 +4,26 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-from fastapi import APIRouter, Depends, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from fastapi_flash import FlashCategory, FlashDep
+import logging
+from typing import Annotated
 
-from shared.services.problem_package.upload import OwnedTemporaryFileResponse, temporary_package_path
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, Response
+
+from shared.services.render_pdf import RenderPdfError, ensure_render_pdf
+from shared.services.render_spool import RenderSpool
 from web.config import settings
 from web.dependencies import ContestAdminContext, get_contest_admin_context
 from web.routes.contest_admin_helpers import _html
+from web.services.contest_records_pdf_service import RecordsKind, build_contest_records_spec
 from web.services.export_rate_limit import web_admin_export_rate_limit
 
 router = APIRouter(prefix="/c/{slug}/admin", tags=["contest_admin"])
+logger = logging.getLogger(__name__)
 
 
-@router.get("/import_export", response_class=HTMLResponse)
-async def import_export(
+@router.get("/export", name="export_page", response_class=HTMLResponse)
+async def export_page(
     request: Request,
     ctx: ContestAdminContext = Depends(get_contest_admin_context),
 ) -> HTMLResponse:
@@ -26,39 +31,75 @@ async def import_export(
     return _html(
         templates.TemplateResponse(
             request,
-            "admin/import_export.html",
+            "admin/export.html",
             {
                 "current_user": ctx.actor,
                 "contest": ctx.contest,
+                "pdf_configured": settings.SPOOL_DIR is not None,
             },
         )
     )
 
 
-@router.get("/export-animeitor", name="export_animeitor", dependencies=[Depends(web_admin_export_rate_limit)])
-async def export_animeitor(
-    request: Request,
-    flash: FlashDep,
-    ctx: ContestAdminContext = Depends(get_contest_admin_context),
-) -> Response:
-    """Download a ZIP file compatible with the maratona-animeitor consumer."""
-    from web.services.animeitor_export_service import AnimeitorExportError, write_animeitor_zip
-
+async def _records_pdf(request: Request, ctx: ContestAdminContext, kind: RecordsKind) -> FileResponse:
+    """Snapshot authorized records, release the transaction, and await the renderer."""
+    if ctx.contest.upcoming:
+        raise HTTPException(status_code=403, detail="Reports are only available after the contest starts.")
+    if settings.SPOOL_DIR is None:
+        raise HTTPException(status_code=503, detail="PDF rendering is not configured.")
+    spec = await build_contest_records_spec(ctx.session, ctx.contest, kind, brand_name=settings.BRAND_NAME)
+    filename = f"{ctx.contest.login_slug}-{kind}.pdf"
+    await ctx.session.rollback()
     try:
-        with temporary_package_path() as destination:
-            filename = await write_animeitor_zip(ctx.session, ctx.contest, destination)
-    except AnimeitorExportError as exc:
-        flash(str(exc), FlashCategory.DANGER)
-        return RedirectResponse(
-            url=str(request.url_for("import_export", slug=ctx.contest.login_slug)),
-            status_code=303,
+        path = await ensure_render_pdf(
+            request.app.state.valkey_runtime,
+            RenderSpool(settings.SPOOL_DIR),
+            spec,
+            ttl_seconds=settings.RENDER_JOB_TTL_SECONDS,
+            label=f"{kind} PDF",
         )
-
-    return OwnedTemporaryFileResponse(
-        destination,
-        media_type="application/zip",
+    except RenderPdfError as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "5"}) from exc
+    except OSError:
+        logger.exception("Contest %s PDF failed on the render spool", kind)
+        raise HTTPException(
+            status_code=503,
+            detail="The report PDF is temporarily unavailable.",
+            headers={"Retry-After": "5"},
+        ) from None
+    return FileResponse(
+        path,
+        media_type="application/pdf",
         filename=filename,
+        content_disposition_type="inline",
+        headers={"Cache-Control": "private, no-store"},
     )
+
+
+@router.get(
+    "/export/clarifications.pdf",
+    name="export_clarifications_pdf",
+    response_class=FileResponse,
+    dependencies=[Depends(web_admin_export_rate_limit)],
+)
+async def clarifications_pdf(
+    request: Request, ctx: Annotated[ContestAdminContext, Depends(get_contest_admin_context)]
+) -> FileResponse:
+    """Open every contest clarification and announcement as an administrative PDF."""
+    return await _records_pdf(request, ctx, "clarifications")
+
+
+@router.get(
+    "/export/submissions.pdf",
+    name="export_submissions_pdf",
+    response_class=FileResponse,
+    dependencies=[Depends(web_admin_export_rate_limit)],
+)
+async def submissions_pdf(
+    request: Request, ctx: Annotated[ContestAdminContext, Depends(get_contest_admin_context)]
+) -> FileResponse:
+    """Open all team submissions and their current judging decisions as a PDF."""
+    return await _records_pdf(request, ctx, "submissions")
 
 
 @router.get("/export-events", name="export_contest_timeline", dependencies=[Depends(web_admin_export_rate_limit)])

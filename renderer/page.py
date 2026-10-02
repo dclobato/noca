@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -97,6 +98,7 @@ def build_page(spec: RenderJobSpec) -> str:
         color=_safe_color(spec.data.get("color")),
         image=_embedded_image(spec),
         samples_stacked=samples_need_stacking(spec.data.get("samples")),
+        generated_at=datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
     )
 
 

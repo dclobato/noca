@@ -1,0 +1,97 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+<section class="w-100">
+  {% set performance_min_teams = 30 %}
+  {% if r.performance.active_team_count < performance_min_teams %}
+    {{ plain_heading('leaderboard', 'Performance') }}
+    <div class="text-center text-muted py-4">
+      {{ render_icon(icon="groups", classes=["display-6", "d-block", "mb-2"]) }}
+      <p class="mb-0">
+        Performance data only makes sense with a large enough field, so it is
+        hidden below {{ performance_min_teams }} active teams. This scope has
+        {{ r.performance.active_team_count }} active team{{ 's' if r.performance.active_team_count != 1 else '' }}.
+      </p>
+    </div>
+  {% else %}
+    {{ section_heading('leaderboard', 'Performance', 'performance-caption') }}
+    {% call caption_collapse("performance-caption") %}
+      <p class="text-muted small mb-3">
+        How the {{ r.performance.active_team_count }} active team{{ 's' if r.performance.active_team_count != 1 else '' }}
+        (at least one submission) performed overall — the same population as the
+        Active Teams highlight above. Penalty follows the contest's own scoring rules
+        (each solved problem's solve-minute plus its penalizing attempts ×
+        {{ contest.wa_penalty }}); a team that solved nothing contributes 0 to both
+        distributions below.
+      </p>
+    {% endcall %}
+    <div class="noca-report-highlights mb-4">
+      <div class="noca-report-highlight-card">
+        {{ render_icon(icon="check_circle", classes="noca-report-highlight-icon") }}
+        <div class="noca-report-highlight-body">
+          <span class="noca-report-highlight-value">
+            {{ numval(r.performance.solved_summary.mean if r.performance.solved_summary else none, 2) }}
+          </span>
+          <span class="noca-report-highlight-label">Avg Problems Solved</span>
+        </div>
+      </div>
+      <div class="noca-report-highlight-card">
+        {{ render_icon(icon="check_circle", classes="noca-report-highlight-icon") }}
+        <div class="noca-report-highlight-body">
+          <span class="noca-report-highlight-value">
+            {{ numval(r.performance.solved_summary.median if r.performance.solved_summary else none, 1) }}
+          </span>
+          <span class="noca-report-highlight-label">Median Problems Solved</span>
+        </div>
+      </div>
+      <div class="noca-report-highlight-card noca-report-highlight-card--brand">
+        {{ render_icon(icon="military_tech", classes="noca-report-highlight-icon") }}
+        <div class="noca-report-highlight-body">
+          <span class="noca-report-highlight-value">
+            {% if r.performance.top_10pct_solved is none %}
+              <span class="text-muted">-</span>
+            {% else %}
+              {{ r.performance.top_10pct_solved }}
+            {% endif %}
+          </span>
+          <span class="noca-report-highlight-label">Solved to be Top 10%</span>
+        </div>
+      </div>
+      <div class="noca-report-highlight-card">
+        {{ render_icon(icon="timer", classes="noca-report-highlight-icon") }}
+        <div class="noca-report-highlight-body">
+          <span class="noca-report-highlight-value">
+            {{ mins(r.performance.penalty_summary.mean if r.performance.penalty_summary else none) }}
+          </span>
+          <span class="noca-report-highlight-label">Avg Penalty</span>
+        </div>
+      </div>
+      <div class="noca-report-highlight-card">
+        {{ render_icon(icon="timer", classes="noca-report-highlight-icon") }}
+        <div class="noca-report-highlight-body">
+          <span class="noca-report-highlight-value">
+            {{ mins(r.performance.penalty_summary.median if r.performance.penalty_summary else none) }}
+          </span>
+          <span class="noca-report-highlight-label">Median Penalty</span>
+        </div>
+      </div>
+    </div>
+    <div class="noca-report-distribution">
+      <h3 class="h6 fw-semibold text-center mb-2">Active Teams by Problems Solved</h3>
+      <div id="chart-solved-histogram" class="noca-report-distribution-chart">
+        <p class="text-muted small text-center noca-chart-placeholder">Chart unavailable. Reload the page to try again.</p>
+      </div>
+      <p class="text-muted small text-center mb-0">
+        Min {{ r.performance.solved_summary.minimum }} ·
+        Q1 {{ "%.1f"|format(r.performance.solved_summary.q1) }} ·
+        Median {{ "%.1f"|format(r.performance.solved_summary.median) }} ·
+        Q3 {{ "%.1f"|format(r.performance.solved_summary.q3) }} ·
+        Max {{ r.performance.solved_summary.maximum }}
+      </p>
+    </div>
+  {% endif %}
+</section>

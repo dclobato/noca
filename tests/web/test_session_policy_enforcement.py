@@ -24,7 +24,6 @@ from typing import cast
 
 import pytest
 from fastapi import Depends, FastAPI, Request
-from fastapi.templating import Jinja2Templates
 from fastapi_flash import FlashService, setup_flash
 from httpx import ASGITransport, AsyncClient
 from jwtservice import JWTService, load_token_config_from_dict
@@ -35,6 +34,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from shared.db_schema import users as users_t
 from shared.enumerations import RoleEnum
 from shared.services.geolocation import GeolocationDetails, GeolocationIP
+from tests.web._web_templates import web_templates
 from web.config import settings
 from web.dependencies import enforce_web_default_auth, get_request_user
 from web.middleware.auth_token_refresh import AuthTokenRefreshMiddleware
@@ -61,7 +61,7 @@ def _build_app(session: AsyncSession) -> tuple[FastAPI, AuthenticationService]:
     app.add_middleware(SessionMiddleware, secret_key="test-secret-key")
     app.add_middleware(AuthTokenRefreshMiddleware)
 
-    templates = Jinja2Templates(directory="web/template")
+    templates = web_templates()
     setup_flash(templates)
     app.state.templates = templates
 

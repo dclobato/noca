@@ -1,0 +1,97 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta name="description"
+              content="{{ fields.title }} — complete contest records">
+        <meta name="keywords"
+              content="contest, report, clarifications, submissions">
+        <title>{{ fields.title }}</title>
+        <link rel="stylesheet" href="/static/vendor/noca-fonts.css">
+        <link rel="stylesheet" href="/renderer/print.css">
+        <link rel="stylesheet" href="/renderer/contest-records.css">
+        <script src="/renderer/print.js" defer></script>
+    </head>
+    <body class="noca-print noca-records-{{ data.kind }}">
+        <main>
+            <header class="noca-records-header">
+                <h1>{{ fields.title }}</h1>
+                <p>
+                    All sites · {{ data.rows | length }} record{{ "s" if data.rows | length != 1 else "" }} · Generated {{ generated_at }}
+                </p>
+                <p>Times are relative to the contest start, in minutes:seconds.</p>
+            </header>
+            {% if data.kind == "clarifications" %}
+                {% for row in data.rows %}
+                    <article class="noca-records-clarification">
+                        <header>
+                            <h2>{{ "Announcement" if row.announcement else "Clarification" }} #{{ loop.index }}</h2>
+                            <p class="noca-records-id">ID: {{ row.id }}</p>
+                            <p>{{ row.time }} · {{ "Published by" if row.announcement else "Asked by" }}: {{ row.author }}</p>
+                            <p>
+                                Problem: {{ row.problem }} · {{ "Public" if row.public else "Private" }}
+                                {% if row.hidden %}· Hidden{% endif %}
+                            </p>
+                        </header>
+                        {% if row.announcement %}
+                            <p class="noca-records-text">{{ row.answer if row.answer is not none else row.question }}</p>
+                        {% else %}
+                            <h3>Question</h3>
+                            <p class="noca-records-text">{{ row.question }}</p>
+                            <h3>
+                                Answer
+                                {% if row.answer is not none %}· {{ row.answered_time }} · {{ row.answered_by }}{% endif %}
+                            </h3>
+                            <p class="noca-records-text">{{ row.answer if row.answer is not none else "No answer recorded" }}</p>
+                        {% endif %}
+                    </article>
+                {% else %}
+                    <p>No clarifications or announcements recorded.</p>
+                {% endfor %}
+            {% else %}
+                <p>
+                    Decisions belong to the current active judgment. Earlier rejudgings are excluded.
+                    Pending means no verdict recorded; Not applicable means the stage was not required or used.
+                </p>
+                <table class="noca-records-table">
+                    <thead>
+                        <tr>
+                            {% for label in ["Run ID", "Time", "Problem", "Language", "Team", "AutoJudge", "Judge 1", "Judge 2", "Chief judge", "Final"] %}
+                                <th scope="col">{{ label }}</th>
+                            {% endfor %}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in data.rows %}
+                            <tr>
+                                <td class="noca-records-id">{{ row.id }}</td>
+                                <td>{{ row.time }}</td>
+                                <td>{{ row.problem }}</td>
+                                <td>{{ row.language }}</td>
+                                <td>{{ row.team }}</td>
+                                <td>
+                                    {{ row.autojudge }}<span class="noca-records-status">{{ row.status }}</span>
+                                </td>
+                                <td class="noca-records-decisions">{{ row.judge1 }}</td>
+                                <td class="noca-records-decisions">{{ row.judge2 }}</td>
+                                <td class="noca-records-decisions">{{ row.chief }}</td>
+                                <td>{{ row.final }}</td>
+                            </tr>
+                        {% else %}
+                            <tr>
+                                <td colspan="10">No team submissions recorded.</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            {% endif %}
+        </main>
+    </body>
+</html>

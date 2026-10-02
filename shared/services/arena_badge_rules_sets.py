@@ -15,6 +15,11 @@ leaving a pair with two holders.
 
 A user can win several pairs and a badge row can name only one submission. The
 canonical anchor is the earliest winning submission by ``(created_at, id)``.
+
+Only submissions from users whose membership in the set's class is currently
+ACTIVE are ranked. Submitting through a set already requires that membership,
+but it can be REMOVED later; the next full pass then moves the badge to the
+next-ranked active member, as a rejudge would.
 """
 
 from __future__ import annotations
@@ -31,7 +36,7 @@ from shared.db_schema.arena import arena_submissions as _submissions
 from shared.enumerations import ArenaBadge
 from shared.services.arena_badge_data import AcEvent, ac_join, as_utc
 from shared.services.arena_badge_writer import BadgeAwards
-from shared.services.arena_query_helpers import active_arena_judgment_subquery
+from shared.services.arena_query_helpers import active_arena_judgment_subquery, active_class_members_subquery
 
 
 async def award_first_to_hand_in(session: AsyncSession, events: list[AcEvent]) -> BadgeAwards:
@@ -184,8 +189,9 @@ async def _mapped_pairs(session: AsyncSession, pairs: set[tuple[str, str]]) -> s
 
 
 async def _load_set_ac_rows(session: AsyncSession, set_ids: set[str], problem_ids: set[str]) -> Sequence[Any]:
-    """Load Accepted submissions tied to the affected problem-set/problem pairs."""
+    """Load active members' Accepted submissions tied to the affected set/problem pairs."""
     active = active_arena_judgment_subquery()
+    members = active_class_members_subquery().subquery()
     return (
         await session.execute(
             select(
@@ -195,7 +201,15 @@ async def _load_set_ac_rows(session: AsyncSession, set_ids: set[str], problem_id
                 _submissions.c.id.label("submission_id"),
                 _submissions.c.created_at,
             )
-            .select_from(ac_join(active))
+            .select_from(
+                ac_join(active)
+                .join(arena_problem_sets, arena_problem_sets.c.id == _submissions.c.problem_set_id)
+                .join(
+                    members,
+                    (members.c.class_id == arena_problem_sets.c.class_id)
+                    & (members.c.user_id == _submissions.c.user_id),
+                )
+            )
             .where(
                 _submissions.c.problem_set_id.in_(set_ids),
                 _submissions.c.problem_id.in_(problem_ids),

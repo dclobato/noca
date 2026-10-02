@@ -21,7 +21,6 @@ from uuid import uuid4
 import pytest
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
 from fastapi_flash import setup_flash
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import update
@@ -32,6 +31,7 @@ from shared.db_schema import submission_judgments as submission_judgments_table
 from shared.enumerations import JudgmentStatus, ProblemValidatorType, RoleEnum, Verdict
 from shared.services.scoreboard_projection import ProblemResult
 from tests.conftest import _make_user
+from tests.web._web_templates import web_templates
 from web.dependencies import ContestContext, get_contest_context
 from web.models.contest import Contest
 from web.models.language import Language
@@ -49,7 +49,7 @@ def _build_app(ctx: ContestContext) -> FastAPI:
     app.add_middleware(SessionMiddleware, secret_key="test-secret-key")
     web_dir = Path(__file__).resolve().parents[2] / "web"
     shared_dir = Path(__file__).resolve().parents[2] / "shared"
-    templates = Jinja2Templates(directory=web_dir / "template")
+    templates = web_templates()
     templates.env.globals.update(
         {
             "app_version": "test",

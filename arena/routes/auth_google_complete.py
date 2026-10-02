@@ -226,7 +226,7 @@ async def arena_google_complete_submit(
         )
 
     if age_status == AgeStatus.NEEDS_PARENTAL_CONSENT:
-        refusal = validate_signup_email(
+        refusal = await validate_signup_email(
             guardian_email, request.app.state.disposable_email_service, field="email_responsavel_legal"
         )
         if refusal is not None:

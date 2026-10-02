@@ -74,6 +74,8 @@ class RenderTemplate(StrEnum):
     DOCUMENT = "document"
     COVER = "cover"
     PROBLEM = "problem"
+    CONTEST_REPORT = "contest_report"
+    CONTEST_RECORDS = "contest_records"
 
 
 class RenderSpoolError(RuntimeError):

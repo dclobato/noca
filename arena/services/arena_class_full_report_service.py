@@ -38,7 +38,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_classes import ArenaClass
 from arena.models.arena_problem_sets import ArenaProblemSet
-from arena.services.arena_class_service import _active_members_subquery
 from arena.services.arena_problem_set_report_service import best_verdict
 from arena.services.arena_problem_set_service import (
     ArenaProblemSetNotFoundError,
@@ -53,6 +52,7 @@ from shared.db_schema.arena import (
     arena_users,
 )
 from shared.enumerations import ArenaRole, Verdict
+from shared.services.arena_query_helpers import active_class_members_subquery
 
 #: Bins in the per-set AC-rate distribution, spanning 0-100% in equal steps.
 HISTOGRAM_BINS = 10
@@ -211,7 +211,7 @@ async def _problem_counts(
 
 async def _active_students(session: AsyncSession, class_id: str) -> list[tuple[str, str, int]]:
     """Return ``(user_id, name, avatar_revision)`` for every active member, by name."""
-    active = _active_members_subquery().subquery()
+    active = active_class_members_subquery().subquery()
     rows = await session.execute(
         select(arena_users.c.id, arena_users.c.nome, arena_users.c.avatar_revision)
         .select_from(active.join(arena_users, arena_users.c.id == active.c.user_id))

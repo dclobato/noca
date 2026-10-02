@@ -105,7 +105,9 @@ browser disconnects. For each job, the worker:
 
 1. Loads the job and builds the page from the named template in
    `renderer/templates/` (`document` for flowing Markdown, `cover` for a title
-   page, `problem` for one contest problem). Jinja escapes every field, every
+   page, `problem` for one contest problem, `contest_report` for contest
+   analytics, and `contest_records` for administrative clarification and
+   submission lists). Jinja escapes every field, every
    data value, and the Markdown body. Arena also uses `problem` for individual
    PDFs, with its public author, affiliation, source, last-update, collection,
    and category metadata. The loader also searches
@@ -122,6 +124,9 @@ browser disconnects. For each job, the worker:
    and, with `number_pages`, the page number bottom right when the PDF has more
    than one page. The footer is drawn after printing rather than by Chromium's
    header/footer templates because only the finished PDF knows its page count.
+   The renderer writes the footer as a pypdf incremental update, preserving
+   Chromium's object IDs, document metadata, and links. This avoids the object
+   count warning a full clone can emit when compared to the original trailer.
 
 `noca-markdown.js` auto-renders `[data-noca-markdown]` containers but discards
 the promise, so a printer couldn't tell when Mermaid and KaTeX finished. The
@@ -146,6 +151,21 @@ problem never mixes both layouts.
 Sample interactions print every protocol line without the shared screen
 transcript's height cap or scrolling. A transcript taller than a page continues
 on subsequent pages, keeping each protocol row together.
+
+Contest reports use a separate A4 landscape template fixed to the light theme.
+The producer supplies report aggregates, chart data, site identity, and
+embedded balloon artwork. The header explicitly identifies **Site: All sites**
+or the selected site name. The renderer includes the same shared report
+partials, stylesheet, and ECharts builders as Web, without importing Web or
+fetching its authenticated routes. `renderer/static/contest-report.js` waits
+for fonts, verifies every chart mounted, freezes charts as PNG images, and
+waits for all images to decode before signalling completion. Chart failures
+fail the job instead of publishing a PDF with placeholders.
+
+Each report section starts on a new page. Charts and table rows stay intact;
+large tables continue with repeated headers. Collapsed explanatory captions
+stay collapsed, matching the initial HTML view. The problem summary places
+its table beside its pie chart to use the landscape page width.
 
 ## Network isolation
 

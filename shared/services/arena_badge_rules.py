@@ -34,7 +34,7 @@ import pytz
 from sqlalchemy import case, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.db_schema.arena import arena_problem_set_problems, arena_problem_solvers
+from shared.db_schema.arena import arena_problem_set_problems, arena_problem_sets, arena_problem_solvers
 from shared.db_schema.arena import arena_submissions as _submissions
 from shared.db_schema.arena import arena_users as _users
 from shared.enumerations import ArenaBadge
@@ -46,7 +46,7 @@ from shared.services.arena_badge_data import (
     timezone_name,
 )
 from shared.services.arena_badge_writer import BadgeAwards
-from shared.services.arena_query_helpers import active_arena_judgment_subquery
+from shared.services.arena_query_helpers import active_arena_judgment_subquery, active_class_members_subquery
 
 _STRIKE_THRESHOLDS: tuple[tuple[int, ArenaBadge], ...] = (
     (3, ArenaBadge.STRIKE_3),
@@ -206,9 +206,16 @@ async def award_problem_counts(session: AsyncSession, events: list[AcEvent]) -> 
 async def award_full_clear(session: AsyncSession, events: list[AcEvent]) -> BadgeAwards:
     """Derive FULL_CLEAR for fully-solved problem sets using precomputed membership.
 
-    Three batch queries replace the per-submission lookups: problem→sets,
-    set→problems, and the affected users' solved problems. Membership is then
-    evaluated in memory for each (user, problem) pair in the batch.
+    Batch queries replace the per-submission lookups: problem→sets (with each
+    set's class), set→problems, the affected users' active class memberships,
+    and their solved problems. Membership is then evaluated in memory for each
+    (user, problem) pair in the batch.
+
+    A set counts only for users whose membership in the set's class is
+    currently ACTIVE. Set problems are also in the public catalogue, so solving
+    them there -- with no membership, or as a member of another class -- does
+    not clear a set the user was never assigned. A membership later REMOVED
+    revokes the badge on the next full pass.
 
     The badge is anchored to the AC that finished the set. That is *not* the
     submission in the batch that triggered the evaluation: membership is judged
@@ -230,14 +237,31 @@ async def award_full_clear(session: AsyncSession, events: list[AcEvent]) -> Badg
     if not user_ids:
         return {}
     problem_sets: dict[str, set[str]] = defaultdict(set)
-    for set_id, problem_id in (
+    set_class: dict[str, str] = {}
+    for set_id, problem_id, class_id in (
         await session.execute(
-            select(arena_problem_set_problems.c.problem_set_id, arena_problem_set_problems.c.problem_id).where(
-                arena_problem_set_problems.c.problem_id.in_(problem_ids)
+            select(
+                arena_problem_set_problems.c.problem_set_id,
+                arena_problem_set_problems.c.problem_id,
+                arena_problem_sets.c.class_id,
             )
+            .select_from(
+                arena_problem_set_problems.join(
+                    arena_problem_sets, arena_problem_sets.c.id == arena_problem_set_problems.c.problem_set_id
+                )
+            )
+            .where(arena_problem_set_problems.c.problem_id.in_(problem_ids))
         )
     ).all():
         problem_sets[problem_id].add(set_id)
+        set_class[set_id] = class_id
+
+    active = active_class_members_subquery().subquery()
+    user_classes: dict[str, set[str]] = defaultdict(set)
+    for class_id, user_id in (
+        await session.execute(select(active.c.class_id, active.c.user_id).where(active.c.user_id.in_(user_ids)))
+    ).all():
+        user_classes[user_id].add(class_id)
 
     set_ids = {sid for sids in problem_sets.values() for sid in sids}
     set_problems: dict[str, set[str]] = defaultdict(set)
@@ -271,7 +295,10 @@ async def award_full_clear(session: AsyncSession, events: list[AcEvent]) -> Badg
     # the user may well have completed first.
     candidate_sets: dict[str, set[str]] = defaultdict(set)
     for event in events:
-        candidate_sets[event.user_id] |= problem_sets.get(event.problem_id, set())
+        classes = user_classes.get(event.user_id, set())
+        candidate_sets[event.user_id] |= {
+            sid for sid in problem_sets.get(event.problem_id, set()) if set_class[sid] in classes
+        }
 
     completing: dict[str, str] = {}
     for user_id, set_ids_in_reach in candidate_sets.items():

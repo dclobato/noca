@@ -26,7 +26,9 @@ worker.
 - **One Shot** Image filename: `oneshot.png`. Description: Solve a problem on
   the first attempt.
 - **Full Clear** Image filename: `fullclear.png`. Description: Solve all
-  problems in at least one problem set.
+  problems in at least one problem set of a class you're an active member of.
+  Solving the same problems in the public catalogue doesn't clear a set you
+  weren't assigned. See [Class membership](#class-membership).
 - **Bug Killer** Image filename: `bugkiller.png`. Description: Get an accepted
   submission immediately after a runtime error on the same problem.
 - **Clean Code** Image filename: `cleancode.png`. Description: Have a solution
@@ -186,10 +188,30 @@ every cycle, and an unconditional write would leave a dead tuple per badge per
 cycle. The table carries per-table autovacuum tuning sized for real movement in
 the badge set, applied by migration `202609100002`.
 
-Removing a student from a class doesn't endanger a badge or its anchor.
-`arena_class_memberships` is an append-only event log, so a removal appends a row
-instead of deleting anything, and the student's submissions keep their
-`problem_set_id`. The badge rules never consult membership at all.
+## Class membership
+
+Full Clear, First to Hand In, and Almost Late reward work on a class's problem
+sets, so they count only users whose membership in the set's class is currently
+`ACTIVE`. `arena_class_memberships` is an append-only event log, and the current
+status of a (class, user) pair is its row with the latest `event_date`. The rules
+resolve it with `active_class_members_subquery()` from
+`shared/services/arena_query_helpers.py`, the same definition the Arena class
+pages use.
+
+- **Full Clear** considers only sets of classes the user is an active member of.
+  Set problems also appear in the public catalogue, and solving them there
+  doesn't clear the set, whether the user belongs to no class or to a different
+  one.
+- **First to Hand In** and **Almost Late** rank only active members'
+  submissions. Submitting through a set already requires an active membership,
+  so this matters when a student is removed after submitting. The badge then
+  moves to the next-ranked active member, as it does after a rejudge.
+
+Removing a student from a class appends a `REMOVED` row; nothing is deleted, and
+the student's submissions keep their `problem_set_id`. The next full pass revokes
+the set badges that the student held through that class. Re-enrolling the
+student restores them on the following full pass. Badges that don't depend on a
+set are unaffected.
 
 Deleting a problem set does clear `arena_submissions.problem_set_id`, which
 leaves the submissions themselves in place. First to Hand In, Almost Late, and

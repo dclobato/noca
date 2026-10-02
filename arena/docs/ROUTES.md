@@ -65,8 +65,8 @@ domain or subdomain returns the signup form with HTTP 422 and a field-specific
 message. `POST /auth/update-parental-email` applies the same check in the
 central guardian-email service before changing consent state or sending mail;
 a refusal redirects to login with an explanatory flash. Resending to an
-unchanged address is unaffected. With no valid domain snapshot, registration
-remains available and the service logs the degraded check.
+unchanged address is unaffected. When Valkey or the published domain list is
+unavailable, registration remains available and the service logs the degraded check.
 
 ## Google sign-in (`arena/routes/auth_google.py`, `arena/routes/auth_google_complete.py`)
 

@@ -43,8 +43,7 @@ _score_service = ScoreboardService()
 edit_metadata = _contest_admin_metadata.edit_metadata
 edit_metadata_submit = _contest_admin_metadata.edit_metadata_submit
 manage_users = _contest_admin_reports.manage_users
-import_export = _contest_admin_export.import_export
-export_animeitor = _contest_admin_export.export_animeitor
+export_page = _contest_admin_export.export_page
 export_contest_timeline = _contest_admin_export.export_contest_timeline
 users_per_site_report = _contest_admin_export.users_per_site_report
 
@@ -53,8 +52,7 @@ __all__ = [
     "edit_metadata",
     "edit_metadata_submit",
     "manage_users",
-    "import_export",
-    "export_animeitor",
+    "export_page",
     "export_contest_timeline",
     "users_per_site_report",
 ]

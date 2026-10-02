@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
 from fastapi_flash import setup_flash
 from httpx import ASGITransport, AsyncClient
 from jwtservice import JWTService, load_token_config_from_dict
@@ -18,6 +17,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from shared.db_schema import contest_languages as contest_languages_table
 from shared.services.geolocation import GeolocationDetails, GeolocationIP
+from tests.web._web_templates import web_templates
 from web.dependencies import ContestContext, get_contest_context
 from web.models.contest import Contest
 from web.models.language import Language
@@ -62,7 +62,7 @@ def _build_app(session: AsyncSession, ctx: ContestContext) -> tuple[FastAPI, Aut
 
     web_dir = Path(__file__).resolve().parents[2] / "web"
     shared_dir = Path(__file__).resolve().parents[2] / "shared"
-    templates = Jinja2Templates(directory=web_dir / "template")
+    templates = web_templates()
     templates.env.globals["app_version"] = "test"
     register_template_globals(templates)
     # `_base.html` resolves the keepalive route on every authenticated page.

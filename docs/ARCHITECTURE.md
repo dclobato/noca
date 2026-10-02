@@ -41,7 +41,8 @@ NOCA is split into ten main runtime modules:
   delivers them through the configured provider at the deployment's own pace
 - `renderer/`: the PDF renderer worker that turns spooled Markdown jobs into A4
   PDFs in headless Chromium, running the shared `noca-markdown.js` pipeline;
-  its consumers are the Web contest problem booklet and Arena problem printing
+  its consumers are Web contest problem booklets and report PDFs, and Arena
+  problem printing
 - `healthmonitor/`: the public health-monitoring FastAPI server that probes the
   other modules through their Valkey worker-presence keys and renders a 30-day
   uptime heatmap dashboard with live per-service statuses
@@ -144,7 +145,7 @@ so deployment operators remain responsible for publishing overrides and the
 mailer's boundary remains unchanged.
 
 PDF rendering crosses the same boundary, with the bytes kept off Valkey. A
-producer (Web today) normalizes what it wants printed into a job directory
+producer (Web or Arena) normalizes what it wants printed into a job directory
 under `NOCA_SPOOL_DIR`, named by a content hash, and pushes only that hash onto
 `render:queue:pending`. The `renderer` worker prints the job in headless
 Chromium and publishes the PDF to the same spool's cache under the same hash.

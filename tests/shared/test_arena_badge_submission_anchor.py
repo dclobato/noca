@@ -216,7 +216,7 @@ async def test_first_to_hand_in_is_anchored_to_the_winning_submission(session: A
     winner = await _new_user(session)
     runner_up = await _new_user(session)
     problem = await _new_problem(session, owner)
-    problem_set = await _new_problem_set(session, [problem])
+    problem_set = await _new_problem_set(session, [problem], members=[winner, runner_up])
     winning = await _submit(session, winner, problem, Verdict.AC, _WEEKDAY_NOON, problem_set_id=problem_set)
     await _submit(
         session,
@@ -310,7 +310,7 @@ async def _earn_many_families(session: AsyncSession) -> tuple[str, set[str]]:
         )
     # A problem set with a passed deadline: FULL_CLEAR, FIRST_TO_HAND_IN, ALMOST_LATE.
     set_problem = await _new_problem(session, owner)
-    problem_set = await _new_problem_set(session, [set_problem], deadline=night + timedelta(days=30))
+    problem_set = await _new_problem_set(session, [set_problem], deadline=night + timedelta(days=30), members=[user])
     await _submit(session, user, set_problem, Verdict.AC, night + timedelta(days=20), problem_set_id=problem_set)
     # A burst of three non-AC verdicts inside the window: LOCO_CODER.
     burst_problem = await _new_problem(session, owner)
@@ -423,7 +423,7 @@ async def test_full_clear_is_anchored_to_the_submission_that_completed_the_set(
     user = await _new_user(session)
     first_problem = await _new_problem(session, owner)
     last_problem = await _new_problem(session, owner)
-    await _new_problem_set(session, [first_problem, last_problem])
+    await _new_problem_set(session, [first_problem, last_problem], members=[user])
     await _submit(session, user, first_problem, Verdict.AC, _WEEKDAY_NOON)
     completing = await _submit(session, user, last_problem, Verdict.AC, _WEEKDAY_NOON + timedelta(hours=1))
 
@@ -443,8 +443,8 @@ async def test_full_clear_prefers_the_set_completed_first_even_when_sets_are_dis
     owner = await _new_user(session)
     user = await _new_user(session)
     a_first, a_last, b_first, b_last = [await _new_problem(session, owner) for _ in range(4)]
-    await _new_problem_set(session, [a_first, a_last])
-    await _new_problem_set(session, [b_first, b_last])
+    await _new_problem_set(session, [a_first, a_last], members=[user])
+    await _new_problem_set(session, [b_first, b_last], members=[user])
     await _submit(session, user, a_first, Verdict.AC, _WEEKDAY_NOON)
     await _submit(session, user, b_first, Verdict.AC, _WEEKDAY_NOON + timedelta(hours=1))
     completing = await _submit(session, user, b_last, Verdict.AC, _WEEKDAY_NOON + timedelta(hours=2))

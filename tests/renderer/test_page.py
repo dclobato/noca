@@ -114,6 +114,11 @@ def test_problem_page_drops_an_invalid_colour() -> None:
     assert "onload" not in html
 
 
+def test_problem_page_outlines_the_colour_dot() -> None:
+    html = build_page(_problem_spec(color="#FFFFFF"))
+    assert 'fill="#FFFFFF" stroke="#000"' in html
+
+
 def test_problem_page_embeds_its_figure_inline() -> None:
     spec = RenderJobSpec(
         RenderTemplate.PROBLEM,

@@ -172,7 +172,9 @@ async def atualizar_email_responsavel(
     usuario = result.scalar_one_or_none()
     if usuario is None:
         return UserServiceResult(status=UserOperationStatus.USER_NOT_FOUND, error_message="User not found")
-    refusal = validate_signup_email(email_responsavel_legal, disposable_email_service, field="email_responsavel_legal")
+    refusal = await validate_signup_email(
+        email_responsavel_legal, disposable_email_service, field="email_responsavel_legal"
+    )
     if refusal is not None:
         refusal.user = usuario
         return refusal
