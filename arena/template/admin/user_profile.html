@@ -655,7 +655,7 @@
                                 <dl class="arena-profile-details">
                                     <dt>AI credit balance</dt>
                                     <dd>
-                                        <span class="fw-semibold fs-5">{{ target_user.ai_backend_credits }}</span>
+                                        <span class="fw-semibold fs-5">{{ target_user.ai_backend_credits or 0 }}</span>
                                         <span class="text-arena-muted ms-1">credits</span>
                                     </dd>
                                     <dt>Personal API key</dt>
@@ -1207,7 +1207,7 @@
                                min="1"
                                value="10"
                                required>
-                        <div class="form-text text-arena-muted">Current balance: {{ target_user.ai_backend_credits }}</div>
+                        <div class="form-text text-arena-muted">Current balance: {{ target_user.ai_backend_credits or 0 }}</div>
                     </div>
                     <div class="modal-footer">
                         <button type="button"

@@ -27,6 +27,9 @@ from sqlalchemy.pool import NullPool
 
 from arena.config import settings
 from arena.database import create_engine, create_session_factory
+from arena.models.arena_user_ai_credits import ArenaUserAiCredits
+from arena.models.arena_user_auth_state import ArenaUserAuthState
+from arena.models.arena_user_rating import ArenaUserRating
 from arena.models.arena_users import ArenaUser
 from shared.app_logging import configure_logging
 from shared.db_schema.custom_types import init_encrypted_string
@@ -67,16 +70,17 @@ async def create_arena_admin(fullname: str, email: str, password: str) -> None:
 
             now = datetime.now(UTC)
             user = ArenaUser()
+            user.rating_state = ArenaUserRating()
+            user.ai_credit_state = ArenaUserAiCredits(ai_backend_credits=0)
+            user.auth_state = ArenaUserAuthState(session_version=1, precisa_trocar_senha=False)
             user.id = str(uuid.uuid4())
             user.nome = fullname
             user.dta_nascimento = now.date().replace(year=now.year - 30)
             user.role = ArenaRole.ARENA_ADMIN
-            user.session_version = 1
             user.consentimento_responsavel = True
             user.dta_consentimento_responsavel = now
             user.usa_2fa = False
             user.com_foto = False
-            user.precisa_trocar_senha = False
             user.created_at = now
             user.updated_at = now
             user.ativo = True

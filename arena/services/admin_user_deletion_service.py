@@ -14,12 +14,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.config import settings
 from arena.services.admin_user_transfer_service import AccountDeletionError, TransferRecipient, transfer_owned_content
+from arena.services.user_auth_state_service import next_session_version_expression
 from arena.services.user_throttle_hash_service import hashes_for_identity
 from shared.db_schema.arena import (
     arena_problem_solvers,
     arena_problem_statistics,
     arena_submission_judgments,
     arena_submissions,
+    arena_user_auth_state,
     arena_user_throttle_hashes,
     arena_username_reservations,
     arena_users,
@@ -43,7 +45,10 @@ USER_REFERENCE_POLICIES: dict[str, tuple[str, str]] = {
     "arena_notifications.user_id": ("CASCADE", "delete"),
     "arena_problems.owner_id": ("RESTRICT", "transfer"),
     "arena_user_google_identities.user_id": ("CASCADE", "delete"),
+    "arena_user_ai_credits.user_id": ("CASCADE", "delete"),
+    "arena_user_auth_state.user_id": ("CASCADE", "delete"),
     "arena_user_rating_history.user_id": ("CASCADE", "delete"),
+    "arena_user_ratings.user_id": ("CASCADE", "delete"),
     "arena_user_reputation.user_id": ("CASCADE", "delete"),
     "arena_user_statistics.user_id": ("CASCADE", "delete"),
     "arena_user_submission_heatmap.user_id": ("CASCADE", "delete"),
@@ -161,13 +166,13 @@ async def delete_account(
     # This belt-and-braces revocation is intentionally in the atomic deletion
     # transaction: rollback restores it, while concurrent writers wait on the
     # locked row and observe the final deletion.
+    await session.execute(update(arena_users).where(arena_users.c.id == user_id).values(ativo=False))
+    # A missing state row must not block a deletion (it is the repair path), so this
+    # plain UPDATE touches zero rows instead of raising.
     await session.execute(
-        update(arena_users)
-        .where(arena_users.c.id == user_id)
-        .values(
-            ativo=False,
-            session_version=arena_users.c.session_version + 1,
-        )
+        update(arena_user_auth_state)
+        .where(arena_user_auth_state.c.user_id == user_id)
+        .values(session_version=next_session_version_expression())
     )
     problem_ids, class_ids, recipients = await transfer_owned_content(
         session,

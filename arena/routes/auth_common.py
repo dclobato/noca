@@ -481,6 +481,11 @@ async def complete_arena_login(
         Response: A 303 to a pending gate, or to the post-login target with the
             ``arena_access_token`` cookie set.
     """
+    if usuario.auth_state is None:
+        logger.error("Login blocked for user %s: no authentication state row", usuario.id)
+        flash("Your account cannot sign in right now. Please contact an administrator.", FlashCategory.DANGER)
+        return _redirect_to(request, "arena_login")
+
     if not usuario.aceitou_termos_privacidade:
         request.session["pending_tos_uid"] = str(usuario.id)
         flash(

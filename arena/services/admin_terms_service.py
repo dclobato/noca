@@ -22,17 +22,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, cast
 
-from sqlalchemy import ColumnElement, CursorResult, func, or_, select, update
+from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_users import ArenaUser
+from arena.services.user_auth_state_service import next_session_version_expression
+from shared.db_schema.arena import arena_user_auth_state
 
-#: Modulus applied to ``session_version``, mirroring
-#: :func:`arena.services.user_service.invalidate_sessions` so a bulk bump and a
-#: single-user bump can never diverge.
-_SESSION_VERSION_MODULUS = 65536
+#: Users per ``session_version`` bump statement; keeps the bind-parameter count far
+#: below the driver limit when a reset clears tens of thousands of accounts.
+_BUMP_CHUNK_SIZE = 10_000
 
 
 @dataclass(frozen=True)
@@ -124,8 +124,9 @@ async def reset_all_acceptances(
     The caller owns the commit, so the audit row it writes lands in the same
     transaction as the reset.
 
-    The update also bumps ``session_version``, invalidating every affected live
-    JWT so the acceptance gate takes effect on the user's next request.
+    The reset also bumps ``session_version`` in ``arena_user_auth_state`` for exactly the
+    accounts it cleared (captured with ``UPDATE ... RETURNING``), invalidating every affected
+    live JWT so the acceptance gate takes effect on the user's next request.
 
     The acting admin is handled separately: their acceptance is **re-dated to
     now** rather than cleared. Clearing it would sign them out of the operation
@@ -141,24 +142,25 @@ async def reset_all_acceptances(
     Returns:
         int: Number of *other* accounts whose acceptance was cleared.
     """
-    values: dict[str, object] = {
-        "aceitou_termos_privacidade": False,
-        "dta_aceitacao_termos_privacidade": None,
-        "session_version": func.mod(
-            func.coalesce(ArenaUser.session_version, 0) + 1,
-            _SESSION_VERSION_MODULUS,
-        ),
-    }
-
+    # Fix the affected set first: clearing the acceptance makes the stale clause stop
+    # matching, so it cannot be re-evaluated afterwards to find whose sessions to revoke.
     stmt = update(ArenaUser).where(_stale_acceptance_clause())
     if actor_user_id is not None:
         stmt = stmt.where(ArenaUser.id != actor_user_id)
-    # ``AsyncSession.execute`` is typed as returning ``Result``; an UPDATE always
-    # yields a ``CursorResult``, which is the only one carrying ``rowcount``.
-    result = cast(
-        "CursorResult[Any]",
-        await session.execute(stmt.values(**values).execution_options(synchronize_session=False)),
+    cleared_ids = list(
+        await session.scalars(
+            stmt.values(aceitou_termos_privacidade=False, dta_aceitacao_termos_privacidade=None)
+            .returning(ArenaUser.id)
+            .execution_options(synchronize_session=False)
+        )
     )
+    for start in range(0, len(cleared_ids), _BUMP_CHUNK_SIZE):
+        chunk = cleared_ids[start : start + _BUMP_CHUNK_SIZE]
+        await session.execute(
+            update(arena_user_auth_state)
+            .where(arena_user_auth_state.c.user_id.in_(chunk))
+            .values(session_version=next_session_version_expression())
+        )
 
     if actor_user_id is not None:
         await session.execute(
@@ -171,4 +173,4 @@ async def reset_all_acceptances(
             .execution_options(synchronize_session=False)
         )
 
-    return int(result.rowcount or 0)
+    return len(cleared_ids)

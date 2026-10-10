@@ -22,7 +22,7 @@ from rating.loops import (
     run_user_rating_loop,
     run_user_stats_loop,
 )
-from shared.db_schema.arena import arena_problem_ratings, arena_users
+from shared.db_schema.arena import arena_problem_ratings, arena_user_ratings
 
 
 @pytest.mark.asyncio
@@ -75,7 +75,7 @@ async def test_startup_rating_loops_run_without_interval_wait(engine, session: A
                 )
             )
             user_updated = await check_session.scalar(
-                select(arena_users.c.dta_rating_update).where(arena_users.c.id == user.id)
+                select(arena_user_ratings.c.dta_rating_update).where(arena_user_ratings.c.user_id == user.id)
             )
         if problem_updated is not None and user_updated is not None:
             break
@@ -124,7 +124,7 @@ async def test_user_rating_loop_waits_for_problem_done(engine, session: AsyncSes
     async with factory() as check_session:
         check_session: _AS
         row_before = await check_session.scalar(
-            select(arena_users.c.dta_rating_update).where(arena_users.c.id == user.id)
+            select(arena_user_ratings.c.dta_rating_update).where(arena_user_ratings.c.user_id == user.id)
         )
     assert row_before is None
 
@@ -141,7 +141,7 @@ async def test_user_rating_loop_waits_for_problem_done(engine, session: AsyncSes
     async with factory() as verify_session:
         verify_session: _AS
         row_after = await verify_session.scalar(
-            select(arena_users.c.dta_rating_update).where(arena_users.c.id == user.id)
+            select(arena_user_ratings.c.dta_rating_update).where(arena_user_ratings.c.user_id == user.id)
         )
     assert row_after is not None
 

@@ -35,6 +35,7 @@ from arena.models.arena_user_google_identity import ArenaUserGoogleIdentity
 from arena.models.arena_users import ArenaUser
 from arena.services import google_identity_service, user_2fa_service, user_service, username_service
 from arena.services.pagination_service import Pagination, PaginationParams, clamp_page
+from arena.services.user_auth_state_service import set_force_password_change
 from arena.services.user_visibility_service import may_have_public_profile
 from shared.enumerations import ArenaRole
 
@@ -278,9 +279,7 @@ async def toggle_force_password_change(usuario: ArenaUser, session: AsyncSession
     if not usuario.precisa_trocar_senha:
         await user_service.marcar_para_trocar_senha(usuario, session)
     else:
-        usuario.precisa_trocar_senha = False
-        usuario.dta_marcacao_troca_senha = None
-        await session.flush()
+        await set_force_password_change(session, usuario, required=False)
         logger.info("Cleared forced password-change flag for %s", usuario.email)
 
 

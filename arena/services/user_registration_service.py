@@ -26,6 +26,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.config import settings
 from arena.email_templates import render_email
+from arena.models.arena_user_ai_credits import ArenaUserAiCredits
+from arena.models.arena_user_auth_state import ArenaUserAuthState
+from arena.models.arena_user_rating import ArenaUserRating
 from arena.models.arena_users import ArenaUser
 from arena.services.disposable_email_service import DisposableEmailService
 from arena.services.signup_email_policy import validate_signup_email
@@ -354,14 +357,13 @@ async def registrar_usuario(
             dta_ativacao_conta=now if ativo else None,
             email_confirmado=email_confirmado,
             dta_validacao_email=now if email_confirmado else None,
-            session_version=0,
-            precisa_trocar_senha=False,
+            # The password setter no longer bumps the version; a new account starts at 1, the value
+            # the setter used to leave behind.
+            auth_state=ArenaUserAuthState(session_version=1, precisa_trocar_senha=False),
             usa_2fa=False,
             com_foto=False,
-            dta_rating_update=None,
-            ai_backend_credits=5,
-            user_rating=0,
-            solved_problems=0,
+            ai_credit_state=ArenaUserAiCredits(ai_backend_credits=5),
+            rating_state=ArenaUserRating(user_rating=0, solved_problems=0),
             created_at=now,
             updated_at=now,
         )

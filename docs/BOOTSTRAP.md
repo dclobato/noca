@@ -501,8 +501,8 @@ becomes healthy after a steward migrated.
 
 ### Renderer bootstrap on the host
 
-The renderer prints Markdown to PDF for the Web problem booklet. Install its
-browser once, then run it:
+The renderer prints Markdown to PDF for Web's problem booklet and contest
+reports, and for Arena problem printing. Install its browser once, then run it:
 
 ```bash
 uv run playwright install chromium
@@ -512,15 +512,16 @@ uv run noca-renderer
 What the worker requires before startup:
 
 - reachable Valkey
-- `NOCA_SPOOL_DIR` set to the same absolute directory Web uses
+- `NOCA_SPOOL_DIR` set to the same absolute directory Web and Arena use
 - a Chromium that can start its sandbox, or `NOCA_RENDERER_CHROMIUM_SANDBOX=false`
   on hosts that can't (for example, Ubuntu 23.10 and later, which restrict
   unprivileged user namespaces; in Docker, use the renderer's seccomp profile
   instead)
 
 The worker has no database connection and doesn't wait for migrations. Web
-doesn't wait for it: while no renderer runs, a requested booklet stays
-**Rendering** until its deadline and then offers to generate again.
+and Arena don't wait for it: while no renderer runs, a requested Web PDF stays
+**Rendering** until its deadline and then offers to generate again, and an
+Arena print request times out with `503`.
 
 ### Host-run worker checklist:
 
@@ -531,7 +532,7 @@ doesn't wait for it: while no renderer runs, a requested booklet stays
 - `NOCA_JUDGE_DOCKER_BASE_URL` matches the daemon you want to use (for `autojudge` only)
 - `NOCA_JUDGE_DOCKER_NETWORK=none` unless you are intentionally debugging (for `autojudge` only)
 - AI API credentials are set (for `aiassistant` only)
-- Playwright Chromium is installed and `NOCA_SPOOL_DIR` matches Web (for `renderer` only)
+- Playwright Chromium is installed and `NOCA_SPOOL_DIR` matches Web and Arena (for `renderer` only)
 
 ### Pytest integration markers
 

@@ -750,7 +750,7 @@
                                 <dl class="arena-profile-details">
                                     <dt>AI Credit Balance</dt>
                                     <dd>
-                                        <span class="fw-semibold fs-5">{{ current_user.ai_backend_credits }}</span>
+                                        <span class="fw-semibold fs-5">{{ current_user.ai_backend_credits or 0 }}</span>
                                         <span class="text-arena-muted ms-1">credits</span>
                                     </dd>
                                     <dt>Personal API Key</dt>

@@ -220,6 +220,40 @@ every affected session at once. The choice is per reset because a terms change
 that merely clarifies wording does not warrant signing an entire user base out
 mid-submission, while one that changes what users consent to does.
 
+## Authentication state
+
+`ultimo_login`, `ultimo_otp`, `session_version`, `precisa_trocar_senha` and
+`dta_marcacao_troca_senha` live in `arena_user_auth_state`, a 1:1 table with `arena_users`
+(PK = FK, `ON DELETE CASCADE`), so logins, OTP use, session invalidation and the forced-change
+flag never advance `arena_users.updated_at`. Password, 2FA configuration, permissions and
+profile edits still do. `ArenaUser.auth_state` loads with `selectin` (a joined load would turn
+`SELECT ... FOR UPDATE` into an outer join PostgreSQL rejects) and same-named attribute proxies
+keep reads working.
+
+The row is created with the account (registration, Google signup, seed scripts). A user without it
+cannot sign in and no session of theirs validates; nothing creates it implicitly, and admin pages
+still list and delete such an account so it can be repaired. `session_version` bumps are atomic
+SQL increments, and the password change writes the hash and the state in one transaction through
+`user_auth_state_service.apply_password_change`. OTP replay detection locks the row, so two
+concurrent requests with the same code cannot both succeed. OTP validation also re-reads the
+account under those locks: a login that began before an administrator disabled 2FA or revoked
+sessions is rejected, because the pending-2FA token carries the `session_version` the login began
+with (claim `sv`) and the 2FA step compares it with the locked row. Locks are always taken in the
+order account row, then state row, matching deletion and the terms reset.
+
+## AI credit balance
+
+The AI backend credit balance lives in `arena_user_ai_credits`, a 1:1 table with `arena_users`
+(PK = FK, `ON DELETE CASCADE`, `CHECK (ai_backend_credits >= 0)`), so top-ups, consumption and
+refunds never advance `arena_users.updated_at`. `arena_ai_credit_transactions` remains the
+history. Every movement is one atomic SQL statement on the balance row (`UPSERT ... RETURNING`
+for top-ups, `UPDATE ... WHERE balance > 0 RETURNING` for consumption and the worker's
+`UPDATE ... RETURNING` refund) followed by the transaction row in the same database transaction,
+so concurrent movements never lose an update, the account row is locked before the balance (an AI
+review request, a top-up and the worker refund all take that order, so none can deadlock), the last credit is never spent twice, and
+`balance_after` is the value that statement produced. The `aiassistant` worker uses only the
+shared Core table. Registration creates the row with the initial five credits.
+
 ## Administrative lockout resolution
 
 Arena authentication throttle keys contain HMAC-SHA256 account identifiers,

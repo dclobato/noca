@@ -17,12 +17,15 @@ from datetime import UTC, datetime
 from enum import Enum
 
 import pyotp
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from arena.models.arena_user_credentials import MissingAuthStateError
 from arena.models.arena_users import ArenaUser
 from arena.services import backup2fa_service as _backup
 from arena.services.token_service import ArenaTokenAction, JWTService
+from arena.services.user_auth_state_service import lock_auth_state, require_auth_state
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +48,7 @@ class Autenticacao2FA(Enum):
         MISSING_TOKEN: No activation session token was provided.
         INVALID_TOKEN: The activation session token is expired or malformed.
         WRONG_USER: The token belongs to a different user.
+        SESSION_CHANGED: The account's sessions were invalidated after the login began.
         UNKNOWN: An unexpected error occurred.
     """
 
@@ -60,6 +64,7 @@ class Autenticacao2FA(Enum):
     MISSING_TOKEN = 9
     INVALID_TOKEN = 10
     WRONG_USER = 11
+    SESSION_CHANGED = 12
     UNKNOWN = 99
 
 
@@ -184,9 +189,13 @@ async def confirmar_ativacao_2fa(
     if not totp.verify(codigo_confirmacao, valid_window=1):
         return TwoFASetupResult(status=Autenticacao2FA.INVALID_CODE)
     try:
+        auth_state = require_auth_state(usuario)
+    except MissingAuthStateError as exc:
+        raise User2FAError(str(exc)) from exc
+    try:
         usuario.usa_2fa = True
         usuario.otp_secret = secret
-        usuario.ultimo_otp = codigo_confirmacao
+        auth_state.ultimo_otp = codigo_confirmacao
         usuario.dta_mudanca_2fa = _utcnow()
         backup_codes: list[str] | None = None
         if gerar_backup_codes:
@@ -239,10 +248,14 @@ async def desativar_2fa(usuario: ArenaUser, session: AsyncSession) -> TwoFASetup
     if not usuario.usa_2fa:
         return TwoFASetupResult(status=Autenticacao2FA.NOT_ENABLED)
     try:
+        auth_state = require_auth_state(usuario)
+    except MissingAuthStateError as exc:
+        raise User2FAError(str(exc)) from exc
+    try:
         invalidados = await _backup.invalidar_codigos(usuario, session)
         usuario.usa_2fa = False
         usuario.otp_secret = None
-        usuario.ultimo_otp = None
+        auth_state.ultimo_otp = None
         usuario.dta_mudanca_2fa = _utcnow()
         logger.warning("Deactivated 2FA for %s (%d backup codes invalidated)", usuario.email, invalidados)
         return TwoFASetupResult(status=Autenticacao2FA.DISABLED)
@@ -254,6 +267,8 @@ async def validar_codigo_2fa(
     usuario: ArenaUser,
     codigo: str,
     session: AsyncSession,
+    *,
+    expected_session_version: int | None = None,
 ) -> TwoFAValidationResult:
     """Validate a TOTP code or backup code for a user.
 
@@ -263,12 +278,28 @@ async def validar_codigo_2fa(
         usuario: Arena user whose 2FA code is being checked.
         codigo: Code supplied by the user (TOTP or backup).
         session: Active async database session.
+        expected_session_version: ``session_version`` the login began with. When given, a different
+            value under the lock means sessions were invalidated meanwhile and the code is rejected.
 
     Returns:
         TwoFAValidationResult: Includes method used, remaining backup count,
             and any security warnings about low backup code stock.
     """
     warnings: list[str] = []
+    # Lock the account and then its state row, and only then judge anything: a login that began
+    # before an administrator disabled 2FA or revoked sessions holds a stale copy of both. Under
+    # the locks the replay check and the write are serialized too, so two concurrent requests
+    # carrying the same code cannot both pass.
+    try:
+        auth_state = await lock_auth_state(session, usuario)
+    except MissingAuthStateError:
+        logger.error("2FA validation blocked: no authentication state row for user %s", usuario.id)
+        return TwoFAValidationResult(
+            success=False,
+            method_used=Autenticacao2FA.NOT_ENABLED,
+            error_message="Authentication state is unavailable for this account.",
+        )
+    await session.execute(select(ArenaUser).where(ArenaUser.id == usuario.id).execution_options(populate_existing=True))
     if not usuario.usa_2fa or not usuario.otp_secret:
         logger.warning("2FA validation attempted for user without 2FA enabled: %s", usuario.email)
         return TwoFAValidationResult(
@@ -276,7 +307,14 @@ async def validar_codigo_2fa(
             method_used=Autenticacao2FA.NOT_ENABLED,
             error_message="2FA is not enabled for this account.",
         )
-    if codigo == usuario.ultimo_otp:
+    if expected_session_version is not None and auth_state.session_version != expected_session_version:
+        logger.warning("2FA validation rejected for %s: sessions were invalidated during the login", usuario.email)
+        return TwoFAValidationResult(
+            success=False,
+            method_used=Autenticacao2FA.SESSION_CHANGED,
+            error_message="Your sessions were invalidated. Please sign in again.",
+        )
+    if codigo == auth_state.ultimo_otp:
         logger.warning("Replayed 2FA code for %s", usuario.email)
         return TwoFAValidationResult(
             success=False,
@@ -287,7 +325,7 @@ async def validar_codigo_2fa(
     try:
         totp = pyotp.TOTP(usuario.otp_secret)
         if totp.verify(codigo, valid_window=1):
-            usuario.ultimo_otp = codigo
+            auth_state.ultimo_otp = codigo
             backup_count = await _backup.contar_tokens_disponiveis(usuario, session)
             if backup_count == 0:
                 warnings.append("CRITICAL: No backup codes remaining")

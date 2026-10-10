@@ -139,6 +139,11 @@ async def get_current_arena_user(
         logger.warning("LOGIN token references unknown user_id=%s", user_id)
         return None
 
+    if user.auth_state is None:
+        # Fail closed: a session cannot be validated without its session_version.
+        logger.error("LOGIN token rejected: user_id=%s has no authentication state row", user_id)
+        return None
+
     if user.get_token_id() == stored_tid and _user_access_gates_are_clear(user):
         request.state.arena_unread_notification_count = await count_unread_arena_notifications(
             session,

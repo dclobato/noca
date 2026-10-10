@@ -472,7 +472,7 @@ async def arena_submission_detail(
         session, actor=current_user, submission_problem_set_id=submission_problem_set_id
     )
 
-    ai_review_current_balance = current_user.ai_backend_credits
+    ai_review_current_balance = current_user.ai_backend_credits or 0
     ai_review_uses_platform_credit = not bool(current_user.ai_api_key)
     ai_review_request_allowed = not ai_review_uses_platform_credit or ai_review_current_balance > 0
     ai_review_projected_balance = (

@@ -500,6 +500,32 @@ async def test_update_schedule_rejects_past_deadline_without_start(session: Asyn
 
 
 @pytest.mark.asyncio
+async def test_update_schedule_rejects_past_deadline_with_unchanged_past_start(session: AsyncSession) -> None:
+    """An existing past start does not permit changing the deadline to the past."""
+    teacher = await _make_user(session, role=ArenaRole.ARENA_JUDGE)
+    arena_class = await _make_class(session, teacher)
+    problem = await _make_problem(session, teacher)
+    set_id = await _accepting_set(session, teacher, arena_class, problems=[problem])
+    problem_set = await session.get(svc.ArenaProblemSet, set_id)
+    assert problem_set is not None
+    original_deadline = problem_set.deadline
+
+    with pytest.raises(svc.ArenaProblemSetValidationError, match="Deadline must not be in the past"):
+        await svc.update_problem_set_schedule(
+            session,
+            actor_id=teacher.id,
+            actor_role=teacher.role,
+            set_id=set_id,
+            starts_on=problem_set.starts_on,
+            deadline=NOW - timedelta(hours=1),
+            now=NOW,
+        )
+
+    assert problem_set.deadline == original_deadline
+    assert problem_set.membership_frozen_at is None
+
+
+@pytest.mark.asyncio
 async def test_update_schedule_rejects_deadline_after_class_end(session: AsyncSession) -> None:
     teacher = await _make_user(session, role=ArenaRole.ARENA_JUDGE)
     arena_class = await _make_class(session, teacher)
@@ -700,7 +726,7 @@ async def test_closed_set_membership_is_frozen(session: AsyncSession) -> None:
             now=NOW + timedelta(days=2),
         )
 
-    with pytest.raises(svc.ArenaProblemSetValidationError, match="cannot be rescheduled"):
+    with pytest.raises(svc.ArenaProblemSetValidationError, match="Only an administrator can change the deadline"):
         await svc.update_problem_set_schedule(
             session,
             actor_id=teacher.id,

@@ -28,7 +28,7 @@ Reservo-me o direito de, a qualquer tempo, ampliar, modificar ou descontinuar fu
 
 ## 3. Cadastro e Conta do Usuário
 
-O acesso à Plataforma requer cadastro prévio, mediante fornecimento de informações verídicas, precisas e atualizadas. Você é o único responsável pela guarda e confidencialidade de suas credenciais de acesso, comprometendo-se a notificar imediatamente o controlador em caso de uso não autorizado de sua conta por meio do email **daniel ARROBA lobato.org**.
+O acesso à Plataforma requer cadastro prévio, mediante fornecimento de informações verídicas, precisas e atualizadas. Você é o único responsável pela guarda e confidencialidade de suas credenciais de acesso, comprometendo-se a notificar imediatamente o controlador em caso de uso não autorizado de sua conta por meio do email **noca ARROBA lobato.org**.
 
 É **vedado** o cadastro de menores de 13 anos. O Usuário com idade entre 13 e 18 anos deve ter o consentimento de seu responsável legal para utilizar a Plataforma. Esse consentimento pode ser revogado pelo responsável legal a qualquer momento, por meio do link enviado no e-mail de confirmação ou mediante solicitação por e-mail. A revogação **suspende** a conta (o acesso é encerrado de imediato e o Usuário deixa de figurar nas áreas públicas), mas **não exclui** os dados, que permanecem preservados e voltam a ser acessíveis caso o consentimento seja concedido novamente. A exclusão definitiva é um direito distinto, descrito na Política de Privacidade.
 
@@ -68,7 +68,7 @@ Os Problemas desenvolvidos por mim são disponibilizados sob a licença **CC BY-
 
 ### 5.2 Conteúdo de Terceiros
 
-Determinados Problemas foram obtidos de fontes externas conforme a licença aplicável. Caso o detentor de direitos entenda que seu conteúdo está sendo utilizado indevidamente, poderá solicitar remoção pelo e-mail **daniel ARROBA lobato.org**, que será avaliada e realizada em prazo razoável se confirmada a legitimidade.
+Determinados Problemas foram obtidos de fontes externas conforme a licença aplicável. Caso o detentor de direitos entenda que seu conteúdo está sendo utilizado indevidamente, poderá solicitar remoção pelo e-mail **noca ARROBA lobato.org**, que será avaliada e realizada em prazo razoável se confirmada a legitimidade.
 
 ### 5.3 Soluções submetidas pelo Usuário e Integrações de Terceiros
 
@@ -94,7 +94,7 @@ Ao submeter um Problema como contribuição, o Autor concede ao operador da Plat
 
 O Autor declara, ao submeter o Problema, que detém os direitos autorais sobre o conteúdo ou possui autorização do detentor para licenciá-lo nos termos acima. O Autor permanece responsável por quaisquer violações de direitos de terceiros decorrentes de seu conteúdo.
 
-> Para questões relativas à remoção de Problemas por direitos autorais ou revogação de licença, entre em contato pelo e-mail: **daniel ARROBA lobato.org**.
+> Para questões relativas à remoção de Problemas por direitos autorais ou revogação de licença, entre em contato pelo e-mail: **noca ARROBA lobato.org**.
 
 ## 6. Sistema de Avaliação Automática e Inteligência Artificial
 
@@ -118,7 +118,7 @@ Posso remover ou editar qualquer Problema ou conteúdo a qualquer momento por vi
 
 ## 9. Encerramento de Conta e Rescisão
 
-Você pode solicitar a **exclusão da conta** a qualquer momento, por escrito, pelo e-mail **daniel ARROBA lobato.org**.
+Você pode solicitar a **exclusão da conta** a qualquer momento, por escrito, pelo e-mail **noca ARROBA lobato.org**.
 
 Eu posso **suspender ou encerrar** contas que violem estes Termos, sem aviso prévio em casos graves (fraude, ataque, conduta ilegal).
 
@@ -134,4 +134,4 @@ Posso alterar estes Termos a qualque tempo. Os usuários são informados da muda
 
 Estes Termos são regidos pela **legislação brasileira**. O foro competente para dirimir quaisquer controvérsias será o da **Comarca de São José do Rio Preto, Estado de SP**.
 
-Para qualquer comunicação, utilize o e-mail: **daniel ARROBA lobato.org**.
+Para qualquer comunicação, utilize o e-mail: **noca ARROBA lobato.org**.

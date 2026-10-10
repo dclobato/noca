@@ -50,6 +50,8 @@ from math import exp, log
 
 from relative_datetime import DateTimeUtils
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.db_schema.arena import arena_affiliation_rating_history as _arena_affiliation_rating_history
@@ -60,6 +62,7 @@ from shared.db_schema.arena import arena_problem_solvers as _arena_problem_solve
 from shared.db_schema.arena import arena_problems as _arena_problems
 from shared.db_schema.arena import arena_submissions as _arena_submissions
 from shared.db_schema.arena import arena_user_rating_history as _arena_user_rating_history
+from shared.db_schema.arena import arena_user_ratings as _arena_user_ratings
 from shared.db_schema.arena import arena_users as _arena_users
 from shared.services.arena_account_lifecycle import lock_arena_derived_data
 from shared.services.arena_difficulty_display import MIN_ATTEMPTS_FOR_DISPLAY
@@ -652,8 +655,9 @@ async def rate_user(*, session: AsyncSession, user_id: str) -> None:
 
     Reads all problems solved by the user from ``arena_problem_solvers`` except
     problems owned by that same user, sums exponential point values based on
-    current problem difficulties, and updates ``user_rating``,
-    ``solved_problems``, and ``dta_rating_update``.
+    current problem difficulties, and upserts ``user_rating``,
+    ``solved_problems``, and ``dta_rating_update`` into ``arena_user_ratings``
+    without touching the streak columns or the ``arena_users`` row.
 
     Users with no solved problems receive score 0 and solved_problems 0.
     Does **not** commit; caller is responsible for the transaction.
@@ -682,14 +686,12 @@ async def rate_user(*, session: AsyncSession, user_id: str) -> None:
 
     now = datetime.now(UTC)
     rounded_score = round(score)
+    insert = sqlite_insert if session.bind is not None and session.bind.dialect.name == "sqlite" else pg_insert
+    values = {"user_rating": rounded_score, "solved_problems": solved_count, "dta_rating_update": now}
     await session.execute(
-        update(_arena_users)
-        .where(_arena_users.c.id == user_id)
-        .values(
-            user_rating=rounded_score,
-            solved_problems=solved_count,
-            dta_rating_update=now,
-        )
+        insert(_arena_user_ratings)
+        .values(user_id=user_id, **values)
+        .on_conflict_do_update(index_elements=["user_id"], set_=values)
     )
     if await _should_record_history(
         session,
@@ -765,11 +767,13 @@ async def rate_affiliation(*, session: AsyncSession, affiliation_id: str, f: flo
     rows = (
         await session.execute(
             select(
-                _arena_users.c.user_rating,
-                _arena_users.c.solved_problems,
-            ).where(
+                _arena_user_ratings.c.user_rating,
+                _arena_user_ratings.c.solved_problems,
+            )
+            .select_from(_arena_users.join(_arena_user_ratings, _arena_user_ratings.c.user_id == _arena_users.c.id))
+            .where(
                 _arena_users.c.affiliation_id == affiliation_id,
-                _arena_users.c.user_rating.is_not(None),
+                _arena_user_ratings.c.user_rating.is_not(None),
                 _arena_users.c.ranking_visible.is_(True),
             )
         )

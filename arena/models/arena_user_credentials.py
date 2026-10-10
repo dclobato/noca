@@ -15,8 +15,23 @@ assigning to them has side effects beyond the column being written.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy.orm import Mapped
+
+if TYPE_CHECKING:
+    from arena.models.arena_user_auth_state import ArenaUserAuthState
+
+
+class MissingAuthStateError(RuntimeError):
+    """Raised when a user has no ``arena_user_auth_state`` row.
+
+    Authentication and session validation must fail closed instead of assuming
+    default values such as ``session_version = 0``.
+    """
+
+    def __init__(self, user_id: str | None) -> None:
+        super().__init__(f"Arena user {user_id} has no authentication state row")
 
 
 def _utcnow() -> datetime:
@@ -37,9 +52,7 @@ class ArenaUserCredentialsMixin:
     password_hash: Mapped[str]
     password_is_placeholder: Mapped[bool]
     dta_ultima_alteracao_senha: Mapped[datetime | None]
-    precisa_trocar_senha: Mapped[bool]
-    dta_marcacao_troca_senha: Mapped[datetime | None]
-    session_version: Mapped[int]
+    auth_state: Mapped[ArenaUserAuthState | None]
     _otp_secret: Mapped[str | None]
     _ai_api_key: Mapped[str | None]
 
@@ -104,10 +117,14 @@ class ArenaUserCredentialsMixin:
 
     @password.setter
     def password(self, value: str) -> None:
-        """Hash and store a new password, updating related security fields.
+        """Hash and store a new password.
 
-        Sets dta_ultima_alteracao_senha, clears precisa_trocar_senha, and
-        increments session_version to invalidate all existing JWT tokens.
+        Sets password_hash, clears password_is_placeholder and stamps
+        dta_ultima_alteracao_senha. The authentication state (forced-change flag
+        and session_version) lives in ``arena_user_auth_state`` and is updated
+        atomically by ``user_auth_state_service.apply_password_change``; every
+        existing-user caller must go through that service. A changed hash also
+        changes ``get_token_id()``, so old tokens are rejected regardless.
 
         This is the only path in the codebase that writes password_hash, which is
         why clearing password_is_placeholder belongs here: an account created by a
@@ -123,10 +140,6 @@ class ArenaUserCredentialsMixin:
         self.password_hash = generate_password_hash(value)
         self.password_is_placeholder = False
         self.dta_ultima_alteracao_senha = _utcnow()
-        self.precisa_trocar_senha = False
-        self.dta_marcacao_troca_senha = None
-        current = self.session_version if self.session_version is not None else 0
-        self.session_version = (current + 1) % 65536
 
     def check_password(self, password: str) -> bool:
         """Verify a plaintext password against the stored hash.
@@ -212,5 +225,11 @@ class ArenaUserCredentialsMixin:
 
         Returns:
             str: "{id}|{last_15_chars_of_hash}|{session_version}"
+
+        Raises:
+            MissingAuthStateError: When the user has no ``arena_user_auth_state`` row. A
+                session version is never assumed.
         """
-        return f"{self.id}|{self.password_hash[-15:]}|{self.session_version}"
+        if self.auth_state is None:
+            raise MissingAuthStateError(self.id)
+        return f"{self.id}|{self.password_hash[-15:]}|{self.auth_state.session_version}"

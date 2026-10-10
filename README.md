@@ -9,8 +9,7 @@ problem test cases.
 Contest and Arena can run together or as separate deployments. Arena also has
 optional Rating and AI Assistant workers for ratings, statistics, badges, and
 submission feedback. Contest can add the optional Animator presentation runtime
-for a live scoreboard; its phased roadmap also delivers site-aware, post-freeze
-reveal ceremonies.
+for a live scoreboard and site-aware, post-freeze reveal ceremonies.
 
 # Project structure
 
@@ -62,10 +61,10 @@ noca/
 
 ## Modules
 
-The runtime is composed of five user-facing applications, four workers, and
+The runtime is composed of five user-facing applications, five workers, and
 one shared library. Arrows in the following figure show logical dependencies and
-workflows, not direct imports between runtime applications. The Health Monitor
-Animator, and Landing Page are omitted from the figure to keep the submission
+workflows, not direct imports between runtime applications. Mailer, Health
+Monitor, and Landing Page are omitted from the figure to keep the submission
 flow legible.
 The Health Monitor observes runtime presence without joining a business
 workflow. Animator reads Contest data from PostgreSQL, consumes live Valkey
@@ -74,27 +73,25 @@ data-plane dependency; it links browsers to the configured public applications.
 
 ```text
 
- ┌──────────────────────────────────────────────────────────────────────┐
- │              Shared (shared ws) contracts and services               │
- └────┬──────────────┬────────┬───────┬────────────────┬───────────────┬┘
- ┌────▼─────┐   ┌────▼─────┐  │  ┌────▼─────┐     ┌────▼─────┐         │
- │ Animator │   │ Contest  │  │  │  Arena   │     │  Rating  │         │
- └─────▲────┘   └─┬──┬─────┘  │  └────┬───▲─┘     └────┬─────┘         │
-       └──────────┘  │        │       │   └────────────┘               │
-   contest data      │        │   ratings, statistics and badges  ┌────▼─────┐
-                     │        │       │                           │    AI    │
-                     │        │       ├── optional review jobs ───► Assistant│
-                     │        │       │                           └────┬─────┘
-                     │        │       │                                │
-                     │        │       │       Responses & Batch APIs   │
-                     │        │       │                          ┌─────▼────┐
-                     │        │       │ submission jobs          │  OpenAI  │
-                     │        │       │                          │   API    │
-                     │        │ ┌─────▼─────┐                    └──────────┘
-                     │        └─► AutoJudge │
-                     │          └─────▲─────┘
-                     └────────────────┘
-               submission and profiling jobs
+ ┌──────────────────────────────────────────────────────────────────────────────┐
+ │                  Shared (shared ws) contracts and services                   │
+ └┬──────┬────────────┬─────────────┬──────────┬──────────────┬────────────┬────┘
+  │ ┌────▼─────┐ ┌────▼─────┐       │     ┌────▼─────┐   ┌────▼─────┐      │
+  │ │ Animator │ │ Contest  │       │     │  Arena   │   │  Rating  │      │
+  │ └────▲─────┘ └─┬─┬───┬──┘       │     └────┬─┬─▲─┘   └────┬─────┘      │
+  │      └─────────┘ │   │          │          │ │ └──────────┘            │
+  │  contest data    │   │          │          │ │   ratings, statistics   │
+  │                  │   │          │          │ │   and badges            │
+  │  submission and  │   │ PDF jobs │ PDF jobs │ │                    ┌────▼─────┐
+  │  profiling jobs  │   │          │          │ │                    │    AI    │
+  │                  │   │          │          │ ├── review jobs ─────► Assistant│
+  │                  │   │          │          │ │                    └────┬─────┘
+  │ ┌───────────┐    │   │     ┌────▼──────┐   │ │  Responses & Batch APIs │
+  └─► AutoJudge ◄────┘   └─────►  Renderer ◄───┘ │                         │
+    └────▲──────┘              └───────────┘     │                    ┌────▼─────┐
+         │                                       │                    │  OpenAI  │
+         └──────────── submission jobs ──────────┘                    │    API   │
+                                                                      └──────────┘
 ```
 
 The modules and their entry points are:
@@ -107,7 +104,7 @@ The modules and their entry points are:
 | `rating/` | `noca-rating` | `uv run noca-rating` | Arena rating worker |
 | `aiassistant/` | `noca-aiassistant` | `uv run noca-aiassistant` | Arena AI review worker |
 | `mailer/` | `noca-mailer` | `uv run noca-mailer` | Outbound-email worker: drains the mail queue Web and Arena fill; the only process that talks to a mail provider |
-| `renderer/` | `noca-renderer` | `uv run noca-renderer` | PDF renderer worker: prints spooled Markdown jobs to A4 in headless Chromium, for the Contest problem booklet |
+| `renderer/` | `noca-renderer` | `uv run noca-renderer` | PDF renderer worker: prints spooled Markdown jobs to A4 in headless Chromium, for Contest booklets and reports and Arena problem printing |
 | `healthmonitor/` | `noca-healthmonitor` | `uv run noca-healthmonitor` | Public health-monitoring server |
 | `animator/` | `noca-animator` | `uv run noca-animator` | Live scoreboard and reveal presentation runtime |
 | `landingpage/` | Container only | `./containers/build.sh landingpage` | Standalone environment landing page |
@@ -492,8 +489,9 @@ are:
   `noca-rating`.
 - Arena with AI feedback: `noca-arena` + `noca-autojudge` + `noca-mailer` +
   `noca-aiassistant`.
-- Contest problem booklet (PDF): add `noca-renderer` to a Contest combination,
-  with `NOCA_SPOOL_DIR` set for both (see [BOOTSTRAP.md](docs/BOOTSTRAP.md)).
+- PDF output (Contest booklets and reports, Arena problem printing): add
+  `noca-renderer` to a Contest or Arena combination, with `NOCA_SPOOL_DIR` set
+  for both (see [BOOTSTRAP.md](docs/BOOTSTRAP.md)).
 - Public status dashboards: add `noca-healthmonitor` to any combination.
 - Full ecosystem: all ten runtime modules. Run the nine Python entry points
   below and the `landingpage` container.
@@ -531,9 +529,10 @@ language images, and production preparation.
 ## Docker
 
 The repository includes [a Docker Compose sample](docker-compose.yml.sample)
-with Caddy, Contest, Arena, AutoJudge, Rating, AI Assistant, Mailer, Health
-Monitor, Animator, Landing Page, PostgreSQL, and Valkey services. Use it as a deployment
-template and remove application or worker services that you don't need.
+with Caddy, Contest, Arena, AutoJudge, Rating, AI Assistant, Mailer, Renderer,
+Health Monitor, Animator, Landing Page, PostgreSQL, and Valkey services. Use it
+as a deployment template and remove application or worker services that you
+don't need.
 
 Each service in the sample lists its own `env_file:` stack, so copy the
 templates those stacks name before starting it. Only variables owned by
@@ -569,8 +568,8 @@ docker compose -f docker-compose.yml.sample up --build
 NOCA requires Python 3.14 and uses `uv` for workspace and dependency management.
 PostgreSQL, Valkey, and Docker must be available for integration paths that use
 them. During local application development, run Contest, Arena, AutoJudge,
-Rating, AI Assistant, Mailer, Health Monitor, and Animator directly instead of
-placing them in containers.
+Rating, AI Assistant, Mailer, Renderer, Health Monitor, and Animator directly
+instead of placing them in containers.
 
 The repository's implementation conventions are documented in
 [AGENTS.md](AGENTS.md), the architecture is in

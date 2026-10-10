@@ -38,7 +38,10 @@ from .arena_submissions import (
     ArenaUserSolvedProblem,
     ArenaUserTriedProblem,
 )
+from .arena_user_ai_credits import ArenaUserAiCredits
+from .arena_user_auth_state import ArenaUserAuthState
 from .arena_user_google_identity import ArenaUserGoogleIdentity
+from .arena_user_rating import ArenaUserRating
 from .arena_user_reputation import ArenaUserReputation
 from .arena_users import ArenaUser
 
@@ -68,6 +71,9 @@ __all__ = [
     "ArenaUser",
     "ArenaUserBadge",
     "ArenaUserGoogleIdentity",
+    "ArenaUserAiCredits",
+    "ArenaUserAuthState",
+    "ArenaUserRating",
     "ArenaUserReputation",
     "ArenaUserSolvedProblem",
     "ArenaUserTriedProblem",

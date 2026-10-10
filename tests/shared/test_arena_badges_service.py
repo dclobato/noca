@@ -12,7 +12,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.db_schema.arena import (
@@ -21,6 +21,7 @@ from shared.db_schema.arena import (
     arena_submission_judgments,
     arena_submissions,
     arena_user_badges,
+    arena_user_ratings,
     arena_users,
 )
 from shared.enumerations import ArenaBadge, ArenaRole, JudgmentStatus, Verdict
@@ -368,13 +369,19 @@ async def test_strike_badges_and_historical_max(session: AsyncSession) -> None:
     # Big gap, then one recent AC: current streak resets to 1 but history keeps the run.
     await _submit(session, user, str(uuid.uuid4()), Verdict.AC, day0 + timedelta(days=40))
 
+    pinned = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    await session.execute(update(arena_users).where(arena_users.c.id == user).values(updated_at=pinned))
+
     await compute_badge_awards(session, full_reconcile=True)
 
     assert ArenaBadge.STRIKE_3 in await _badges(session, user)
-    row = (await session.execute(select(arena_users).where(arena_users.c.id == user))).one()
+    account = (await session.execute(select(arena_users.c.updated_at).where(arena_users.c.id == user))).scalar_one()
+    assert account.replace(tzinfo=UTC) == pinned
+    row = (await session.execute(select(arena_user_ratings).where(arena_user_ratings.c.user_id == user))).one()
     assert row.current_streak == 1
     assert row.longest_streak >= 3
     assert row.last_ac_date == (day0 + timedelta(days=40)).date()
+    assert row.dta_rating_update is None  # streaks never claim a rating recomputation
 
 
 async def test_idempotent_rerun(session: AsyncSession) -> None:

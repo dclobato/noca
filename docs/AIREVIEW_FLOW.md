@@ -48,7 +48,7 @@ arena (FastAPI)
     │
     ├── credit gate:
     │     user.ai_api_key set?  → use_platform_key=False  (no credit consumed)
-    │     ai_backend_credits≥1? → use_platform_key=True   (consume one credit atomically)
+    │     ai_backend_credits≥1? → use_platform_key=True   (consume one credit atomically, in arena_user_ai_credits)
     │     else                  → 303 redirect with flash error (no enqueue)
     │
     ├── sets submit_to_ai=True in arena_submissions

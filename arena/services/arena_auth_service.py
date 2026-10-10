@@ -24,9 +24,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_auth_records import ArenaLoginHistory
+from arena.models.arena_user_credentials import MissingAuthStateError
 from arena.models.arena_users import ArenaUser
 from arena.services.session_service import SESSION_STARTED_AT_CLAIM
 from arena.services.token_service import ArenaTokenAction, JWTService
+from arena.services.user_auth_state_service import require_auth_state
 from arena.services.user_service import UserOperationStatus, UserServiceResult
 from shared.age_check import AgeStatus, check_age
 from shared.services.email_validation import EmailValidationService
@@ -36,6 +38,9 @@ logger = logging.getLogger(__name__)
 
 _2FA_SESSION_TIMEOUT = 90  # seconds
 PENDING_2FA_GOOGLE_EMAIL_CLAIM = "google_email"
+#: ``session_version`` the login began with; a different value at the 2FA step means the account's
+#: sessions were invalidated meanwhile, so the login must not complete.
+PENDING_2FA_SESSION_VERSION_CLAIM = "sv"
 _PASSWORD_CHANGE_TIMEOUT = 300  # seconds
 
 
@@ -162,6 +167,14 @@ async def efetuar_login(
         )
         return gate_failure
 
+    if usuario.auth_state is None:
+        # Fail closed: no session may be issued without its session_version.
+        logger.error("Login blocked for %s: no authentication state row", normalizado)
+        return UserServiceResult(
+            status=UserOperationStatus.DATABASE_ERROR,
+            error_message="Authentication state is unavailable for this account.",
+        )
+
     try:
         if not usuario.usa_2fa:
             history_result = await registrar_login_concluido(
@@ -235,11 +248,15 @@ def set_pending_2fa_token(
 
     Returns:
         str: Signed PENDING_2FA JWT.
+
+    Raises:
+        MissingAuthStateError: When the user has no authentication state row.
     """
     extra_data: dict[str, object] = {
         "remember_me": remember_me,
         "next": next_page,
         "login_method": login_method,
+        PENDING_2FA_SESSION_VERSION_CLAIM: require_auth_state(usuario).session_version,
     }
     if google_email:
         extra_data[PENDING_2FA_GOOGLE_EMAIL_CLAIM] = google_email
@@ -379,12 +396,15 @@ async def registrar_login_concluido(
         UserServiceResult: ``SUCCESS`` with the user, or ``DATABASE_ERROR``.
     """
     try:
-        usuario.ultimo_login = _utcnow()
+        require_auth_state(usuario).ultimo_login = _utcnow()
         details: GeolocationDetails | None = None
         if ip_address and geo_service:
             details = geo_service.get_details_by_ip(ip_address)
         await _registrar_login(usuario, ip_address, source_port, details, user_agent, mode, session)
         return UserServiceResult(status=UserOperationStatus.SUCCESS, user=usuario)
+    except MissingAuthStateError as exc:
+        logger.error("Login blocked for %s: %s", usuario.email_normalizado, exc)
+        return UserServiceResult(status=UserOperationStatus.DATABASE_ERROR, error_message=str(exc))
     except SQLAlchemyError as exc:
         logger.error("Database error recording completed login for %s: %s", usuario.email_normalizado, exc)
         return UserServiceResult(status=UserOperationStatus.DATABASE_ERROR, error_message=str(exc))

@@ -39,6 +39,9 @@ from arena.models.arena_submissions import (
     ArenaSubmissionJudgment,
     ArenaSubmissionTestResult,  # noqa: E402,
 )
+from arena.models.arena_user_ai_credits import ArenaUserAiCredits  # noqa: E402
+from arena.models.arena_user_auth_state import ArenaUserAuthState  # noqa: E402
+from arena.models.arena_user_rating import ArenaUserRating  # noqa: E402
 from arena.models.arena_users import ArenaUser  # noqa: E402
 from arena.services.submission_service import create_arena_submission  # noqa: E402
 from arena.services.valkey_service import (
@@ -77,6 +80,9 @@ async def _ensure_seed_data(session, language_id: str) -> tuple[ArenaUser, Arena
             role=ArenaRole.ARENA_USER,
             ativo=True,
             email_confirmado=True,
+            rating_state=ArenaUserRating(),
+            ai_credit_state=ArenaUserAiCredits(ai_backend_credits=0),
+            auth_state=ArenaUserAuthState(session_version=1, precisa_trocar_senha=False),
         )
         user.password = "SmokePass1!"
         session.add(user)

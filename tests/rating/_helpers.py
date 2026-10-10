@@ -20,6 +20,7 @@ import arena.models.arena_users  # noqa: F401
 import web.models.language  # noqa: F401
 from arena.models.arena_problems import ArenaProblem
 from arena.models.arena_submissions import ArenaSubmission
+from arena.models.arena_user_rating import ArenaUserRating
 from arena.models.arena_users import ArenaUser
 from shared.db_schema.arena import arena_problem_ratings, arena_problem_solvers
 from shared.enumerations import ArenaRole, ProblemValidatorType
@@ -32,6 +33,7 @@ async def _make_user(session: AsyncSession) -> ArenaUser:
         email_normalizado=f"test-{uuid.uuid4().hex[:8]}@example.com",
         dta_nascimento=date(1998, 1, 1),
         role=ArenaRole.ARENA_USER,
+        rating_state=ArenaUserRating(),
     )
     user.password = "Senha@Forte1!"
     session.add(user)
@@ -46,6 +48,7 @@ async def _make_judge(session: AsyncSession) -> ArenaUser:
         email_normalizado=f"judge-{uuid.uuid4().hex[:8]}@example.com",
         dta_nascimento=date(1998, 1, 1),
         role=ArenaRole.ARENA_JUDGE,
+        rating_state=ArenaUserRating(),
     )
     user.password = "Senha@Forte1!"
     session.add(user)
@@ -60,6 +63,7 @@ async def _make_admin(session: AsyncSession) -> ArenaUser:
         email_normalizado=f"admin-{uuid.uuid4().hex[:8]}@example.com",
         dta_nascimento=date(1998, 1, 1),
         role=ArenaRole.ARENA_ADMIN,
+        rating_state=ArenaUserRating(),
     )
     user.password = "Senha@Forte1!"
     session.add(user)

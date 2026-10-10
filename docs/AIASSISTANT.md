@@ -60,6 +60,7 @@ batch state, and deletes uploaded OpenAI files on terminal states.
 
 Batch reviews set `used_platform_key=True`. Platform credits are consumed by the
 Arena request route before enqueueing. Stale batch expiry refunds that credit
+(`UPDATE arena_user_ai_credits ... RETURNING` plus a `refund` row in the same transaction)
 when the batch never reaches a usable terminal result within
 `NOCA_AI_BATCH_STALE_HOURS`.
 
@@ -99,6 +100,7 @@ Important PostgreSQL tables include:
 - `arena_submission_ai_reviews`
 - `arena_ai_batch_jobs`
 - `arena_ai_credit_transactions`
+- `arena_user_ai_credits`
 - `arena_notifications`
 - `security_events`
 

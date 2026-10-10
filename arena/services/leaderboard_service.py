@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.selectable import CTE
 
 from arena.models.arena_affiliations import ArenaAffiliation
+from arena.models.arena_user_rating import ArenaUserRating
 from arena.models.arena_users import ArenaUser
 from arena.services.user_visibility_service import resolve_display_identity
 from shared.services.arena_rating import CONFIDENCE_SCALE
@@ -130,12 +131,14 @@ def build_ranked_users_cte() -> CTE:
             ArenaUser.country_code,
             ArenaUser.subdivision_code,
             ArenaUser.created_at,
-            func.coalesce(ArenaUser.user_rating, 0).label("rating"),
-            func.coalesce(ArenaUser.solved_problems, 0).label("solved"),
+            func.coalesce(ArenaUserRating.user_rating, 0).label("rating"),
+            func.coalesce(ArenaUserRating.solved_problems, 0).label("solved"),
             ArenaUser.public_profile,
             ArenaUser.avatar_revision,
-            func.rank().over(order_by=[func.coalesce(ArenaUser.user_rating, 0).desc()]).label("global_rank"),
+            func.rank().over(order_by=[func.coalesce(ArenaUserRating.user_rating, 0).desc()]).label("global_rank"),
         )
+        .select_from(ArenaUser)
+        .outerjoin(ArenaUserRating, ArenaUserRating.user_id == ArenaUser.id)
         .where(*_eligible_users_where())
         .cte("ranked_users")
     )
@@ -211,12 +214,14 @@ async def get_top_rated_users(session: AsyncSession, *, limit: int) -> list[TopR
                 ArenaUser.dta_nascimento,
                 ArenaUser.full_name_public,
                 ArenaUser.ranking_visible,
-                func.coalesce(ArenaUser.user_rating, 0).label("rating"),
-                func.coalesce(ArenaUser.solved_problems, 0).label("solved_problems"),
+                func.coalesce(ArenaUserRating.user_rating, 0).label("rating"),
+                func.coalesce(ArenaUserRating.solved_problems, 0).label("solved_problems"),
                 ArenaUser.created_at,
                 ArenaUser.public_profile,
                 ArenaUser.avatar_revision,
             )
+            .select_from(ArenaUser)
+            .outerjoin(ArenaUserRating, ArenaUserRating.user_id == ArenaUser.id)
             .where(*conditions)
             .order_by(
                 desc("rating"),

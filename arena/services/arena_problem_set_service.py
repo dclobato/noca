@@ -40,6 +40,7 @@ from shared.db_schema.arena import (
     arena_submissions,
 )
 from shared.enumerations import ArenaRole, Verdict
+from shared.services.arena_account_lifecycle import lock_arena_derived_data
 from shared.services.arena_query_helpers import active_arena_judgment_subquery, active_class_members_subquery
 
 
@@ -104,6 +105,25 @@ async def _load_set_and_class(session: AsyncSession, set_id: str) -> tuple[Arena
     if arena_class is None:  # pragma: no cover - FK guarantees presence
         raise ArenaProblemSetNotFoundError("Problem set does not exist.")
     return problem_set, arena_class
+
+
+async def _lock_current_set(session: AsyncSession, set_id: str) -> ArenaProblemSet:
+    """Lock a set and refresh it from the database, even when already in the identity map.
+
+    Takes the derived-data lock first (the order used by snapshots, purge, and
+    reopening) so a request that loaded the set before a concurrent reopen cannot
+    write its stale ``membership_frozen_at`` or dates back.
+    """
+    await lock_arena_derived_data(session)
+    problem_set = await session.scalar(
+        select(ArenaProblemSet)
+        .where(ArenaProblemSet.id == set_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if problem_set is None:
+        raise ArenaProblemSetNotFoundError("Problem set does not exist.")
+    return problem_set
 
 
 def _assert_teacher(arena_class: ArenaClass, *, actor_id: str, actor_role: ArenaRole) -> None:
@@ -188,7 +208,12 @@ async def _lock_editable_membership(
     now: datetime | None,
 ) -> ArenaProblemSet:
     """Lock a set and reject membership edits after closure or snapshotting."""
-    problem_set = await session.scalar(select(ArenaProblemSet).where(ArenaProblemSet.id == set_id).with_for_update())
+    problem_set = await session.scalar(
+        select(ArenaProblemSet)
+        .where(ArenaProblemSet.id == set_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if problem_set is None:
         raise ArenaProblemSetNotFoundError("Problem set does not exist.")
     if (
@@ -314,12 +339,12 @@ async def update_problem_set_schedule(
 
     Validation rules:
     - starts_on: if changed from the stored value (minute precision), must not be in the past.
-    - deadline: if changed from the stored value and starts_on is set, must be after starts_on;
-      if changed and starts_on is not set, must be in the future.
+    - deadline: if changed from the stored value (minute precision), must not be in the past.
     - When both are supplied: deadline must be strictly after starts_on.
     """
-    problem_set, arena_class = await _load_set_and_class(session, set_id)
+    _problem_set, arena_class = await _load_set_and_class(session, set_id)
     _assert_teacher(arena_class, actor_id=actor_id, actor_role=actor_role)
+    problem_set = await _lock_current_set(session, set_id)
     now_utc = _as_utc(now)
     new_starts = _as_utc(starts_on) if starts_on is not None else None
     new_deadline = _as_utc(deadline) if deadline is not None else None
@@ -341,7 +366,13 @@ async def update_problem_set_schedule(
             and _truncate_to_minutes(new_deadline) != _truncate_to_minutes(current_deadline)
         )
     ):
-        raise ArenaProblemSetValidationError("A closed problem set cannot be rescheduled.")
+        if actor_role == ArenaRole.ARENA_ADMIN:
+            raise ArenaProblemSetValidationError(
+                "A closed problem set cannot be rescheduled here; use Reopen problem set instead."
+            )
+        raise ArenaProblemSetValidationError(
+            "Only an administrator can change the deadline of a closed problem set. Ask an administrator to reopen it."
+        )
 
     if new_starts is not None:
         starts_changed = current_starts is None or (
@@ -354,13 +385,12 @@ async def update_problem_set_schedule(
         deadline_changed = current_deadline is None or (
             _truncate_to_minutes(new_deadline) != _truncate_to_minutes(current_deadline)
         )
-        if deadline_changed:
-            if new_starts is not None:
-                if new_deadline <= new_starts:
-                    raise ArenaProblemSetValidationError("Deadline must be after the start date.")
-            else:
-                if new_deadline < now_utc:
-                    raise ArenaProblemSetValidationError("Deadline must not be in the past.")
+        # Minute-rounded form values must not move a future deadline into the past.
+        current_deadline_not_past = current_deadline is not None and current_deadline >= now_utc
+        if new_deadline < now_utc and (deadline_changed or current_deadline_not_past):
+            raise ArenaProblemSetValidationError(
+                "Deadline must not be in the past. Reload the page to see the current schedule."
+            )
 
     if new_starts is not None and new_deadline is not None and new_deadline <= new_starts:
         raise ArenaProblemSetValidationError("Deadline must be after the start date.")
@@ -407,8 +437,9 @@ async def stop_problem_set_now(
     now: datetime,
 ) -> ArenaProblemSet:
     """Set the deadline to now, immediately stopping submission acceptance."""
-    problem_set, arena_class = await _load_set_and_class(session, set_id)
+    _problem_set, arena_class = await _load_set_and_class(session, set_id)
     _assert_teacher(arena_class, actor_id=actor_id, actor_role=actor_role)
+    problem_set = await _lock_current_set(session, set_id)
     if not _is_accepting(problem_set, now):
         raise ArenaProblemSetValidationError("Problem set is not currently accepting submissions.")
     problem_set.deadline = now

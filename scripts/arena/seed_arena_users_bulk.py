@@ -40,6 +40,9 @@ from sqlalchemy.pool import NullPool
 from arena.config import settings as arena_settings
 from arena.database import create_engine, create_session_factory
 from arena.models.arena_affiliations import ArenaAffiliation
+from arena.models.arena_user_ai_credits import ArenaUserAiCredits
+from arena.models.arena_user_auth_state import ArenaUserAuthState
+from arena.models.arena_user_rating import ArenaUserRating
 from arena.models.arena_users import ArenaUser
 from shared.app_logging import configure_logging
 from shared.db_schema.custom_types import init_encrypted_string
@@ -185,18 +188,18 @@ def _build_user(password: str, role: ArenaRole, affiliation_ids: list[str]) -> A
     name_fake = _faker_for_locale(locale)
 
     user = ArenaUser()
+    user.rating_state = ArenaUserRating()
+    user.auth_state = ArenaUserAuthState(session_version=1, precisa_trocar_senha=False)
     user.id = str(uuid.uuid4())
     user.nome = name_fake.name()
     user.dta_nascimento = name_fake.date_of_birth(minimum_age=18, maximum_age=40)
     user.role = role
-    user.session_version = 1
     user.consentimento_responsavel = True
     user.dta_consentimento_responsavel = now
     user.aceitou_termos_privacidade = True
     user.dta_aceitacao_termos_privacidade = now
     user.usa_2fa = False
     user.com_foto = False
-    user.precisa_trocar_senha = False
     user.ativo = True
     user.dta_ativacao_conta = now
     user.email_confirmado = True
@@ -205,7 +208,7 @@ def _build_user(password: str, role: ArenaRole, affiliation_ids: list[str]) -> A
     user.subdivision_code = subdivision_code
     user.affiliation_id = random.choice(affiliation_ids) if affiliation_ids else None
     user.prefered_language = random.choice(["en-US", "pt-BR"])
-    user.ai_backend_credits = 0
+    user.ai_credit_state = ArenaUserAiCredits(ai_backend_credits=0)
     user.created_at = now
     user.updated_at = now
 

@@ -295,6 +295,9 @@ Notes:
 - functions flush but do not commit; the caller owns the transaction
 - the rating worker runs the due-set pass before recomputing problem ratings,
   preserving the last completed rating state in newly closed sets
+- an administrator reopening a set (`arena_problem_set_reopen_service`) deletes
+  these rows under the same advisory lock and clears `membership_frozen_at`, so
+  the due-set pass snapshots it again after the new deadline
 
 ---
 
@@ -330,6 +333,9 @@ Notes:
 - `RATING_AFFILIATION_FACTOR_KEY = "arena:rating:affiliation_factor"` — Valkey key
   the rating worker writes the active affiliation decay factor to for `/help/rating`.
 - rate functions do not commit; the caller owns the transaction.
+- `rate_user` upserts `user_rating`, `solved_problems` and `dta_rating_update` into `arena_user_ratings`
+  (`INSERT … ON CONFLICT (user_id) DO UPDATE`), so a missing row is recovered and `arena_users.updated_at`
+  never moves; streaks are written by the badge loop and are not overwritten here.
 - `rate_affiliation` stores both the geometrically weighted rating and the sum
   of precomputed `solved_problems` across ranking-visible members. Each
   user-problem solve contributes once, so three members solving the same problem
@@ -730,8 +736,8 @@ Model:
   complete qualifying set, so users outside it are revoked. It reads no `arena_problem_ratings`
   counters.
 - STRIKE badges use the user's **historical maximum**
-  consecutive solve-day run (recomputed into `arena_users.current_streak` / `longest_streak` /
-  `last_ac_date`). The distinct-problem-count tiers (PROBLEMS_10 / PROBLEMS_25 / PROBLEMS_100 /
+  consecutive solve-day run (upserted into `arena_user_ratings.current_streak` / `longest_streak` /
+  `last_ac_date`, never touching `dta_rating_update` or `arena_users`). The distinct-problem-count tiers (PROBLEMS_10 / PROBLEMS_25 / PROBLEMS_100 /
   PROBLEMS_500) award every threshold a user's distinct solved-problem count (from
   `arena_problem_solvers`) has crossed, and a threshold whose crossing solve resolves to no live
   AC yields no badge.
@@ -4803,7 +4809,7 @@ Main entrypoints:
   never holds this lock while sending registration mail
 
 Lock order is derived-data lock, user row, submission/judgment. Account deletion
-sets `ativo=false` and bumps `session_version` before removing descendants, but
+sets `ativo=false` and bumps `session_version` (in `arena_user_auth_state`; a missing row does not block the deletion) before removing descendants, but
 keeps those writes in the deletion transaction: a failed delete rolls them back
 and leaves a usable account. An in-flight app writer that already locked the
 user finishes first and its rows are then deleted; a later writer waits and

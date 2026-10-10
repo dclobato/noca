@@ -428,10 +428,12 @@ Arena now has a complete shared schema namespace in `shared/db_schema/arena/`.
 
 Notable user fields already in use:
 
-- `session_version` for JWT invalidation
-- `precisa_trocar_senha` for forced password changes
+- no login or session state: `ultimo_login`, `ultimo_otp`, `session_version`, `precisa_trocar_senha` and
+  `dta_marcacao_troca_senha` live in `arena_user_auth_state` (see below), so logins, OTP use and session
+  invalidation never touch this row or its `updated_at`
 - `usa_2fa` and encrypted `_otp_secret`
-- `user_rating` and `solved_problems`
+- no rating or streak data: `user_rating`, `solved_problems`, `dta_rating_update` and the streak columns live in
+  `arena_user_ratings` (see below), so rating recomputations never touch this row or its `updated_at`
 - `country_code`, `subdivision_code`, `affiliation_id`
 - `preferred_language_id` for the programming-language preference
 - `prefered_language` for the user locale (`en-US` or `pt-BR`)
@@ -497,6 +499,9 @@ Class behavior notes:
 |---|---|
 | `arena_problem_rating_history` | append-only problem rating snapshots |
 | `arena_user_rating_history` | append-only user rating snapshots |
+| `arena_user_ai_credits` | 1:1 with `arena_users` (PK = FK, `ON DELETE CASCADE`, `CHECK ai_backend_credits >= 0`): the AI backend credit balance; history stays in `arena_ai_credit_transactions`; changed only by atomic SQL in `user_ai_credit_service` and the aiassistant refund |
+| `arena_user_auth_state` | 1:1 with `arena_users` (PK = FK, `ON DELETE CASCADE`): `ultimo_login`, `ultimo_otp`, `session_version`, `precisa_trocar_senha`, `dta_marcacao_troca_senha`; a user without the row cannot authenticate; written through `user_auth_state_service` |
+| `arena_user_ratings` | 1:1 with `arena_users` (PK = FK, `ON DELETE CASCADE`): `user_rating`, `solved_problems`, `dta_rating_update`, `current_streak`, `longest_streak`, `last_ac_date`; written only by the rating worker; exposed on `ArenaUser` through the `rating_state` relationship and attribute proxies |
 | `arena_affiliation_rating_history` | append-only affiliation rating snapshots |
 
 These history tables power the user and problem rating-history charts and are kept to a rolling

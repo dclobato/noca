@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.database import get_db
 from arena.dependencies.admin import require_arena_admin
+from arena.models.arena_user_credentials import MissingAuthStateError
 from arena.models.arena_users import ArenaUser
 from arena.routes.admin_user_route_support import (
     NavState,
@@ -171,7 +172,12 @@ async def admin_user_force_pw_change(
         target.email_normalizado,
     )
     was_required = target.precisa_trocar_senha
-    await admin_user_service.toggle_force_password_change(target, session)
+    try:
+        await admin_user_service.toggle_force_password_change(target, session)
+    except MissingAuthStateError:
+        logger.error("Force password change failed for %s: no authentication state row", target.id)
+        flash("This account has no authentication state; it must be repaired first.", FlashCategory.DANGER)
+        return _choose_redirect(request, user_id, nav)
     await session.commit()
     msg = "Password change required." if target.precisa_trocar_senha else "Password change requirement cleared."
     flash(msg, FlashCategory.SUCCESS)
@@ -612,12 +618,13 @@ async def admin_user_topup_credits(
             target,
             request.app.state.email_service,
             quantity=qty,
-            balance=target.ai_backend_credits,
+            balance=target.ai_backend_credits or 0,
             admin_id=admin.id,
         ):
             logger.warning("AI credits top-up notification email failed for user %s", target.id)
+        new_balance = target.ai_backend_credits or 0
         flash(
-            f"Added {qty} credit{'s' if qty != 1 else ''} to {target.nome}. New balance: {target.ai_backend_credits}.",
+            f"Added {qty} credit{'s' if qty != 1 else ''} to {target.nome}. New balance: {new_balance}.",
             FlashCategory.SUCCESS,
         )
 

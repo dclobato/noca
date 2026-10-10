@@ -13,6 +13,7 @@ import uuid
 import pytest
 from _helpers import _make_admin, _make_judge, _make_user
 from sqlalchemy import select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import arena.models.arena_affiliations  # noqa: F401
@@ -20,7 +21,7 @@ import arena.models.arena_problems  # noqa: F401
 import arena.models.arena_submissions  # noqa: F401
 import arena.models.arena_users  # noqa: F401
 from arena.models.arena_affiliations import ArenaAffiliation
-from shared.db_schema.arena import arena_affiliations, arena_users
+from shared.db_schema.arena import arena_affiliations, arena_user_ratings, arena_users
 from shared.services.arena_rating import rate_affiliation
 
 _DECAY_FACTOR = 5.0
@@ -35,17 +36,23 @@ async def _make_affiliation(session: AsyncSession, name: str | None = None) -> A
     return affiliation
 
 
-async def _set_rating(session: AsyncSession, user_id: str, rating: int) -> None:
-    await session.execute(arena_users.update().where(arena_users.c.id == user_id).values(user_rating=rating))
+async def _upsert_rating_state(session: AsyncSession, user_id: str, **values: int) -> None:
+    """Create or update the user's derived rating row."""
+    await session.execute(
+        sqlite_insert(arena_user_ratings)
+        .values(user_id=user_id, **values)
+        .on_conflict_do_update(index_elements=["user_id"], set_=values)
+    )
     await session.flush()
+
+
+async def _set_rating(session: AsyncSession, user_id: str, rating: int) -> None:
+    await _upsert_rating_state(session, user_id, user_rating=rating)
 
 
 async def _set_solved_problems(session: AsyncSession, user_id: str, solved_problems: int) -> None:
     """Set a user's precomputed solved-problem count."""
-    await session.execute(
-        arena_users.update().where(arena_users.c.id == user_id).values(solved_problems=solved_problems)
-    )
-    await session.flush()
+    await _upsert_rating_state(session, user_id, solved_problems=solved_problems)
 
 
 async def _set_affiliation(session: AsyncSession, user_id: str, affiliation_id: str) -> None:

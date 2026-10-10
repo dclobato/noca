@@ -13,7 +13,7 @@ from _helpers import _make_admin, _make_judge, _make_problem, _make_user, _recor
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.db_schema.arena import arena_problem_ratings, arena_users
+from shared.db_schema.arena import arena_problem_ratings, arena_user_ratings
 from shared.services.arena_rating import _points_for_difficulty, rate_all_users, rate_problem, rate_user
 
 # ---------------------------------------------------------------------------
@@ -31,10 +31,10 @@ async def test_rate_user_no_solved_problems(session: AsyncSession) -> None:
     row = (
         await session.execute(
             select(
-                arena_users.c.user_rating,
-                arena_users.c.solved_problems,
-                arena_users.c.dta_rating_update,
-            ).where(arena_users.c.id == user.id)
+                arena_user_ratings.c.user_rating,
+                arena_user_ratings.c.solved_problems,
+                arena_user_ratings.c.dta_rating_update,
+            ).where(arena_user_ratings.c.user_id == user.id)
         )
     ).one()
     assert row.user_rating == 0
@@ -72,7 +72,7 @@ async def test_rate_user_score_matches_expected_formula(session: AsyncSession) -
     assert easy_r is not None and hard_r is not None
     expected = round(_points_for_difficulty(easy_r) + _points_for_difficulty(hard_r))
 
-    row = await session.scalar(select(arena_users.c.user_rating).where(arena_users.c.id == user.id))
+    row = await session.scalar(select(arena_user_ratings.c.user_rating).where(arena_user_ratings.c.user_id == user.id))
     assert row == expected
 
 
@@ -100,7 +100,9 @@ async def test_rate_user_excludes_owned_problem_solves(session: AsyncSession) ->
 
     row = (
         await session.execute(
-            select(arena_users.c.user_rating, arena_users.c.solved_problems).where(arena_users.c.id == user.id)
+            select(arena_user_ratings.c.user_rating, arena_user_ratings.c.solved_problems).where(
+                arena_user_ratings.c.user_id == user.id
+            )
         )
     ).one()
     assert row.user_rating == expected
@@ -122,7 +124,9 @@ async def test_rate_all_users_updates_dta_rating_update(session: AsyncSession) -
 
     assert count >= 2
     for uid in (u1.id, u2.id):
-        row = await session.scalar(select(arena_users.c.dta_rating_update).where(arena_users.c.id == uid))
+        row = await session.scalar(
+            select(arena_user_ratings.c.dta_rating_update).where(arena_user_ratings.c.user_id == uid)
+        )
         assert row is not None, f"dta_rating_update not set for user {uid}"
 
 
@@ -143,10 +147,10 @@ async def test_rate_all_users_rates_judge_and_admin(session: AsyncSession) -> No
         row = (
             await session.execute(
                 select(
-                    arena_users.c.user_rating,
-                    arena_users.c.solved_problems,
-                    arena_users.c.dta_rating_update,
-                ).where(arena_users.c.id == uid)
+                    arena_user_ratings.c.user_rating,
+                    arena_user_ratings.c.solved_problems,
+                    arena_user_ratings.c.dta_rating_update,
+                ).where(arena_user_ratings.c.user_id == uid)
             )
         ).one()
         assert row.user_rating > 0, f"user_rating was not set for {label}"

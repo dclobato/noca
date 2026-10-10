@@ -27,7 +27,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from arena.models.arena_user_credentials import MissingAuthStateError
 from arena.models.arena_users import ArenaUser
+from arena.services.user_auth_state_service import bump_session_version, set_force_password_change
 from shared.age_check import AgeStatus, check_age
 
 logger = logging.getLogger(__name__)
@@ -367,11 +369,15 @@ async def invalidate_sessions(usuario: ArenaUser, session: AsyncSession) -> bool
         session: Active async database session.
 
     Returns:
-        bool: Always ``True``.
+        bool: Always ``True``; a user without a state row cannot hold a valid session.
     """
-    usuario.session_version = (usuario.session_version + 1) % 65536
-    await session.flush()
-    logger.info("Invalidated sessions for %s (session_version=%d)", usuario.email, usuario.session_version)
+    try:
+        new_version = await bump_session_version(session, usuario)
+    except MissingAuthStateError:
+        # Without a state row no session can validate, so there is nothing to revoke.
+        logger.warning("No authentication state row for %s; no session can be valid", usuario.email)
+        return True
+    logger.info("Invalidated sessions for %s (session_version=%d)", usuario.email, new_version)
     return True
 
 
@@ -385,9 +391,7 @@ async def marcar_para_trocar_senha(usuario: ArenaUser, session: AsyncSession) ->
     Returns:
         bool: Always ``True``.
     """
-    usuario.precisa_trocar_senha = True
-    usuario.dta_marcacao_troca_senha = _utcnow()
-    await session.flush()
+    await set_force_password_change(session, usuario, required=True)
     logger.info("Flagged %s for mandatory password change", usuario.email)
     return True
 

@@ -55,7 +55,10 @@ from .arena_submissions import (
     arena_submission_test_results,
     arena_submissions,
 )
+from .arena_user_ai_credits import arena_user_ai_credits
+from .arena_user_auth_state import arena_user_auth_state
 from .arena_user_google_identities import arena_user_google_identities
+from .arena_user_ratings import arena_user_ratings
 from .arena_user_reputation import arena_user_reputation
 from .arena_user_statistics import arena_user_statistics
 from .arena_username_reservations import arena_username_reservations
@@ -117,6 +120,9 @@ __all__ = [
     "arena_user_statistics",
     "arena_throttle_secret_versions",
     "arena_user_throttle_hashes",
+    "arena_user_ai_credits",
+    "arena_user_auth_state",
+    "arena_user_ratings",
     "arena_users",
     "arena_username_reservations",
     "arena_worker_command_audit",

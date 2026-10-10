@@ -64,13 +64,13 @@
                 <div>
                     <dt>Current streak</dt>
                     <dd>
-                        {{ profile_user.current_streak }} day{{ 's' if profile_user.current_streak != 1 else '' }}
+                        {{ profile_user.current_streak or 0 }} day{{ 's' if profile_user.current_streak != 1 else '' }}
                     </dd>
                 </div>
                 <div>
                     <dt>Longest streak</dt>
                     <dd>
-                        {{ profile_user.longest_streak }} day{{ 's' if profile_user.longest_streak != 1 else '' }}
+                        {{ profile_user.longest_streak or 0 }} day{{ 's' if profile_user.longest_streak != 1 else '' }}
                     </dd>
                 </div>
             </dl>

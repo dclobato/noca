@@ -27,6 +27,7 @@ from arena.models.arena_user_google_identity import ArenaUserGoogleIdentity
 from arena.models.arena_users import ArenaUser
 from arena.routes.auth_common import AUTH_RATE_LIMITER
 from arena.services.token_service import ArenaTokenAction
+from arena.services.user_auth_state_service import apply_password_change
 from tests.arena.test_arena_google_login import (
     GOOGLE_EMAIL,
     GOOGLE_SUB,
@@ -419,10 +420,10 @@ async def test_setting_a_password_lifts_the_last_method_guard(
 ) -> None:
     """Issue comment #1325: recovery gives a Google-only account a second door.
 
-    Setting a real password goes through the one setter that owns every password
-    write, so ``password_is_placeholder`` self-corrects and unlinking becomes
-    permitted -- with ``session_version`` still incremented, as for any password
-    change.
+    Setting a real password goes through ``apply_password_change`` on top of the
+    one setter that owns every password write, so ``password_is_placeholder``
+    self-corrects and unlinking becomes permitted -- with ``session_version``
+    still incremented, as for any password change.
     """
     app = build_google_app(session)
     user = await create_arena_user(session, password=None)
@@ -430,7 +431,7 @@ async def test_setting_a_password_lifts_the_last_method_guard(
     await session.commit()
     version_before = user.session_version
 
-    user.password = "BrandNewStrongPass1!"
+    await apply_password_change(session, user, "BrandNewStrongPass1!")
     await session.commit()
 
     assert user.password_is_placeholder is False

@@ -134,7 +134,7 @@ Async functions for the full TOTP 2FA lifecycle.
 | `confirmar_ativacao_2fa(usuario, secret, codigo, session, ...)` | Validate first TOTP and activate 2FA |
 | `abortar_ativacao_2fa(usuario, session)` | Void a tentative secret after a confirmation lockout (no-op once 2FA is active) |
 | `desativar_2fa(usuario, session)` | Clear OTP fields and invalidate backup codes |
-| `validar_codigo_2fa(usuario, codigo, session)` | Accept TOTP or backup code |
+| `validar_codigo_2fa(usuario, codigo, session, *, expected_session_version=None)` | Accept TOTP or backup code. Locks the account and its auth-state row first, then re-reads the account, so a stale copy cannot pass after 2FA was disabled; with `expected_session_version` (the pending-2FA token's `sv` claim) a different locked version returns `SESSION_CHANGED` |
 | `validar_token_ativacao_2fa(usuario, token, jwt_service)` | Validate activation session token (sync) |
 | `otp_secret_formatado(value)` | Format TOTP secret in groups of 4 for display (sync) |
 
@@ -212,6 +212,24 @@ Single home for all Arena security event email notifications. All functions are 
 
 ---
 
+### `user_auth_state_service.py`
+
+Writes the per-user authentication state in `arena_user_auth_state`. Every function that takes the state
+row lock first locks the account row (`lock_arena_user`), the order account deletion and the terms reset
+already use; the opposite order deadlocks (`40P01`). Nothing here creates a row on
+demand or assumes `session_version = 0`: a missing row raises `MissingAuthStateError`, and the
+authentication paths (`efetuar_login`, `complete_arena_login`, `get_current_arena_user`,
+`get_token_id()`, OTP validation, password change) fail closed. The caller owns the commit.
+
+| Function | Purpose |
+|---|---|
+| `require_auth_state(usuario)` | Return the loaded `ArenaUserAuthState` or raise `MissingAuthStateError` |
+| `lock_auth_state(session, usuario)` | Locks the `arena_users` row and then the state row (`SELECT ... FOR UPDATE`) and refreshes the state; serializes read-check-write sequences such as OTP replay detection |
+| `bump_session_version(session, usuario)` | Atomic `UPDATE ... SET session_version = mod(session_version + 1, 65536) RETURNING`; reflects the new value on the ORM object; returns it |
+| `set_force_password_change(session, usuario, *, required)` | Set or clear `precisa_trocar_senha` together with `dta_marcacao_troca_senha` |
+| `apply_password_change(session, usuario, new_password)` | Store the new hash, clear the forced change and bump `session_version` in one transaction; returns the new version, already on the ORM object, so the next `get_token_id()` matches the new session. The `password` setter only writes the hash columns |
+| `next_session_version_expression()` | SQL expression shared by single-user and bulk bumps |
+
 ### `user_service.py`
 
 Async functions for account lifecycle management.
@@ -233,11 +251,11 @@ Async functions for account lifecycle management.
 | `ativar_conta_se_pronta(usuario, session)` | Activate account only after email and parental-consent gates are clear |
 | `confirmar_email(usuario, session)` | Mark email confirmed |
 | `desativar_conta(usuario, session)` | Deactivate account |
-| `invalidate_sessions(usuario, session)` | Bump `session_version` to invalidate JWTs |
+| `invalidate_sessions(usuario, session)` | Atomically bump `session_version` (in `arena_user_auth_state`) to invalidate JWTs; a user without a state row has no valid session, so it is a no-op that still returns `True` |
 | `marcar_para_trocar_senha(usuario, session)` | Set forced password-change flag |
 | `aceitar_termos_privacidade(usuario, session)` | Set `aceitou_termos_privacidade=True` and record acceptance timestamp |
-| `top_up_ai_credits(usuario, quantity, session, *, admin_id=None)` | Add `quantity` AI backend credits to the user's balance and log the transaction; returns `False` for non-positive quantities |
-| `consume_ai_credit(usuario, session, *, submission_id=None)` | Atomically decrement one AI backend credit (`SELECT FOR UPDATE`) and log the transaction; returns `True` on success, `False` when balance ≤ 0 |
+| `top_up_ai_credits(usuario, quantity, session, *, admin_id=None)` | Add `quantity` credits with an atomic upsert on `arena_user_ai_credits` and log the transaction; returns `False` for non-positive quantities |
+| `consume_ai_credit(usuario, session, *, submission_id=None)` | Atomically decrement one credit (`UPDATE ... WHERE balance > 0 RETURNING`) and log the transaction; returns `True` on success, `False` when balance ≤ 0 |
 | `conta_ativa(usuario)` | Predicate: account is active and email confirmed (sync) |
 | `verificar_idade_senha(usuario)` | Password age in days, or `None` (sync) |
 
@@ -430,12 +448,15 @@ a day is also the whole precision a consent decision needs.
 
 ### `user_ai_credit_service.py`
 
-Atomic AI backend credit top-up and consumption with full transaction logging.
+Atomic AI backend credit top-up and consumption with full transaction logging. The balance lives in
+`arena_user_ai_credits` (1:1 with `arena_users`, `CHECK (ai_backend_credits >= 0)`), so balance
+movements never advance `arena_users.updated_at`; `ArenaUser.ai_backend_credits` is a read proxy
+over `ai_credit_state`.
 
 | Function | Description |
 |----------|-------------|
-| `top_up_ai_credits(usuario, quantity, session, *, admin_id=None)` | Add `quantity` AI backend credits to the user's balance and log the transaction; returns `False` for non-positive quantities. |
-| `consume_ai_credit(usuario, session, *, submission_id=None)` | Atomically decrement one AI backend credit (`SELECT FOR UPDATE`) and log the transaction; returns `True` on success, `False` when balance ≤ 0. |
+| `top_up_ai_credits(usuario, quantity, session, *, admin_id=None)` | Add `quantity` credits with an atomic upsert (`INSERT ... ON CONFLICT DO UPDATE ... RETURNING`; a missing balance row starts from zero) and log the transaction with that statement's `balance_after`; returns `False` for non-positive quantities. |
+| `consume_ai_credit(usuario, session, *, submission_id=None)` | Atomically decrement one credit with `UPDATE ... WHERE ai_backend_credits > 0 RETURNING` (the row lock prevents double-spending the last credit) and log the transaction in the same transaction; returns `True` on success, `False` when the balance is 0 or the user has no balance row. |
 
 ---
 
@@ -737,9 +758,9 @@ Two details are load-bearing. The workflow is gated on the shared
 order `shared/services/arena_account_lifecycle.py` imposes on every writer, so
 taking the submission first would deadlock against account deletion and the
 aiassistant result writers. Holding the owner lock first also protects the
-credit mutation, since `top_up_ai_credits` mutates and flushes the object it is
-handed without a lock of its own and `consume_ai_credit` takes one only
-afterwards. And `use_platform_key` is frozen `True` on the published job rather
+credit mutation ordering; the balance itself is protected independently, since
+`top_up_ai_credits` and `consume_ai_credit` are single atomic SQL statements on
+`arena_user_ai_credits`. And `use_platform_key` is frozen `True` on the published job rather
 than derived from the owner's current key, so an admin-funded retry cannot bill
 the owner's personal OpenAI account for a review a platform credit paid for.
 
@@ -812,9 +833,12 @@ them at that moment -- and leaves the stored date pointing at the current
 documents rather than at the retired ones. The returned count covers the
 *other* accounts only.
 
-The same statement always bumps `session_version`, mirroring
-`user_service.invalidate_sessions` (including its `% 65536` wrap). This ends
-each affected live session so the acceptance gate takes effect on the user's
+The reset captures the cleared accounts with `UPDATE ... RETURNING id` and then bumps
+`session_version` in `arena_user_auth_state` for exactly those ids, with the same
+`% 65536` wrap as `user_service.invalidate_sessions` (the shared expression is
+`user_auth_state_service.next_session_version_expression`). The affected set is fixed
+before the acceptance is cleared because the stale-acceptance filter stops matching once it
+is. This ends each affected live session so the acceptance gate takes effect on the user's
 next request instead of waiting for the session cookie to expire.
 
 ---
@@ -1022,7 +1046,7 @@ Count of all Arena users with `role == ARENA_ADMIN` (active or not). Used by the
 |---|---|
 | `change_role(usuario, new_role, session)` | Sets `usuario.role = new_role` |
 | `toggle_active(usuario, session)` | Deactivate: `desativar_conta + invalidate_sessions`; activate: `ativar_conta` |
-| `toggle_force_password_change(usuario, session)` | Set: `marcar_para_trocar_senha`; clear: clears `precisa_trocar_senha` + `dta_marcacao_troca_senha` |
+| `toggle_force_password_change(usuario, session)` | Set: `marcar_para_trocar_senha`; clear: `set_force_password_change(required=False)`, which clears the flag and its timestamp together in `arena_user_auth_state`; a user without a state row raises `MissingAuthStateError` |
 | `toggle_can_edit(usuario, session)` | Flips `usuario.can_edit`, the admin-granted permission to add/edit Arena problems |
 | `toggle_ranking_visible(usuario, session)` | Flips `usuario.ranking_visible`; when False, the user is hidden from all public ranking lists and excluded from affiliation rating computation. Auto-clears `public_profile` when hiding the user and returns `True` to signal the side-effect to the caller |
 | `toggle_public_profile(usuario, session) → str \| None` | Flips `usuario.public_profile` opt-in; blocks enabling when `ranking_visible` is False **or when the account is age-shielded** and returns the human-readable reason (returns `None` on success). Disabling is never blocked, so a stale flag can always be cleared. An admin may not override the age shield: it is a legal control, not a moderation control |
@@ -2398,9 +2422,9 @@ problem), which keeps the easy/hard split balanced and maps unknown problems to 
 |--------|-------------|
 | `rate_problem(*, session, problem_id, pivot=None)` | Ensure an `arena_problem_ratings` row exists, compute the raw difficulty, apply the bimodal contrast (using `pivot`, default `_NEUTRAL_PIVOT`), UPDATE `rating` + `dta_rating_update`. Does not commit. |
 | `rate_all_problems(session)` | Two passes over all `arena_problems` `id`s: compute each raw difficulty + derive the population median pivot, then apply the gated contrast and persist. Returns count. Does not commit. |
-| `rate_user(*, session, user_id)` | JOIN `arena_problem_solvers` + `arena_problem_ratings`, excluding solves for problems owned by that user, sum exponential points, UPDATE `user_rating`, `solved_problems`, `dta_rating_update`. Score 0 for users with no counted solves. Does not commit. |
+| `rate_user(*, session, user_id)` | JOIN `arena_problem_solvers` + `arena_problem_ratings`, excluding solves for problems owned by that user, sum exponential points, upsert `user_rating`, `solved_problems`, `dta_rating_update` into `arena_user_ratings` (leaving streaks and `arena_users` untouched). Score 0 for users with no counted solves. Does not commit. |
 | `rate_all_users(session)` | SELECT all `id`s from `arena_users`, call `rate_user` for each. Returns count. Does not commit. |
-| `rate_affiliation(*, session, affiliation_id, f)` | SELECT non-null `user_rating` and precomputed `solved_problems` values for affiliation members where `ranking_visible=True`. Apply the geometric weighting formula, sum the member solve counts, and update `arena_affiliations.rating`, `solved_problems`, and `dta_rating_update`. Users who opt out of ranking are excluded from both computations. Does not commit. |
+| `rate_affiliation(*, session, affiliation_id, f)` | SELECT non-null `arena_user_ratings.user_rating` and precomputed `solved_problems` values for affiliation members where `ranking_visible=True`. Apply the geometric weighting formula, sum the member solve counts, and update `arena_affiliations.rating`, `solved_problems`, and `dta_rating_update`. Users who opt out of ranking are excluded from both computations. Does not commit. |
 | `rate_all_affiliations(session, f)` | SELECT all `id`s from `arena_affiliations`, call `rate_affiliation` for each. Returns count. Does not commit. |
 | `format_next_rating_update(next_update)` | Formats the next scheduled rating recomputation as a relative duration for the Arena footer. Returns `None` when no active deadline is available. |
 | `format_rating_interval(seconds)` | Formats a rating interval in seconds. Used by the rating worker before publishing display metadata. |
@@ -2831,7 +2855,7 @@ banner/checkbox.
 | `create_problem_set(session, *, actor_id, actor_role, class_id, name, description=None)` | Teacher/admin only. Validates non-empty name and trims optional teacher-facing notes/description to `None` when blank. |
 | `delete_problem_set(session, *, actor_id, actor_role, set_id)` | Teacher/admin only. Resets related submissions to private, then deletes the set. |
 | `set_problem_set_schedule(session, *, actor_id, actor_role, set_id, starts_on, deadline, now)` | Teacher/admin only. Used at creation time; rejects any date in the past; validates `deadline > starts_on` when both present. |
-| `update_problem_set_schedule(session, *, actor_id, actor_role, set_id, starts_on, deadline, now)` | Teacher/admin only. Applies the existing date validation while open. Once the deadline passes or membership is frozen, the stored schedule may be resubmitted unchanged but cannot be changed to reopen the set. |
+| `update_problem_set_schedule(session, *, actor_id, actor_role, set_id, starts_on, deadline, now)` | Teacher/admin only. Locks and refreshes the set before validation. Changed dates must not be in the past, including deadlines when the start is already past. Past dates may be resubmitted unchanged at minute precision. An old form cannot replace a reopened set's future deadline with its expired deadline. Once the deadline passes or membership is frozen, the stored schedule may be resubmitted unchanged but cannot be changed to reopen the set. |
 | `update_problem_set_details(session, *, actor_id, actor_role, set_id, description, starts_on, deadline, now)` | Teacher/admin only. Updates trimmed notes/description and the validated schedule together. Blank notes become `None`. |
 | `stop_problem_set_now(session, *, actor_id, actor_role, set_id, now)` | Teacher/admin only. Sets `deadline` and `membership_frozen_at` to `now`; the route snapshots membership and results in the same transaction. |
 | `list_problem_sets_for_class(session, *, actor_id, actor_role, class_id, now)` | Teacher/admin or active member. All sets with accepting flag and problem count. |
@@ -2891,6 +2915,18 @@ snapshot naturally elapsed sets without importing Arena.
 | `snapshot_problem_set(session, *, set_id, now)` | Takes the derived-data advisory lock before the set-row lock, then freezes membership number/title and every submitting user's best verdict and accepted rating, plus the legacy user totals and AC rows. Once historical membership exists, later calls are read-only, including migrated frozen sets without a deadline. New snapshots require a deadline. |
 | `list_snapshot_user_totals(session, *, actor_id, actor_role, set_id)` | Teacher/admin only. Per-user frozen totals. |
 | `list_snapshot_ratings(session, *, actor_id, actor_role, set_id)` | Teacher/admin only. Per (user, problem) frozen AC ratings. |
+
+### `arena_problem_set_reopen_service.py`
+
+Administrator-only reopening of a closed problem set. Counterpart of
+`snapshot_problem_set`: it discards the frozen history instead of writing it.
+
+**Dataclasses:** `ReopenResult` (set id, previous/new deadline, previous
+`membership_frozen_at`, discarded row count per snapshot table).
+
+| Function | Description |
+|----------|-------------|
+| `reopen_problem_set(session, *, actor_id, actor_role, set_id, new_deadline, now)` | Requires `ARENA_ADMIN` (`ArenaProblemSetPermissionError` otherwise). Takes the derived-data advisory lock before the set-row `FOR UPDATE`, the order used by the snapshot writer and the problem purge, so a concurrent snapshot cannot re-freeze the set. Accepts a set that is frozen or whose deadline has elapsed, even with no snapshot rows yet. Requires `new_deadline > now`, after `starts_on`, and inside the class period. Refuses with `ArenaProblemSetValidationError` when a snapshotted problem has no live membership row (it was purged and its submissions deleted, so the next closure could not rebuild it). Deletes the result, problem, user, and membership snapshots, clears `membership_frozen_at`, stores the deadline and `updated_at`, and resets `arena_badge_cycle_state.last_reconciled_at` so `ALMOST_LATE` is fully reconciled. Never commits; the route writes the `admin_action` audit row on the same session. Clearing the freeze also lets the teacher add/remove problems again. |
 
 ### `arena_problem_assignment_service.py`
 

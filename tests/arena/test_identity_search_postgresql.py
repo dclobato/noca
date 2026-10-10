@@ -31,7 +31,7 @@ from arena.services.identity_search_service import (
 from arena.services.profile_location_service import search_affiliations
 from arena.services.ranking_service import get_ranked_affiliations_paginated, get_ranked_users_paginated
 from arena.services.text_search_primitives import apply_trigram_threshold
-from shared.db_schema.arena import arena_affiliations, arena_users
+from shared.db_schema.arena import arena_affiliations, arena_user_ratings, arena_users
 from shared.enumerations import ArenaRole
 from tests.conftest import skip_unless_schema_at_head
 
@@ -116,8 +116,6 @@ async def _seed(session: AsyncSession) -> None:
                 "email_confirmado": True,
                 "ranking_visible": True,
                 "affiliation_id": _AFFILIATION_ID,
-                "user_rating": 300,
-                "solved_problems": 5,
             },
             {
                 "id": _GRACE_ID,
@@ -129,8 +127,6 @@ async def _seed(session: AsyncSession) -> None:
                 "ativo": True,
                 "email_confirmado": True,
                 "ranking_visible": True,
-                "user_rating": 500,
-                "solved_problems": 9,
                 "affiliation_id": None,
             },
             {
@@ -146,8 +142,6 @@ async def _seed(session: AsyncSession) -> None:
                 "ativo": True,
                 "email_confirmado": True,
                 "ranking_visible": False,
-                "user_rating": 999,
-                "solved_problems": 9,
                 "affiliation_id": None,
             },
         ],
@@ -158,7 +152,7 @@ async def _seed(session: AsyncSession) -> None:
             INSERT INTO arena_users (
                 id, nome, username, dta_nascimento, full_name_public,
                 email_normalizado, password_hash, ativo,
-                email_confirmado, ranking_visible, user_rating, solved_problems
+                email_confirmado, ranking_visible
             )
             SELECT
                 md5('rank-user-' || series::text),
@@ -168,7 +162,24 @@ async def _seed(session: AsyncSession) -> None:
                 true,
                 'filler-' || series || '@ranking-seed.invalid',
                 'unused',
-                true, true, true, series % 500, 1
+                true, true, true
+            FROM generate_series(1, 50000) AS series
+            """
+        )
+    )
+    await session.execute(
+        insert(arena_user_ratings),
+        [
+            {"user_id": _ADA_ID, "user_rating": 300, "solved_problems": 5},
+            {"user_id": _GRACE_ID, "user_rating": 500, "solved_problems": 9},
+            {"user_id": _HIDDEN_ID, "user_rating": 999, "solved_problems": 9},
+        ],
+    )
+    await session.execute(
+        text(
+            """
+            INSERT INTO arena_user_ratings (user_id, user_rating, solved_problems)
+            SELECT md5('rank-user-' || series::text), series % 500, 1
             FROM generate_series(1, 50000) AS series
             """
         )
@@ -187,6 +198,7 @@ async def _seed(session: AsyncSession) -> None:
         )
     )
     await session.execute(text("ANALYZE arena_users"))
+    await session.execute(text("ANALYZE arena_user_ratings"))
     await session.execute(text("ANALYZE arena_affiliations"))
 
 
@@ -370,12 +382,12 @@ async def test_postgresql_ranking_search_behavior_and_index_usage(
     # cannot influence the result.
     higher_rated = await session.scalar(
         select(func.count())
-        .select_from(arena_users)
+        .select_from(arena_users.outerjoin(arena_user_ratings, arena_user_ratings.c.user_id == arena_users.c.id))
         .where(
             arena_users.c.ativo.is_(True),
             arena_users.c.email_confirmado.is_(True),
             arena_users.c.ranking_visible.is_(True),
-            func.coalesce(arena_users.c.user_rating, 0) > 500,
+            func.coalesce(arena_user_ratings.c.user_rating, 0) > 500,
         )
     )
     searched = await get_ranked_users_paginated(session, search="Hopper", per_page=25)

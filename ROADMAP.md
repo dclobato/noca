@@ -193,6 +193,25 @@ device.
 
 [Open `arena` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=51&state=open)
 
+## Account state split in `arena_users`
+
+The accepted contract separates state that background workers and routine
+requests rewrite from the account data itself, so those writes stop moving the
+account's `updated_at` and stop contending for its wide row. Rating and streaks,
+authentication state (last login, one-time-password use, session version, forced
+password change), and the AI credit balance now live in three one-to-one tables
+keyed by the user, and every reader and writer uses them. That expand phase has
+landed.
+
+What remains is the contract phase: dropping the superseded columns from
+`arena_users` in a later release, once no process depends on them and the
+production data has been checked. That follow-up is a separate issue without a
+module label, so the full list of open issues is the way to reach it.
+
+[Open `arena` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=51&state=open) ·
+[`shared`](https://git.lobato.org:10880/dclobato/noca/issues?labels=49&state=open) ·
+[All open issues](https://git.lobato.org:10880/dclobato/noca/issues?state=open)
+
 ## Duplicate-account detection
 
 A bare note, not yet shaped into a contract and carrying no label at all:

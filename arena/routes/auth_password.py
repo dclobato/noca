@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from arena.config import settings
 from arena.database import get_db
 from arena.dependencies.auth import get_current_arena_user
+from arena.models.arena_user_credentials import MissingAuthStateError
 from arena.models.arena_users import ArenaUser
 from arena.routes.auth_common import (
     AUTH_RATE_LIMITER,
@@ -39,6 +40,7 @@ from arena.routes.auth_throttle import (
 )
 from arena.services import arena_auth_service, arena_password_service, user_security_notification_service, user_service
 from arena.services.session_service import safe_next_url
+from arena.services.user_auth_state_service import apply_password_change
 from shared.services.auth_rate_limit import (
     build_auth_throttle_identity,
     check_auth_throttle,
@@ -140,13 +142,19 @@ async def arena_change_password_submit(
         flash(password_error, FlashCategory.DANGER)
         return _redirect_to(request, "arena_change_password")
 
-    usuario.password = new_password
-    await session.flush()
+    try:
+        await apply_password_change(session, usuario, new_password)
+    except MissingAuthStateError:
+        logger.error("Password change blocked for user %s: no authentication state row", usuario.id)
+        flash(
+            "Your account cannot change its password right now. Please contact an administrator.", FlashCategory.DANGER
+        )
+        return _redirect_to(request, "arena_change_password")
 
     if not forced:
         await session.commit()
         # Re-issue the login cookie so the updated tid (session_version incremented
-        # by the password setter) stays in sync — otherwise the next request triggers
+        # by apply_password_change) stays in sync — otherwise the next request triggers
         # a force-logout via the tid mismatch check in get_current_arena_user.
         remembered_session = _validated_login_uses_remember_me(request)
         session_started_at = _validated_login_session_started_at(request)

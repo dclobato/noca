@@ -18,8 +18,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.email_templates import render_email
+from arena.models.arena_user_credentials import MissingAuthStateError
 from arena.models.arena_users import ArenaUser
 from arena.services.token_service import ArenaTokenAction, JWTService
+from arena.services.user_auth_state_service import apply_password_change
 from arena.services.user_service import UserOperationStatus, UserServiceResult
 from shared.services.email_providers import EmailProviderError
 from shared.services.email_service import EmailService
@@ -104,7 +106,7 @@ async def redefinir_senha_por_token(
 
     Args:
         token: RESET_PASSWORD JWT from the email link.
-        nova_senha: Plaintext replacement password (hashed by the ORM setter).
+        nova_senha: Plaintext replacement password (hashed by ``apply_password_change``).
         session: Active async database session.
         jwt_service: Arena JWT service for token validation.
 
@@ -130,10 +132,12 @@ async def redefinir_senha_por_token(
         return UserServiceResult(status=UserOperationStatus.USER_NOT_FOUND, error_message="User not found")
 
     try:
-        usuario.password = nova_senha
-        await session.flush()
+        await apply_password_change(session, usuario, nova_senha)
         logger.info("Password reset for %s", usuario.email)
         return UserServiceResult(status=UserOperationStatus.SUCCESS, user=usuario)
+    except MissingAuthStateError as exc:
+        logger.error("Password reset blocked for %s: %s", usuario.email, exc)
+        return UserServiceResult(status=UserOperationStatus.DATABASE_ERROR, error_message=str(exc))
     except SQLAlchemyError as exc:
         logger.error("Database error resetting password for %s: %s", usuario.email, exc)
         return UserServiceResult(status=UserOperationStatus.DATABASE_ERROR, error_message=str(exc))

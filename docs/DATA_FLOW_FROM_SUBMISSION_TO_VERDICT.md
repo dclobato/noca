@@ -190,6 +190,15 @@ and membership, so it cannot commit behind a concurrent closure snapshot.
 Explicit closure snapshots immediately; the rating worker snapshots naturally
 elapsed sets before its next problem-rating recomputation.
 
+An administrator can reopen a closed set from the manage page. Reopening, in one
+transaction under the `arena:derived-data` lock, deletes the four snapshot
+tables, clears `membership_frozen_at`, stores the new future deadline, requests
+a full badge reconciliation, and writes an `admin_action` audit event. Rating
+is unaffected (it derives from solvers, not snapshots). The set accepts
+submissions again and is re-snapshotted when the new deadline passes, capturing
+the verdicts and ratings then in force. Reopening is refused when the frozen
+history refers to purged problems, since that history cannot be rebuilt.
+
 ## Contests requiring human review
 
 Judges and contest administrators can confirm an autojudge result. UberAdmins

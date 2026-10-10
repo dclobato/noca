@@ -182,7 +182,21 @@ async def arena_2fa_submit(
             )
         )
 
-    validation = await user_2fa_service.validar_codigo_2fa(usuario, full_code.strip(), session)
+    expected_session_version = extra_data.get(arena_auth_service.PENDING_2FA_SESSION_VERSION_CLAIM)
+    if not isinstance(expected_session_version, int) or isinstance(expected_session_version, bool):
+        # A token without the claim cannot prove the sessions were not invalidated meanwhile.
+        request.session.pop("pending_2fa_token", None)
+        flash("Your login session expired. Please sign in again.", FlashCategory.WARNING)
+        return _redirect_to(request, "arena_login")
+
+    validation = await user_2fa_service.validar_codigo_2fa(
+        usuario, full_code.strip(), session, expected_session_version=expected_session_version
+    )
+    if validation.method_used == user_2fa_service.Autenticacao2FA.SESSION_CHANGED:
+        await session.commit()
+        request.session.pop("pending_2fa_token", None)
+        flash("Your sessions were invalidated. Please sign in again.", FlashCategory.WARNING)
+        return _redirect_to(request, "arena_login")
     if not validation.success:
         # The account bucket is the real cap here: reaching this step needs a
         # valid password, so an attacker already holds the credential for the

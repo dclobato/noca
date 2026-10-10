@@ -59,8 +59,8 @@ was awarded (`awarded_at`), and what earned it (`submission_id`). A unique
 worker's badge-assignment loop (`shared.services.arena_badges`) owns every write;
 the Arena ORM exposes the ledger through `ArenaUser.badges`, and each row's
 awarding submission through `ArenaUserBadge.submission`. Streak badges are backed
-by the `arena_users.current_streak` / `longest_streak` / `last_ac_date` columns
-the loop recomputes, and the loop tracks its incremental watermark plus last full
+by the `arena_user_ratings.current_streak` / `longest_streak` / `last_ac_date` columns
+the loop upserts, and the loop tracks its incremental watermark plus last full
 reconciliation in the singleton `arena_badge_cycle_state` table.
 
 The table is **derived, not accumulated**. `submission_id` is `NOT NULL` with an

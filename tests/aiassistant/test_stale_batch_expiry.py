@@ -30,6 +30,7 @@ from shared.db_schema import (
     arena_notifications,
     arena_problems,
     arena_submissions,
+    arena_user_ai_credits,
     arena_users,
     languages,
 )
@@ -91,9 +92,9 @@ async def _seed_submission(
                 password_hash="hash",
                 role=ArenaRole.ARENA_USER.value,
                 _ai_api_key=None,
-                ai_backend_credits=credits,
             )
         )
+        await conn.execute(arena_user_ai_credits.insert().values(user_id=user_id, ai_backend_credits=credits))
         await conn.execute(
             arena_problems.insert().values(
                 id=problem_id,
@@ -187,7 +188,11 @@ async def _fetch_credits(engine: object, user_id: str) -> int:
     async with db_engine.begin() as conn:
         return int(
             (
-                await conn.execute(sa.select(arena_users.c.ai_backend_credits).where(arena_users.c.id == user_id))
+                await conn.execute(
+                    sa.select(arena_user_ai_credits.c.ai_backend_credits).where(
+                        arena_user_ai_credits.c.user_id == user_id
+                    )
+                )
             ).scalar_one()
         )
 

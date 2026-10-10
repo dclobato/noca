@@ -31,12 +31,14 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 
 import pytz
-from sqlalchemy import case, select, update
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.db_schema.arena import arena_problem_set_problems, arena_problem_sets, arena_problem_solvers
 from shared.db_schema.arena import arena_submissions as _submissions
-from shared.db_schema.arena import arena_users as _users
+from shared.db_schema.arena import arena_user_ratings as _ratings
 from shared.enumerations import ArenaBadge
 from shared.services.arena_badge_data import (
     AcEvent,
@@ -109,7 +111,7 @@ async def award_streaks(session: AsyncSession, events: list[AcEvent]) -> BadgeAw
 
     Each badge is anchored to the user's earliest AC on the day their longest run
     first reached that length: the submission that completed the streak. The
-    ``arena_users`` streak columns are refreshed as a side effect, since the same
+    ``arena_user_ratings`` streak columns are upserted as a side effect, since the same
     per-day walk produces both.
     """
     awards: BadgeAwards = {}
@@ -134,13 +136,19 @@ async def award_streaks(session: AsyncSession, events: list[AcEvent]) -> BadgeAw
         if not days:
             continue
         current, longest = consecutive_runs(days)
+        is_sqlite = session.bind is not None and session.bind.dialect.name == "sqlite"
+        insert = sqlite_insert if is_sqlite else pg_insert
+        greatest = func.max if is_sqlite else func.greatest
         await session.execute(
-            update(_users)
-            .where(_users.c.id == user_id)
-            .values(
-                current_streak=current,
-                last_ac_date=days[-1],
-                longest_streak=case((_users.c.longest_streak < longest, longest), else_=_users.c.longest_streak),
+            insert(_ratings)
+            .values(user_id=user_id, current_streak=current, last_ac_date=days[-1], longest_streak=longest)
+            .on_conflict_do_update(
+                index_elements=["user_id"],
+                set_={
+                    "current_streak": current,
+                    "last_ac_date": days[-1],
+                    "longest_streak": greatest(_ratings.c.longest_streak, longest),
+                },
             )
         )
         crossings = streak_crossing_days(days, tuple(threshold for threshold, _ in _STRIKE_THRESHOLDS))

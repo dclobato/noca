@@ -4,6 +4,32 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [23.1.0] - 2026-10-10
+
+### Features
+
+- **arena:** Move rating and streak state to arena_user_ratings
+- **arena:** Move authentication state to arena_user_auth_state
+- **arena:** Move the AI credit balance to arena_user_ai_credits
+- **arena:** Let an administrator reopen a closed problem set
+
+### Bug Fixes
+
+- **arena:** Close the review findings on auth state and AI credits
+
+### UI & Design
+
+- **web:** Reformat two templates that fail the CI djlint check
+
+### Documentation
+
+- **readme:** Add Renderer to the modules diagram and fix stale counts
+- **legal:** Switch Arena legal contact email to noca@lobato.org
+- Merge the arena state-split runbooks into MIGRATE_BEFORE_v23.1.0.md
+- **arena:** Prevent session revival during auth state repair
+
+
+
 ## [23.0.0] - 2026-10-02
 
 ### ⚠ Breaking Changes

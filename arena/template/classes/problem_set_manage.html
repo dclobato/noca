@@ -86,6 +86,17 @@
                                     {{ render_icon(icon="save") }}
                                     Update schedule
                                 </button>
+                                {% if is_closed and current_user.role.value == 'ARENA_ADMIN' %}
+                                    <button type="button"
+                                            class="btn btn-outline-danger btn-sm"
+                                            data-bs-toggle="modal"
+                                            data-bs-target="#problem-set-reopen-modal">
+                                        {{ render_icon(icon="lock_open") }}
+                                        Reopen problem set
+                                    </button>
+                                {% elif is_closed %}
+                                    <span class="form-text">Only an administrator can change the deadline of a closed problem set.</span>
+                                {% endif %}
                                 {% if is_accepting %}
                                     <button type="submit"
                                             class="btn btn-warning btn-sm"
@@ -256,6 +267,61 @@
             </section>
         </div>
     </div>
+    {% if is_closed and current_user.role.value == 'ARENA_ADMIN' %}
+        <div class="modal fade"
+             id="problem-set-reopen-modal"
+             tabindex="-1"
+             aria-labelledby="problem-set-reopen-modal-label"
+             aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered">
+                <form method="post"
+                      class="modal-content"
+                      action="{{ request.url_for('arena_class_problem_set_reopen', class_id=class_detail.class_id, set_id=problem_set.id) }}">
+                    <div class="modal-header">
+                        <h2 class="modal-title fs-5" id="problem-set-reopen-modal-label">Reopen problem set</h2>
+                        <button type="button"
+                                class="btn-close"
+                                data-bs-dismiss="modal"
+                                aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <p>
+                            The frozen snapshots (membership, per-user totals, per-problem ratings and results) of
+                            <strong>{{ problem_set.name }}</strong> will be <strong>discarded</strong>.
+                            They are rebuilt when the new deadline passes, using the verdicts and problem ratings in
+                            force at that moment, so the old totals may change even without new submissions.
+                            Teachers may add and remove problems again, and the set accepts submissions until the new deadline.
+                        </p>
+                        <div class="mb-3">
+                            <label class="form-label" for="ps_reopen_deadline">New deadline</label>
+                            <input type="text"
+                                   class="form-control arena-datetime-input"
+                                   id="ps_reopen_deadline"
+                                   name="deadline"
+                                   required
+                                   data-fp-datetime>
+                        </div>
+                        <div class="mb-0">
+                            <label class="form-label" for="ps_reopen_reason">Reason</label>
+                            <textarea class="form-control"
+                                      id="ps_reopen_reason"
+                                      name="reason"
+                                      rows="2"
+                                      maxlength="500"
+                                      required></textarea>
+                            <div class="form-text">Recorded in the admin audit log.</div>
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button"
+                                class="btn btn-secondary btn-sm"
+                                data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-danger btn-sm">Discard snapshots and reopen</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    {% endif %}
     <div class="modal fade"
          id="problem-remove-modal"
          tabindex="-1"

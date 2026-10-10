@@ -254,6 +254,7 @@ async def class_problem_set_manage(
                 "problem_rows": problem_rows,
                 "non_ac_counts": non_ac_counts,
                 "is_accepting": is_accepting,
+                "is_closed": problem_set.membership_frozen_at is not None or not not_closed,
                 "back_url": problem_set_list_url(
                     request,
                     class_id=class_id,

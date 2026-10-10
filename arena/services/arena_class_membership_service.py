@@ -31,7 +31,7 @@ from arena.services.arena_class_service import (
     ArenaClassValidationError,
     _assert_teacher_or_admin,
 )
-from shared.db_schema.arena import arena_class_memberships, arena_users
+from shared.db_schema.arena import arena_class_memberships, arena_user_ratings, arena_users
 from shared.enumerations import (
     ArenaClassMembershipStatus,
     ArenaClassRegistrationStatus,
@@ -259,7 +259,7 @@ async def list_class_members(
             arena_users.c.id,
             arena_users.c.nome,
             arena_users.c.email_normalizado,
-            func.coalesce(arena_users.c.user_rating, 0),
+            func.coalesce(arena_user_ratings.c.user_rating, 0),
             arena_class_memberships.c.event_date,
         )
         .select_from(
@@ -267,7 +267,9 @@ async def list_class_members(
                 latest,
                 (arena_class_memberships.c.user_id == latest.c.user_id)
                 & (arena_class_memberships.c.event_date == latest.c.max_date),
-            ).join(arena_users, arena_class_memberships.c.user_id == arena_users.c.id)
+            )
+            .join(arena_users, arena_class_memberships.c.user_id == arena_users.c.id)
+            .outerjoin(arena_user_ratings, arena_user_ratings.c.user_id == arena_users.c.id)
         )
         .where(
             arena_class_memberships.c.class_id == class_id,

@@ -26,12 +26,16 @@ from datetime import date, datetime
 from math import exp
 from typing import TYPE_CHECKING
 
+from sqlalchemy.ext.associationproxy import AssociationProxy, association_proxy
 from sqlalchemy.orm import Mapped, relationship
 
 from arena.database import ArenaBase
 from arena.models.arena_user_age import ArenaUserAgeMixin
+from arena.models.arena_user_ai_credits import ArenaUserAiCredits
+from arena.models.arena_user_auth_state import ArenaUserAuthState
 from arena.models.arena_user_credentials import ArenaUserCredentialsMixin
 from arena.models.arena_user_media import ArenaUserMediaMixin
+from arena.models.arena_user_rating import ArenaUserRating
 from arena.models.mixins import LocationMixin
 from shared.db_schema.arena import (
     arena_users as arena_users_table,
@@ -85,7 +89,6 @@ class ArenaUser(
         email_confirmado: Email address has been verified.
         dta_validacao_email: Timestamp of email verification.
         dta_ultima_alteracao_senha: Timestamp of last password change.
-        ultimo_login: Timestamp of last successful login.
         com_foto: True when a profile photo is stored.
         foto_base64: Original photo as base64 string.
         avatar_base64: Resized avatar as base64 string.
@@ -95,14 +98,13 @@ class ArenaUser(
         usa_2fa: TOTP 2FA is active.
         dta_mudanca_2fa: Timestamp of last 2FA status change.
         _otp_secret: Encrypted TOTP secret (access via otp_secret property).
-        ultimo_otp: Last used OTP code.
-        ai_backend_credits: AI credits for backend API Key
+        ai_credit_state: 1:1 ArenaUserAiCredits balance, reachable as ``ai_backend_credits`` through an attribute proxy.
         _ai_api_key: Encrypted AI provider API key (access via ai_api_key property).
-        precisa_trocar_senha: Forced password-change flag.
-        dta_marcacao_troca_senha: Timestamp when forced change was set.
-        session_version: Incremented on password change; invalidates old JWTs.
         codigos_otp: Relationship to ArenaBackup2FA backup codes.
         login_history: Relationship to ArenaLoginHistory login records.
+        auth_state: 1:1 ArenaUserAuthState (last login, OTP replay guard, session_version, forced password
+            change); also reachable through same-named attribute proxies for reads.
+        rating_state: 1:1 ArenaUserRating (rating and streaks), reachable through attribute proxies.
         prefered_language: User interface and AI-response language locale.
         public_display_name: Age-shielded public name (property; username
             unless the user is an adult who opted in to their legal name).
@@ -139,7 +141,6 @@ class ArenaUser(
     email_confirmado: Mapped[bool]
     dta_validacao_email: Mapped[datetime | None]
     dta_ultima_alteracao_senha: Mapped[datetime | None]
-    ultimo_login: Mapped[datetime | None]
     com_foto: Mapped[bool]
     foto_base64: Mapped[str | None]
     avatar_base64: Mapped[str | None]
@@ -149,18 +150,7 @@ class ArenaUser(
     usa_2fa: Mapped[bool]
     dta_mudanca_2fa: Mapped[datetime | None]
     _otp_secret: Mapped[str | None]
-    ultimo_otp: Mapped[str | None]
-    ai_backend_credits: Mapped[int]
     _ai_api_key: Mapped[str | None]
-    precisa_trocar_senha: Mapped[bool]
-    dta_marcacao_troca_senha: Mapped[datetime | None]
-    session_version: Mapped[int]
-    dta_rating_update: Mapped[datetime | None]
-    user_rating: Mapped[int | None]
-    solved_problems: Mapped[int | None]
-    current_streak: Mapped[int]
-    longest_streak: Mapped[int]
-    last_ac_date: Mapped[date | None]
     country_code: Mapped[str | None]
     subdivision_code: Mapped[str | None]
     affiliation_id: Mapped[str | None]
@@ -205,6 +195,76 @@ class ArenaUser(
         uselist=False,
         cascade="all, delete-orphan",
         foreign_keys="ArenaUserReputation.user_id",
+    )
+    ai_credit_state: Mapped[ArenaUserAiCredits | None] = relationship(
+        "ArenaUserAiCredits",
+        back_populates="user",
+        uselist=False,
+        lazy="selectin",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        foreign_keys="ArenaUserAiCredits.user_id",
+    )
+    # Read access and test/seed construction only; balance changes go through
+    # ``user_ai_credit_service`` so they are atomic and logged.
+    ai_backend_credits: AssociationProxy[int | None] = association_proxy(
+        "ai_credit_state", "ai_backend_credits", creator=lambda value: ArenaUserAiCredits(ai_backend_credits=value)
+    )
+    auth_state: Mapped[ArenaUserAuthState | None] = relationship(
+        "ArenaUserAuthState",
+        back_populates="user",
+        uselist=False,
+        lazy="selectin",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        foreign_keys="ArenaUserAuthState.user_id",
+    )
+    # Read access and test/seed construction only. Production code paths that
+    # write these go through ``user_auth_state_service`` so that a missing row is
+    # an error rather than a silently created row with default values.
+    ultimo_login: AssociationProxy[datetime | None] = association_proxy(
+        "auth_state", "ultimo_login", creator=lambda value: ArenaUserAuthState(ultimo_login=value)
+    )
+    ultimo_otp: AssociationProxy[str | None] = association_proxy(
+        "auth_state", "ultimo_otp", creator=lambda value: ArenaUserAuthState(ultimo_otp=value)
+    )
+    precisa_trocar_senha: AssociationProxy[bool | None] = association_proxy(
+        "auth_state", "precisa_trocar_senha", creator=lambda value: ArenaUserAuthState(precisa_trocar_senha=value)
+    )
+    dta_marcacao_troca_senha: AssociationProxy[datetime | None] = association_proxy(
+        "auth_state",
+        "dta_marcacao_troca_senha",
+        creator=lambda value: ArenaUserAuthState(dta_marcacao_troca_senha=value),
+    )
+    session_version: AssociationProxy[int | None] = association_proxy(
+        "auth_state", "session_version", creator=lambda value: ArenaUserAuthState(session_version=value)
+    )
+    rating_state: Mapped[ArenaUserRating | None] = relationship(
+        "ArenaUserRating",
+        back_populates="user",
+        uselist=False,
+        lazy="selectin",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        foreign_keys="ArenaUserRating.user_id",
+    )
+    dta_rating_update: AssociationProxy[datetime | None] = association_proxy(
+        "rating_state", "dta_rating_update", creator=lambda value: ArenaUserRating(dta_rating_update=value)
+    )
+    user_rating: AssociationProxy[int | None] = association_proxy(
+        "rating_state", "user_rating", creator=lambda value: ArenaUserRating(user_rating=value)
+    )
+    solved_problems: AssociationProxy[int | None] = association_proxy(
+        "rating_state", "solved_problems", creator=lambda value: ArenaUserRating(solved_problems=value)
+    )
+    current_streak: AssociationProxy[int | None] = association_proxy(
+        "rating_state", "current_streak", creator=lambda value: ArenaUserRating(current_streak=value)
+    )
+    longest_streak: AssociationProxy[int | None] = association_proxy(
+        "rating_state", "longest_streak", creator=lambda value: ArenaUserRating(longest_streak=value)
+    )
+    last_ac_date: AssociationProxy[date | None] = association_proxy(
+        "rating_state", "last_ac_date", creator=lambda value: ArenaUserRating(last_ac_date=value)
     )
     google_identity: Mapped[ArenaUserGoogleIdentity | None] = relationship(
         "ArenaUserGoogleIdentity",

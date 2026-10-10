@@ -19,7 +19,7 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from shared.db_schema import arena_ai_credit_transactions, arena_users
+from shared.db_schema import arena_ai_credit_transactions, arena_user_ai_credits
 
 
 async def refund_ai_credit_for_submission(
@@ -29,26 +29,26 @@ async def refund_ai_credit_for_submission(
 ) -> None:
     """Refund one AI backend credit and record a ``refund`` transaction.
 
-    Increments ``arena_users.ai_backend_credits`` by one using ``RETURNING`` for an
-    atomic read-after-write (no ``SELECT FOR UPDATE`` is needed for an additive
+    Increments ``arena_user_ai_credits.ai_backend_credits`` by one using ``RETURNING`` for
+    an atomic read-after-write (no ``SELECT FOR UPDATE`` is needed for an additive
     increment), then inserts a matching ``arena_ai_credit_transactions`` row with
     ``transaction_type='refund'``. The caller owns the transaction; this helper
     never commits.
 
     Args:
         conn: Active async database connection (within a transaction).
-        user_id: UUID of the ``arena_users`` row to credit.
+        user_id: UUID of the ``arena_users`` row whose balance row is credited.
         submission_id: UUID of the related ``arena_submissions`` row.
     """
     update_stmt = (
-        sa.update(arena_users)
-        .where(arena_users.c.id == user_id)
-        .values(ai_backend_credits=arena_users.c.ai_backend_credits + 1)
-        .returning(arena_users.c.ai_backend_credits)
+        sa.update(arena_user_ai_credits)
+        .where(arena_user_ai_credits.c.user_id == user_id)
+        .values(ai_backend_credits=arena_user_ai_credits.c.ai_backend_credits + 1)
+        .returning(arena_user_ai_credits.c.ai_backend_credits)
     )
     row = (await conn.execute(update_stmt)).mappings().first()
     if row is None:
-        # User row missing (deleted): nothing to refund, no transaction recorded.
+        # Balance row missing (account deleted): nothing to refund, no transaction recorded.
         return
     balance_after = int(row["ai_backend_credits"])
 

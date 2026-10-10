@@ -10,7 +10,7 @@ Ao se cadastrar e utilizar a Plataforma, o Usuário declara ter lido, compreendi
 
 ## 1. Controlador dos Dados Pessoais
 
-O controlador dos dados pessoais tratados por meio desta Plataforma sou **eu, Daniel Lobato**, residente e domiciliado(a) em São José do Rio Preto/SP, e-mail de contato: **daniel ARROBA lobato.org**.
+O controlador dos dados pessoais tratados por meio desta Plataforma sou **eu, Daniel Lobato**, residente e domiciliado(a) em São José do Rio Preto/SP, e-mail de contato: **noca ARROBA lobato.org**.
 
 > Para dúvidas ou solicitações relacionadas à proteção de dados, entre em contato diretamente por este e-mail.
 
@@ -93,7 +93,7 @@ Você tem os direitos assegurados pela LGPD, incluindo:
 - Portabilidade
 - Revogação do consentimento
 
-Para exercer qualquer direito, envie um e-mail para: **daniel ARROBA lobato.org**. Responderei dentro dos prazos legais.
+Para exercer qualquer direito, envie um e-mail para: **noca ARROBA lobato.org**. Responderei dentro dos prazos legais.
 
 ## 11. Dados de Crianças e Adolescentes
 
@@ -111,4 +111,4 @@ O responsável legal pode **revogar esse consentimento a qualquer momento**, con
 
 ## 12. Alterações desta Política e Contato
 
-Reservo-me o direito de modificar esta Política, comunicando alterações materiais com antecedência mínima de **15 dias**. Para dúvidas ou solicitações, entre em contato pelo e-mail: **daniel ARROBA lobato.org**.
+Reservo-me o direito de modificar esta Política, comunicando alterações materiais com antecedência mínima de **15 dias**. Para dúvidas ou solicitações, entre em contato pelo e-mail: **noca ARROBA lobato.org**.
