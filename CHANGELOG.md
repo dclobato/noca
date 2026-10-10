@@ -4,6 +4,19 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [23.2.0] - 2026-10-10
+
+### Features
+
+- **arena:** Drop the account columns moved to the rating, auth-state and AI-credit tables
+- **containers:** Add a flag-file maintenance mode to the stack Caddy
+
+### Bug Fixes
+
+- **shared:** Allow same-origin geolocation in the Permissions-Policy header
+
+
+
 ## [23.1.0] - 2026-10-10
 
 ### Features

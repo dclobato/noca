@@ -9,6 +9,76 @@
 	}
 }
 
+# Stack-wide maintenance mode, imported by every noca-upstream listener.
+#
+# Toggled by a flag file: create /srv/maintenance/maintenance.on to take the
+# stack down, remove it to reopen. The file matcher runs per request, so the
+# toggle takes effect immediately -- no reload, no restart. The directory
+# holds index.html (the self-contained page with the mascot and styles
+# inlined) and is bind-mounted from the host; read-only is enough, because
+# the flag is toggled on the host side of the mount.
+#
+# Private-network clients (RFC 1918, its IPv6 ULA counterpart, and loopback,
+# IPv4 and IPv6) are exempt, so operators can still reach the real stack to
+# verify it before reopening. No public client can arrive from those ranges,
+# so the exemption is safe; without the loopback entries even `wget
+# http://localhost/` from inside this container would hit the gate. `client_ip`
+# rather than `remote_ip` keeps the exemption correct unchanged if
+# trusted_proxies is ever configured in front of this file.
+#
+# The gate raises a 503 through `error` instead of serving index.html
+# directly, so the deliberate mode and an unreachable upstream (502/504
+# below) share the single handle_errors block. That also fixes a real footgun
+# with the direct form: file_server only serves GET and HEAD outside an
+# error context and answers anything else with a bare 405, so a form submit
+# from an already-open page would lose the branded page. Through the error
+# chain the page serves to every allowed method, and file_server keeps the
+# original status (503 here, 502/504 for outages) on the wire.
+(noca-maintenance) {
+	@maintenance {
+		file {
+			root /srv/maintenance
+			try_files /maintenance.on
+		}
+		not client_ip 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 127.0.0.1 ::1 fc00::/7
+	}
+
+	handle @maintenance {
+		error 503
+	}
+
+	handle_errors 502 503 504 {
+		root * /srv/maintenance
+		rewrite * /index.html
+		# Deferred header ops from the main chain do not run for the error
+		# route, so without this block the page would leave the origin
+		# fingerprint (`Server: Caddy`) on the wire and lose the security
+		# baseline every proxied response gets. Grouping is safe here, unlike
+		# the one-block-per-`?` rule in noca-upstream: this chain has no
+		# upstream response to merge and file_server sets none of these
+		# fields, so the block-wide "none present" condition always holds; the
+		# deletes carry no `?` condition and share the block for the same
+		# reason as upstream. `defer` is still required: the server writes
+		# `Server` after this directive would otherwise run.
+		header {
+			-Server
+			-Via
+			?X-Content-Type-Options "nosniff"
+			?X-Frame-Options "DENY"
+			?Referrer-Policy "strict-origin-when-cross-origin"
+			?Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), microphone=(), payment=(), usb=()"
+			?Cross-Origin-Opener-Policy "same-origin"
+			?Strict-Transport-Security "max-age=31536000; includeSubDomains"
+			defer
+		}
+		# no-store, or a browser may keep holding the outage page after the
+		# stack is back; Retry-After parks crawlers for half an hour.
+		header Cache-Control "no-store"
+		header Retry-After "1800"
+		file_server
+	}
+}
+
 (noca-upstream) {
 	# Dynamically names the log file based on the second snippet argument
 	log {
@@ -95,6 +165,14 @@
 		header Allow "GET, HEAD, POST"
 		respond 405
 	}
+
+	# Maintenance gate: every request that would otherwise be proxied stops here
+	# first when maintenance is on. Handles are mutually exclusive and evaluated
+	# in written order, so the 405 filter above still wins for refused verbs,
+	# and private-network clients exempted by the gate fall through to the
+	# proxy below. Imported as a snippet so all four listeners share one
+	# implementation.
+	import noca-maintenance
 
 	handle {
 		reverse_proxy {args[0]} {

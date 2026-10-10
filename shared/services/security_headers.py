@@ -59,7 +59,7 @@ def apply_security_headers(headers: MutableHeaders, *, settings: SecurityHeaderS
     _setdefault_header(
         headers,
         "Permissions-Policy",
-        "accelerometer=(), camera=(), geolocation=(), gyroscope=(), microphone=(), payment=(), usb=()",
+        "accelerometer=(), camera=(), geolocation=(self), gyroscope=(), microphone=(), payment=(), usb=()",
     )
     _setdefault_header(headers, "Cross-Origin-Opener-Policy", "same-origin")
     _setdefault_header(headers, "Cross-Origin-Resource-Policy", "same-origin")

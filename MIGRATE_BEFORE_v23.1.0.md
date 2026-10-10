@@ -12,7 +12,8 @@ tables, so these writes stop advancing `arena_users.updated_at` and stop sharing
 The upgrade carries three database migrations (`202610050001`, `202610050002`, `202610050003`) that
 run in sequence. They create the tables and copy every user's current values, including
 `session_version`, so sessions that are valid stay valid and revoked sessions stay rejected. The old
-`arena_users` columns stay in the database, unused, until a later release drops them.
+`arena_users` columns stay in the database, unused, until v23.2.0 drops them (see
+`MIGRATE_BEFORE_v23.2.0.md`).
 
 The upgrade needs a short downtime. Old Arena, rating, and aiassistant processes write the old
 columns, and a write between the copy and the switch is lost for the new code. A lost
@@ -186,7 +187,8 @@ migrations create them for every existing user. A row can only be missing after 
 Running the old code against the migrated database is only safe after copying the values back.
 `alembic downgrade 202609180001` copies each table's values back into the old `arena_users` columns
 and drops the three tables. It works only while the old columns still exist, so do not roll back
-after the contract release below.
+after the contract release.
 
-The follow-up contract migrations, which drop the twelve old columns, ship in a later release once
-nothing depends on them.
+Release v23.2.0 drops the twelve old columns (`MIGRATE_BEFORE_v23.2.0.md`). Repair any missing
+`arena_user_auth_state` row *before* upgrading to it, because the "State known" repair above reads
+those columns.

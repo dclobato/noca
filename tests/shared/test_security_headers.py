@@ -25,6 +25,8 @@ def test_security_headers_include_csp_report_only_and_browser_baseline() -> None
     assert headers["X-Frame-Options"] == "SAMEORIGIN"
     assert headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
     assert "camera=()" in headers["Permissions-Policy"]
+    # The Arena security profile asks for browser geolocation, so same-origin must stay allowed.
+    assert "geolocation=(self)" in headers["Permissions-Policy"]
     assert headers["Cross-Origin-Opener-Policy"] == "same-origin"
     assert headers["Cross-Origin-Resource-Policy"] == "same-origin"
     assert "Content-Security-Policy-Report-Only" in headers

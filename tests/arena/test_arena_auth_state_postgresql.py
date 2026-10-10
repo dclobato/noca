@@ -23,7 +23,9 @@ from pathlib import Path
 import pyotp
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, select, text
+from alembic.operations import Operations
+from alembic.runtime.migration import MigrationContext
+from sqlalchemy import Connection, delete, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.pool import NullPool
 
@@ -226,45 +228,77 @@ async def test_password_change_commits_both_tables_and_issues_a_matching_token(p
 
 
 @pytest.mark.asyncio
-async def test_migration_copy_preserves_session_state_and_existing_token_ids(postgres_engine: AsyncEngine) -> None:
-    """The expand copy carries session_version and the forced-change state over exactly."""
+async def test_migration_copy_preserves_session_state_and_existing_token_ids() -> None:
+    """The expand migration carries session_version and the forced-change state over exactly.
+
+    The old columns no longer exist at head, so the pre-expand ``arena_users`` shape is built in a scratch
+    schema that is rolled back; the shared test database is never touched.
+    """
     path = Path(__file__).resolve().parents[2] / "migrations" / "versions" / "202610050002_add_arena_user_auth_state.py"
     spec = importlib.util.spec_from_file_location("auth_state_migration", path)
     assert spec is not None and spec.loader is not None
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
 
-    user_id = await _seed(postgres_engine, session_version=0)
+    user_id = str(uuid.uuid4())
+    password_hash = "$argon2id$v=19$m=65536,t=3,p=4$" + "x" * 40
+    engine = create_engine(settings.db_url, poolclass=NullPool)
     try:
-        async with AsyncSession(bind=postgres_engine) as session:
-            await session.execute(delete(ArenaUserAuthState).where(ArenaUserAuthState.user_id == user_id))
-            # The old columns still exist physically during the expand release.
-            await session.execute(
+        try:
+            connection = await engine.connect()
+        except Exception as exc:  # noqa: BLE001 -- drivers raise their own unwrapped errors
+            pytest.skip(f"PostgreSQL is unavailable for tests: {exc}")
+        schema = f"expand_{uuid.uuid4().hex}"
+        transaction = await connection.begin()
+        try:
+            await connection.execute(text(f"CREATE SCHEMA {schema}"))
+            # Only the scratch schema is visible, so the real arena_* tables can never be touched.
+            await connection.execute(text(f"SET LOCAL search_path TO {schema}"))
+            await connection.execute(
                 text(
-                    "UPDATE arena_users SET session_version = 65535, precisa_trocar_senha = true, "
-                    "dta_marcacao_troca_senha = now(), ultimo_otp = '123456' WHERE id = :id"
-                ),
-                {"id": user_id},
+                    "CREATE TABLE arena_users (id VARCHAR(36) PRIMARY KEY, password_hash VARCHAR(255), "
+                    "ultimo_login TIMESTAMPTZ, ultimo_otp VARCHAR(6), session_version INTEGER NOT NULL DEFAULT 0, "
+                    "precisa_trocar_senha BOOLEAN NOT NULL DEFAULT false, dta_marcacao_troca_senha TIMESTAMPTZ)"
+                )
             )
-            token_id_before = (await _load_hash(session, user_id)) + "|65535"
-            await session.execute(text(migration.COPY_SQL + " WHERE id = :id"), {"id": user_id})
-            await session.commit()
+            await connection.execute(
+                text(
+                    "INSERT INTO arena_users (id, password_hash, session_version, precisa_trocar_senha, "
+                    "dta_marcacao_troca_senha, ultimo_otp) VALUES (:id, :hash, 65535, true, now(), '123456')"
+                ),
+                {"id": user_id, "hash": password_hash},
+            )
 
-        async with AsyncSession(bind=postgres_engine) as session:
-            user = await _load(session, user_id)
-            assert user.session_version == 65535
-            assert user.precisa_trocar_senha is True
-            assert user.dta_marcacao_troca_senha is not None
-            assert user.ultimo_otp == "123456"
-            assert user.get_token_id() == f"{user_id}|{token_id_before}"
+            def _upgrade(sync_connection: Connection) -> None:
+                with Operations.context(MigrationContext.configure(sync_connection)):
+                    migration.upgrade()
+
+            await connection.run_sync(_upgrade)
+            copied = (
+                await connection.execute(
+                    text(
+                        "SELECT session_version, precisa_trocar_senha, dta_marcacao_troca_senha, ultimo_otp "
+                        "FROM arena_user_auth_state WHERE user_id = :id"
+                    ),
+                    {"id": user_id},
+                )
+            ).one()
+        finally:
+            await transaction.rollback()
+            await connection.close()
     finally:
-        await _delete(postgres_engine, user_id)
+        await engine.dispose()
 
-
-async def _load_hash(session: AsyncSession, user_id: str) -> str:
-    password_hash = await session.scalar(select(ArenaUser.password_hash).where(ArenaUser.id == user_id))
-    assert password_hash is not None
-    return password_hash[-15:]
+    assert copied.session_version == 65535
+    assert copied.precisa_trocar_senha is True
+    assert copied.dta_marcacao_troca_senha is not None
+    assert copied.ultimo_otp == "123456"
+    # The JWT identity is a pure function of the id, the hash suffix and session_version, so a token issued
+    # before the split still matches after the copy.
+    user = ArenaUser(
+        id=user_id, password_hash=password_hash, auth_state=ArenaUserAuthState(session_version=copied.session_version)
+    )
+    assert user.get_token_id() == f"{user_id}|{password_hash[-15:]}|65535"
 
 
 @pytest.mark.asyncio
