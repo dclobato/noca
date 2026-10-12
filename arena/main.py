@@ -82,6 +82,11 @@ from arena.routes.auth_parental_revoke import router as arena_auth_parental_revo
 from arena.routes.auth_password import router as arena_auth_password_router
 from arena.routes.auth_signup import router as arena_auth_signup_router
 from arena.routes.classes import router as arena_classes_router
+from arena.routes.classes_board import router as arena_classes_board_router
+from arena.routes.classes_board_acknowledge import router as arena_classes_board_acknowledge_router
+from arena.routes.classes_board_tracking import router as arena_classes_board_tracking_router
+from arena.routes.classes_detail import router as arena_classes_detail_router
+from arena.routes.classes_manage import router as arena_classes_manage_router
 from arena.routes.classes_members import router as arena_classes_members_router
 from arena.routes.health import router as arena_health_router
 from arena.routes.help import router as arena_help_router
@@ -111,6 +116,7 @@ from arena.routes.user_security import router as arena_user_security_router
 from arena.routes.user_submission_status import router as arena_user_submission_status_router
 from arena.routes.user_username_api import router as arena_user_username_api_router
 from arena.routes.users import router as arena_users_router
+from arena.services.class_notice_email_dispatcher import run_dispatcher as run_class_notice_email_dispatcher
 from arena.services.disposable_email_service import DisposableEmailService
 from arena.services.google_avatar_service import GoogleAvatarService
 from arena.services.google_oauth_service import build_google_oauth_client
@@ -501,6 +507,25 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     else:
         logger.warning("- Security-events reaper disabled (retention=0)")
 
+    # Emails of class notices are written to an outbox in the publication transaction;
+    # this loop hands them to the mail queue after the commit and follows them to an outcome.
+    app.state.class_notice_email_wakeup = asyncio.Event()
+    app.state.class_notice_email_stop = asyncio.Event()
+    app.state.class_notice_email_task = asyncio.create_task(
+        run_class_notice_email_dispatcher(
+            app.state.arena_db_session,
+            email_service=app.state.email_service,
+            runtime=valkey_runtime,
+            worker_id=app.state.worker_id,
+            job_ttl_seconds=settings.EMAIL_QUEUE_JOB_TTL_SECONDS,
+            wake_event=app.state.class_notice_email_wakeup,
+            stop_event=app.state.class_notice_email_stop,
+            logger=logger,
+        ),
+        name="class-notice-email-dispatcher",
+    )
+    logger.info("- Class-notice email dispatcher started")
+
     app.state.disposable_email_service = DisposableEmailService(valkey_runtime)
     await app.state.disposable_email_service.start()
 
@@ -511,6 +536,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     logger.info("*" * 80)
 
     await app.state.disposable_email_service.stop()
+
+    app.state.class_notice_email_stop.set()
+    await asyncio.gather(app.state.class_notice_email_task, return_exceptions=True)
+    logger.info("Class-notice email dispatcher stopped")
 
     app.state.rating_poller_stop.set()
     await asyncio.gather(app.state.rating_poller_task, return_exceptions=True)
@@ -649,6 +678,11 @@ app.include_router(arena_auth_google_complete_router)
 app.include_router(arena_auth_google_existing_router)
 app.include_router(arena_auth_password_router)
 app.include_router(arena_classes_router)
+app.include_router(arena_classes_detail_router)
+app.include_router(arena_classes_board_router)
+app.include_router(arena_classes_board_acknowledge_router)
+app.include_router(arena_classes_board_tracking_router)
+app.include_router(arena_classes_manage_router)
 app.include_router(arena_classes_members_router)
 app.include_router(arena_problem_sets_full_report_router)
 app.include_router(arena_problem_sets_router)

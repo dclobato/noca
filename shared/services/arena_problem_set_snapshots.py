@@ -4,13 +4,13 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""Write immutable Arena problem-set membership and result snapshots."""
+"""Write immutable Arena problem-set membership, result, and attempt-count snapshots."""
 
 from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import and_, delete, func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.db_schema.arena import (
@@ -27,7 +27,8 @@ from shared.db_schema.arena import (
 )
 from shared.enumerations import VERDICT_PRIORITY, Verdict
 from shared.services.arena_account_lifecycle import lock_arena_derived_data
-from shared.services.arena_query_helpers import active_arena_judgment_subquery
+from shared.services.arena_problem_set_verdict_counts import write_verdict_counts
+from shared.services.arena_query_helpers import set_tied_submissions_join
 
 _VERDICT_RANK = {verdict.value: index for index, verdict in enumerate(VERDICT_PRIORITY)}
 
@@ -44,33 +45,13 @@ def _best_verdict(verdicts: list[str | None]) -> str | None:
 
 async def _set_tied_verdicts(session: AsyncSession, set_id: str) -> dict[tuple[str, str], list[str | None]]:
     """Return active verdicts keyed by ``(user_id, problem_id)``."""
-    active_judgment = active_arena_judgment_subquery()
     rows = await session.execute(
         select(
             arena_submissions.c.user_id,
             arena_submissions.c.problem_id,
             arena_submission_judgments.c.final_verdict,
         )
-        .select_from(
-            arena_submissions.join(
-                arena_problem_set_problems,
-                and_(
-                    arena_problem_set_problems.c.problem_set_id == arena_submissions.c.problem_set_id,
-                    arena_problem_set_problems.c.problem_id == arena_submissions.c.problem_id,
-                ),
-            )
-            .outerjoin(
-                active_judgment,
-                active_judgment.c.submission_id == arena_submissions.c.id,
-            )
-            .outerjoin(
-                arena_submission_judgments,
-                and_(
-                    arena_submission_judgments.c.submission_id == arena_submissions.c.id,
-                    arena_submission_judgments.c.created_at == active_judgment.c.max_created_at,
-                ),
-            )
-        )
+        .select_from(set_tied_submissions_join())
         .where(arena_submissions.c.problem_set_id == set_id)
     )
     grouped: dict[tuple[str, str], list[str | None]] = {}
@@ -80,7 +61,7 @@ async def _set_tied_verdicts(session: AsyncSession, set_id: str) -> dict[tuple[s
 
 
 async def snapshot_problem_set(session: AsyncSession, *, set_id: str, now: datetime) -> int:
-    """Freeze one set's membership, verdicts, and accepted-problem ratings."""
+    """Freeze one set's membership, verdicts, ratings, and per-verdict attempt counts."""
     await lock_arena_derived_data(session)
     problem_set = (
         await session.execute(
@@ -215,6 +196,15 @@ async def snapshot_problem_set(session: AsyncSession, *, set_id: str, now: datet
                     for problem_id in sorted(problem_ids)
                 ],
             )
+    # The counts come from the same read as the best verdicts above, so a frozen
+    # set's AC column and its per-verdict distribution describe one instant.
+    await write_verdict_counts(
+        session,
+        set_id=set_id,
+        verdicts=verdicts,
+        problem_ids=problem_ids,
+        now=now,
+    )
     await session.flush()
     return len(users)
 

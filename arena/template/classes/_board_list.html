@@ -1,0 +1,68 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{#
+  Notice list of a class board, shared by the student class page and the class management page.
+  Newest first, fixed order, no body. Each row opens the notice page. Expects `pagination`,
+  `board_link_params` (query parameters remembering the view and page of origin), `tab_url`
+  (base of the page links), `class_detail` and `empty_class` (the host page's empty-state class).
+  A row carries the reader's own state (`unviewed`, `unacknowledged`), set only for a student.
+  `view_counts`, given by the management page alone, adds the "Viewed" column that opens the
+  tracking of each notice. Listing never records a view.
+#}
+{% from "_macros.html" import render_icon with context %}
+{% if pagination.items %}
+    <div class="arena-class-board-list">
+        <div class="table-responsive arena-class-board-table-wrapper">
+            <table class="arena-table arena-class-board-table">
+                <thead>
+                    <tr>
+                        <th class="arena-class-board-title">Notice</th>
+                        <th class="arena-class-board-author">Published by</th>
+                        <th class="arena-class-board-date">Published</th>
+                        {% if view_counts is defined %}<th class="arena-class-board-views">Viewed</th>{% endif %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in pagination.items %}
+                        {% set notice_url = request.url_for('arena_class_board_detail', class_id=class_detail.class_id, announcement_id=row.id).include_query_params(**board_link_params) %}
+                        <tr id="notice-{{ row.id }}"
+                            class="arena-clickable-row"
+                            data-href="{{ notice_url }}">
+                            <td class="arena-class-board-title" data-label="Notice">
+                                <a href="{{ notice_url }}" class="fw-semibold">{{ row.title }}</a>
+                                {% if row.required %}<span class="badge text-bg-warning ms-1">Required</span>{% endif %}
+                                {% if row.unviewed %}<span class="badge text-bg-primary ms-1">New</span>{% endif %}
+                                {% if row.unacknowledged %}<span class="badge text-bg-danger ms-1">Confirmation pending</span>{% endif %}
+                            </td>
+                            <td class="arena-class-board-author" data-label="Published by">{{ row.published_by_label }}</td>
+                            <td class="arena-class-board-date" data-label="Published">
+                                {{ arena_format_datetime(row.published_at, current_user) }}
+                            </td>
+                            {% if view_counts is defined %}
+                                {% set count = view_counts[row.id] %}
+                                <td class="arena-class-board-views" data-label="Viewed">
+                                    <a href="{{ notice_url }}#notice-tracking"
+                                       aria-label="Tracking of {{ row.title }}: {{ count.viewed }} of {{ count.recipients }} viewed">{{ count.viewed }} / {{ count.recipients }}</a>
+                                </td>
+                            {% endif %}
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% with pagination=pagination, page_param="page", label="Notice board pagination", pagination_base_url=tab_url %}
+            {% include "_partials/pagination.html" %}
+        {% endwith %}
+    </div>
+{% else %}
+    <div class="{{ empty_class }}">
+        {{ render_icon(icon="campaign") }}
+        <strong>No notices yet</strong>
+        <span>Notices published to this class will be listed here.</span>
+    </div>
+{% endif %}

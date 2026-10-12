@@ -1,0 +1,15 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{# Shown in place of a tab's content to whoever may open the class page but not read the class content. Expects `access_note`. #}
+{% from "_macros.html" import render_icon with context %}
+<div class="arena-class-detail-tab">
+    <div class="arena-class-detail-access-note">
+        {{ render_icon(icon="lock") }}
+        <span>{{ access_note }}</span>
+    </div>
+</div>

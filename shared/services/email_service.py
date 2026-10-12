@@ -201,6 +201,8 @@ class EmailService:
         *,
         actor_key: str | None = None,
         tier: EmailTier = "user",
+        job_id: str | None = None,
+        rate_key: str | None = None,
         **kwargs: Any,
     ) -> EmailResult:
         """Charge the actor's budget, then hand one rendered email to the mailer.
@@ -217,6 +219,13 @@ class EmailService:
                 (``user:<id>``, ``admin:<id>``, ``ip:<addr>``, ``recipient:<addr>``).
                 ``None`` means a system-originated email that is not budgeted.
             tier: Which budget ceiling applies to ``actor_key``.
+            job_id: Stable idempotency key (1-128 of ``[A-Za-z0-9_.:-]``). Sending the
+                same id again never creates a second logical job, even after the first
+                completed or its payload expired; the result has ``deduplicated=True``.
+                Only the queue path deduplicates. A repeat is still charged to
+                ``actor_key``, so idempotent system batches pass ``actor_key=None``.
+            rate_key: Sub-limiter identity (``class:<id>``): the mailer paces these
+                jobs per key *and* under the global pace. ``None`` is global only.
             **kwargs: Extra ``EmailMessage`` fields (``cc_email``, ``cc_name``).
 
         Returns:
@@ -248,7 +257,7 @@ class EmailService:
                 raise EmailBudgetExceeded(actor_key=actor_key, retry_after_seconds=retry_after)
 
         if self.delivery_mode == "queue":
-            return await self._enqueue(message, actor_key=actor_key)
+            return await self._enqueue(message, actor_key=actor_key, job_id=job_id, rate_key=rate_key)
 
         # Mock outbox (no runtime; tests only): nothing leaves the process, but keep
         # it off the event loop so the contract matches the worker's own delivery step.
@@ -256,22 +265,34 @@ class EmailService:
         self._logger.debug("Email recorded by the mock provider to=%s subject=%s", to_email, subject)
         return result
 
-    async def _enqueue(self, message: EmailMessage, *, actor_key: str | None) -> EmailResult:
-        job = MailJob.from_message(message, actor_key=actor_key, enqueued_at=time.time())
+    async def _enqueue(
+        self, message: EmailMessage, *, actor_key: str | None, job_id: str | None, rate_key: str | None
+    ) -> EmailResult:
+        job = MailJob.from_message(
+            message, actor_key=actor_key, enqueued_at=time.time(), job_id=job_id, rate_key=rate_key
+        )
         runtime: Any = self._runtime
         try:
-            await runtime.enqueue_mail_job(job, ttl_seconds=self._config.queue_job_ttl_seconds)
+            outcome = await runtime.enqueue_mail_job(job, ttl_seconds=self._config.queue_job_ttl_seconds)
         except Exception as exc:
             # Nothing was buffered: the message is gone unless the caller acts.
             # Reported as a provider failure so every "not sent" path applies.
             raise EmailProviderError(f"Mail queue unavailable: {exc}") from exc
-        self._logger.debug("Email queued job_id=%s to=%s subject=%s", job.job_id, message.to_email, message.subject)
+        deduplicated = outcome == "duplicate"
+        self._logger.debug(
+            "Email %s job_id=%s to=%s subject=%s",
+            "already queued" if deduplicated else "queued",
+            job.job_id,
+            message.to_email,
+            message.subject,
+        )
         return EmailResult(
             success=True,
             provider=QUEUE_PROVIDER_NAME,
             message_id=job.job_id,
             to=message.to_email,
             sent_at=datetime.now(UTC).isoformat(),
+            deduplicated=deduplicated,
         )
 
     def get_provider_info(self) -> dict[str, str | None]:

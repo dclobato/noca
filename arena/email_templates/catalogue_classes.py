@@ -65,6 +65,20 @@ CLASS_EMAIL_TEMPLATE_DEFINITIONS = (
         },
     ),
     EmailTemplateDefinition(
+        key="class_announcement_published",
+        default_path=_DEFAULTS / "class_announcement_published.toml",
+        subject_placeholders=frozenset({"class_name", "title"}),
+        body_placeholders=frozenset({"student_name", "class_name", "title", "notice_body", "notice_url"}),
+        required_placeholders=frozenset({"notice_url"}),
+        sample_values={
+            "student_name": "Ada Lovelace",
+            "class_name": "Algorithms 101",
+            "title": "Exam room changed",
+            "notice_body": "The exam moves to room B2.",
+            "notice_url": "https://arena.example/classes/example/board/example",
+        },
+    ),
+    EmailTemplateDefinition(
         key="class_membership_removed",
         default_path=_DEFAULTS / "class_membership_removed.toml",
         subject_placeholders=frozenset({"class_name"}),

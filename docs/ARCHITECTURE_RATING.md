@@ -24,6 +24,7 @@ stores the sum of ranking-visible members' precomputed solved-problem counts.
 At the start of the problem cycle, `snapshot_due_problem_sets` takes the shared
 `arena:derived-data` advisory lock and freezes every elapsed set that lacks
 durable membership history. It records the set's deadline as the freeze time,
+including per-verdict submission counts from the same read as best verdicts,
 then the same transaction recomputes problem ratings. This ordering prevents a
 later rating change from altering closed assignment totals.
 The worker publishes scheduler metadata to Valkey so all Arena replicas can show

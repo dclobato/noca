@@ -1,0 +1,23 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{# Tab bar shared by the class pages. Expects `tabs` (key, label, icon, url), `active_tab` and `tabs_label`. #}
+{% from "_macros.html" import render_icon with context %}
+<nav class="arena-class-manage-nav" aria-label="{{ tabs_label }}">
+    <ul class="nav nav-tabs arena-class-manage-tabs">
+        {% for tab in tabs %}
+            <li class="nav-item">
+                <a href="{{ tab.url }}"
+                   class="nav-link {% if tab.key == active_tab %}active{% endif %}"
+                   {% if tab.key == active_tab %}aria-current="page"{% endif %}>
+                    {{ render_icon(icon=tab.icon) }}
+                    <span>{{ tab.label }}</span>
+                </a>
+            </li>
+        {% endfor %}
+    </ul>
+</nav>

@@ -35,8 +35,7 @@
                     {{ render_icon(icon="person") }}
                     {{ student_name }}'s Submissions
                 </h1>
-                <a href="{{ back_url }}#set-{{ set_id }}"
-                   class="btn btn-secondary btn-sm">
+                <a href="{{ back_url }}" class="btn btn-secondary btn-sm">
                     {{ render_icon(icon="arrow_back") }}
                     Return to problem set report
                 </a>
@@ -99,9 +98,9 @@
                           method="post"
                           action="{{ request.url_for('arena_class_problem_set_student_feedback_save', class_id=class_id, set_id=set_id, user_id=user_id) }}"
                           class="arena-problem-set-student-report-feedback-form">
-                        <input type="hidden" name="page" value="{{ page }}">
-                        <input type="hidden" name="sort" value="{{ sort }}">
-                        <input type="hidden" name="direction" value="{{ direction }}">
+                        {% with fields=nav_params %}
+                            {% include "classes/_nav_context_fields.html" %}
+                        {% endwith %}
                         <label class="form-label" for="problem-set-feedback-editor">Feedback (Markdown)</label>
                         <textarea class="form-control{% if feedback_error %} is-invalid{% endif %}"
                                   id="problem-set-feedback-editor"
@@ -123,9 +122,9 @@
                               action="{{ request.url_for('arena_class_problem_set_student_feedback_remove', class_id=class_id, set_id=set_id, user_id=user_id) }}"
                               class="mt-2"
                               data-confirm="Remove this overall feedback?">
-                            <input type="hidden" name="page" value="{{ page }}">
-                            <input type="hidden" name="sort" value="{{ sort }}">
-                            <input type="hidden" name="direction" value="{{ direction }}">
+                            {% with fields=nav_params %}
+                                {% include "classes/_nav_context_fields.html" %}
+                            {% endwith %}
                             <button type="submit" class="btn btn-outline-danger">
                                 {{ render_icon(icon="delete") }}
                                 Remove feedback

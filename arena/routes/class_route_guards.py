@@ -13,14 +13,16 @@ that logic, which is exactly the kind of duplication where one copy silently
 drifts from the others. This module owns the single answer; route modules import
 it rather than restating it.
 
-The return-navigation builders live here for the same reason: the list and
-report URLs carry pagination and sort context that several pages hand back and
-forth, and a page that forgets a parameter drops the user somewhere they did not
-come from.
+The return-navigation builders live here for the same reason: the management
+tabs, the problem-set pages and the reports hand a navigation context back and
+forth (:class:`ClassNavContext`), and a page that forgets a parameter drops the
+user somewhere they did not come from.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import date
 from typing import Any, cast
 from urllib.parse import urlencode
@@ -57,54 +59,223 @@ def is_manager(user: ArenaUser) -> bool:
     return user.role in MANAGER_ROLES
 
 
-def _with_list_context(
-    url: str,
-    *,
-    page: int | str | None,
-    sort: str | None,
-    direction: str | None,
-) -> str:
-    """Append the non-empty pagination/sort parameters to a URL."""
-    params = {
-        key: str(value)
-        for key, value in {"page": page, "sort": sort, "direction": direction}.items()
-        if value not in {None, ""}
-    }
-    return f"{url}?{urlencode(params)}" if params else url
+#: Tabs of the class management page, in display order. The first is the default.
+MANAGE_TABS: tuple[str, ...] = ("details", "board", "students", "problem-sets")
+
+#: Default ``(sort, direction)`` of each paginated tab list. A value equal to its
+#: default is left out of generated URLs.
+_TAB_LIST_DEFAULTS: dict[str, tuple[str, str]] = {
+    "students": ("name", "asc"),
+    "problem-sets": ("deadline", "desc"),
+}
+
+#: Default ``(sort, direction)`` of the parent ``/classes/manage`` list.
+_PARENT_LIST_DEFAULTS: tuple[str, str] = ("name", "asc")
+
+_NAV_FIELDS: tuple[str, ...] = (
+    "page",
+    "sort",
+    "direction",
+    "back_page",
+    "back_search",
+    "back_sort",
+    "back_direction",
+)
 
 
-def problem_set_list_url(
+def normalize_manage_tab(value: str | None) -> str:
+    """Return a known management tab, falling back to the default one."""
+    return value if value in MANAGE_TABS else MANAGE_TABS[0]
+
+
+@dataclass(frozen=True)
+class ClassNavContext:
+    """Navigation state carried across the class management pages.
+
+    Two independent lists are in play. ``page``/``sort``/``direction`` belong to
+    the list of the active management tab (and, on the pages reached from a
+    problem set, remember where in the problem-set list the user came from).
+    The ``back_*`` fields remember the state of the parent ``/classes/manage``
+    list and never drive a tab list.
+
+    The context only shapes return URLs; it grants no access to anything.
+    """
+
+    page: str = ""
+    sort: str = ""
+    direction: str = ""
+    back_page: str = ""
+    back_search: str = ""
+    back_sort: str = ""
+    back_direction: str = ""
+
+    @classmethod
+    def from_mapping(cls, source: Mapping[str, Any]) -> ClassNavContext:
+        """Read the context from query parameters or submitted form fields."""
+        values: dict[str, str] = {}
+        for field in _NAV_FIELDS:
+            raw = source.get(field)
+            values[field] = raw.strip() if isinstance(raw, str) else ""
+        return cls(**values)
+
+    def list_params(self, tab: str = "problem-sets") -> dict[str, str]:
+        """Return the non-default ``page``/``sort``/``direction`` of a tab list."""
+        default_sort, default_direction = _TAB_LIST_DEFAULTS[tab]
+        return _non_default(
+            {"page": self.page, "sort": self.sort, "direction": self.direction},
+            sort=default_sort,
+            direction=default_direction,
+        )
+
+    def back_params(self) -> dict[str, str]:
+        """Return the non-default ``back_*`` parameters of the parent list."""
+        default_sort, default_direction = _PARENT_LIST_DEFAULTS
+        params = _non_default(
+            {"page": self.back_page, "sort": self.back_sort, "direction": self.back_direction},
+            sort=default_sort,
+            direction=default_direction,
+        )
+        if self.back_search:
+            params["search"] = self.back_search
+        return {f"back_{key}": value for key, value in params.items()}
+
+    def params(self, tab: str = "problem-sets") -> dict[str, str]:
+        """Return every non-default parameter: the tab list plus ``back_*``."""
+        return {**self.list_params(tab), **self.back_params()}
+
+    def parent_list_params(self) -> dict[str, str]:
+        """Return ``back_*`` converted back into the parent list's own names."""
+        return {key.removeprefix("back_"): value for key, value in self.back_params().items()}
+
+
+def _non_default(values: dict[str, str], *, sort: str, direction: str) -> dict[str, str]:
+    """Drop empty values and the ones equal to a list's defaults."""
+    defaults = {"page": "1", "sort": sort, "direction": direction}
+    return {key: value for key, value in values.items() if value and value != defaults[key]}
+
+
+def _with_query(url: str, params: dict[str, str], fragment: str = "") -> str:
+    """Append encoded query parameters and an optional fragment to a URL."""
+    if params:
+        url = f"{url}?{urlencode(params)}"
+    return f"{url}#{fragment}" if fragment else url
+
+
+async def read_nav_context(request: Request) -> ClassNavContext:
+    """Read the navigation context: query string on GET, form fields otherwise."""
+    if request.method in {"GET", "HEAD"}:
+        return ClassNavContext.from_mapping(request.query_params)
+    return ClassNavContext.from_mapping(await request.form())
+
+
+def parent_list_context(*, page: int | str, search: str, sort: str, direction: str) -> ClassNavContext:
+    """Capture the current ``/classes/manage`` list state as a ``back_*`` context."""
+    return ClassNavContext(back_page=str(page), back_search=search, back_sort=sort, back_direction=direction)
+
+
+def with_nav_context(url: str, context: ClassNavContext, *, fragment: str = "") -> str:
+    """Append the problem-set list context and ``back_*`` to a class-scoped URL."""
+    return _with_query(url, context.params("problem-sets"), fragment)
+
+
+def class_manage_url(
     request: Request,
     *,
     class_id: str,
-    page: int | str | None = None,
-    sort: str | None = None,
-    direction: str | None = None,
+    tab: str = "details",
+    context: ClassNavContext | None = None,
+    fragment: str = "",
 ) -> str:
-    """Build a problem-set list URL carrying the caller's list context."""
-    return _with_list_context(
-        str(request.url_for("arena_class_problem_set_list", class_id=class_id)),
-        page=page,
-        sort=sort,
-        direction=direction,
+    """Build a class management page URL for one tab.
+
+    Args:
+        request: Current HTTP request.
+        class_id: UUID of the ``arena_classes`` row.
+        tab: Tab to open; unknown values fall back to the default tab.
+        context: Navigation context to carry. The tab list parameters are only
+            emitted for the paginated tabs; the notice board carries its page only.
+        fragment: Optional row/section anchor, without the leading ``#``.
+
+    Returns:
+        str: The URL, with default-valued parameters left out.
+    """
+    tab = normalize_manage_tab(tab)
+    context = context or ClassNavContext()
+    params: dict[str, str] = {} if tab == MANAGE_TABS[0] else {"tab": tab}
+    if tab in _TAB_LIST_DEFAULTS:
+        params.update(context.list_params(tab))
+    elif tab == "board" and context.page not in {"", "1"}:
+        # The board has a fixed order, so its list carries a page and nothing else.
+        params["page"] = context.page
+    params.update(context.back_params())
+    return _with_query(str(request.url_for("arena_class_manage", class_id=class_id)), params, fragment)
+
+
+#: Tabs of the student-facing class page, in display order. The first is the
+#: default. The names match the management tabs showing the same content.
+DETAIL_TABS: tuple[str, ...] = ("board", "problem-sets")
+
+
+def normalize_detail_tab(value: str | None) -> str:
+    """Return a known class-page tab, falling back to the default one."""
+    return value if value in DETAIL_TABS else DETAIL_TABS[0]
+
+
+def class_detail_url(
+    request: Request,
+    *,
+    class_id: str,
+    tab: str = "board",
+    page: int = 1,
+    fragment: str = "",
+) -> str:
+    """Build a student-facing class page URL for one tab.
+
+    Args:
+        request: Current HTTP request.
+        class_id: UUID of the ``arena_classes`` row.
+        tab: Tab to open; unknown values fall back to the default tab.
+        page: Page of the notice-board list; ignored by the other tab.
+        fragment: Optional row anchor, without the leading ``#``.
+
+    Returns:
+        str: The URL, with ``tab`` left out for the default tab and ``page``
+        left out for the first page.
+    """
+    tab = normalize_detail_tab(tab)
+    params: dict[str, str] = {} if tab == DETAIL_TABS[0] else {"tab": tab}
+    if tab == "board" and page > 1:
+        params["page"] = str(page)
+    return _with_query(str(request.url_for("arena_class_detail", class_id=class_id)), params, fragment)
+
+
+def classes_manage_list_url(request: Request, *, context: ClassNavContext, class_id: str | None = None) -> str:
+    """Build the parent ``/classes/manage`` URL restored from ``back_*``."""
+    return _with_query(
+        str(request.url_for("arena_classes_manage")),
+        context.parent_list_params(),
+        f"class-{class_id}" if class_id else "",
     )
 
 
-def problem_set_report_url(
-    request: Request,
-    *,
-    class_id: str,
-    set_id: str,
-    page: int | str | None = None,
-    sort: str | None = None,
-    direction: str | None = None,
-) -> str:
-    """Build a per-set report URL carrying the caller's list context."""
-    return _with_list_context(
+def problem_set_list_url(request: Request, *, class_id: str, context: ClassNavContext, fragment: str = "") -> str:
+    """Build the URL of the problem-sets tab carrying the caller's context."""
+    return class_manage_url(request, class_id=class_id, tab="problem-sets", context=context, fragment=fragment)
+
+
+def problem_set_manage_url(request: Request, *, class_id: str, set_id: str, context: ClassNavContext) -> str:
+    """Build a manage-problems URL carrying the caller's context."""
+    return with_nav_context(
+        str(request.url_for("arena_class_problem_set_manage", class_id=class_id, set_id=set_id)),
+        context,
+    )
+
+
+def problem_set_report_url(request: Request, *, class_id: str, set_id: str, context: ClassNavContext) -> str:
+    """Build a per-set report URL carrying the caller's context."""
+    return with_nav_context(
         str(request.url_for("arena_class_problem_set_report", class_id=class_id, set_id=set_id)),
-        page=page,
-        sort=sort,
-        direction=direction,
+        context,
     )
 
 

@@ -30,6 +30,7 @@ RUN test -f /app/shared/services/balloon_assets.py \
     && test -f /app/shared/services/assets/bronze.svg
 
 COPY scripts/__init__.py                        /app/scripts/__init__.py
+COPY scripts/arena/backfill_problem_set_verdict_counts.py /app/scripts/arena/backfill_problem_set_verdict_counts.py
 COPY scripts/arena/backfill_statement_language.py /app/scripts/arena/backfill_statement_language.py
 COPY scripts/arena/categorias-simples-en.txt    /app/scripts/arena/categorias-simples-en.txt
 COPY scripts/arena/categorias-simples-pt.txt    /app/scripts/arena/categorias-simples-pt.txt

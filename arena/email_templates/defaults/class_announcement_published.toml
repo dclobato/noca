@@ -1,0 +1,18 @@
+#  NOCA -- Next Online Contest Administrator
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+subject = '[{class_name}] {title}'
+body = """
+Hello {student_name},
+A new notice was published in the class "{class_name}" on {brand_name}.
+
+{title}
+
+{notice_body}
+
+You can also read it on {brand_name}, where it stays available to the members of the class:
+{notice_url}
+"""

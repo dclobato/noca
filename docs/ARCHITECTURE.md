@@ -39,6 +39,7 @@ NOCA is split into ten main runtime modules:
 - `mailer/`: the single-replica outbound-email worker that drains the Valkey
   mail queue the Web and Arena processes fill with fully rendered messages and
   delivers them through the configured provider at the deployment's own pace
+  (a global ceiling, plus a per-`rate_key` sub-limit such as one per class)
 - `renderer/`: the PDF renderer worker that turns spooled Markdown jobs into A4
   PDFs in headless Chromium, running the shared `noca-markdown.js` pipeline;
   its consumers are Web contest problem booklets and report PDFs, and Arena
@@ -323,8 +324,8 @@ the reasoning behind them:
   discover and validate their own paths; the shared primitive only moves,
   restores, or finalizes already-approved targets after the database outcome.
 - Arena identity, parental consent, the age shield, permanent account deletion,
-  avatars, signup reputation, Google identities, required announcements, and
-  the worker pause tables are in
+  avatars, signup reputation, Google identities, required announcements, the
+  per-class notice board (including its email outbox and dispatcher), and the worker pause tables are in
   [ARCHITECTURE_ARENA.md](ARCHITECTURE_ARENA.md). Deletion coordinates Arena,
   rating, autojudge, and AI assistant database writes through the shared
   account-lifecycle locks.
@@ -350,7 +351,8 @@ updates this one.
   worker and where its execution details are documented
 - [ARCHITECTURE_ARENA.md](ARCHITECTURE_ARENA.md) -- the public Arena platform:
   default-deny access, identity and the age shield, parental consent, Google
-  sign-in, required announcements, and the worker pause tables
+  sign-in, required announcements, the class notice board, and the worker
+  pause tables
 - [ARCHITECTURE_RATING.md](ARCHITECTURE_RATING.md) -- the single-replica rating
   worker, badges, and problem difficulty
 - [ARCHITECTURE_AIASSISTANT.md](ARCHITECTURE_AIASSISTANT.md) -- the AI review

@@ -25,18 +25,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_user_google_identity import ArenaUserGoogleIdentity
 from arena.models.arena_users import ArenaUser
-from arena.services.google_avatar_service import GoogleAvatarService
+from arena.services import user_name_service
 from arena.services.google_oauth_service import GoogleIdentityClaims
+from shared.services.arena_account_lifecycle import lock_arena_user
+from shared.services.imageprocessing_service.models import ImageProcessingResult
 
 logger = logging.getLogger(__name__)
 _MAX_PICTURE_URL_LENGTH = 2048
-
-
-def _normalized_picture_url(picture_url: str | None) -> str | None:
-    """Return a picture claim that fits persistent storage, or no claim."""
-    if picture_url and len(picture_url) <= _MAX_PICTURE_URL_LENGTH:
-        return picture_url
-    return None
 
 
 async def get_identity_by_sub(session: AsyncSession, google_sub: str) -> ArenaUserGoogleIdentity | None:
@@ -83,6 +78,9 @@ async def link_identity(
     two simultaneous link attempts would both see the row as free. The caller
     handles the resulting IntegrityError as a stated conflict.
 
+    A valid name claim is stored, but the account keeps its current name: using
+    Google's is an explicit choice made later from the profile.
+
     Args:
         session: Active async database session.
         user_id: Arena account to attach the identity to.
@@ -96,7 +94,8 @@ async def link_identity(
         google_sub=claims.sub,
         google_email=claims.email,
         google_email_verified=claims.email_verified,
-        google_picture_url=_normalized_picture_url(claims.picture),
+        google_picture_url=normalized_picture_url(claims.picture),
+        google_name=user_name_service.normalize_name(claims.name),
         linked_at=datetime.now(UTC),
     )
     session.add(identity)
@@ -108,11 +107,16 @@ async def link_identity(
 async def unlink_identity(session: AsyncSession, identity: ArenaUserGoogleIdentity) -> None:
     """Detach a Google identity from its Arena account.
 
+    An account whose name follows Google returns to its kept manual name first,
+    in the same transaction, so every unlink path -- the user's, an
+    administrator's, and the pending-signup transfer -- restores it.
+
     Args:
         session: Active async database session.
         identity: The identity row to remove.
     """
     user_id = identity.user_id
+    await user_name_service.restore_manual_name_for_unlink(session, user_id=user_id)
     await session.delete(identity)
     await session.flush()
     logger.info("Unlinked the Google identity of Arena user %s", user_id)
@@ -141,40 +145,70 @@ async def update_picture_claim(
         identity: Linked Google identity being refreshed.
         picture_url: Optional OpenID Connect picture URL.
     """
-    identity.google_picture_url = _normalized_picture_url(picture_url)
+    identity.google_picture_url = normalized_picture_url(picture_url)
     await session.flush()
 
 
-async def refresh_google_avatar(
+async def lock_linked_identity(session: AsyncSession, identity: ArenaUserGoogleIdentity) -> bool:
+    """Lock the owning account and confirm this identity is still the one linked to it.
+
+    Every writer that touches both rows takes the account lock first and the
+    identity row second; writing the identity first lets two transactions each
+    hold one and wait for the other (PostgreSQL ``40P01``). A request that
+    resolved its identity before the lock must also find out whether that
+    identity was unlinked, or replaced by another Google account, in between.
+    Call this after any external call and before the first identity write.
+
+    Args:
+        session: Active async database session with no pending identity change.
+        identity: The identity this request resolved before taking the lock.
+
+    Returns:
+        bool: True when the account still exists and still holds this identity,
+            which is then refreshed in place. False means nothing may be written.
+    """
+    identity_id, user_id = identity.id, identity.user_id
+    if await lock_arena_user(session, user_id) is None:
+        return False
+    current_id = await session.scalar(
+        select(ArenaUserGoogleIdentity.id).where(ArenaUserGoogleIdentity.user_id == user_id)
+    )
+    if current_id != identity_id:
+        return False
+    await session.refresh(identity)
+    return True
+
+
+def normalized_picture_url(picture_url: str | None) -> str | None:
+    """Return a picture claim that fits persistent storage, or no claim."""
+    if picture_url and len(picture_url) <= _MAX_PICTURE_URL_LENGTH:
+        return picture_url
+    return None
+
+
+async def store_google_avatar(
     session: AsyncSession,
     *,
     identity: ArenaUserGoogleIdentity,
     user: ArenaUser,
-    avatar_service: GoogleAvatarService,
+    processed: ImageProcessingResult,
 ) -> bool:
-    """Download the current picture claim and replace its validated local cache.
+    """Replace the local Google avatar cache with an already downloaded picture.
 
-    The effective avatar revision changes only when Google is the selected
-    source and the newly generated bytes differ. Callers deliberately handle
-    download failures so authentication can continue with the last valid cache.
+    The download is the caller's, made before :func:`lock_linked_identity`, so
+    no call leaves the process while the account lock is held. The effective
+    avatar revision changes only when Google is the selected source and the
+    bytes differ.
 
     Args:
-        session: Active async database session.
-        identity: Linked Google identity carrying the current picture URL.
+        session: Active async database session holding the account lock.
+        identity: Linked Google identity, as confirmed under the lock.
         user: Owning Arena user whose visible avatar may change.
-        avatar_service: Bounded Google picture downloader and processor.
+        processed: Validated, resized picture from ``GoogleAvatarService.download``.
 
     Returns:
         bool: True when the cached avatar bytes or MIME type changed.
-
-    Raises:
-        GoogleAvatarError: If the picture cannot be downloaded or processed.
-        ValueError: If the identity has no current picture URL.
     """
-    if not identity.google_picture_url:
-        raise ValueError("Google did not provide a profile picture.")
-
-    processed = await avatar_service.download(identity.google_picture_url)
     changed = (
         identity.google_avatar_base64 != processed.avatar_base64 or identity.google_avatar_mime != processed.mime_type
     )

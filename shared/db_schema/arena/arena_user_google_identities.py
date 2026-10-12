@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, String, Table, Text, text
+from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, ForeignKey, String, Table, Text, text
 
 from .._base import _created_at_column, _id_column, _updated_at_column, metadata
 
@@ -85,6 +85,29 @@ arena_user_google_identities = Table(
         comment="Whether the canonical Arena avatar endpoint serves the cached Google avatar.",
     ),
     Column(
+        "google_name",
+        String(120),
+        nullable=True,
+        comment=(
+            "Last valid, normalized OpenID Connect name claim. A missing, blank or over-long "
+            "claim leaves the previous value in place."
+        ),
+    ),
+    Column(
+        "use_google_name",
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+        comment="Whether arena_users.nome is kept equal to google_name on each Google login.",
+    ),
+    Column(
+        "manual_name",
+        String(120),
+        nullable=True,
+        comment="The name the user typed, kept only while use_google_name is true so it can be restored.",
+    ),
+    Column(
         "linked_at",
         DateTime(timezone=True),
         nullable=False,
@@ -98,4 +121,9 @@ arena_user_google_identities = Table(
     ),
     _created_at_column(),
     _updated_at_column(),
+    CheckConstraint(
+        "(use_google_name AND manual_name IS NOT NULL AND google_name IS NOT NULL) "
+        "OR (NOT use_google_name AND manual_name IS NULL)",
+        name="ck_arena_user_google_identities_name_source",
+    ),
 )

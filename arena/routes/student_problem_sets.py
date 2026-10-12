@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from arena.database import get_db
 from arena.dependencies.auth import get_current_arena_user
 from arena.models.arena_users import ArenaUser
-from arena.routes.class_route_guards import html, require_user
+from arena.routes.class_route_guards import class_detail_url, html, require_user
 from arena.services import arena_student_problem_set_service
 from arena.services.arena_problem_set_service import (
     ArenaProblemSetNotFoundError,
@@ -67,7 +67,9 @@ async def student_class_problem_set_detail(
     if detail.class_id != class_id:
         raise HTTPException(status_code=404, detail="Problem set not found")
 
-    back_url = str(request.url_for("arena_class_detail", class_id=class_id))
+    # The class page opens on the notice board, so the way back names the tab
+    # and the row to highlight.
+    back_url = class_detail_url(request, class_id=class_id, tab="problem-sets", fragment=f"set-{set_id}")
 
     # Build verdict distribution for the footer (AC-first order, plus "No submission" column)
     verdict_counts: dict[str, int] = {}

@@ -92,37 +92,6 @@
     outline-offset: 2px;
 }
 
-.arena-dashboard-lang-list {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
-    gap: 0.5rem;
-    padding: var(--arena-space-md);
-    margin: 0;
-    list-style: none;
-}
-
-.arena-dashboard-lang-item {
-    min-width: 0;
-    min-height: 3.5rem;
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    padding: 0.5rem 0.75rem;
-    border: 1px solid var(--arena-outline-variant);
-    border-radius: var(--arena-radius);
-    background-color: var(--arena-surface-container-low);
-    color: var(--arena-on-surface);
-    font-size: 0.75rem;
-    font-weight: 400;
-}
-
-.arena-dashboard-lang-icon {
-    width: 2.25rem;
-    height: 2.25rem;
-    object-fit: contain;
-    flex-shrink: 0;
-}
-
 .arena-dashboard-table {
     min-width: 30rem;
 }
@@ -185,6 +154,20 @@
 
 .arena-dashboard-empty p {
     margin: 0;
+}
+
+.arena-dashboard-class-announcements li {
+    padding: 0.75rem var(--arena-space-md);
+    overflow-wrap: anywhere;
+}
+
+.arena-dashboard-class-announcements li + li {
+    border-top: 1px solid var(--arena-outline-variant);
+}
+
+.arena-dashboard-class-announcements a[href],
+.arena-dashboard-class-announcements a[href]:is(:visited, :hover, :focus-visible) {
+    color: var(--noca-brand-on-surface);
 }
 
 /* The newest announcement, while it is recent (#271): news, not a warning, so
@@ -250,15 +233,6 @@ a[href].arena-dashboard-announcement-all:focus-visible {
 
     .arena-dashboard-card-link .material-symbols-outlined {
         display: none;
-    }
-
-    .arena-dashboard-lang-list {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        padding: 0.75rem;
-    }
-
-    .arena-dashboard-lang-item {
-        padding-inline: 0.5rem;
     }
 
     .arena-dashboard .arena-dashboard-announcement {

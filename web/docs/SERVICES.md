@@ -5,6 +5,13 @@ This document lists the service modules under `web/services/` and the main capab
 For shared/cross-module services (email, network utils, image processing, Valkey, lock service, token revocation)
 used by both `web` and `arena`, see [docs/SHARED_SERVICES.md](../../docs/SHARED_SERVICES.md).
 
+The platform announcement board uses the shared announcement service directly.
+Web exposes the complete Web-domain history through public list and detail
+pages; its gateway banner is an optional link to a recent notice. Web doesn't
+introduce compulsory presentation or acknowledgments. The account-activation
+cutoff applies only to Arena's compulsory flow, as documented in the
+[shared acknowledgment contract](../../docs/SHARED_SERVICES.md#announcement_acknowledgment_servicepy).
+
 Purpose:
 - help future development discover existing business logic before adding new code
 - reduce duplicate implementations across routes and services

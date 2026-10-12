@@ -20,7 +20,12 @@ from typing import Any, cast
 from sqlalchemy import ColumnElement, Select, and_, func, select
 from sqlalchemy.sql.selectable import Join, Subquery
 
-from shared.db_schema.arena import arena_class_memberships, arena_submission_judgments, arena_submissions
+from shared.db_schema.arena import (
+    arena_class_memberships,
+    arena_problem_set_problems,
+    arena_submission_judgments,
+    arena_submissions,
+)
 from shared.enumerations import ArenaClassMembershipStatus, JudgmentStatus, Verdict
 
 _SUPERSEDED = JudgmentStatus.SUPERSEDED.value
@@ -83,6 +88,36 @@ def active_arena_judgment_subquery() -> Subquery:
         .where(arena_submission_judgments.c.status != _SUPERSEDED)
         .group_by(arena_submission_judgments.c.submission_id)
         .subquery()
+    )
+
+
+def set_tied_submissions_join() -> Join:
+    """Join set-member submissions to their active judgment, including pending ones.
+
+    Match both the problem and set so private submissions and attempts on removed
+    problems cannot contribute. Outer joins preserve submissions without an
+    active judgment; callers decide whether to exclude their null verdicts.
+
+    Returns:
+        Join: Member submissions with their latest non-superseded judgment.
+    """
+    active = active_arena_judgment_subquery()
+    return (
+        arena_submissions.join(
+            arena_problem_set_problems,
+            and_(
+                arena_problem_set_problems.c.problem_set_id == arena_submissions.c.problem_set_id,
+                arena_problem_set_problems.c.problem_id == arena_submissions.c.problem_id,
+            ),
+        )
+        .outerjoin(active, active.c.submission_id == arena_submissions.c.id)
+        .outerjoin(
+            arena_submission_judgments,
+            and_(
+                arena_submission_judgments.c.submission_id == arena_submissions.c.id,
+                arena_submission_judgments.c.created_at == active.c.max_created_at,
+            ),
+        )
     )
 
 

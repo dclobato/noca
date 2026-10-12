@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -96,6 +96,10 @@ class ContainerPool:
         # All container IDs known to this pool — used by shutdown() to kill
         # containers that raced with the shutdown flag being set.
         self._all_ids: set[str] = set()
+        # Fire-and-forget replenish tasks spawned by acquire(). Held so shutdown()
+        # can await them: a task may be inside a non-cancellable Docker SDK call
+        # and would otherwise leak its container when the event loop closes.
+        self._replenish_tasks: set[asyncio.Task[None]] = set()
 
     async def warm(self, semaphore: asyncio.Semaphore | None = None) -> None:
         """
@@ -186,7 +190,9 @@ class ContainerPool:
         elapsed = time.monotonic() - start
         POOL_ACQUIRE_TOTAL.labels(language_id=self._language.id, outcome="success").inc()
         POOL_ACQUIRE_DURATION_SECONDS.labels(language_id=self._language.id, outcome="success").observe(elapsed)
-        asyncio.create_task(self._replenish(), name=f"replenish-{self._language.id}")
+        task = asyncio.create_task(self._replenish(), name=f"replenish-{self._language.id}")
+        self._replenish_tasks.add(task)
+        task.add_done_callback(self._replenish_tasks.discard)
         logger.debug(f"Container '{container_id[:12]}' acquired from language '{self._language.id}' pool")
         return container_id
 
@@ -194,6 +200,11 @@ class ContainerPool:
         """Signal the pool to stop accepting requests and destroy all waiting containers."""
         self._shutdown = True
         logger.info(f"Shutting down container pool for language '{self._language.id}'")
+
+        # In-flight replenishes observe the shutdown flag and discard whatever
+        # they create; wait for them before sweeping so none outlives the pool.
+        if self._replenish_tasks:
+            await asyncio.gather(*self._replenish_tasks, return_exceptions=True)
 
         killed = 0
         while not self._available.empty():
@@ -219,6 +230,7 @@ class ContainerPool:
                 container_id = await self._create_container()
                 self._all_ids.add(container_id)
                 if self._shutdown:
+                    self._all_ids.discard(container_id)
                     await self._kill_and_remove(container_id)
                     return
                 await self._available.put(container_id)

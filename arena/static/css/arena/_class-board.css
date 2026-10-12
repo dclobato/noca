@@ -1,0 +1,108 @@
+/*
+ * NOCA -- Next Online Contest Administrator
+ * Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ */
+
+/*
+ * Class notice board: the notice list shared by the student class page and the
+ * class management page, and the notice page. Tab chrome, section titles and
+ * empty states stay in _class-detail.css and _class-manage.css.
+ */
+
+.arena-class-board-list {
+    margin-top: var(--arena-space-md);
+}
+
+/* The student tab has no padding of its own; the management tab already has it. */
+.arena-class-detail-tab .arena-class-board-list {
+    margin-inline: var(--arena-gutter);
+}
+
+.arena-class-board-table-wrapper {
+    border-block: 1px solid var(--arena-outline-variant);
+}
+
+.arena-class-board-table {
+    min-width: 36rem;
+}
+
+.arena-class-board-table .arena-class-board-title {
+    overflow-wrap: anywhere;
+}
+
+.arena-class-board-table .arena-class-board-author {
+    width: 16rem;
+    overflow-wrap: anywhere;
+}
+
+.arena-class-board-table .arena-class-board-date {
+    width: 12rem;
+    min-width: 12rem;
+    white-space: nowrap;
+}
+
+.arena-class-board-table .arena-class-board-views {
+    width: 7rem;
+    white-space: nowrap;
+}
+
+.arena-class-board-table .noca-clickable-row:focus-visible {
+    outline: 2px solid var(--arena-primary);
+    outline-offset: -2px;
+}
+
+.arena-class-board-notice-class {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    color: var(--arena-on-surface-variant);
+    font-size: 0.85rem;
+}
+
+.arena-class-board-required {
+    font-size: var(--noca-type-label);
+}
+
+.arena-class-board-group > summary {
+    padding: 0.75rem 0.25rem;
+    border-radius: var(--bs-border-radius);
+    cursor: pointer;
+}
+
+.arena-class-board-group > summary:hover {
+    color: var(--noca-brand-on-surface);
+}
+
+.arena-class-board-group > summary:focus-visible {
+    outline: 2px solid var(--arena-primary);
+    outline-offset: 2px;
+}
+
+/* Soften Contest's theme-aware team-status tints against the card surface.
+   Group headings identify the state independently of the background colour. */
+.arena-class-board-recipient {
+    padding: 0.75rem;
+    border: 1px solid color-mix(in srgb, var(--noca-state-silence) 20%, var(--arena-outline-variant));
+    border-radius: var(--bs-border-radius);
+    background-color: color-mix(in srgb, var(--noca-state-silence-tint) 50%, var(--arena-surface-container-lowest));
+    color: var(--arena-on-surface);
+    overflow-wrap: anywhere;
+}
+
+.arena-class-board-recipient--success {
+    border-color: color-mix(in srgb, var(--noca-state-live) 20%, var(--arena-outline-variant));
+    background-color: color-mix(in srgb, var(--noca-state-live-tint) 50%, var(--arena-surface-container-lowest));
+}
+
+.arena-class-board-recipient:focus-visible {
+    outline: 2px solid var(--arena-primary);
+    outline-offset: 2px;
+}
+
+.arena-class-board-tooltip .tooltip-inner {
+    white-space: pre-line;
+    text-align: start;
+}

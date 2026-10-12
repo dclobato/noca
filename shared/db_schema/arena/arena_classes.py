@@ -202,6 +202,15 @@ arena_problem_sets = Table(
         nullable=True,
         comment="When problem membership became immutable after closure or snapshotting.",
     ),
+    Column(
+        "verdict_counts_frozen_at",
+        DateTime(timezone=True),
+        nullable=True,
+        comment=(
+            "When the per-verdict submission counts of this set were frozen; NULL means "
+            "the set has no frozen counts, so the class report shows no such data for it."
+        ),
+    ),
     _created_at_column(),
     _updated_at_column(),
 )

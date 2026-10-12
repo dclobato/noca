@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -14,8 +14,10 @@ loads the full submission payload from PostgreSQL.
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime
+from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -33,6 +35,32 @@ class JobKind(str):
     CUSTOM_VALIDATOR_VALIDATION = "custom_validator_validation"
     SOLUTION_TEST = "solution_test"
     MAIL = "mail"
+
+
+MAIL_JOB_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+
+
+class MailJobState(StrEnum):
+    """Lifecycle of an idempotent mail job, read through ``get_mail_job_state``.
+
+    The record outlives the job hash, so a job that finished -- or whose hash
+    TTL expired -- stays answerable for the deduplication horizon. ``delivered``
+    means the provider accepted the message, never that the recipient got it.
+    Terminal states are final: no later step overwrites one.
+    """
+
+    QUEUED = "queued"
+    DEFERRED = "deferred"
+    DELIVERED = "delivered"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
+    EXHAUSTED = "exhausted"
+    DISCARDED = "discarded"
+
+    @property
+    def is_terminal(self) -> bool:
+        """Whether no further transition can happen."""
+        return self not in {MailJobState.QUEUED, MailJobState.DEFERRED}
 
 
 class MailJob(BaseModel):
@@ -64,16 +92,42 @@ class MailJob(BaseModel):
     actor_key: str | None = Field(default=None, description="Budget key of the actor that caused the send")
     requeue_count: int = Field(default=0, description="Times this job has been requeued by the reaper")
     job_kind: str = Field(default=JobKind.MAIL, description="Worker dispatch discriminator")
+    rate_key: str | None = Field(default=None, description="Sub-limiter identity, e.g. ``class:<id>``")
+    idempotent: bool = Field(default=False, description="job_id was supplied by the caller and is deduplicated")
 
     model_config = {"frozen": True}
 
     @classmethod
-    def from_message(cls, message: EmailMessage, *, actor_key: str | None, enqueued_at: float) -> MailJob:
-        """Wrap a rendered message as a queue job with a fresh id."""
+    def from_message(
+        cls,
+        message: EmailMessage,
+        *,
+        actor_key: str | None,
+        enqueued_at: float,
+        job_id: str | None = None,
+        rate_key: str | None = None,
+    ) -> MailJob:
+        """Wrap a rendered message as a queue job.
+
+        Args:
+            message: The rendered message.
+            actor_key: Budget identity charged for the send, if any.
+            enqueued_at: POSIX time of the first enqueue (the TTL anchor).
+            job_id: Caller-supplied stable id. Enqueuing the same id again never
+                creates a second logical job; ``None`` generates a fresh UUID.
+            rate_key: Optional sub-limiter identity (``class:<id>``).
+
+        Raises:
+            ValueError: ``to_email`` is missing or ``job_id`` is malformed.
+        """
         if message.to_email is None:
             raise ValueError("A mail job requires to_email.")
+        if job_id is not None and not MAIL_JOB_ID_PATTERN.fullmatch(job_id):
+            raise ValueError("job_id must be 1-128 characters of letters, digits, '_', '.', ':' or '-'.")
         return cls(
-            job_id=str(uuid.uuid4()),
+            job_id=job_id or str(uuid.uuid4()),
+            rate_key=rate_key,
+            idempotent=job_id is not None,
             to_email=message.to_email,
             to_name=message.to_name,
             from_email=message.from_email,

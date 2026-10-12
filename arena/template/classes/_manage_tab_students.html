@@ -1,0 +1,279 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{# Students tab of the class management page: roster, pending requests and their modals. #}
+{% from "_macros.html" import render_icon, render_avatar with context %}
+{% macro member_sort_link(label, field) %}
+    {% set next_dir = 'desc' if sort == field and direction == 'asc' else 'asc' %}
+    <a href="{{ tab_url.include_query_params(sort=field, direction=next_dir, page=1) }}"
+       class="arena-sort-link d-flex align-items-center gap-1">
+        {{ label }}
+        {% if sort == field and direction == 'asc' %}
+            {{ render_icon(icon='arrow_upward', classes='arena-sort-icon arena-sort-icon--active') }}
+        {% elif sort == field and direction == 'desc' %}
+            {{ render_icon(icon='arrow_downward', classes='arena-sort-icon arena-sort-icon--active') }}
+        {% else %}
+            {{ render_icon(icon='unfold_more', classes='arena-sort-icon arena-sort-icon--idle') }}
+        {% endif %}
+    </a>
+{% endmacro %}
+<form method="post"
+      action="{{ request.url_for('arena_class_members_add', class_id=class_detail.class_id) }}"
+      class="arena-class-members-add"
+      data-student-autocomplete-form>
+    {% with fields=nav_params %}
+        {% include "classes/_nav_context_fields.html" %}
+    {% endwith %}
+    <div data-student-id-list></div>
+    <h2 class="arena-class-members-section-title">Add students</h2>
+    <p class="arena-class-members-section-copy">Search for one or more students, then add the selection to this class.</p>
+    <label class="form-label" for="class_member_student_search">Search students</label>
+    <div class="arena-class-members-pending"
+         aria-live="polite"
+         data-student-pending-list></div>
+    <div class="arena-class-members-add-controls">
+        <div class="position-relative arena-class-members-add-search"
+             data-student-autocomplete
+             data-search-url="{{ student_autocomplete_url }}">
+            <input type="text"
+                   class="form-control"
+                   id="class_member_student_search"
+                   placeholder="Search by full name or email"
+                   autocomplete="off"
+                   data-student-search>
+            <div class="arena-autocomplete-menu d-none" data-student-suggestions></div>
+        </div>
+        <button type="submit"
+                class="btn btn-primary btn-sm"
+                data-student-add-button
+                disabled>
+            {{ render_icon(icon="person_add") }}
+            Add students
+        </button>
+    </div>
+    <div class="form-text">Selected students are added only after pressing Add students.</div>
+</form>
+<section class="arena-class-members-roster"
+         id="students"
+         aria-labelledby="class-members-roster-heading">
+    <div class="arena-class-members-toolbar">
+        <div>
+            <h2 class="arena-class-members-section-title"
+                id="class-members-roster-heading">Students</h2>
+            <p class="arena-class-members-count">
+                <strong class="text-body">{{ pagination.total }}</strong>
+                student{{ 's' if pagination.total != 1 else '' }}
+            </p>
+        </div>
+        <div class="arena-class-members-pagination">
+            {% with pagination=pagination, page_param="page", label="Class members pagination", nav_margin="mb-0", pagination_base_url=tab_url %}
+                {% include "_partials/pagination.html" %}
+            {% endwith %}
+        </div>
+    </div>
+    <div class="table-responsive arena-class-members-table-wrapper">
+        <table class="arena-table arena-class-members-table">
+            <thead>
+                <tr>
+                    <th>{{ member_sort_link('Full name', 'name') }}</th>
+                    <th>Email</th>
+                    <th>{{ member_sort_link('Registration date', 'registered_at') }}</th>
+                    <th>Status</th>
+                    <th class="arena-col-actions">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in pagination.items %}
+                    <tr id="{{ row.row_id }}">
+                        <td class="arena-class-member-name" data-label="Student">
+                            <div class="d-flex align-items-center gap-2">
+                                {{ render_avatar(row.user_id, request.url_for('arena_user_avatar_by_id', user_id=row.user_id) ~ '?v=' ~ row.avatar_revision, img_class="rounded-circle object-fit-cover flex-shrink-0") }}
+                                <span class="fw-semibold">{{ row.name }}</span>
+                            </div>
+                        </td>
+                        <td class="arena-class-member-email" data-label="Email">{{ row.email }}</td>
+                        <td data-label="Registration date">
+                            <time datetime="{{ row.registered_at.strftime("%Y-%m-%d") }}">{{ row.registered_at.strftime("%Y-%m-%d") }}</time>
+                        </td>
+                        <td data-label="Status">
+                            {% if row.status == 'pending' %}
+                                <span class="badge text-bg-warning">Pending</span>
+                            {% else %}
+                                <span class="badge text-bg-success">Active</span>
+                            {% endif %}
+                        </td>
+                        <td class="arena-col-actions" data-label="Actions">
+                            <div class="arena-class-member-actions"
+                                 role="group"
+                                 aria-label="Manage {{ row.name }}">
+                                {% if row.status == 'pending' %}
+                                    <button type="button"
+                                            class="btn arena-icon-button btn-sm text-success"
+                                            data-approve-request-button
+                                            data-user-name="{{ row.name }}"
+                                            data-action="{{ request.url_for('arena_class_request_approve', request_id=row.request_id) }}"
+                                            data-bs-toggle="tooltip"
+                                            data-bs-container="body"
+                                            title="Approve request"
+                                            aria-label="Approve request">
+                                        {{ render_icon(icon="check_circle") }}
+                                        <span class="arena-class-member-action-label">Approve</span>
+                                    </button>
+                                    <button type="button"
+                                            class="btn arena-icon-button btn-sm text-danger"
+                                            data-deny-request-button
+                                            data-request-id="{{ row.request_id }}"
+                                            data-user-name="{{ row.name }}"
+                                            data-action="{{ request.url_for('arena_class_request_deny', request_id=row.request_id) }}"
+                                            data-bs-toggle="tooltip"
+                                            data-bs-container="body"
+                                            title="Deny request"
+                                            aria-label="Deny request">
+                                        {{ render_icon(icon="cancel") }}
+                                        <span class="arena-class-member-action-label">Deny</span>
+                                    </button>
+                                {% else %}
+                                    <button type="button"
+                                            class="btn arena-icon-button btn-sm text-danger"
+                                            data-remove-member-button
+                                            data-user-name="{{ row.name }}"
+                                            data-action="{{ request.url_for('arena_class_member_remove', class_id=class_detail.class_id, user_id=row.user_id) }}"
+                                            data-bs-toggle="tooltip"
+                                            data-bs-container="body"
+                                            title="Remove membership"
+                                            aria-label="Remove membership">
+                                        {{ render_icon(icon="person_remove") }}
+                                        <span class="arena-class-member-action-label">Remove</span>
+                                    </button>
+                                {% endif %}
+                            </div>
+                        </td>
+                    </tr>
+                {% else %}
+                    <tr class="arena-class-members-empty-row">
+                        <td colspan="5" class="arena-empty-state">
+                            <div class="arena-class-members-empty">
+                                {{ render_icon(icon="group") }}
+                                <strong>No students yet</strong>
+                                <span>Search above to add the first students to this class.</span>
+                            </div>
+                        </td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div class="arena-class-members-pagination">
+        {% with pagination=pagination, page_param="page", label="Class members pagination", pagination_base_url=tab_url %}
+            {% include "_partials/pagination.html" %}
+        {% endwith %}
+    </div>
+</section>
+<div class="modal fade"
+     id="approve-request-modal"
+     tabindex="-1"
+     aria-labelledby="approve-request-label"
+     aria-describedby="approve-request-description"
+     aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <form method="post" class="modal-content" data-approve-request-form>
+            <input type="hidden" name="class_id" value="{{ class_detail.class_id }}">
+            {% with fields=nav_params %}
+                {% include "classes/_nav_context_fields.html" %}
+            {% endwith %}
+            <div class="modal-header">
+                <h2 class="modal-title fs-5" id="approve-request-label">Approve registration?</h2>
+                <button type="button"
+                        class="btn-close"
+                        data-bs-dismiss="modal"
+                        aria-label="Close"></button>
+            </div>
+            <div class="modal-body" id="approve-request-description">
+                <p>
+                    Approve <strong data-approve-request-user></strong> to join
+                    <strong>{{ class_detail.name }}</strong>?
+                </p>
+                <p class="small text-muted mb-0">They will become an active student and be notified.</p>
+            </div>
+            <div class="modal-footer">
+                <button type="button"
+                        class="btn btn-secondary btn-sm"
+                        data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn btn-primary btn-sm">Approve registration</button>
+            </div>
+        </form>
+    </div>
+</div>
+<div class="modal fade"
+     id="deny-request-modal"
+     tabindex="-1"
+     aria-labelledby="deny-request-label"
+     aria-hidden="true">
+    <div class="modal-dialog">
+        <form method="post" class="modal-content" data-deny-request-form>
+            <input type="hidden" name="class_id" value="{{ class_detail.class_id }}">
+            {% with fields=nav_params %}
+                {% include "classes/_nav_context_fields.html" %}
+            {% endwith %}
+            <div class="modal-header">
+                <h2 class="modal-title fs-5" id="deny-request-label">Deny registration</h2>
+                <button type="button"
+                        class="btn-close"
+                        data-bs-dismiss="modal"
+                        aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p class="small text-muted">
+                    Deny registration for <span data-deny-request-user></span>.
+                </p>
+                <label for="denial_reason" class="form-label">Reason</label>
+                <textarea class="form-control"
+                          id="denial_reason"
+                          name="reason"
+                          rows="3"
+                          maxlength="256"></textarea>
+            </div>
+            <div class="modal-footer">
+                <button type="button"
+                        class="btn btn-secondary btn-sm"
+                        data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn btn-danger btn-sm">Deny request</button>
+            </div>
+        </form>
+    </div>
+</div>
+<div class="modal fade"
+     id="remove-member-modal"
+     tabindex="-1"
+     aria-labelledby="remove-member-label"
+     aria-hidden="true">
+    <div class="modal-dialog">
+        <form method="post" class="modal-content" data-remove-member-form>
+            {% with fields=nav_params %}
+                {% include "classes/_nav_context_fields.html" %}
+            {% endwith %}
+            <div class="modal-header">
+                <h2 class="modal-title fs-5" id="remove-member-label">Remove membership</h2>
+                <button type="button"
+                        class="btn-close"
+                        data-bs-dismiss="modal"
+                        aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p class="mb-0">
+                    Remove <span data-remove-member-user></span> from this class?
+                </p>
+            </div>
+            <div class="modal-footer">
+                <button type="button"
+                        class="btn btn-secondary btn-sm"
+                        data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn btn-danger btn-sm">Remove membership</button>
+            </div>
+        </form>
+    </div>
+</div>

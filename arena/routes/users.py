@@ -210,6 +210,9 @@ async def arena_user_profile(
     badges: list[ArenaUserBadge] = []
 
     if active_tab == "personal-security":
+        # The name field is read-only while the name follows the Google account.
+        if settings.GOOGLE_OAUTH_ENABLED:
+            google_identity = await google_identity_service.get_identity_for_user(session, current_user.id)
         if current_user.usa_2fa:
             backup_code_count = await backup2fa_service.contar_tokens_disponiveis(current_user, session)
         lang_result = await session.execute(

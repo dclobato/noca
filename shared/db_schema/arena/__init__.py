@@ -10,6 +10,8 @@ from .arena_ai_batch_jobs import arena_ai_batch_jobs
 from .arena_ai_credit_transactions import arena_ai_credit_transactions
 from .arena_badge_cycle_state import arena_badge_cycle_state
 from .arena_badges import arena_user_badges
+from .arena_class_announcement_email_outbox import arena_class_announcement_email_outbox
+from .arena_class_announcements import arena_class_announcement_recipients, arena_class_announcements
 from .arena_classes import (
     arena_class_memberships,
     arena_class_registration_requests,
@@ -26,6 +28,7 @@ from .arena_problem_set_snapshots import (
     arena_problem_set_problem_snapshots,
     arena_problem_set_result_snapshots,
     arena_problem_set_user_snapshots,
+    arena_problem_set_verdict_count_snapshots,
 )
 from .arena_problems import (
     arena_collections,
@@ -78,6 +81,9 @@ __all__ = [
     "arena_ai_credit_transactions",
     "arena_affiliations",
     "arena_badge_cycle_state",
+    "arena_class_announcement_email_outbox",
+    "arena_class_announcement_recipients",
+    "arena_class_announcements",
     "arena_class_memberships",
     "arena_class_registration_requests",
     "arena_classes",
@@ -88,6 +94,7 @@ __all__ = [
     "arena_problem_set_student_feedback",
     "arena_problem_set_problems",
     "arena_problem_set_user_snapshots",
+    "arena_problem_set_verdict_count_snapshots",
     "arena_problem_sets",
     "arena_backup_2fa",
     "arena_login_history",

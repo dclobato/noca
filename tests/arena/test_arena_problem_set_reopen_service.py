@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import func, select, update
@@ -26,6 +26,8 @@ from test_arena_problem_set_service import (
 )
 
 from arena.models.arena_problem_sets import ArenaProblemSet
+from arena.models.arena_problems import ArenaProblem
+from arena.models.arena_users import ArenaUser
 from arena.services import arena_problem_set_service as svc
 from arena.services import arena_problem_set_snapshot_service as snap
 from arena.services.arena_problem_set_reopen_service import reopen_problem_set
@@ -33,8 +35,10 @@ from shared.db_schema.arena import (
     arena_badge_cycle_state,
     arena_problem_set_membership_snapshots,
     arena_problem_set_problem_snapshots,
+    arena_problem_set_problems,
     arena_problem_set_result_snapshots,
     arena_problem_set_user_snapshots,
+    arena_problem_set_verdict_count_snapshots,
     arena_problem_sets,
 )
 from shared.db_schema.arena.arena_badge_cycle_state import BADGE_CYCLE_STATE_ID
@@ -43,8 +47,13 @@ from shared.enumerations import ArenaRole, Verdict
 LATER = NOW + timedelta(days=3)
 
 
-async def _closed_set(session: AsyncSession):
-    """Create a snapshotted, closed set with one AC submission."""
+async def _closed_set(session: AsyncSession) -> tuple[ArenaUser, ArenaUser, str, ArenaUser]:
+    """Create a snapshotted, closed set with one AC submission.
+
+    Returns:
+        tuple: The teacher, an administrator, the set id, and the student who
+        solved its only problem.
+    """
     teacher = await _make_user(session, role=ArenaRole.ARENA_JUDGE)
     admin = await _make_user(session, role=ArenaRole.ARENA_ADMIN)
     student = await _make_user(session)
@@ -58,7 +67,7 @@ async def _closed_set(session: AsyncSession):
     await session.execute(
         update(arena_problem_sets).where(arena_problem_sets.c.id == set_id).values(deadline=NOW - timedelta(hours=1))
     )
-    return teacher, admin, set_id
+    return teacher, admin, set_id, student
 
 
 async def _count(session: AsyncSession, table, set_id: str) -> int:
@@ -67,17 +76,31 @@ async def _count(session: AsyncSession, table, set_id: str) -> int:
     )
 
 
+async def _counts_marker(session: AsyncSession, set_id: str) -> datetime | None:
+    """Read the set's verdict-counts marker, None while it has no counts."""
+    return await session.scalar(
+        select(arena_problem_sets.c.verdict_counts_frozen_at).where(arena_problem_sets.c.id == set_id)
+    )
+
+
 @pytest.mark.asyncio
 async def test_reopen_discards_snapshots_and_sets_deadline(session: AsyncSession) -> None:
-    _teacher, admin, set_id = await _closed_set(session)
+    _teacher, admin, set_id, _student = await _closed_set(session)
     assert await _count(session, arena_problem_set_membership_snapshots, set_id) == 1
 
     result = await reopen_problem_set(
         session, actor_id=admin.id, actor_role=admin.role, set_id=set_id, new_deadline=LATER, now=NOW
     )
 
-    assert result.discarded == {"result": 1, "problem": 1, "user": 1, "membership": 1}
+    assert result.discarded == {
+        "verdict_counts": 1,
+        "result": 1,
+        "problem": 1,
+        "user": 1,
+        "membership": 1,
+    }
     for table in (
+        arena_problem_set_verdict_count_snapshots,
         arena_problem_set_membership_snapshots,
         arena_problem_set_user_snapshots,
         arena_problem_set_problem_snapshots,
@@ -86,6 +109,7 @@ async def test_reopen_discards_snapshots_and_sets_deadline(session: AsyncSession
         assert await _count(session, table, set_id) == 0
     row = (await session.execute(select(arena_problem_sets).where(arena_problem_sets.c.id == set_id))).one()
     assert row.membership_frozen_at is None
+    assert row.verdict_counts_frozen_at is None
     assert row.deadline == LATER.replace(tzinfo=None) or row.deadline == LATER
     assert (
         await session.scalar(
@@ -98,8 +122,55 @@ async def test_reopen_discards_snapshots_and_sets_deadline(session: AsyncSession
 
 
 @pytest.mark.asyncio
+async def test_reopen_discards_verdict_counts_and_the_next_closure_rewrites_them(session: AsyncSession) -> None:
+    """A reopened set must not keep counts describing work it no longer contains."""
+    _teacher, admin, set_id, student = await _closed_set(session)
+    counts = await _count(session, arena_problem_set_verdict_count_snapshots, set_id)
+    assert counts == 1  # one AC submission on the set's only problem
+
+    await reopen_problem_set(
+        session, actor_id=admin.id, actor_role=admin.role, set_id=set_id, new_deadline=LATER, now=NOW
+    )
+
+    assert await _count(session, arena_problem_set_verdict_count_snapshots, set_id) == 0
+    assert await _counts_marker(session, set_id) is None
+
+    # The student attempts the problem again under the new deadline, so the next
+    # closure must count both attempts rather than only the discarded one.
+    language = await _make_language(session)
+    problem = (
+        await session.execute(
+            select(arena_problem_set_problems.c.problem_id).where(arena_problem_set_problems.c.problem_set_id == set_id)
+        )
+    ).scalar_one()
+    await _submit(
+        session,
+        user=student,
+        problem=await session.get(ArenaProblem, problem),
+        language=language,
+        set_id=set_id,
+        verdict=Verdict.WA,
+    )
+    await snap.snapshot_problem_set(session, set_id=set_id, now=LATER)
+
+    frozen = (
+        await session.execute(
+            select(
+                arena_problem_set_verdict_count_snapshots.c.final_verdict,
+                arena_problem_set_verdict_count_snapshots.c.submission_count,
+            ).where(arena_problem_set_verdict_count_snapshots.c.problem_set_id == set_id)
+        )
+    ).all()
+    assert sorted((row.final_verdict, row.submission_count) for row in frozen) == [
+        (Verdict.AC.value, 1),
+        (Verdict.WA.value, 1),
+    ]
+    assert await _counts_marker(session, set_id) is not None
+
+
+@pytest.mark.asyncio
 async def test_reopen_requires_administrator(session: AsyncSession) -> None:
-    teacher, _admin, set_id = await _closed_set(session)
+    teacher, _admin, set_id, _student = await _closed_set(session)
     with pytest.raises(svc.ArenaProblemSetPermissionError):
         await reopen_problem_set(
             session, actor_id=teacher.id, actor_role=teacher.role, set_id=set_id, new_deadline=LATER, now=NOW
@@ -110,7 +181,7 @@ async def test_reopen_requires_administrator(session: AsyncSession) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("offset", [timedelta(0), timedelta(hours=-1)])
 async def test_reopen_rejects_deadline_not_in_future(session: AsyncSession, offset: timedelta) -> None:
-    _teacher, admin, set_id = await _closed_set(session)
+    _teacher, admin, set_id, _student = await _closed_set(session)
     with pytest.raises(svc.ArenaProblemSetValidationError, match="future"):
         await reopen_problem_set(
             session, actor_id=admin.id, actor_role=admin.role, set_id=set_id, new_deadline=NOW + offset, now=NOW
@@ -120,7 +191,7 @@ async def test_reopen_rejects_deadline_not_in_future(session: AsyncSession, offs
 
 @pytest.mark.asyncio
 async def test_reopen_rejects_deadline_after_class_end(session: AsyncSession) -> None:
-    _teacher, admin, set_id = await _closed_set(session)
+    _teacher, admin, set_id, _student = await _closed_set(session)
     with pytest.raises(svc.ArenaProblemSetValidationError, match="class end"):
         await reopen_problem_set(
             session,
@@ -163,7 +234,7 @@ async def test_reopen_allows_elapsed_set_without_snapshots(session: AsyncSession
 
 @pytest.mark.asyncio
 async def test_reopen_rejects_history_of_purged_problem(session: AsyncSession) -> None:
-    _teacher, admin, set_id = await _closed_set(session)
+    _teacher, admin, set_id, _student = await _closed_set(session)
     await session.execute(update(arena_problem_set_membership_snapshots).values(problem_id=None))
     with pytest.raises(svc.ArenaProblemSetValidationError, match="purged"):
         await reopen_problem_set(
@@ -174,7 +245,7 @@ async def test_reopen_rejects_history_of_purged_problem(session: AsyncSession) -
 
 @pytest.mark.asyncio
 async def test_teacher_schedule_message_points_to_administrator(session: AsyncSession) -> None:
-    teacher, _admin, set_id = await _closed_set(session)
+    teacher, _admin, set_id, _student = await _closed_set(session)
     with pytest.raises(svc.ArenaProblemSetValidationError, match="Only an administrator"):
         await svc.update_problem_set_schedule(
             session,
@@ -190,7 +261,7 @@ async def test_teacher_schedule_message_points_to_administrator(session: AsyncSe
 @pytest.mark.asyncio
 async def test_stale_schedule_edit_does_not_restore_freeze_after_reopen(session: AsyncSession) -> None:
     """A set loaded before a reopen must not write its old freeze back."""
-    teacher, admin, set_id = await _closed_set(session)
+    teacher, admin, set_id, _student = await _closed_set(session)
     stale = await session.get(ArenaProblemSet, set_id)
     assert stale is not None
     stale.membership_frozen_at = None  # loaded as an elapsed set the worker has not frozen yet
@@ -269,6 +340,7 @@ async def test_stale_notes_form_cannot_close_reopened_set(
         assert row.membership_frozen_at is None
         assert row.description is None
         for table in (
+            arena_problem_set_verdict_count_snapshots,
             arena_problem_set_membership_snapshots,
             arena_problem_set_user_snapshots,
             arena_problem_set_problem_snapshots,

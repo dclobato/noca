@@ -356,8 +356,12 @@
       setAlert(errorAlert, "");
       setAlert(successAlert, "");
 
+      // A disabled name field follows the linked Google account: it is neither
+      // validated nor sent, so saving other fields leaves the name source alone.
+      const nameIsEditable = !!nameInput && !nameInput.disabled;
+
       // Client-side name validation
-      if (nameInput) {
+      if (nameIsEditable) {
         nameInput.classList.remove("is-invalid");
         if (nameError) {
           nameError.textContent = "";
@@ -393,7 +397,7 @@
 
       try {
         const data = await postJson(personalDataUrl, {
-          name: nameInput ? nameInput.value.trim() : "",
+          ...(nameIsEditable ? { name: nameInput.value.trim() } : {}),
           date_of_birth: dateOfBirthInput ? dateOfBirthInput.value : "",
           country_code: countrySelect ? (countrySelect.value || null) : null,
           subdivision_code: subdivisionSelect ? (subdivisionSelect.value || null) : null,

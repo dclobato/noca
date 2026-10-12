@@ -8,10 +8,10 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import date
 from typing import Any, cast
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi_flash import FlashCategory, FlashDep
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,7 +19,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from arena.database import get_db
 from arena.dependencies.auth import get_current_arena_user
 from arena.models.arena_users import ArenaUser
-from arena.routes.class_route_guards import is_manager, require_user
+from arena.routes.class_route_guards import (
+    ClassNavContext,
+    class_manage_url,
+    is_manager,
+    parent_list_context,
+    read_nav_context,
+    require_user,
+)
 from arena.services import (
     arena_class_detail_service,
     arena_class_email_service,
@@ -27,7 +34,6 @@ from arena.services import (
     arena_class_query_service,
     arena_class_service,
     arena_problem_set_service,
-    arena_student_problem_set_service,
 )
 from arena.services.arena_class_service import (
     ArenaClassNotFoundError,
@@ -35,7 +41,6 @@ from arena.services.arena_class_service import (
     ArenaClassValidationError,
 )
 from arena.services.arena_problem_set_service import (
-    ArenaProblemSetPermissionError,
     _class_end_bound,
 )
 from arena.services.pagination_service import build_pagination_params
@@ -83,9 +88,15 @@ async def _render_class_form(
     errors: list[str] | None = None,
     form_data: dict[str, Any] | None = None,
     truncation_warning: list[str] | None = None,
+    nav_context: ClassNavContext | None = None,
     session: AsyncSession,
 ) -> HTMLResponse:
-    """Render the class create/edit form."""
+    """Render the class create/edit form.
+
+    When editing, ``nav_context`` carries the ``back_*`` state of the parent
+    list so that saving, cancelling and going back all land on the basic-data
+    tab of the class with that state intact.
+    """
     today = _today()
     detail = None
     teacher_label = ""
@@ -100,6 +111,12 @@ async def _render_class_form(
     is_judge = current_user.role == ArenaRole.ARENA_JUDGE
     judge_label = f"{current_user.nome} <{current_user.email_normalizado}>" if is_judge else ""
     judge_user_id = str(current_user.id) if is_judge else ""
+    nav_context = nav_context or ClassNavContext()
+    cancel_url = (
+        class_manage_url(request, class_id=class_id, context=nav_context)
+        if class_id is not None
+        else str(request.url_for("arena_classes_manage"))
+    )
     return _render(
         request,
         "classes/class_form.html",
@@ -117,6 +134,8 @@ async def _render_class_form(
             "can_edit_start": can_edit_start,
             "can_edit_end": can_edit_end,
             "truncation_warning": truncation_warning or [],
+            "cancel_url": cancel_url,
+            "back_params": nav_context.back_params(),
         },
     )
 
@@ -153,7 +172,7 @@ async def classes_registered(
     page: str | None = None,
     search: str | None = None,
     sort: str | None = None,
-    direction: str | None = Query(default=None, alias="dir"),
+    direction: str | None = None,
     current_user: ArenaUser | None = Depends(get_current_arena_user),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -179,7 +198,7 @@ async def classes_registered(
             "registered": registered,
             "search": search or "",
             "sort": sort or "name",
-            "dir": direction or "asc",
+            "direction": direction or "asc",
         },
     )
 
@@ -227,7 +246,7 @@ async def classes_open(
             "teacher_id": teacher_id or "",
             "teacher_label": teacher_label,
             "sort": sort or "starts_on",
-            "dir": direction or "desc",
+            "direction": direction or "desc",
         },
     )
 
@@ -269,7 +288,13 @@ async def classes_manage(
             "is_admin": user.role == ArenaRole.ARENA_ADMIN,
             "search": search or "",
             "sort": sort or "name",
-            "dir": direction or "asc",
+            "direction": direction or "asc",
+            "back_params": parent_list_context(
+                page=managed.page,
+                search=search or "",
+                sort=sort or "name",
+                direction=direction or "asc",
+            ).back_params(),
         },
     )
 
@@ -302,7 +327,7 @@ async def class_create(
     current_user: ArenaUser | None = Depends(get_current_arena_user),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Create a class and redirect to the manage page."""
+    """Create a class and open its management page on the basic-data tab."""
     user_or_redirect = require_user(request, current_user)
     if isinstance(user_or_redirect, RedirectResponse):
         return user_or_redirect
@@ -346,8 +371,7 @@ async def class_create(
             session=session,
         )
     flash("Class created.", FlashCategory.SUCCESS)
-    manage_url = str(request.url_for("arena_classes_manage"))
-    return _redirect_with_hash(manage_url, f"class-{arena_class.id}")
+    return RedirectResponse(url=class_manage_url(request, class_id=arena_class.id), status_code=303)
 
 
 @router.get("/classes/teachers/autocomplete", name="arena_class_teacher_autocomplete")
@@ -370,64 +394,6 @@ async def class_teacher_autocomplete(
     return JSONResponse({"teachers": [{"id": row.user_id, "label": row.label} for row in rows]})
 
 
-@router.get("/classes/{class_id}", response_class=HTMLResponse, name="arena_class_detail")
-async def class_detail(
-    request: Request,
-    class_id: str,
-    current_user: ArenaUser | None = Depends(get_current_arena_user),
-    session: AsyncSession = Depends(get_db),
-) -> Response:
-    """Render a class detail page."""
-    user_or_redirect = require_user(request, current_user)
-    if isinstance(user_or_redirect, RedirectResponse):
-        return user_or_redirect
-    try:
-        detail = await arena_class_detail_service.get_class_detail(session, class_id=class_id, today=_today())
-    except ArenaClassNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="Class not found") from exc
-    is_registered = await arena_class_membership_service.is_active_member(
-        session,
-        class_id=class_id,
-        user_id=user_or_redirect.id,
-    )
-    if (
-        user_or_redirect.role != ArenaRole.ARENA_ADMIN
-        and detail.teacher_id != user_or_redirect.id
-        and not is_registered
-        and not detail.allow_self_registration
-    ):
-        raise HTTPException(status_code=403, detail="Forbidden")
-    can_see_problem_sets = (
-        user_or_redirect.role == ArenaRole.ARENA_ADMIN or detail.teacher_id == user_or_redirect.id or is_registered
-    )
-    problem_sets = None
-    if can_see_problem_sets:
-        try:
-            problem_sets = await arena_student_problem_set_service.list_student_problem_sets_paginated(
-                session,
-                actor_id=user_or_redirect.id,
-                actor_role=user_or_redirect.role,
-                class_id=class_id,
-                now=datetime.now(UTC),
-                params=build_pagination_params(None, per_page=200),
-            )
-        except ArenaProblemSetPermissionError:
-            problem_sets = None
-    templates = request.app.state.arena_templates
-    return _html(
-        templates.TemplateResponse(
-            request,
-            "classes/class_detail.html",
-            {
-                "current_user": user_or_redirect,
-                "class_detail": detail,
-                "is_registered": is_registered,
-                "problem_sets": problem_sets,
-            },
-        )
-    )
-
-
 @router.post("/classes/{class_id}/request-registration", name="arena_class_request_registration")
 async def class_request_registration(
     request: Request,
@@ -447,7 +413,7 @@ async def class_request_registration(
             class_id=class_id,
         )
         class_detail = await arena_class_detail_service.get_class_detail(session, class_id=class_id, today=_today())
-        members_url = str(request.url_for("arena_class_members", class_id=class_id))
+        members_url = class_manage_url(request, class_id=class_id, tab="students")
         await create_arena_notification(
             session,
             user_id=class_detail.teacher_id,
@@ -500,6 +466,7 @@ async def class_edit(
             request,
             current_user=user_or_redirect,
             class_id=class_id,
+            nav_context=await read_nav_context(request),
             session=session,
         )
     except ArenaClassNotFoundError as exc:
@@ -536,6 +503,7 @@ async def class_update(
         "allow_self_registration": bool(allow_self_registration),
         "teacher_id": teacher_id,
     }
+    nav_context = await read_nav_context(request)
     new_finishes_on = _parse_date(finishes_on)
     if not confirm_truncate:
         cutoff_utc = _class_end_bound(new_finishes_on)
@@ -549,6 +517,7 @@ async def class_update(
                 class_id=class_id,
                 form_data=form_data,
                 truncation_warning=[ps.name for ps in affected],
+                nav_context=nav_context,
                 session=session,
             )
     try:
@@ -582,8 +551,8 @@ async def class_update(
             class_id=class_id,
             errors=[str(exc)],
             form_data=form_data,
+            nav_context=nav_context,
             session=session,
         )
     flash("Class updated.", FlashCategory.SUCCESS)
-    manage_url = str(request.url_for("arena_classes_manage"))
-    return _redirect_with_hash(manage_url, f"class-{class_id}")
+    return RedirectResponse(url=class_manage_url(request, class_id=class_id, context=nav_context), status_code=303)

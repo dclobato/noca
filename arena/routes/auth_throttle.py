@@ -160,8 +160,9 @@ def throttled_response(
     flash: FlashDep,
     retry_after: int,
     *,
-    back_route: str,
+    back_route: str | None = None,
     back_params: dict[str, Any] | None = None,
+    back_url: str | None = None,
     message: str = THROTTLED_MESSAGE,
 ) -> Response:
     """Render the shared lockout page as a ``429`` with ``Retry-After``.
@@ -176,11 +177,18 @@ def throttled_response(
         retry_after: Seconds until the caller may try again.
         back_route: Named route the page links back to.
         back_params: Path parameters for ``back_route``, when it takes any.
+        back_url: Ready-made return URL, used instead of ``back_route`` when the
+            page must go back to somewhere a route name alone cannot express,
+            such as a list with its pagination and ordering.
         message: Flash text shown on the page.
 
     Returns:
         Response: HTML ``429`` response.
     """
+    if back_url is None:
+        if back_route is None:
+            raise ValueError("throttled_response needs back_route or back_url")
+        back_url = str(request.url_for(back_route, **(back_params or {})))
     flash(message, FlashCategory.DANGER)
     templates: Any = request.app.state.arena_templates
     return cast(
@@ -190,7 +198,7 @@ def throttled_response(
             "auth/throttled.html",
             {
                 "retry_after_minutes": max(1, -(-retry_after // 60)),
-                "back_url": request.url_for(back_route, **(back_params or {})),
+                "back_url": back_url,
             },
             status_code=429,
             headers={"Retry-After": str(retry_after)},

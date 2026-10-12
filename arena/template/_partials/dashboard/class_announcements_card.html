@@ -1,0 +1,28 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+<section class="arena-card arena-dashboard-class-announcements mb-3"
+         aria-labelledby="dashboard-class-announcements-title">
+    <header class="arena-dashboard-card-header">
+        <h2 class="arena-card-title" id="dashboard-class-announcements-title">
+            {{ render_icon(icon="school") }}
+            New class announcements
+        </h2>
+    </header>
+    <ul class="list-unstyled mb-0">
+        {% for notice in class_announcements %}
+            <li>
+                <a href="{{ request.url_for('arena_class_board_detail', class_id=notice.class_id, announcement_id=notice.id) }}"
+                   class="fw-semibold">{{ notice.title }}</a>
+                <span class="text-muted">
+                    · <time datetime="{{ notice.published_at.isoformat() }}">{{ arena_format_relative_datetime(notice.published_at) }}</time>
+                    ({{ notice.class_name }})
+                </span>
+            </li>
+        {% endfor %}
+    </ul>
+</section>

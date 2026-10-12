@@ -436,7 +436,8 @@ loop when `NOCA_WORKER_COMMAND_SECRET` is set.
   (TTL re-applied) and drops them past `NOCA_MAILER_MAX_REQUEUE_COUNT`
 - `config.py`: the shared `NOCA_EMAIL_*` / `NOCA_SMTP_*` provider settings plus
   the `NOCA_MAILER_*` worker knobs; `NOCA_MAILER_MAX_PER_MINUTE` is the
-  deployment-wide sending pace
+  deployment-wide sending pace and `NOCA_MAILER_CLASS_MAX_PER_MINUTE` the
+  sub-limit for jobs sharing a `rate_key`
 - `healthcheck.py` / `database.py`: the container probe and the tiny pool used
   only for pause-state reconciliation
 

@@ -32,6 +32,7 @@ from shared.db_schema.arena import (
     arena_problem_set_problem_snapshots,
     arena_problem_set_problems,
     arena_problem_set_result_snapshots,
+    arena_problem_set_verdict_count_snapshots,
     arena_problem_sets,
     arena_problem_solvers,
     arena_problem_statistics,
@@ -404,6 +405,17 @@ async def inspect_problem_impact(session: AsyncSession, problem_id: str) -> Prob
                 tuple_(
                     arena_problem_set_result_snapshots.c.problem_set_id,
                     arena_problem_set_result_snapshots.c.snapshot_problem_key,
+                ).in_(membership_keys),
+            ),
+        ),
+        (
+            "historical verdict counts retained",
+            await _count(
+                session,
+                arena_problem_set_verdict_count_snapshots,
+                tuple_(
+                    arena_problem_set_verdict_count_snapshots.c.problem_set_id,
+                    arena_problem_set_verdict_count_snapshots.c.snapshot_problem_key,
                 ).in_(membership_keys),
             ),
         ),

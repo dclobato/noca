@@ -206,7 +206,10 @@ def fmt_shell_cmd(cmd: list[str] | None) -> str:
 
 
 def pending_required_announcement_for(request: Request) -> object | None:
-    """Return the mandatory announcement the request's user must acknowledge, if any.
+    """Return the mandatory notice the request's user must acknowledge next, if any.
+
+    It is the head of one queue over two sources, platform announcements and
+    compulsory notices of the user's classes.
 
     The value is computed once per page load by
     ``arena.dependencies.required_announcements.load_pending_required_announcement``
@@ -218,7 +221,7 @@ def pending_required_announcement_for(request: Request) -> object | None:
         request: The request being rendered.
 
     Returns:
-        The ``PendingRequiredAnnouncement`` for this user, or ``None``.
+        The ``RequiredNoticePrompt`` for this user, or ``None``.
     """
     return getattr(request.state, "pending_required_announcement", None)
 

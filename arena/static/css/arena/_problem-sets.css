@@ -6,57 +6,12 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
  */
 
-.arena-problem-sets-page {
-    max-width: var(--arena-max-width);
-    margin-inline: auto;
-}
-.arena-problem-sets-card {
-    padding: 0;
-}
-.arena-problem-sets-header {
-    gap: var(--arena-space-md);
-    padding: var(--arena-space-md) var(--arena-gutter);
-    border-bottom: 1px solid var(--arena-outline-variant);
-}
-.arena-problem-sets-header .arena-card-title {
-    padding-bottom: 0;
-    border-bottom: 0;
-}
-.arena-problem-sets-header-actions {
+.arena-problem-sets-toolbar {
     display: flex;
     flex-wrap: wrap;
+    justify-content: flex-end;
     gap: var(--arena-space-sm);
-}
-.arena-problem-sets-context {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--arena-space-sm) var(--arena-space-lg);
-    padding: var(--arena-space-md) var(--arena-gutter);
-}
-.arena-problem-sets-class-name {
-    margin: 0;
-    overflow-wrap: anywhere;
-    font-family: 'Public Sans', sans-serif;
-    font-size: 1.25rem;
-    font-weight: 600;
-}
-.arena-problem-sets-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--arena-space-sm) var(--arena-space-md);
-    color: var(--arena-on-surface-variant);
-    font-size: 0.875rem;
-}
-.arena-problem-sets-meta > span {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-}
-.arena-problem-sets-meta .material-symbols-outlined {
-    color: var(--arena-outline);
-    font-size: 1rem;
+    padding: var(--arena-space-md) var(--arena-gutter) 0;
 }
 .arena-problem-sets-results {
     display: flex;
@@ -266,24 +221,18 @@
 }
 
 @media (max-width: 575.98px) {
-    .arena-problem-sets-card {
-        border-inline: 0;
-        border-radius: 0;
-    }
-
-    .arena-problem-sets-header,
-    .arena-problem-sets-context,
+    .arena-problem-sets-toolbar,
     .arena-problem-sets-results,
     .arena-problem-sets-bottom-pagination {
         padding-inline: var(--arena-space-md);
     }
 
-    .arena-problem-sets-header-actions,
-    .arena-problem-sets-header-actions > .btn {
+    .arena-problem-sets-toolbar,
+    .arena-problem-sets-toolbar > .btn {
         width: 100%;
     }
 
-    .arena-problem-sets-header-actions {
+    .arena-problem-sets-toolbar {
         flex-direction: column;
     }
 

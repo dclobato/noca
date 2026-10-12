@@ -216,13 +216,14 @@ exist prevents a fruitless search for a key that was never written.
   cache with per-key single-flight: concurrent misses on one key share a single
   build. It is deliberately process-local, so a multi-replica deployment builds
   once per replica, which is still bounded and needs no shared state. Its users
-  are `healthmonitor/services/uptime_cache.py` (the `/uptime.json` payload),
+  are `healthmonitor/services/uptime_cache.py` (the `/uptime.json` payload) and
   `animator/services/feed_cache.py` (scoreboard snapshot, contest meta, and
   reveal dataset, with TTLs from `NOCA_ANIMATOR_SNAPSHOT_CACHE_SECONDS`,
   `NOCA_ANIMATOR_SNAPSHOT_CACHE_ENDED_SECONDS`, and
-  `NOCA_ANIMATOR_META_CACHE_SECONDS`), and
-  `arena/services/required_announcement_cache.py` (a 30-second answer to
-  "does any required announcement exist").
+  `NOCA_ANIMATOR_META_CACHE_SECONDS`). The Arena mandatory-notice pop-up is
+  deliberately **not** among them: its queue includes the compulsory notices of
+  the user's own classes, which no process-wide answer can stand for, so every
+  authenticated page load asks the database (see `docs/ARCHITECTURE_ARENA.md`).
 - **`shared/services/problem_export_cache.py`** caches built problem packages on
   the filesystem, validated against a generation-stamped sidecar rather than a
   clock.

@@ -31,7 +31,7 @@ from mailer.database import create_engine
 from mailer.reaper import run_reaper_loop
 from shared.app_logging import configure_logging, log_settings
 from shared.enumerations import Environment
-from shared.queue_schema import MailJob
+from shared.queue_schema import MailJob, MailJobState
 from shared.services.email_providers import EmailProvider, EmailProviderError
 from shared.services.email_service import EmailConfig
 from shared.services.startup_wait import wait_for_db, wait_for_valkey
@@ -46,6 +46,12 @@ from shared.services.valkey_service import (
     resolve_worker_id,
     worker_command_loop,
     worker_presence_loop,
+)
+from shared.services.valkey_service.mail_queue import (
+    MailQueueUnavailableError,
+    consume_class_capacity,
+    defer_mail_job,
+    promote_due_deferred,
 )
 from shared.services.valkey_service.queue_ops import complete_mail_job, dequeue_mail_job_id, get_mail_job_hash
 from shared.services.worker_heartbeat import heartbeat_loop, remove_heartbeat, touch_heartbeat
@@ -74,6 +80,7 @@ async def process_job(
     provider: EmailProvider,
     *,
     job_ttl_seconds: int,
+    class_max_per_minute: int = 60,
     now: float | None = None,
 ) -> bool:
     """Deliver one dequeued job and settle its queue state.
@@ -84,11 +91,13 @@ async def process_job(
         provider: The email provider to deliver through.
         job_ttl_seconds: Maximum age, measured from ``enqueued_at``, a job may
             still be delivered at.
+        class_max_per_minute: Attempts per minute one ``rate_key`` may spend.
         now: Optional POSIX timestamp override for tests.
 
     Returns:
         ``True`` when a delivery attempt was made (so the pace applies),
-        ``False`` when the job was dropped without contacting the provider.
+        ``False`` when the job was dropped or deferred without contacting the
+        provider. A deferral keeps the job's age, TTL and ``requeue_count``.
     """
     job_hash = await get_mail_job_hash(valkey_runtime, job_id)
     if job_hash is None:
@@ -100,25 +109,41 @@ async def process_job(
             return False
         # Expired hash (TTL) or a job completed elsewhere: nothing to deliver.
         logger.warning("Mail job %s has no payload (expired or already handled); discarding", job_id)
-        await complete_mail_job(valkey_runtime, job_id)
+        await complete_mail_job(valkey_runtime, job_id, MailJobState.EXPIRED)
         return False
 
     try:
         job = MailJob.model_validate(job_hash)
     except ValueError:
         logger.exception("Mail job %s has an unreadable payload; discarding", job_id)
-        await complete_mail_job(valkey_runtime, job_id)
+        await complete_mail_job(valkey_runtime, job_id, MailJobState.DISCARDED)
         return False
 
-    age = (time.time() if now is None else now) - job.enqueued_at
+    current = time.time() if now is None else now
+    age = current - job.enqueued_at
     if age > job_ttl_seconds:
         # Never deliver late: a credential email nobody delivered in time is
         # dropped, and the sender can trigger a fresh one.
         logger.warning(
             "Dropping mail job %s to %s: queued %.0fs ago, past the %ds TTL", job_id, job.to_email, age, job_ttl_seconds
         )
-        await complete_mail_job(valkey_runtime, job_id)
+        await complete_mail_job(valkey_runtime, job_id, MailJobState.EXPIRED)
         return False
+
+    if job.rate_key is not None:
+        # Spend the key's capacity only for a real attempt, after the TTL check, so a
+        # dropped job never costs it. No capacity: park the job; nothing else is spent.
+        try:
+            wait = await consume_class_capacity(valkey_runtime, job.rate_key, limit=class_max_per_minute)
+        except MailQueueUnavailableError:
+            logger.warning("Mail job %s could not be paced (Valkey unavailable); leaving it inflight", job_id)
+            return False
+        if wait > 0:
+            outcome = await defer_mail_job(valkey_runtime, job_id, not_before=current + wait, now=current)
+            logger.info(
+                "Deferred mail job %s: %s is at its limit, retry in %.1fs (%s)", job_id, job.rate_key, wait, outcome
+            )
+            return False
 
     try:
         result = await asyncio.to_thread(provider.send, job.to_message())
@@ -130,6 +155,7 @@ async def process_job(
         )
         return True
 
+    state = MailJobState.DELIVERED if result.success else MailJobState.REJECTED
     if result.success:
         logger.info(
             "Delivered mail job %s to %s via %s (message_id=%s)",
@@ -140,7 +166,7 @@ async def process_job(
         )
     else:
         logger.warning("Provider reported failure for mail job %s to %s; not retrying", job_id, job.to_email)
-    await complete_mail_job(valkey_runtime, job_id)
+    await complete_mail_job(valkey_runtime, job_id, state)
     return True
 
 
@@ -160,7 +186,11 @@ async def _dequeue_loop(
     worker_id: str,
 ) -> None:
     """Poll the mail queue and deliver jobs until ``stop_event`` is set."""
-    logger.info("Dequeue loop started (pace: %d/min)", settings.MAILER_MAX_PER_MINUTE)
+    logger.info(
+        "Dequeue loop started (pace: %d/min, per class: %d/min)",
+        settings.MAILER_MAX_PER_MINUTE,
+        settings.MAILER_CLASS_MAX_PER_MINUTE,
+    )
     while not stop_event.is_set():
         if pause_flag.paused:
             try:
@@ -170,6 +200,8 @@ async def _dequeue_loop(
                 continue
 
         try:
+            # Deferred jobs whose window has reopened go back in line first.
+            await promote_due_deferred(valkey_runtime, now=time.time())
             job_id = await dequeue_mail_job_id(valkey_runtime)
         except Exception:
             logger.exception("Failed to dequeue mail job")
@@ -191,7 +223,11 @@ async def _dequeue_loop(
         attempted = False
         try:
             attempted = await process_job(
-                job_id, valkey_runtime, provider, job_ttl_seconds=settings.EMAIL_QUEUE_JOB_TTL_SECONDS
+                job_id,
+                valkey_runtime,
+                provider,
+                job_ttl_seconds=settings.EMAIL_QUEUE_JOB_TTL_SECONDS,
+                class_max_per_minute=settings.MAILER_CLASS_MAX_PER_MINUTE,
             )
         except Exception:
             logger.exception("Failed to process mail job %s", job_id)

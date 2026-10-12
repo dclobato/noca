@@ -30,6 +30,7 @@ from shared.db_schema.arena import (
     arena_problem_set_membership_snapshots,
     arena_problem_set_problems,
     arena_problem_set_result_snapshots,
+    arena_problem_set_verdict_count_snapshots,
     arena_submissions,
 )
 from shared.enumerations import ArenaAIBatchJobStatus, ArenaRole, CustomValidatorCandidateState, Verdict
@@ -201,6 +202,15 @@ async def test_purge_detaches_closed_history_and_deletes_live_records(
     )
     assert result["best_verdict"] == Verdict.AC.value
     assert result["rating"] == 75
+    verdict_counts = (
+        await session.execute(
+            select(
+                arena_problem_set_verdict_count_snapshots.c.final_verdict,
+                arena_problem_set_verdict_count_snapshots.c.submission_count,
+            ).where(arena_problem_set_verdict_count_snapshots.c.problem_set_id == set_id)
+        )
+    ).all()
+    assert [(row.final_verdict, row.submission_count) for row in verdict_counts] == [(Verdict.AC.value, 1)]
     frozen_ratings = await snapshots.list_snapshot_ratings(
         session,
         actor_id=teacher.id,

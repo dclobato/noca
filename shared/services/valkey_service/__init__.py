@@ -42,6 +42,7 @@ from shared.services.valkey_service.contest_purge import (
     contest_runtime_keys,
     purge_contest_with_client,
 )
+from shared.services.valkey_service.mail_queue import MailQueueUnavailableError
 from shared.services.valkey_service.pool import create_valkey_pool
 from shared.services.valkey_service.queue_metrics import (
     contest_id_from_job_hash as _contest_id_from_job_hash,
@@ -175,7 +176,7 @@ from shared.services.valkey_service.revelation import (
     revelation_channel,
     validate_component,
 )
-from shared.services.valkey_service.runtime import MailQueueUnavailableError, PendingCommand, ValkeyRuntime
+from shared.services.valkey_service.runtime import PendingCommand, ValkeyRuntime
 from shared.services.valkey_service.worker_commands import (
     CommandVerdict,
     LivePauseFlag,

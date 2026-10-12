@@ -8,10 +8,13 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import re
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -39,6 +42,11 @@ from arena.models.arena_problems import ArenaProblem
 from arena.models.arena_submissions import ArenaSubmission, ArenaSubmissionJudgment
 from arena.models.arena_users import ArenaUser
 from arena.routes.classes import router as arena_classes_router
+from arena.routes.classes_board import router as arena_classes_board_router
+from arena.routes.classes_board_acknowledge import router as arena_classes_board_acknowledge_router
+from arena.routes.classes_board_tracking import router as arena_classes_board_tracking_router
+from arena.routes.classes_detail import router as arena_classes_detail_router
+from arena.routes.classes_manage import router as arena_classes_manage_router
 from arena.routes.classes_members import (
     class_members_add,
 )
@@ -49,7 +57,9 @@ from arena.routes.legal import router as arena_legal_router
 from arena.routes.problem_sets import class_problem_set_problem_add
 from arena.routes.problem_sets import router as arena_problem_sets_router
 from arena.routes.problem_sets_autocomplete import router as arena_problem_sets_autocomplete_router
+from arena.routes.problem_sets_batch_feedback import router as arena_problem_sets_batch_feedback_router
 from arena.routes.problem_sets_full_report import router as arena_problem_sets_full_report_router
+from arena.routes.problem_sets_reopen import router as arena_problem_sets_reopen_router
 from arena.routes.problem_sets_report import router as arena_problem_sets_report_router
 from arena.routes.problem_sets_student_feedback import router as arena_problem_sets_student_feedback_router
 from arena.services import arena_problem_set_service
@@ -80,9 +90,15 @@ def _mock_email_svc() -> MagicMock:
     return MagicMock(send_email=AsyncMock(return_value=MagicMock(success=True)))
 
 
-def _build_app(session: AsyncSession) -> FastAPI:
-    """Build a minimal Arena app for class route tests."""
-    app = FastAPI()
+def _build_app(session: AsyncSession, *, dependencies: list[Any] | None = None) -> FastAPI:
+    """Build a minimal Arena app for class route tests.
+
+    Args:
+        session: Test database session whose engine backs the app.
+        dependencies: Optional app-level dependencies, for tests of the global
+            per-request hooks ``arena/main.py`` registers.
+    """
+    app = FastAPI(dependencies=dependencies)
     app.add_middleware(ArenaAuthMiddleware)
     app.add_middleware(SessionMiddleware, secret_key="test-secret-key")
 
@@ -165,6 +181,10 @@ def _build_app(session: AsyncSession) -> FastAPI:
     async def _problem_detail(arena_number: int) -> Response:
         return Response(f"problem {arena_number}")
 
+    @app.get("/submissions/{submission_id}", name="arena_submission_detail")
+    async def _submission_detail(submission_id: str) -> Response:
+        return Response(f"submission {submission_id}")
+
     @app.get("/ranking", name="arena_ranking_index")
     async def _ranking() -> Response:
         return Response("ranking")
@@ -186,11 +206,18 @@ def _build_app(session: AsyncSession) -> FastAPI:
         return Response("[]", media_type="application/json")
 
     app.include_router(arena_classes_router)
+    app.include_router(arena_classes_detail_router)
+    app.include_router(arena_classes_board_router)
+    app.include_router(arena_classes_board_acknowledge_router)
+    app.include_router(arena_classes_board_tracking_router)
+    app.include_router(arena_classes_manage_router)
     app.include_router(arena_classes_members_router)
     app.include_router(arena_problem_sets_full_report_router)
     app.include_router(arena_problem_sets_router)
     app.include_router(arena_problem_sets_report_router)
     app.include_router(arena_problem_sets_student_feedback_router)
+    app.include_router(arena_problem_sets_batch_feedback_router)
+    app.include_router(arena_problem_sets_reopen_router)
     app.include_router(arena_problem_sets_autocomplete_router)
     app.include_router(arena_legal_router)
     return app
@@ -262,8 +289,14 @@ class _FormData:
     def getlist(self, key: str) -> list[str]:
         return self._values.get(key, [])
 
+    def get(self, key: str) -> str | None:
+        values = self._values.get(key)
+        return values[0] if values else None
+
 
 class _ProblemSetAddRequest:
+    method = "POST"
+
     def __init__(self, problem_refs: list[str]) -> None:
         self._form = _FormData({"problem_refs": problem_refs})
 
@@ -277,6 +310,8 @@ class _ProblemSetAddRequest:
 
 
 class _ClassMembersAddRequest:
+    method = "POST"
+
     def __init__(self, student_ids: list[str]) -> None:
         self._form = _FormData({"student_ids": student_ids})
         self.app = MagicMock()
@@ -286,8 +321,8 @@ class _ClassMembersAddRequest:
         return self._form
 
     def url_for(self, name: str, **path_params: str) -> str:
-        if name == "arena_class_members":
-            return f"/classes/{path_params['class_id']}/members"
+        if name == "arena_class_manage":
+            return f"/classes/{path_params['class_id']}/manage"
         if name == "arena_class_detail":
             return f"/classes/{path_params['class_id']}"
         raise AssertionError(f"Unexpected route name: {name}")
@@ -481,7 +516,7 @@ async def test_class_members_page_includes_pending_student_picker(session: Async
         base_url="http://testserver",
         cookies={"arena_access_token": _token(app, judge)},
     ) as client:
-        page_response = await client.get(f"/classes/{arena_class.id}/members")
+        page_response = await client.get(f"/classes/{arena_class.id}/manage?tab=students")
         autocomplete_response = await client.get(f"/classes/{arena_class.id}/members/autocomplete?q=Candidate")
 
     assert page_response.status_code == 200
@@ -559,9 +594,9 @@ async def test_class_members_add_accepts_pending_student_ids(session: AsyncSessi
 
 
 @pytest.mark.asyncio
-async def test_manage_tab_includes_problem_set_button(session: AsyncSession) -> None:
+async def test_manage_list_rows_open_class_management(session: AsyncSession) -> None:
     judge = await _create_user(session, name="Judge", email="judge-ps@test.example", role=ArenaRole.ARENA_JUDGE)
-    await create_class(
+    arena_class = await create_class(
         session,
         actor_id=judge.id,
         actor_role=judge.role,
@@ -580,7 +615,13 @@ async def test_manage_tab_includes_problem_set_button(session: AsyncSession) -> 
         response = await client.get("/classes/manage")
 
     assert response.status_code == 200
-    assert "Manage problem sets" in response.text
+    # The per-row action buttons are gone: the whole row opens the management page.
+    assert "Manage problem sets" not in response.text
+    assert "arena-col-actions" not in response.text
+    assert 'class="arena-clickable-row"' in response.text
+    assert f'data-href="http://testserver/classes/{arena_class.id}/manage"' in response.text
+    assert f'id="class-{arena_class.id}"' in response.text
+    assert "row-href.js" in response.text
 
 
 @pytest.mark.asyncio
@@ -622,14 +663,13 @@ async def test_problem_set_list_page_renders_rows(session: AsyncSession) -> None
         base_url="http://testserver",
         cookies={"arena_access_token": _token(app, judge)},
     ) as client:
-        response = await client.get(f"/classes/{arena_class.id}/problem-sets")
+        response = await client.get(f"/classes/{arena_class.id}/manage?tab=problem-sets")
     request_finished_at = datetime.now(UTC)
 
     assert response.status_code == 200
     assert "Week 1" in response.text
     assert "Intro list" in response.text
     assert "Add new problem set" in response.text
-    assert "arena-problem-sets-page" in response.text
     assert "arena-problem-sets-table" in response.text
     assert 'id="problem-set-create-modal"' in response.text
     assert 'aria-sort="descending"' in response.text
@@ -890,156 +930,6 @@ async def test_problem_set_delete_requires_correct_password(session: AsyncSessio
     assert good_response.status_code == 303
     session.expire_all()
     assert await session.get(ArenaProblemSet, problem_set_id) is None
-
-
-@pytest.mark.asyncio
-async def test_class_detail_allows_admin_teacher_active_member_and_self_reg(session: AsyncSession) -> None:
-    teacher = await _create_user(session, name="Teacher", email="teacher-cd@test.example", role=ArenaRole.ARENA_JUDGE)
-    admin = await _create_user(session, name="Admin", email="admin-cd@test.example", role=ArenaRole.ARENA_ADMIN)
-    member = await _create_user(session, name="Member", email="member-cd@test.example", role=ArenaRole.ARENA_USER)
-    outsider = await _create_user(session, name="Outsider", email="outsider-cd@test.example", role=ArenaRole.ARENA_USER)
-    arena_class = await create_class(
-        session,
-        actor_id=teacher.id,
-        actor_role=teacher.role,
-        name="Detail Class",
-        starts_on=TODAY,
-        finishes_on=TODAY + timedelta(days=10),
-    )
-    await _enroll(session, arena_class.id, member.id)
-    await session.commit()
-
-    app = _build_app(session)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as public_client:
-        no_auth = await public_client.get(f"/classes/{arena_class.id}")
-    assert no_auth.status_code == 303
-
-    async with AsyncClient(
-        transport=ASGITransport(app=app),
-        base_url="http://testserver",
-        cookies={"arena_access_token": _token(app, admin)},
-    ) as admin_client:
-        admin_resp = await admin_client.get(f"/classes/{arena_class.id}")
-    assert admin_resp.status_code == 200
-
-    async with AsyncClient(
-        transport=ASGITransport(app=app),
-        base_url="http://testserver",
-        cookies={"arena_access_token": _token(app, teacher)},
-    ) as teacher_client:
-        teacher_resp = await teacher_client.get(f"/classes/{arena_class.id}")
-    assert teacher_resp.status_code == 200
-
-    async with AsyncClient(
-        transport=ASGITransport(app=app),
-        base_url="http://testserver",
-        cookies={"arena_access_token": _token(app, member)},
-    ) as member_client:
-        member_resp = await member_client.get(f"/classes/{arena_class.id}")
-    assert member_resp.status_code == 200
-
-    async with AsyncClient(
-        transport=ASGITransport(app=app),
-        base_url="http://testserver",
-        cookies={"arena_access_token": _token(app, outsider)},
-    ) as outsider_client:
-        outsider_resp = await outsider_client.get(f"/classes/{arena_class.id}")
-    assert outsider_resp.status_code == 403
-
-
-@pytest.mark.asyncio
-async def test_class_detail_allows_prospective_student_when_self_registration_open(
-    session: AsyncSession,
-) -> None:
-    teacher = await _create_user(session, name="Teacher", email="teacher-open@test.example", role=ArenaRole.ARENA_JUDGE)
-    prospective = await _create_user(
-        session, name="Prospective", email="prospective@test.example", role=ArenaRole.ARENA_USER
-    )
-    member = await _create_user(
-        session,
-        name="Registered",
-        email="registered-open@test.example",
-        role=ArenaRole.ARENA_USER,
-    )
-    admin_member = await _create_user(
-        session,
-        name="Registered Admin",
-        email="registered-admin-open@test.example",
-        role=ArenaRole.ARENA_ADMIN,
-    )
-    arena_class = await create_class(
-        session,
-        actor_id=teacher.id,
-        actor_role=teacher.role,
-        name="Open Class",
-        starts_on=TODAY,
-        finishes_on=TODAY + timedelta(days=10),
-        allow_self_registration=True,
-    )
-    await _enroll(session, arena_class.id, member.id)
-    await _enroll(session, arena_class.id, admin_member.id)
-    await session.commit()
-
-    app = _build_app(session)
-    async with AsyncClient(
-        transport=ASGITransport(app=app),
-        base_url="http://testserver",
-        cookies={"arena_access_token": _token(app, prospective)},
-    ) as client:
-        response = await client.get(f"/classes/{arena_class.id}")
-    async with AsyncClient(
-        transport=ASGITransport(app=app),
-        base_url="http://testserver",
-        cookies={"arena_access_token": _token(app, member)},
-    ) as client:
-        member_response = await client.get(f"/classes/{arena_class.id}")
-    async with AsyncClient(
-        transport=ASGITransport(app=app),
-        base_url="http://testserver",
-        cookies={"arena_access_token": _token(app, admin_member)},
-    ) as client:
-        admin_member_response = await client.get(f"/classes/{arena_class.id}")
-
-    assert response.status_code == 200
-    assert "Open Class" in response.text
-    assert "Ask registration" in response.text
-    assert member_response.status_code == 200
-    assert "Ask registration" not in member_response.text
-    assert "Registered" in member_response.text
-    assert admin_member_response.status_code == 200
-    assert "Ask registration" not in admin_member_response.text
-    assert "Registered" in admin_member_response.text
-
-
-@pytest.mark.asyncio
-async def test_class_detail_forbids_prospective_student_when_self_registration_closed(
-    session: AsyncSession,
-) -> None:
-    teacher = await _create_user(
-        session, name="Teacher2", email="teacher-closed@test.example", role=ArenaRole.ARENA_JUDGE
-    )
-    prospective = await _create_user(
-        session, name="Prospective2", email="prospective2@test.example", role=ArenaRole.ARENA_USER
-    )
-    arena_class = await create_class(
-        session,
-        actor_id=teacher.id,
-        actor_role=teacher.role,
-        name="Closed Class",
-        starts_on=TODAY,
-        finishes_on=TODAY + timedelta(days=10),
-        allow_self_registration=False,
-    )
-    await session.commit()
-
-    app = _build_app(session)
-    async with AsyncClient(
-        transport=ASGITransport(app=app),
-        base_url="http://testserver",
-        cookies={"arena_access_token": _token(app, prospective)},
-    ) as client:
-        response = await client.get(f"/classes/{arena_class.id}")
-    assert response.status_code == 403
 
 
 # ---------------------------------------------------------------------------
@@ -1598,7 +1488,9 @@ async def test_class_full_report_page_renders(session: AsyncSession) -> None:
     assert csv_response.headers["content-type"].startswith("text/csv")
     assert "attachment; filename=" in csv_response.headers["content-disposition"]
     csv_body = csv_response.text.lstrip("﻿")
-    assert csv_body.splitlines()[0] == "Student,[1] Tarefas,[2] Lista 1,Total"
+    csv_rows = list(csv.reader(io.StringIO(csv_body)))
+    assert csv_rows[0][:4] == ["Student", "[1] Tarefas", "[2] Lista 1", "Total"]
+    assert {len(row) for row in csv_rows} == {49}
     assert "Ana Fonseca,50.0,0.0,33.3" in csv_body
 
 
@@ -1714,7 +1606,7 @@ async def test_problem_set_list_full_report_link_keeps_list_context(session: Asy
         base_url="http://testserver",
         cookies={"arena_access_token": _token(app, judge)},
     ) as client:
-        listing = await client.get(f"/classes/{arena_class.id}/problem-sets?sort=name&direction=asc")
+        listing = await client.get(f"/classes/{arena_class.id}/manage?tab=problem-sets&sort=name&direction=asc")
         report = await client.get(f"/classes/{arena_class.id}/problem-sets/report?page=1&sort=name&direction=asc")
 
     assert listing.status_code == 200
@@ -1724,7 +1616,7 @@ async def test_problem_set_list_full_report_link_keeps_list_context(session: Asy
     assert "direction=asc" in link.group(1)
     # And the report hands that context back on its own return link.
     assert report.status_code == 200
-    back = re.search(r'href="([^"]*problem-sets\?[^"]*)"', report.text)
+    back = re.search(r'href="([^"]*/manage\?tab=problem-sets[^"]*)"', report.text)
     assert back is not None
     assert "sort=name" in back.group(1)
     assert "direction=asc" in back.group(1)

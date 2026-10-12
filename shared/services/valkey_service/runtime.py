@@ -30,6 +30,7 @@ from shared.queue_schema import (
     CustomValidatorValidationJob,
     JudgeJob,
     MailJob,
+    MailJobState,
     ProfilingJob,
     SolutionTestJob,
     SubmissionEvent,
@@ -56,6 +57,7 @@ from shared.services.valkey_service.key_values import (
     replace_set_with_client,
     set_cardinality_with_client,
 )
+from shared.services.valkey_service.mail_queue import MailQueueUnavailableError
 from shared.services.valkey_service.pool import create_valkey_pool
 from shared.services.valkey_service.revelation import (
     fenced_publish_script,
@@ -67,10 +69,6 @@ from shared.services.valkey_service.revelation import (
 logger = logging.getLogger(__name__)
 
 _PIPELINE_TTL_CHUNK_SIZE = 500
-
-
-class MailQueueUnavailableError(RuntimeError):
-    """Raised when a mail job could not be handed to Valkey (nothing was buffered)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +102,7 @@ class PendingCommand:
     priority: bool = False
     job_id: str | None = None
     event: VerdictEvent | SubmissionEvent | None = None
+    mail_state: MailJobState | None = None
 
 
 class ValkeyRuntime:
@@ -654,8 +653,8 @@ class ValkeyRuntime:
     # Outbound email queue (mailer worker)
     # ------------------------------------------------------------------
 
-    async def enqueue_mail_job(self, job: MailJob, *, ttl_seconds: int) -> None:
-        """Push one mail job now, or raise -- never buffer it.
+    async def enqueue_mail_job(self, job: MailJob, *, ttl_seconds: int) -> str:
+        """Push one mail job now (``"enqueued"`` or ``"duplicate"``), or raise -- never buffer it.
 
         Every other queue write is buffered in process memory during an outage
         and replayed on reconnect, because its producer already committed a
@@ -676,8 +675,9 @@ class ValkeyRuntime:
             self._schedule_reconnect()
             raise MailQueueUnavailableError("Valkey is unavailable; the mail job was not queued")
         try:
-            await valkey_facade._enqueue_mail_job_with_client(client, job, ttl_seconds=ttl_seconds)
+            outcome = await valkey_facade._enqueue_mail_job_with_client(client, job, ttl_seconds=ttl_seconds)
             self._is_available = True
+            return outcome
         except Exception as exc:
             if is_recoverable_valkey_error(exc):
                 self._is_available = False
@@ -735,9 +735,9 @@ class ValkeyRuntime:
         except Exception as exc:
             logger.error(f"Failed to remove mail job '{job_id}' from inflight list: {str(exc)}")
 
-    async def complete_mail_job(self, job_id: str) -> None:
-        """Execute or buffer terminal cleanup for a mail job."""
-        command = PendingCommand(operation="complete_mail_job", job_id=job_id)
+    async def complete_mail_job(self, job_id: str, state: MailJobState | None = None) -> None:
+        """Execute or buffer terminal cleanup for a mail job, recording its final ``state``."""
+        command = PendingCommand(operation="complete_mail_job", job_id=job_id, mail_state=state)
         try:
             await self._execute_or_buffer(command)
         except Exception as exc:
@@ -1496,7 +1496,7 @@ class ValkeyRuntime:
         if command.operation == "complete_mail_job":
             if command.job_id is None:
                 raise RuntimeError("complete_mail_job pending command without job_id")
-            await valkey_facade._complete_mail_job_with_client(client, command.job_id)
+            await valkey_facade._complete_mail_job_with_client(client, command.job_id, command.mail_state)
             return
 
         if command.operation == "publish_verdict":

@@ -110,7 +110,7 @@
                                             <span class="arena-class-full-report-marker">[{{ column.index }}]</span>
                                         </td>
                                         <td data-label="Problem set">
-                                            <a href="{{ request.url_for('arena_class_problem_set_report', class_id=class_id, set_id=column.set_id) }}"
+                                            <a href="{{ request.url_for('arena_class_problem_set_report', class_id=class_id, set_id=column.set_id).include_query_params(**nav_params) }}"
                                                class="arena-class-full-report-set-link">{{ column.name }}</a>
                                         </td>
                                         <td class="arena-class-full-report-histogram-cell"
@@ -159,7 +159,7 @@
                                     <th scope="col" class="arena-class-full-report-student-column">Student</th>
                                     {% for column in report.sets %}
                                         <th scope="col" class="text-end arena-class-full-report-rate-column">
-                                            <a href="{{ request.url_for('arena_class_problem_set_report', class_id=class_id, set_id=column.set_id) }}"
+                                            <a href="{{ request.url_for('arena_class_problem_set_report', class_id=class_id, set_id=column.set_id).include_query_params(**nav_params) }}"
                                                aria-label="{{ column.name }}"
                                                title="{{ column.name }}">[{{ column.index }}]</a>
                                         </th>

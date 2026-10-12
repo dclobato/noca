@@ -193,15 +193,6 @@ device.
 
 [Open `arena` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=51&state=open)
 
-## Duplicate-account detection
-
-A bare note, not yet shaped into a contract and carrying no label at all:
-explore whether browser fingerprinting could identify one person holding
-several accounts. It names no module, no signal to act on, and no policy for
-what a match would trigger.
-
-[All open issues](https://git.lobato.org:10880/dclobato/noca/issues?state=open)
-
 ## What has landed
 
 Implemented contracts stay as closed issues rather than being deleted, so the

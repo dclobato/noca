@@ -1,0 +1,18 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{# Notice-board tab of the student class page: the notices of the class, read-only for every viewer. #}
+<section class="arena-class-detail-tab"
+         aria-labelledby="class-detail-board-heading">
+    <div class="arena-class-detail-section-heading">
+        <h2 class="arena-class-detail-section-title mb-0"
+            id="class-detail-board-heading">Notice board</h2>
+    </div>
+    {% with empty_class="arena-class-detail-empty" %}
+        {% include "classes/_board_list.html" %}
+    {% endwith %}
+</section>

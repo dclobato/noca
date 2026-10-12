@@ -201,6 +201,18 @@ class Settings(RenderProducerSettings):
         ),
     )
 
+    CLASS_ANNOUNCEMENT_EMAIL_INTERVAL_SECONDS: int = Field(
+        default=3600,
+        ge=1,
+        le=604800,
+        validation_alias="NOCA_ARENA_CLASS_ANNOUNCEMENT_EMAIL_INTERVAL_SECONDS",
+        description=(
+            "Seconds that must pass between two class notices published with the email option by the "
+            "same teacher in the same class. Publishing without email never consumes it and an Arena "
+            "admin is exempt."
+        ),
+    )
+
     # ------------------------------------------------------------------
     # Valkey
     # ------------------------------------------------------------------

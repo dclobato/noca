@@ -12,7 +12,7 @@
 {% block nav_classes_manage %}active{% endblock %}
 {% macro sort_link(label, field, current_sort, current_dir) %}
     {% set next_dir = 'desc' if current_sort == field and current_dir == 'asc' else 'asc' %}
-    <a href="{{ request.url.include_query_params(sort=field, dir=next_dir, page=1) }}"
+    <a href="{{ request.url.include_query_params(sort=field, direction=next_dir, page=1) }}"
        class="arena-sort-link d-flex align-items-center gap-1">
         {{ label }}
         {% if current_sort == field and current_dir == 'asc' %}
@@ -49,7 +49,7 @@
                     {% include "_partials/filter_search_field.html" %}
                 {% endwith %}
                 <input type="hidden" name="sort" value="{{ sort }}">
-                <input type="hidden" name="dir" value="{{ dir }}">
+                <input type="hidden" name="direction" value="{{ direction }}">
                 {% include "_partials/filter_submit_button.html" %}
                 {% set _filters_active = search %}
                 {% with clear_url=request.url_for("arena_classes_manage"),
@@ -73,16 +73,17 @@
                 <table class="arena-table arena-classes-table">
                     <thead>
                         <tr>
-                            <th class="arena-col-sortable arena-class-name">{{ sort_link("Class name", "name", sort, dir) }}</th>
+                            <th class="arena-col-sortable arena-class-name">{{ sort_link("Class name", "name", sort, direction) }}</th>
                             {% if is_admin %}<th class="arena-class-teacher">Assigned teacher</th>{% endif %}
-                            <th class="arena-col-sortable arena-class-schedule">{{ sort_link("Schedule", "starts_on", sort, dir) }}</th>
+                            <th class="arena-col-sortable arena-class-schedule">{{ sort_link("Schedule", "starts_on", sort, direction) }}</th>
                             <th class="arena-class-students">Students</th>
-                            <th class="arena-col-actions text-end">Manage</th>
                         </tr>
                     </thead>
                     <tbody>
                         {% for row in managed.items %}
-                            <tr id="class-{{ row.class_id }}">
+                            <tr id="class-{{ row.class_id }}"
+                                class="arena-clickable-row"
+                                data-href="{{ request.url_for('arena_class_manage', class_id=row.class_id).include_query_params(**back_params) }}">
                                 <td class="arena-class-name">
                                     <div class="arena-class-name-layout">
                                         <span class="fw-semibold arena-class-name-text">{{ row.name }}</span>
@@ -109,43 +110,10 @@
                                     </span>
                                 </td>
                                 <td class="arena-class-students" data-label="Students">{{ row.member_count }}</td>
-                                <td class="arena-col-actions" data-label="Manage class">
-                                    <div class="arena-class-actions"
-                                         role="group"
-                                         aria-label="Manage {{ row.name }}">
-                                        <a href="{{ request.url_for('arena_class_edit', class_id=row.class_id) }}"
-                                           class="btn arena-icon-button btn-sm"
-                                           data-bs-toggle="tooltip"
-                                           data-bs-container="body"
-                                           title="Edit class"
-                                           aria-label="Edit class">
-                                            {{ render_icon(icon="edit") }}
-                                            <span class="arena-class-action-label">Edit</span>
-                                        </a>
-                                        <a href="{{ request.url_for('arena_class_members', class_id=row.class_id) }}"
-                                           class="btn arena-icon-button btn-sm"
-                                           data-bs-toggle="tooltip"
-                                           data-bs-container="body"
-                                           title="Manage students"
-                                           aria-label="Manage students">
-                                            {{ render_icon(icon="group") }}
-                                            <span class="arena-class-action-label">Students</span>
-                                        </a>
-                                        <a href="{{ request.url_for('arena_class_problem_set_list', class_id=row.class_id) }}"
-                                           class="btn arena-icon-button btn-sm"
-                                           data-bs-toggle="tooltip"
-                                           data-bs-container="body"
-                                           title="Manage problem sets"
-                                           aria-label="Manage problem sets">
-                                            {{ render_icon(icon="assignment") }}
-                                            <span class="arena-class-action-label">Problem sets</span>
-                                        </a>
-                                    </div>
-                                </td>
                             </tr>
                         {% else %}
                             <tr class="arena-classes-empty-row">
-                                <td colspan="{{ 5 if is_admin else 4 }}" class="arena-empty-state">
+                                <td colspan="{{ 4 if is_admin else 3 }}" class="arena-empty-state">
                                     <div class="arena-classes-empty">
                                         {{ render_icon(icon="school") }}
                                         <strong>{{ "No matching classes" if search else "No classes yet" }}</strong>
@@ -178,5 +146,6 @@
 {% endblock %}
 {% block extra_script %}
     <script src="{{ request.url_for('static_shared_js', path='highlight-row.js') }}?v={{ app_version }}"></script>
+    <script src="{{ request.url_for('static_shared_js', path='row-href.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('arena_static_js', path='arena-classes.js') }}?v={{ app_version }}"></script>
 {% endblock %}

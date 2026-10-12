@@ -19,7 +19,7 @@ from arena.config import settings
 from arena.database import get_db
 from arena.dependencies.auth import get_current_arena_user
 from arena.models.arena_users import ArenaUser
-from arena.services import arena_auth_service, user_service
+from arena.services import arena_auth_service, user_name_service, user_service
 from arena.services.geocode_service import (
     GeocodeLimitError,
     GeocodeUnavailableError,
@@ -71,9 +71,13 @@ class LanguageUpdateRequest(BaseModel):
 
 
 class PersonalDataUpdateRequest(BaseModel):
-    """Payload for the unified personal data update."""
+    """Payload for the unified personal data update.
 
-    name: str
+    An omitted ``name`` leaves the name and its source untouched; the profile
+    form omits it while the name follows the linked Google account.
+    """
+
+    name: str | None = None
     date_of_birth: str
     country_code: str | None = None
     subdivision_code: str | None = None
@@ -287,6 +291,9 @@ async def arena_user_profile_personal_data_update(
     age-shielded is refused with ``400 {"error": "age_shielded"}`` before
     anything is written. Clearing them is always allowed.
 
+    A changed ``name`` is a manual edit and ends Google name synchronization;
+    an omitted or unchanged one leaves the name source alone.
+
     Args:
         request: Current request, including the authenticated token.
         payload: New values for all personal data fields.
@@ -298,8 +305,8 @@ async def arena_user_profile_personal_data_update(
     """
     if current_user is None:
         return _json_login_required()
-    stripped_name = payload.name.strip()
-    if not stripped_name or len(stripped_name) > 120:
+    stripped_name = None if payload.name is None else user_name_service.normalize_name(payload.name)
+    if payload.name is not None and stripped_name is None:
         return JSONResponse(
             {"error": "name", "message": "Name is required (max 120 characters)."},
             status_code=422,
@@ -373,7 +380,12 @@ async def arena_user_profile_personal_data_update(
                 status_code=400,
             )
         language_name = lang_row["name"]
-    current_user.nome = stripped_name
+    # Last of the refusable steps on purpose: a request refused above must leave
+    # the name and its source as they were.
+    if stripped_name is not None:
+        await user_name_service.set_manual_name(
+            session, user_id=current_user.id, name=stripped_name, keep_source_if_unchanged=True
+        )
     current_user.preferred_language_id = payload.language_id
     current_user.prefered_language = payload.prefered_language
     if payload.ranking_visible is not None:

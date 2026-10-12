@@ -33,7 +33,13 @@ from arena.models.arena_affiliations import ArenaAffiliation
 from arena.models.arena_ai_credit_transactions import ArenaAiCreditTransaction
 from arena.models.arena_user_google_identity import ArenaUserGoogleIdentity
 from arena.models.arena_users import ArenaUser
-from arena.services import google_identity_service, user_2fa_service, user_service, username_service
+from arena.services import (
+    google_identity_service,
+    user_2fa_service,
+    user_name_service,
+    user_service,
+    username_service,
+)
 from arena.services.pagination_service import Pagination, PaginationParams, clamp_page
 from arena.services.user_auth_state_service import set_force_password_change
 from arena.services.user_visibility_service import may_have_public_profile
@@ -430,19 +436,18 @@ async def admin_unlink_google(usuario: ArenaUser, identity: ArenaUserGoogleIdent
 async def admin_change_name(usuario: ArenaUser, new_name: str, session: AsyncSession) -> None:
     """Update the display name of an Arena user.
 
+    A manual correction is meant to last, so it also ends any synchronization
+    with the user's Google name.
+
     Args:
         usuario: Arena user whose name should be changed.
         new_name: New display name (will be stripped of leading/trailing whitespace).
         session: Active async database session.
 
     Raises:
-        ValueError: If the stripped name is empty.
+        ValueError: If the stripped name is empty or longer than 120 characters.
     """
-    stripped = new_name.strip()
-    if not stripped:
-        raise ValueError("Name cannot be empty")
-    usuario.nome = stripped
-    await session.flush()
+    stripped = await user_name_service.set_manual_name(session, user_id=usuario.id, name=new_name)
     logger.info("Changed name of %s to %r", usuario.email, stripped)
 
 

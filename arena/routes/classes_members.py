@@ -9,40 +9,37 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Any, cast
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi_flash import FlashCategory, FlashDep
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.database import get_db
 from arena.dependencies.auth import get_current_arena_user
 from arena.models.arena_users import ArenaUser
-from arena.routes.class_route_guards import is_manager, require_user
+from arena.routes.class_route_guards import (
+    class_manage_url,
+    is_manager,
+    read_nav_context,
+    require_problem_set_manager,
+    require_user,
+)
+from arena.routes.classes_manage import legacy_tab_redirect
 from arena.services import (
     arena_class_detail_service,
     arena_class_email_service,
     arena_class_membership_service,
-    arena_class_query_service,
 )
 from arena.services.arena_class_service import (
     ArenaClassNotFoundError,
     ArenaClassPermissionError,
     ArenaClassValidationError,
 )
-from arena.services.pagination_service import build_pagination_params
 from shared.enumerations import ArenaNotificationKind
 from shared.services.arena_notification_service import create_arena_notification
 
 router = APIRouter(tags=["arena-classes"])
-
-_CLASSES_PER_PAGE = 25
-
-
-def _html(response: Any) -> HTMLResponse:
-    """Cast a TemplateResponse to HTMLResponse for type-checker satisfaction."""
-    return cast(HTMLResponse, response)
 
 
 def _today() -> date:
@@ -50,59 +47,40 @@ def _today() -> date:
     return date.today()
 
 
-def _redirect_with_hash(url: str, fragment: str) -> RedirectResponse:
-    """Build a 303 redirect with a URL fragment."""
-    return RedirectResponse(url=f"{url}#{fragment}", status_code=303)
+async def _students_tab_redirect(request: Request, *, class_id: str, fragment: str) -> RedirectResponse:
+    """Redirect back to the students tab, keeping the submitted navigation context."""
+    url = class_manage_url(
+        request,
+        class_id=class_id,
+        tab="students",
+        context=await read_nav_context(request),
+        fragment=fragment,
+    )
+    return RedirectResponse(url=url, status_code=303)
 
 
-@router.get("/classes/{class_id}/members", response_class=HTMLResponse, name="arena_class_members")
+@router.get("/classes/{class_id}/members", name="arena_class_members")
 async def class_members(
     request: Request,
     class_id: str,
-    page: str | None = None,
-    sort: str | None = None,
-    direction: str | None = None,
     current_user: ArenaUser | None = Depends(get_current_arena_user),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Render class membership management."""
-    user_or_redirect = require_user(request, current_user)
+    """Redirect the retired members page to the students tab of the class.
+
+    Notifications and emails already sent link here, so the URL keeps working:
+    it authorizes the caller exactly like the management page and then forwards
+    the query string to the tab.
+    """
+    user_or_redirect, _class_detail = await require_problem_set_manager(
+        request,
+        current_user,
+        class_id=class_id,
+        session=session,
+    )
     if isinstance(user_or_redirect, RedirectResponse):
         return user_or_redirect
-    if not is_manager(user_or_redirect):
-        raise HTTPException(status_code=403, detail="Forbidden")
-    try:
-        detail = await arena_class_detail_service.get_class_detail(session, class_id=class_id, today=_today())
-        pagination = await arena_class_detail_service.list_class_members_management_paginated(
-            session,
-            actor_id=user_or_redirect.id,
-            actor_role=user_or_redirect.role,
-            class_id=class_id,
-            params=build_pagination_params(page, per_page=_CLASSES_PER_PAGE),
-            sort=arena_class_query_service.normalize_member_sort(sort),
-            direction=arena_class_query_service.normalize_sort_dir(direction, "asc"),
-        )
-    except ArenaClassNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="Class not found") from exc
-    except ArenaClassPermissionError as exc:
-        raise HTTPException(status_code=403, detail="Forbidden") from exc
-    templates = request.app.state.arena_templates
-    return _html(
-        templates.TemplateResponse(
-            request,
-            "classes/class_members.html",
-            {
-                "current_user": user_or_redirect,
-                "class_detail": detail,
-                "pagination": pagination,
-                "sort": sort or "name",
-                "direction": direction or "asc",
-                "student_autocomplete_url": str(
-                    request.url_for("arena_class_member_student_autocomplete", class_id=class_id)
-                ),
-            },
-        )
-    )
+    return legacy_tab_redirect(request, class_id=class_id, tab="students")
 
 
 @router.get("/classes/{class_id}/members/autocomplete", name="arena_class_member_student_autocomplete")
@@ -187,7 +165,7 @@ async def class_members_add(
     except (ArenaClassNotFoundError, ArenaClassPermissionError, ArenaClassValidationError) as exc:
         await session.rollback()
         flash(str(exc), FlashCategory.WARNING)
-    return _redirect_with_hash(str(request.url_for("arena_class_members", class_id=class_id)), "students")
+    return await _students_tab_redirect(request, class_id=class_id, fragment="students")
 
 
 @router.post("/classes/registration-requests/{request_id}/approve", name="arena_class_request_approve")
@@ -240,7 +218,7 @@ async def class_request_approve(
     except (ArenaClassNotFoundError, ArenaClassPermissionError, ArenaClassValidationError) as exc:
         await session.rollback()
         flash(str(exc), FlashCategory.WARNING)
-    return _redirect_with_hash(str(request.url_for("arena_class_members", class_id=class_id)), f"request-{request_id}")
+    return await _students_tab_redirect(request, class_id=class_id, fragment=f"request-{request_id}")
 
 
 @router.post("/classes/registration-requests/{request_id}/deny", name="arena_class_request_deny")
@@ -295,7 +273,7 @@ async def class_request_deny(
     except (ArenaClassNotFoundError, ArenaClassPermissionError, ArenaClassValidationError) as exc:
         await session.rollback()
         flash(str(exc), FlashCategory.WARNING)
-    return _redirect_with_hash(str(request.url_for("arena_class_members", class_id=class_id)), f"request-{request_id}")
+    return await _students_tab_redirect(request, class_id=class_id, fragment=f"request-{request_id}")
 
 
 @router.post("/classes/{class_id}/members/{user_id}/remove", name="arena_class_member_remove")
@@ -348,4 +326,4 @@ async def class_member_remove(
     except (ArenaClassNotFoundError, ArenaClassPermissionError, ArenaClassValidationError) as exc:
         await session.rollback()
         flash(str(exc), FlashCategory.WARNING)
-    return _redirect_with_hash(str(request.url_for("arena_class_members", class_id=class_id)), f"user-{user_id}")
+    return await _students_tab_redirect(request, class_id=class_id, fragment=f"user-{user_id}")

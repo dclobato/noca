@@ -75,3 +75,5 @@ class EmailResult:
     sent_at: str | None = None
     error_code: int | None = None
     raw_response: Any | None = None
+    # Queue delivery only: the caller's stable job id was already queued/finished, so nothing new was enqueued.
+    deduplicated: bool = False

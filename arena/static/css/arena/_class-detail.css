@@ -89,10 +89,8 @@
     overflow-wrap: anywhere;
 }
 
-.arena-class-detail-problem-sets {
-    border-top: 1px solid var(--arena-outline-variant);
-}
-.arena-class-detail-problem-sets:last-child {
+/* Content of the active tab. The tab bar above it draws the divider. */
+.arena-class-detail-tab {
     padding-bottom: var(--arena-gutter);
 }
 
@@ -175,7 +173,6 @@
 .arena-class-detail-access-note {
     flex-direction: row;
     justify-content: center;
-    border-top: 1px solid var(--arena-outline-variant);
     background-color: var(--arena-surface-container-low);
 }
 

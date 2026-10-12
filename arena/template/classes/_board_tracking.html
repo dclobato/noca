@@ -1,0 +1,104 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{#
+  Tracking of one class notice, shown below its body to the class teacher and admins only (the route
+  does not even query it for anyone else): totals over every recipient and the recipients by name, with
+  completion groups and one timestamp in each completed card's tooltip. A removed student
+  stays listed and is flagged in the tooltip. Expects `announcement` and `tracking`
+  (`totals`, `recipients`).
+#}
+{% set totals = tracking.totals %}
+{% set recipients = tracking.recipients %}
+<section class="arena-card mb-3"
+         id="notice-tracking"
+         aria-labelledby="notice-tracking-title">
+    <h2 class="h5 mb-3" id="notice-tracking-title">Tracking</h2>
+    <dl class="row row-cols-2 row-cols-md-4 g-3 mb-3"
+        id="notice-tracking-totals">
+        <div class="col">
+            <dt class="text-muted small">Recipients</dt>
+            <dd class="h4 mb-0" data-total="recipients">
+                {{ totals.recipients }}
+            </dd>
+            <dd class="text-muted small mb-0">
+                <span data-total="active">{{ totals.active }}</span> active,
+                <span data-total="removed">{{ totals.removed }}</span> removed
+            </dd>
+        </div>
+        <div class="col">
+            <dt class="text-muted small">Viewed</dt>
+            <dd class="h4 mb-0" data-total="viewed">
+                {{ totals.viewed }}
+            </dd>
+        </div>
+        <div class="col">
+            <dt class="text-muted small">Not viewed</dt>
+            <dd class="h4 mb-0" data-total="not-viewed">
+                {{ totals.not_viewed }}
+            </dd>
+        </div>
+        {% if announcement.required %}
+            <div class="col">
+                <dt class="text-muted small">Acknowledged</dt>
+                <dd class="h4 mb-0" data-total="acknowledged">
+                    {{ totals.acknowledged }}
+                </dd>
+                <dd class="text-muted small mb-0">
+                    <span data-total="not-acknowledged">{{ totals.not_acknowledged }}</span> pending
+                </dd>
+            </div>
+        {% endif %}
+    </dl>
+    {% if recipients %}
+        {% set completion_field = 'acknowledged_at' if announcement.required else 'first_viewed_at' %}
+        {% set completed_label = 'Acknowledged' if announcement.required else 'Seen' %}
+        {% set completed = recipients | selectattr(completion_field) | list %}
+        {% set pending = recipients | rejectattr(completion_field) | list %}
+        {% set groups = [('pending', 'Pending', pending), ('success', completed_label, completed)] %}
+        {% for state, label, members in groups %}
+            <details class="arena-class-board-group mt-3"
+                     aria-labelledby="notice-tracking-{{ state }}"
+                     {% if state == 'pending' %}open{% endif %}>
+                <summary class="h6 mb-0" id="notice-tracking-{{ state }}">
+                    {{ label }} <span class="text-muted">({{ members | length }})</span>
+                </summary>
+                {% if members %}
+                    <ul class="row row-cols-1 row-cols-sm-2 row-cols-md-3 row-cols-lg-6 g-2 list-unstyled mt-0 mb-0"
+                        aria-label="{{ label }} recipients">
+                        {% for row in members %}
+                            {% set details = ['Membership: ' ~ ('Active' if row.is_active else 'Removed')] %}
+                            {% if state == 'success' %}
+                                {% set seen_at = row.acknowledged_at if announcement.required else row.first_viewed_at %}
+                                {% set details = details + ['Seen at ' ~ arena_format_datetime(seen_at, current_user)] %}
+                            {% endif %}
+                            <li class="col" id="recipient-{{ row.user_id }}">
+                                <button type="button"
+                                        class="arena-class-board-recipient arena-class-board-recipient--{{ state }} w-100 h-100 text-start"
+                                        data-bs-toggle="tooltip"
+                                        data-bs-container="body"
+                                        data-bs-custom-class="arena-class-board-tooltip"
+                                        title="{{ details | join("\n") }}">
+                                    <span class="d-block fw-semibold">{{ row.name }}</span>
+                                    <span class="d-block small">{{ row.email }}</span>
+                                </button>
+                            </li>
+                        {% endfor %}
+                    </ul>
+                {% else %}
+                    <p class="small text-muted mb-0">No {{ label | lower }} recipients.</p>
+                {% endif %}
+            </details>
+        {% endfor %}
+    {% else %}
+        <div class="arena-class-manage-empty">
+            {{ render_icon(icon="group_off") }}
+            <strong>No recipients</strong>
+            <span>This notice was published while the class had no active students.</span>
+        </div>
+    {% endif %}
+</section>

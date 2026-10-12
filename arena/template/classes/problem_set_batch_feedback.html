@@ -27,7 +27,7 @@
                         <span class="arena-batch-feedback-title-detail">— #{{ data.arena_number }} {{ data.problem_title }}</span>
                     </span>
                 </h1>
-                <a href="{{ request.url_for('arena_class_problem_set_manage', class_id=class_id, set_id=set_id) }}"
+                <a href="{{ back_url }}"
                    class="btn btn-secondary btn-sm arena-batch-feedback-header-action">
                     {{ render_icon(icon="arrow_back") }}
                     Back to manage problems
@@ -81,6 +81,9 @@
                   data-batch-feedback-form
                   data-arena-number="{{ data.arena_number }}"
                   data-problem-title="{{ data.problem_title }}">
+                {% with fields=nav_params %}
+                    {% include "classes/_nav_context_fields.html" %}
+                {% endwith %}
                 <div class="arena-batch-feedback-list">
                     {% for entry in data.entries %}
                         <article class="arena-card arena-batch-feedback-entry"

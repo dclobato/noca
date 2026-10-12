@@ -204,6 +204,16 @@ class Settings(BaseSettings):
             "attempt, so no burst of requests can exceed it at the provider. Size it to the plan."
         ),
     )
+    MAILER_CLASS_MAX_PER_MINUTE: int = Field(
+        default=60,
+        ge=1,
+        le=6000,
+        description=(
+            "Delivery attempts per minute for jobs carrying one rate_key (class:<id>), retries included. "
+            "A job over its key's limit is deferred without spending the global pace, an attempt or its "
+            "TTL. Always bounded by NOCA_MAILER_MAX_PER_MINUTE."
+        ),
+    )
     MAILER_STALE_THRESHOLD_SECONDS: float = Field(
         default=300.0,
         ge=30.0,

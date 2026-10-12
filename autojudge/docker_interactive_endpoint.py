@@ -103,14 +103,25 @@ class DockerExecEndpoint:
                     break
                 await (self._stderr if header[0] == 2 else self._stdout).put(payload)
         finally:
-            # Close the connection descriptor, but leave Docker's SocketIO owner
-            # open so its HTTP response can finalize the wrapper in the normal
-            # order. Closing SocketIO first makes Python 3.14's response cleanup
-            # try to flush an already-closed file.
-            with suppress(OSError):
-                self._socket.close()
+            self._close_transport()
             await self._stdout.put(b"")
             await self._stderr.put(b"")
+
+    def _close_transport(self) -> None:
+        """Close the attached exec's HTTP response and socket in a fixed order.
+
+        Docker pins the HTTP response to the socket owner, forming a reference
+        cycle. Left to the garbage collector, the cycle is finalized in an
+        arbitrary order and Python 3.14's response cleanup can flush an
+        already-closed file. Closing the response first tears the chain down
+        top-down: response, buffered reader, SocketIO, then the descriptor.
+        """
+        response = getattr(self._socket_owner, "_response", None)
+        if response is not None:
+            with suppress(Exception):
+                response.close()
+        with suppress(OSError):
+            self._socket.close()
 
     def _recv_exact(self, size: int) -> bytes:
         """Read exactly `size` socket bytes, returning partial data at EOF."""

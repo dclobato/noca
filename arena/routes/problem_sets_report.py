@@ -20,9 +20,11 @@ from arena.dependencies.auth import get_current_arena_user
 from arena.dependencies.export_rate_limit import arena_teacher_report_rate_limit
 from arena.models.arena_users import ArenaUser
 from arena.routes.class_route_guards import (
+    ClassNavContext,
     html,
     problem_set_list_url,
     problem_set_report_url,
+    read_nav_context,
     require_problem_set_manager,
 )
 from arena.services import arena_problem_set_management_service
@@ -54,9 +56,6 @@ async def class_problem_set_report(
     request: Request,
     class_id: str,
     set_id: str,
-    page: str | None = None,
-    sort: str | None = None,
-    direction: str | None = None,
     current_user: ArenaUser | None = Depends(get_current_arena_user),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -82,6 +81,7 @@ async def class_problem_set_report(
     except ArenaProblemSetPermissionError as exc:
         raise HTTPException(status_code=403, detail="Forbidden") from exc
     templates = request.app.state.arena_templates
+    nav_context = await read_nav_context(request)
     return html(
         templates.TemplateResponse(
             request,
@@ -94,10 +94,10 @@ async def class_problem_set_report(
                 "back_url": problem_set_list_url(
                     request,
                     class_id=class_id,
-                    page=page,
-                    sort=sort,
-                    direction=direction,
+                    context=nav_context,
+                    fragment=f"set-{set_id}",
                 ),
+                "nav_params": nav_context.params(),
                 "verdict_badge_classes": VERDICT_BADGE_CLASSES,
             },
         )
@@ -109,9 +109,7 @@ async def render_student_problem_set_report(
     class_id: str,
     set_id: str,
     user_id: str,
-    page: str | None,
-    sort: str | None,
-    direction: str | None,
+    nav_context: ClassNavContext,
     current_user: ArenaUser | None,
     session: AsyncSession,
     feedback_draft: str | None = None,
@@ -176,17 +174,8 @@ async def render_student_problem_set_report(
                 "can_leave_feedback": can_leave_feedback,
                 "feedback_draft": feedback_draft,
                 "feedback_error": feedback_error,
-                "page": page or "",
-                "sort": sort or "",
-                "direction": direction or "",
-                "back_url": problem_set_report_url(
-                    request,
-                    class_id=class_id,
-                    set_id=set_id,
-                    page=page,
-                    sort=sort,
-                    direction=direction,
-                ),
+                "nav_params": nav_context.params(),
+                "back_url": problem_set_report_url(request, class_id=class_id, set_id=set_id, context=nav_context),
                 "verdict_badge_classes": VERDICT_BADGE_CLASSES,
             },
         )
@@ -204,9 +193,6 @@ async def class_problem_set_report_student(
     class_id: str,
     set_id: str,
     user_id: str,
-    page: str | None = None,
-    sort: str | None = None,
-    direction: str | None = None,
     current_user: ArenaUser | None = Depends(get_current_arena_user),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -216,9 +202,7 @@ async def class_problem_set_report_student(
         class_id=class_id,
         set_id=set_id,
         user_id=user_id,
-        page=page,
-        sort=sort,
-        direction=direction,
+        nav_context=await read_nav_context(request),
         current_user=current_user,
         session=session,
     )

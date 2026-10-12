@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -194,11 +194,16 @@ async def get_ai_review_queue_size_with_client(client: aivalkey.Valkey) -> int:
 
 
 async def get_mail_queue_size_with_client(client: aivalkey.Valkey) -> int:
-    """Return the total number of mail jobs in pending + inflight queues."""
-    from shared.services.valkey_service.constants import QUEUE_MAIL_INFLIGHT_KEY, QUEUE_MAIL_PENDING_KEY
+    """Return the total number of mail jobs: pending, inflight and deferred (class-throttled)."""
+    from shared.services.valkey_service.constants import (
+        QUEUE_MAIL_DEFERRED_KEY,
+        QUEUE_MAIL_INFLIGHT_KEY,
+        QUEUE_MAIL_PENDING_KEY,
+    )
 
     pipe = client.pipeline()
     pipe.llen(QUEUE_MAIL_PENDING_KEY)
     pipe.llen(QUEUE_MAIL_INFLIGHT_KEY)
-    pending, inflight = await pipe.execute()
-    return int(pending) + int(inflight)
+    pipe.zcard(QUEUE_MAIL_DEFERRED_KEY)
+    pending, inflight, deferred = await pipe.execute()
+    return int(pending) + int(inflight) + int(deferred)

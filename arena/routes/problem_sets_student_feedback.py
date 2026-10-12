@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 from typing import Annotated
-from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
@@ -21,7 +20,12 @@ from arena.dependencies.auth import get_current_arena_user
 from arena.dependencies.export_rate_limit import arena_teacher_report_rate_limit
 from arena.models.arena_problem_sets import ArenaProblemSet
 from arena.models.arena_users import ArenaUser
-from arena.routes.class_route_guards import require_problem_set_manager
+from arena.routes.class_route_guards import (
+    ClassNavContext,
+    read_nav_context,
+    require_problem_set_manager,
+    with_nav_context,
+)
 from arena.routes.problem_sets_report import render_student_problem_set_report
 from arena.services.arena_problem_set_feedback_service import (
     delete_problem_set_student_feedback,
@@ -54,11 +58,9 @@ def _student_report_url(
     class_id: str,
     set_id: str,
     student_id: str,
-    page: str,
-    sort: str,
-    direction: str,
+    context: ClassNavContext,
 ) -> str:
-    """Build the teacher student-report URL, retaining optional list context."""
+    """Build the teacher student-report URL, retaining the navigation context."""
     url = str(
         request.url_for(
             "arena_class_problem_set_report_student",
@@ -67,8 +69,7 @@ def _student_report_url(
             user_id=student_id,
         )
     )
-    params = {key: value for key, value in {"page": page, "sort": sort, "direction": direction}.items() if value}
-    return f"{url}?{urlencode(params)}" if params else url
+    return with_nav_context(url, context)
 
 
 @router.post(
@@ -83,9 +84,6 @@ async def save_problem_set_student_feedback(
     user_id: str,
     flash: FlashDep,
     feedback: Annotated[str, Form()] = "",
-    page: Annotated[str, Form()] = "",
-    sort: Annotated[str, Form()] = "",
-    direction: Annotated[str, Form()] = "",
     current_user: ArenaUser | None = Depends(get_current_arena_user),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -104,14 +102,13 @@ async def save_problem_set_student_feedback(
         set_id=set_id,
         student_id=user_id,
     )
+    nav_context = await read_nav_context(request)
     redirect_url = _student_report_url(
         request,
         class_id=class_id,
         set_id=set_id,
         student_id=user_id,
-        page=page,
-        sort=sort,
-        direction=direction,
+        context=nav_context,
     )
     try:
         feedback_at = await upsert_problem_set_student_feedback(
@@ -127,9 +124,7 @@ async def save_problem_set_student_feedback(
             class_id=class_id,
             set_id=set_id,
             user_id=user_id,
-            page=page,
-            sort=sort,
-            direction=direction,
+            nav_context=nav_context,
             current_user=user_or_redirect,
             session=session,
             feedback_draft=feedback,
@@ -167,9 +162,6 @@ async def remove_problem_set_student_feedback(
     set_id: str,
     user_id: str,
     flash: FlashDep,
-    page: Annotated[str, Form()] = "",
-    sort: Annotated[str, Form()] = "",
-    direction: Annotated[str, Form()] = "",
     current_user: ArenaUser | None = Depends(get_current_arena_user),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -199,9 +191,7 @@ async def remove_problem_set_student_feedback(
             class_id=class_id,
             set_id=set_id,
             student_id=user_id,
-            page=page,
-            sort=sort,
-            direction=direction,
+            context=await read_nav_context(request),
         ),
         status_code=303,
     )

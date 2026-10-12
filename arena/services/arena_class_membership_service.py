@@ -11,6 +11,13 @@ class (with their current rating), self-service registration requests, and
 teacher/admin decisions on those requests. Membership is recorded as a dated
 status history; a same-day status flip overwrites that day's row.
 
+Every change of membership first takes the class notice-board lock, which also
+orders notice publication, and then locks the affected accounts before writing
+any membership row, the order account deletion relies on. Every enrolment
+addresses the notices the class already has to the new member in the same
+transaction. Removal leaves those
+recipient rows alone. See ``arena_class_board_recipient_service``.
+
 All functions take an explicit ``AsyncSession`` and never commit; the caller
 owns the transaction boundary (``session.flush()`` is used internally).
 """
@@ -25,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.config import settings
 from arena.models.arena_classes import ArenaClass, ArenaClassMembership, ArenaClassRegistrationRequest
+from arena.services import arena_class_board_recipient_service
 from arena.services.arena_class_service import (
     ArenaClassNotFoundError,
     ArenaClassPermissionError,
@@ -94,6 +102,24 @@ async def _set_membership_status(
     await session.flush()
 
 
+async def _lock_accounts(session: AsyncSession, user_ids: list[str]) -> None:
+    """Lock the accounts whose membership is about to be written, before writing it.
+
+    Account deletion locks the account and then cascade-deletes its membership
+    rows. A membership row updated here before the account is locked would make
+    the two wait for each other, so the account lock always comes first; an
+    account deleted in the meantime is reported instead of failing on a foreign
+    key.
+
+    Raises:
+        ArenaClassValidationError: When an account no longer exists.
+    """
+    locked = await arena_class_board_recipient_service.lock_existing_users(session, user_ids)
+    missing = set(user_ids) - set(locked)
+    if missing:
+        raise ArenaClassValidationError(f"Unknown user(s): {', '.join(sorted(missing))}")
+
+
 async def is_active_member(session: AsyncSession, *, class_id: str, user_id: str) -> bool:
     """Return ``True`` when the user has an active membership in the class."""
     max_date = await session.scalar(
@@ -153,10 +179,12 @@ async def assign_users(
         ArenaClassPermissionError: When the actor may not assign users.
         ArenaClassValidationError: When a user id is unknown or none provided.
     """
+    await arena_class_board_recipient_service.lock_class_board(session, class_id)
     arena_class = await _load_class(session, class_id)
     _assert_teacher_or_admin(teacher_id=arena_class.teacher_id, actor_id=actor_id, actor_role=actor_role)
     unique_ids = list(dict.fromkeys(user_ids))
     await _validate_users_exist(session, unique_ids)
+    await _lock_accounts(session, unique_ids)
     for user_id in unique_ids:
         await _set_membership_status(
             session,
@@ -165,6 +193,12 @@ async def assign_users(
             status=ArenaClassMembershipStatus.ACTIVE,
             on_date=on_date,
         )
+    await arena_class_board_recipient_service.materialize_for_enrolment(
+        session,
+        class_id=class_id,
+        user_ids=unique_ids,
+        added_at=datetime.now(UTC),
+    )
     return len(unique_ids)
 
 
@@ -198,6 +232,9 @@ async def remove_users(
         ArenaClassPermissionError: When the actor may not remove the given users.
         ArenaClassValidationError: When no users are provided.
     """
+    # Recipient rows are left untouched; the lock only orders this removal
+    # against a notice being published to the class at the same time.
+    await arena_class_board_recipient_service.lock_class_board(session, class_id)
     arena_class = await _load_class(session, class_id)
     unique_ids = list(dict.fromkeys(user_ids))
     if not unique_ids:
@@ -205,6 +242,7 @@ async def remove_users(
     is_privileged = actor_role == ArenaRole.ARENA_ADMIN or actor_id == arena_class.teacher_id
     if not is_privileged and unique_ids != [actor_id]:
         raise ArenaClassPermissionError("Users may only remove themselves from a class.")
+    await _lock_accounts(session, unique_ids)
     for user_id in unique_ids:
         await _set_membership_status(
             session,
@@ -402,6 +440,12 @@ async def decide_registration(
         raise ArenaClassValidationError("Registration request is not pending.")
     arena_class = await _load_class(session, request.class_id)
     _assert_teacher_or_admin(teacher_id=arena_class.teacher_id, actor_id=actor_id, actor_role=actor_role)
+    if approve:
+        # Both locks come before the request row is modified: the next query
+        # would autoflush that update, and it must not be held while waiting
+        # for the account.
+        await arena_class_board_recipient_service.lock_class_board(session, request.class_id)
+        await _lock_accounts(session, [request.user_id])
 
     request.status = (
         ArenaClassRegistrationStatus.APPROVED.value if approve else ArenaClassRegistrationStatus.DENIED.value
@@ -420,6 +464,12 @@ async def decide_registration(
             user_id=request.user_id,
             status=ArenaClassMembershipStatus.ACTIVE,
             on_date=on_date,
+        )
+        await arena_class_board_recipient_service.materialize_for_enrolment(
+            session,
+            class_id=request.class_id,
+            user_ids=[request.user_id],
+            added_at=datetime.now(UTC),
         )
     await session.flush()
     return request

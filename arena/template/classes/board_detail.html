@@ -1,0 +1,80 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{#
+  One notice of a class board, for both the student view and the management view. The body is
+  rendered by the single Markdown pipeline (`noca-markdown.js`) from the entity-escaped `text/plain`
+  blob below. `back_url` returns to the board tab the reader came from, on the same page and with
+  the row's fragment; it is absent for a former member reading a compulsory notice still pending.
+  `tracking` is set only for whoever manages the class, whatever page they came from; the
+  section below the body is not rendered, nor queried, for anybody else. The same holds for
+  `email_status`, the delivery summary of a notice published with the email option.
+#}
+{% extends "_base.html" %}
+{% from "_macros.html" import render_icon with context %}
+{% block title_suffix %}— {{ announcement.title }}{% endblock %}
+{% block nav_classes %}active{% endblock %}
+{% block extra_head %}
+    <link href="{{ request.url_for('static_vendor', path='katex.min.css') }}"
+          rel="stylesheet">
+{% endblock %}
+{% block content %}
+    <div class="container-fluid px-3 py-3">
+        <div class="arena-card mb-3">
+            <article aria-labelledby="class-notice-title">
+                <header class="d-flex flex-wrap gap-2 align-items-start justify-content-between mb-3">
+                    <div>
+                        <p class="arena-class-board-notice-class mb-1">
+                            {{ render_icon(icon="school") }}
+                            {{ class_detail.name }}
+                        </p>
+                        <h1 class="h3 mb-1" id="class-notice-title">
+                            {{ announcement.title }}
+                            {% if announcement.required %}
+                                <span class="badge text-bg-warning align-middle arena-class-board-required">Required</span>
+                            {% endif %}
+                        </h1>
+                        <p class="text-muted small mb-0">
+                            Published by {{ announcement.published_by_label }}
+                            on {{ arena_format_datetime(announcement.published_at, current_user) }}
+                        </p>
+                    </div>
+                    {% if back_url %}
+                        <a href="{{ back_url }}" class="btn btn-secondary btn-sm">
+                            {{ render_icon(icon="arrow_back") }}
+                            Back to notice board
+                        </a>
+                    {% endif %}
+                </header>
+                <div class="noca-markdown" data-noca-markdown="class-notice-body-src"></div>
+                <script id="class-notice-body-src" type="text/plain">{{ announcement.body | e }}</script>
+            </article>
+        </div>
+        {% if email_status %}
+            {% include "classes/_board_email_status.html" %}
+        {% endif %}
+        {% if tracking %}
+            {% include "classes/_board_tracking.html" %}
+        {% endif %}
+    </div>
+{% endblock %}
+{% block extra_script %}
+    {% if tracking %}
+        <script src="{{ request.url_for('arena_static_js', path='arena-tooltips.js') }}"
+                defer></script>
+    {% endif %}
+    <script src="{{ request.url_for('static_vendor', path='marked.min.js') }}"
+            defer></script>
+    <script src="{{ request.url_for('static_vendor', path='purify.min.js') }}"
+            defer></script>
+    <script src="{{ request.url_for('static_vendor', path='katex.min.js') }}"
+            defer></script>
+    <script src="{{ request.url_for('static_vendor', path='auto-render.min.js') }}"
+            defer></script>
+    <script src="{{ request.url_for('static_vendor', path='mermaid.tiny.min.js') }}"
+            defer></script>
+{% endblock %}

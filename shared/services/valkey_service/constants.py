@@ -65,3 +65,7 @@ QUEUE_MAIL_PENDING_KEY = "mail:queue:pending"
 QUEUE_MAIL_INFLIGHT_KEY = "mail:queue:inflight"
 QUEUE_MAIL_INFLIGHT_TIMES_KEY = "mail:queue:inflight:times"
 QUEUE_MAIL_JOB_HASH_PREFIX = "mail:job"
+# Parked jobs (class pacing), per-job state records, per-rate_key attempt counters
+QUEUE_MAIL_DEFERRED_KEY = "mail:queue:deferred"
+MAIL_STATE_PREFIX = "mail:state"
+MAIL_RATE_PREFIX = "mail:rate"

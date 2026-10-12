@@ -38,7 +38,7 @@ The module also owns the request-scoped helpers the templates call:
 | `heartbeat_config(request)` | Heartbeat URLs, interval, and presence flag for the `_base.html` keepalive client. Raises `NoMatchFound` when the presence routes are absent, rather than rendering a page whose session will silently expire. |
 | `session_heartbeat_seconds()` | `PRESENCE_HEARTBEAT_SECONDS` when presence is enabled, else `JWT_EXPIRE_SECONDS / 4` (minimum 60 s) -- enough to land inside the token refresh window. |
 | `token_expiry_text(request)` | Absolute-cap deadline as a display string, or `None` when no cap is configured. |
-| `pending_required_announcement_for(request)` | The `PendingRequiredAnnouncement` the `load_pending_required_announcement` dependency left on `request.state`, or `None` (also `None` on a page rendered without that dependency, so single-router test apps show no pop-up rather than failing). `_base.html` includes the mandatory-announcement modal when it is set. |
+| `pending_required_announcement_for(request)` | The `RequiredNoticePrompt` the `load_pending_required_announcement` dependency left on `request.state` -- the next notice of the user's mandatory queue, platform or class, with its acknowledge and view URLs -- or `None` (also `None` on a page rendered without that dependency, so single-router test apps show no pop-up rather than failing). `_base.html` includes the mandatory-notice modal when it is set. |
 | `next_rating_update_text(request)` | Footer text for the next rating cycle, read from `app.state`. |
 | `arena_online_user_count(request)` | Cached online-user count, read from `app.state`. |
 | `fmt_shell_cmd(cmd)` | Jinja filter joining a command list and splitting on `&&`. |
@@ -247,10 +247,10 @@ Async functions for account lifecycle management.
 | `update_date_of_birth(usuario, date_of_birth, session)` | Store a changed date of birth; deactivate users under 13, clear consent **and both public-identity opt-ins** and invalidate sessions for all minors, preserve consent fields for adults, and bump `consent_generation` on every effective change |
 | `grant_parental_consent(usuario, session)` | Record guardian consent and bump `consent_generation`. The single grant write path, shared by the token route and the admin toggle. Returns whether it actually transitioned, so a re-opened link neither emails nor audits |
 | `revoke_parental_consent(usuario, session)` | Withdraw guardian consent (LGPD art. 8 §5). The single revocation write path, shared by the guardian link and the admin toggle so the two cannot drift: clears the consent fields, deactivates the account, bumps `session_version`, clears both public-identity opt-ins, and bumps `consent_generation`. **Suspends, never erases** — submissions, badges and ratings are untouched. Deliberately leaves `ranking_visible` alone, because the affiliation aggregation in `shared/services/arena_rating.py` filters on that flag alone and clearing it would move a third party's rating |
-| `ativar_conta(usuario, session)` | Activate account |
+| `ativar_conta(usuario, session)` | Activate account and record the latest activation timestamp (also on reactivation); an already active account keeps its existing timestamp. This date is the strict lower bound for compulsory platform announcements. |
 | `ativar_conta_se_pronta(usuario, session)` | Activate account only after email and parental-consent gates are clear |
 | `confirmar_email(usuario, session)` | Mark email confirmed |
-| `desativar_conta(usuario, session)` | Deactivate account |
+| `desativar_conta(usuario, session)` | Deactivate account and clear its activation timestamp; announcement acknowledgments are retained. |
 | `invalidate_sessions(usuario, session)` | Atomically bump `session_version` (in `arena_user_auth_state`) to invalidate JWTs; a user without a state row has no valid session, so it is a no-op that still returns `True` |
 | `marcar_para_trocar_senha(usuario, session)` | Set forced password-change flag |
 | `aceitar_termos_privacidade(usuario, session)` | Set `aceitou_termos_privacidade=True` and record acceptance timestamp |
@@ -529,11 +529,13 @@ transaction; these functions flush but never commit.
 |----------|-------------|
 | `get_identity_by_sub(session, google_sub)` | Load an identity by Google's subject claim |
 | `get_identity_for_user(session, user_id)` | Load the identity linked to an Arena account |
-| `link_identity(session, user_id, claims)` | Insert an identity row; raises `IntegrityError` on a claimed account |
-| `unlink_identity(session, identity)` | Delete an identity row |
+| `link_identity(session, user_id, claims)` | Insert an identity row, storing a valid name claim as `google_name` without renaming the account; raises `IntegrityError` on a claimed account |
+| `unlink_identity(session, identity)` | Restore the kept manual name when the name followed Google (`user_name_service.restore_manual_name_for_unlink`), then delete the identity row. Every unlink path goes through here: the user's, the administrator's, and the pending-signup transfer |
 | `touch_last_login(session, identity)` | Stamp `last_login_at` |
+| `lock_linked_identity(session, identity)` | Lock the owning account, then confirm this identity is still the one linked to it and refresh it. `False` means it was unlinked or replaced since the request resolved it, and nothing may be written. Called after any external call and before the first identity write |
+| `normalized_picture_url(picture_url)` | The picture claim when it fits storage, else `None` (sync, pure) |
 | `update_picture_claim(identity, claims)` | Store the latest optional Google picture URL from a verified login token |
-| `refresh_google_avatar(session, usuario, identity, avatar_service)` | Download and replace the local Google avatar cache; bump the visible revision only when the selected image changes |
+| `store_google_avatar(session, identity, user, processed)` | Replace the local Google avatar cache with a picture the caller already downloaded; bump the visible revision only when the selected image changes |
 | `set_google_avatar_selected(session, usuario, identity, selected)` | Change the explicit Arena/Google source preference and bump the visible avatar revision |
 
 Every lookup keys on `google_sub`, never on the email: a Google account's address can
@@ -542,6 +544,50 @@ or re-assigned address land on the wrong Arena account. `link_identity` does not
 pre-check availability -- uniqueness is guaranteed by the table's two UNIQUE
 constraints, never by a lookup-then-insert, which is a TOCTOU. The caller catches the
 `IntegrityError` and presents it as a stated conflict.
+
+**Lock order: account first, identity row second.** A name change locks the account and
+then writes the identity, so a request that wrote the identity first would hold one row
+and wait for the other (PostgreSQL `40P01`). The Google callback and `POST
+/auth/google/avatar-source` therefore download the picture with no lock held, call
+`lock_linked_identity`, and only then write the picture claim, the avatar cache, the name
+claim and `last_login_at`; `tests/arena/test_arena_google_name_source.py` fails if an
+identity `UPDATE` precedes the lock.
+
+---
+
+### `user_name_service.py`
+
+The only module that validates an account name and writes `arena_users.nome`. A user
+with a linked Google account may choose Google as the source of their name; the choice
+is **materialized in `nome`**, never resolved on read, so searches, orderings, class
+reports and the minor shield keep reading one column. The identity row holds what the
+choice needs: `google_name` (the last *valid* claim), `use_google_name` (the choice) and
+`manual_name` (the typed name to return to). A CHECK constraint
+(`ck_arena_user_google_identities_name_source`) holds the invariant: with the choice
+off `manual_name` is null; with it on both `manual_name` and `google_name` are set.
+
+| Function | Description |
+|----------|-------------|
+| `normalize_name(value)` | The single name rule, for typed names and Google's claim alike: a string that is 1–120 characters after stripping, else `None`. Never truncates (sync, pure) |
+| `signup_name(claim, email)` | Name for a Google-first signup: the valid claim, else the address's local part cut to 120 characters, else `Arena user` (sync, pure) |
+| `record_google_name_claim(session, user_id, identity_id, claim)` | Store a valid claim as `google_name` and, when Google is the source, copy it to `nome`. An unusable claim is a no-op, so synchronization resumes on the next valid one. A claim whose `identity_id` is no longer the account's linked identity is ignored: it belongs to a Google account that was unlinked or replaced. Returns whether `nome` changed |
+| `select_name_source(session, user_id, use_google)` | Switch the source. To Google: keep `nome` in `manual_name`, copy `google_name` to `nome`. To Arena: restore `manual_name`. Selecting the current source is a no-op. Raises `NameSourceUnavailableError` (`not_linked` / `no_google_name`) |
+| `set_manual_name(session, user_id, name, keep_source_if_unchanged=False)` | Write a typed name, turn the choice off and drop the kept manual name (it is not restored: the new text is the manual name). With `keep_source_if_unchanged`, a name equal to the current one changes nothing. Raises `InvalidNameError` before writing |
+| `restore_manual_name_for_unlink(session, user_id)` | Return to the kept manual name before the identity row is deleted |
+
+Every transition follows one protocol in the caller's transaction: validate the input,
+take the account lock (`lock_arena_user`), **re-read `nome` and the identity under the
+lock**, then decide and write name, backup and choice together. Deciding from an object
+loaded before the lock would let a Google callback overwrite a manual edit that
+committed in between; `tests/arena/test_user_name_service_postgresql.py` holds that
+against independent PostgreSQL connections. Pending changes are flushed before the
+re-read, and only `nome` is refreshed on the user so relationships a caller still reads
+are not reset. The lock lasts until the caller's transaction ends, so callers finish
+any external call first -- the Google callback records the claim after the avatar
+download and commits at once, before the geolocation lookup of login history. Callers: the Google callback and `POST
+/auth/google/name-source` (`auth_google.py`), `POST /user/profile/personal-data`
+(`user_profile_api.py`), `admin_user_service.admin_change_name`,
+`google_identity_service` and `google_signup_service`.
 
 ---
 
@@ -702,15 +748,12 @@ location see UTC.
 
 ### `arena_password_service.py`
 
-Async functions for password reset and basic profile updates.
+Async functions for password reset.
 
 | Function | Description |
 |----------|-------------|
 | `solicitar_reset_senha(email, session, jwt_service, email_service, url_base)` | Send reset link. Always answers `SUCCESS`: the email is budgeted per **recipient** (`recipient:<addr>`), and a spent budget or a provider failure is logged and swallowed, since any distinguishable answer would be an enumeration oracle. |
 | `redefinir_senha_por_token(token, nova_senha, session, jwt_service)` | Reset password via JWT |
-| `atualizar_perfil(usuario, session, novo_nome, nova_dta_nascimento)` | Update name / date of birth |
-
-Photo and email changes are handled by dedicated service calls (not yet implemented).
 
 ---
 
@@ -1053,7 +1096,7 @@ Count of all Arena users with `role == ARENA_ADMIN` (active or not). Used by the
 | `admin_remove_photo(usuario, session)` | Calls `usuario.clear_foto_fields()` |
 | `admin_disable_2fa(usuario, session)` | Calls `desativar_2fa + invalidate_sessions` |
 | `admin_unlink_google(usuario, identity, session)` | Bumps `avatar_revision` when the Google avatar was selected, calls `google_identity_service.unlink_identity`, then `invalidate_sessions`. Deliberately **not** guarded by `has_usable_password`: the last-method guard protects a user from locking themselves out, and an administrator detaching a credential does so on purpose, with the password reset as the account's recovery path |
-| `admin_change_name(usuario, new_name, session)` | Sets `usuario.nome`; raises `ValueError` if empty |
+| `admin_change_name(usuario, new_name, session)` | Renames through `user_name_service.set_manual_name`, which also ends Google name synchronization; raises `ValueError` if the stripped name is empty or longer than 120 characters |
 | `admin_change_username(usuario, new_username, session, *, allow_immediate_change=False) → str` | Renames the public handle through `username_service.change_username(bypass_cooldown=True)`; returns the **previous** handle so the caller can name both in the audit trail. `allow_immediate_change` clears the target's cooldown instead of restarting it. Raises `UsernameError` / `UsernameTakenError` |
 | `admin_remove_location(usuario, session)` | Sets `country_code = None`, `subdivision_code = None` |
 | `admin_remove_affiliation(usuario, session)` | Sets `affiliation_id = None` |
@@ -1419,24 +1462,6 @@ is what only Arena knows.
 
 ---
 
-### `required_announcement_cache.py`
-
-The process-local short-circuit in front of the mandatory-announcement pop-up.
-`load_pending_required_announcement` runs on every authenticated HTML page load,
-and its answer is user-independent whenever no required Arena announcement
-exists at all -- the state almost every deployment is in almost all the time. This
-module caches that one boolean per process over the shared `SingleFlightCache`
-for `REQUIRED_ANNOUNCEMENTS_CACHE_SECONDS` (30, a constant), so the common page
-view costs a dictionary lookup rather than a pooled connection and a query. The
-per-user ledger query is unchanged and uncached: it is one index probe per
-required announcement and runs only when one exists.
-
-| Symbol | Description |
-|--------|-------------|
-| `required_announcements_known_absent()` | `True` only when this process holds a live "none exist" answer. Read without building, so the dependency can skip opening a session. Unknown or expired is `False`: unknown is not absent. |
-| `required_announcements_exist(session)` | The cached answer, rebuilt on a miss through `has_required_announcements`; concurrent misses share one query. A failed build caches nothing. |
-| `invalidate_required_announcements_cache()` | Drops the answer. Called by the admin publish and delete routes **after** commit, and only when the announcement was required -- before commit, a concurrent page load could rebuild from the pre-commit state and pin the stale answer for another TTL. Other replicas rely on the TTL, which bounds how late a mandatory notice reaches their users. |
-
 ### `statement_language_service.py`
 
 Owner of everything about a problem statement's natural language: detection, parsing of the
@@ -1522,12 +1547,12 @@ shared service directly with `domain=AnnouncementDomain.ARENA`):
 - **`shared.services.announcement_acknowledgment_service`** —
   `acknowledge_announcement` behind `POST /announcements/{id}/acknowledge`
   (idempotent; `False` for anything that is not a required Arena announcement,
-  answered `404`); `pending_required_announcement` behind the app-level
-  `load_pending_required_announcement` dependency that feeds the pop-up
-- **`arena.services.required_announcement_cache`** —
-  `invalidate_required_announcements_cache` after a committed publish or delete
-  of a *required* announcement, so this process's page loads see the change at
-  once rather than after the cache TTL
+  answered `404`); `pending_required_announcement` behind
+  `arena.services.required_notice_service`, the queue of the app-level
+  `load_pending_required_announcement` dependency that feeds the pop-up. Only
+  notices published strictly after the active account's latest activation are
+  pending; missing dates yield no compulsory notices. The public list and
+  detail pages still expose the complete Arena history for voluntary reading
 - **`arena.routes.safe_redirect.same_origin_referer_path`** — where the
   acknowledge route sends the user back to (fallback: the dashboard)
 - **`shared.services.pagination_service.parse_page`** — the forgiving `page`
@@ -2112,18 +2137,26 @@ all non-`401`/`403` exceptions, keep FastAPI's default JSON/error response.
 `load_pending_required_announcement(request)` — the second app-level dependency
 `arena/main.py` registers beside the authentication gate. On an authenticated HTML
 `GET` page load outside `/auth` (no `HX-Request`, `Accept` naming `text/html`) it
-reads the user id from `request.state.validated_token` (no user load), returns at
-once when `required_announcement_cache` holds a live "no required announcement
-exists" answer, otherwise opens a session **only then**, confirms (or rebuilds)
-that answer, asks `pending_required_announcement` for the oldest
-required Arena announcement the user has not acknowledged (with the pending
-count), and stores the answer -- or `None` -- in
+reads the user id from `request.state.validated_token` (no user load), opens a
+session, asks `required_notice_service.next_pending_required_notice` for the
+first notice of the user's queue -- platform announcements and compulsory class
+notices together, with the size of the queue -- and stores a
+`RequiredNoticePrompt` (the notice, `acknowledge_url` and, for a class notice,
+`view_url`; `None` for a platform announcement) or `None` in
 `request.state.pending_required_announcement` for the template global
-`pending_required_announcement_for`. JSON polls, SSE streams, heartbeats, HTMX
+`pending_required_announcement_for`. The URLs are those of the notice's own
+source. No cache sits in front of the lookup, and looking the queue up records
+no view. JSON polls, SSE streams, heartbeats, HTMX
 fragments, `POST`s and the login-chain pages never run the query nor borrow a
 connection; a `POST` that re-renders a page shows no pop-up for that render and
 the next `GET` restores it. A database failure is logged and treated as "nothing
 pending" -- the pop-up is not worth failing the page.
+
+An active account without an activation date has no compulsory notices; neither
+creation nor first login supplies a fallback. Reactivation uses the new
+activation date while retaining acknowledgments. Repeated activation of an
+already active account leaves its date unchanged. Historical notices remain
+available through the public Arena board and detail pages.
 
 ### `sse_limits.py`
 
@@ -2817,17 +2850,165 @@ Class membership (a dated status history) and self-service registration requests
 same-day status flip overwrites that day's row, so only the last situation per day is
 kept; the current status is the row with the latest `event_date`.
 
+Every change of membership takes the class notice-board lock first
+(`arena_class_board_recipient_service.lock_class_board`), which orders it against a notice
+being published to the same class, and then locks the affected accounts
+(`lock_existing_users`) **before** writing any membership row: account deletion holds the
+account lock while it cascade-deletes memberships, so the opposite order could deadlock. An
+account deleted in the meantime is reported as an unknown user. Every enrolment addresses
+the notices the class already has to the new member in the same transaction. Removal leaves
+recipient rows alone.
+
 **Dataclasses:** `ClassMemberRow` — `user_id`, `name`, `email`, `user_rating`,
 `registered_on`.
 
 | Function | Description |
 |----------|-------------|
 | `is_active_member(session, *, class_id, user_id)` | Returns ``True`` when the user has an active (ACTIVE) membership in the class. Used by routes to authorize class-scoped pages. |
-| `assign_users(session, *, actor_id, actor_role, class_id, user_ids, on_date)` | Teacher/admin only. Marks each user `ACTIVE` on `on_date`. Validates users exist; dedupes ids. |
-| `remove_users(session, *, actor_id, actor_role, class_id, user_ids, on_date)` | Teacher/admin may remove anyone; any other user only themselves. Marks `REMOVED` on `on_date`. |
+| `assign_users(session, *, actor_id, actor_role, class_id, user_ids, on_date)` | Teacher/admin only. Marks each user `ACTIVE` on `on_date`. Validates users exist; dedupes ids. Takes the class board lock and materializes every earlier class notice for the enrolled users. |
+| `remove_users(session, *, actor_id, actor_role, class_id, user_ids, on_date)` | Teacher/admin may remove anyone; any other user only themselves. Marks `REMOVED` on `on_date`. Takes the class board lock; recipient rows, first views and acknowledgments are kept. |
 | `list_class_members(session, *, actor_id, actor_role, class_id)` | Teacher, admin, or active member only. Returns currently-active members with current rating, ordered by name. |
 | `request_registration(session, *, user_id, class_id)` | Any registered user except the class teacher. Creates a `PENDING` request; rejects if the requesting user is the teacher, the class forbids self-registration, the user is already a member, a pending request exists, or the user's last request for the class was **denied** within `NOCA_ARENA_CLASS_REGISTRATION_RETRY_SECONDS` (each request emails the teacher, so the deny/re-request loop must be bounded). |
-| `decide_registration(session, *, actor_id, actor_role, request_id, approve, on_date, reason=None)` | Teacher of the request's class / admin only. Sets `APPROVED`/`DENIED` + decider audit; approval also marks the user `ACTIVE` on `on_date`. On denial, an optional `reason` is stored in `denial_reason` (trimmed, ≤256 chars); cleared on approval. |
+| `decide_registration(session, *, actor_id, actor_role, request_id, approve, on_date, reason=None)` | Teacher of the request's class / admin only. Sets `APPROVED`/`DENIED` + decider audit; approval also marks the user `ACTIVE` on `on_date`, under the class board lock, and materializes every earlier class notice for that user. On denial, an optional `reason` is stored in `denial_reason` (trimmed, ≤256 chars); cleared on approval. |
+
+### `arena_class_board_service.py`
+
+Publication of permanent notices on a class board. A published notice cannot be edited,
+deleted or retracted by anyone; the module offers no function that updates or removes one.
+
+**Constants:** `TITLE_MAX_LENGTH` (256), `PERMANENCE_STATEMENT` (the sentence the publisher
+confirms). **Dataclasses:** `PublishedClassAnnouncement` — `announcement`, `recipient_ids`.
+
+| Function | Description |
+|----------|-------------|
+| `publish_class_announcement(session, *, actor_id, actor_role, actor_label, class_id, title, body, permanence_confirmed, required=False, email=None)` | Current class teacher or admin only, also after the class finished. Takes the class board lock, reads the teacher after it, validates title/body (`validate_md_content`, links allowed) and refuses without `permanence_confirmed`. With `email` (a `ClassNoticeEmail`) it also checks the publication window (teacher only), resolves the audience, renders every message and refuses the whole publication before any insert when that fails. Inserts the notice with an opaque `published_by_id` and the `actor_label` snapshot, one recipient row per active member and, with `email`, one outbox row per addressee that has an address. Never commits; dispatch starts only after the caller commits. Raises `ArenaClassNotFoundError`, `ArenaClassPermissionError`, `ClassEmailIntervalError`, `ArenaClassValidationError`. |
+
+### `arena_class_board_email_outbox_service.py`
+
+Publication side of the class-notice email outbox (issue #294); the state machine, deadline and recovery are in `docs/ARCHITECTURE_ARENA.md` ("Email of a notice").
+
+**Constants:** `TEMPLATE_KEY` (`class_announcement_published`), `RECOVERY_CAP_SECONDS` (half of `MAIL_STATE_GRACE_SECONDS`), `TERMINAL_STATES`, `EMAIL_STATUS_GROUPS`. **Types:** `OutboxState` (`scheduled`, `claimed`, `enqueued`, `delivered`, `rejected`, `expired`, `exhausted`, `discarded`, `dispatch_expired`, `lost`; `is_terminal`), `ClassNoticeEmail` (`interval_seconds`, `class_name`, `notice_url_for`, `job_ttl_seconds`), `Addressee`, `RenderedNoticeEmail`, `ClassEmailIntervalError(next_allowed_at)`.
+
+| Function | Description |
+|----------|-------------|
+| `job_id_for(announcement_id, user_id)` | `class-notice:<notice>:<user>`, the stable mail-queue job id. |
+| `next_email_slot(session, *, class_id, publisher_id, interval_seconds, now)` | When the publisher may next publish with email (`None` when now): latest `published_at` of their `email_requested` notices in the class plus the interval. Caller holds the class lock. |
+| `load_addressees(session, user_ids)` | Users with a non-blank address, in id order. |
+| `render_notice_emails(*, email, announcement_id, title, body, addressees)` | Renders each addressee's message with `render_email`; an `EmailTemplateError` (subject over 200 characters or multi-line, body over 16 KiB) becomes `ArenaClassValidationError`. |
+| `insert_outbox_rows(session, *, announcement_id, class_id, messages, now, job_ttl_seconds)` | Inserts `scheduled` rows with `rate_key=class:<id>`, the rendered snapshot and `recover_until = now + min(ttl, RECOVERY_CAP_SECONDS)`. |
+| `count_by_state(session, announcement_id)` / `summarize_email_status(counts)` | Per-state counts of a notice and their grouping for the manager's page. |
+
+### `class_notice_email_dispatcher.py`
+
+Lifespan loop that moves outbox rows to the shared mail queue and follows them to an outcome.
+
+**Constants:** `POLL_INTERVAL_SECONDS` (30), `CLAIM_LEASE_SECONDS` (120), `CLAIM_BATCH` (50), `RECONCILE_BATCH` (200), `PRUNE_BATCH` (500), `BACKOFF_BASE_SECONDS` (30), `BACKOFF_MAX_SECONDS` (600).
+
+| Function | Description |
+|----------|-------------|
+| `claim_batch(session, *, worker_id, now, limit)` | Claims due and lease-expired rows with `FOR UPDATE SKIP LOCKED`, stamping an owner token; no deadline term. |
+| `process_row(session, row, *, email_service, runtime, now)` | Locks the row and re-checks the claim and time, then enqueues; lock acquisition and enqueue share one timeout at the earlier of the lease end and `recover_until`, from `now` (this row's turn). A lock timeout rolls back and returns `stale` without an attempt or retry write, leaving the claim for recovery. Enqueue/retry timestamps include the lock wait. At or past `recover_until` on entry, settles from `get_mail_job_state`; every write is guarded by state and token. Returns `enqueued`, `retry`, `settled`, `stale` or `outage`. |
+| `reconcile_batch(session, *, runtime, now, limit)` | Reads the queue outcome of `enqueued` rows, least recently checked first. |
+| `prune_batch(session, *, job_ttl_seconds, now, limit)` | Deletes terminal rows older than the deduplication horizon. |
+| `run_cycle(...)` / `run_dispatcher(...)` | One claim-enqueue-reconcile-prune sweep; the loop (startup, wake-up event, poll interval, stop event). |
+
+### `arena_class_board_recipient_service.py`
+
+Materialized recipients of class notices and the lock that orders their writers. A row
+`(notice, user)` is written at publication (members active at that instant) and at enrolment
+(every notice the class already has); removal writes nothing, so timestamps survive it and a
+re-entry only fills the missing pairs.
+
+| Function | Description |
+|----------|-------------|
+| `lock_class_board(session, class_id)` | Advisory transaction lock `arena:class-board:{class_id}` (no-op on SQLite). Taken by publication, direct enrolment, request approval and removal before they read the class membership. |
+| `lock_existing_users(session, user_ids)` | Locks the accounts `FOR KEY SHARE` in id order and returns the ids that still exist; an account being deleted concurrently is waited for and then left out. |
+| `list_active_member_ids(session, class_id)` | Ids of the users whose latest membership row is `ACTIVE` (`active_class_members_subquery`). |
+| `resolve_publication_audience(session, class_id)` | The active members that still exist, locked `FOR KEY SHARE`; resolved before rendering the notice emails so the audience and the email addressees are the same set. |
+| `materialize_for_publication(session, *, announcement_id, class_id, required, added_at, recipient_ids=None)` | Inserts one recipient row per active member (or per the pre-resolved `recipient_ids`), copying the notice's `required` flag; returns the recipient ids. |
+| `materialize_for_enrolment(session, *, class_id, user_ids, added_at)` | Inserts the missing `(notice, user)` pairs for every notice of the class; existing rows are untouched. The caller locks the accounts with `lock_existing_users` before its membership writes. |
+
+### `arena_class_board_dashboard_service.py`
+
+Read-only dashboard projection of recent class notices. The dashboard calls it
+only for an authenticated user, with the same 14-day cutoff as platform news.
+
+**Dataclass:** `DashboardClassAnnouncement` (`id`, `class_id`, `class_name`,
+`title`, `published_at`). Bodies and recipient reading state are not loaded.
+
+| Function | Description |
+|----------|-------------|
+| `list_latest_class_announcements(session, *, user_id, since)` | One query returns the newest notice per actively registered or owned class published at or after `since`, ordered by publication time and notice id descending. Active membership (using its latest status) or current ownership qualifies classes independently of class dates. Administrative access alone does not qualify a class. Reading and acknowledgment do not filter notices. Results have no cap or pagination. |
+
+### `arena_class_board_query_service.py`
+
+Read side of the class board. Writes nothing: listing never counts as viewing.
+
+**Constants:** `BOARD_PAGE_SIZE` (25). **Enums:** `BoardAccess` — `GENERAL`, `EXCEPTIONAL`,
+`NONE`. **Dataclasses:** `ClassAnnouncementListRow` (no body; `unviewed` and `unacknowledged`
+describe the reader's own recipient row), `ClassAnnouncementRow`.
+
+| Function | Description |
+|----------|-------------|
+| `list_class_announcements_paginated(session, *, class_id, params, viewer_id=None)` | Notices of the class ordered by `published_at DESC, id DESC`; a page past the end is clamped. The caller authorizes the viewer. With `viewer_id`, each row is marked from that user's own recipient row: `unviewed` when it has no first view, `unacknowledged` when the notice is compulsory and it has no acknowledgment; both stay `False` without a viewer or without a row. Pass it for students only. |
+| `get_class_announcement(session, *, class_id, announcement_id)` | The notice, or `None` when it does not exist or belongs to another class. |
+| `can_read_board(session, *, class_id, teacher_id, user_id, user_role)` | `True` for an admin, the current teacher or an active member. |
+| `has_pending_required_notice(session, *, announcement_id, user_id)` | Whether the user holds a recipient row of this compulsory notice with no acknowledgment. |
+| `resolve_notice_access(session, *, announcement, teacher_id, user_id, user_role)` | `GENERAL` for board readers; `EXCEPTIONAL` for a former member with this compulsory notice still unacknowledged (viewed or not); otherwise `NONE`. |
+
+### `arena_class_board_view_service.py`
+
+First view of a class notice by one of its recipients, stored once in `first_viewed_at`. It
+serves tracking only; nothing is allowed or refused because of it. Only students are recorded:
+an admin and the current class teacher never are, even when they hold a recipient row. Functions
+never commit.
+
+| Function | Description |
+|----------|-------------|
+| `mark_first_viewed(session, *, announcement_id, user_id, viewed_at)` | One conditional `UPDATE` that stamps the row only while `first_viewed_at IS NULL`; returns whether it stamped. Never inserts, so a read cannot create a recipient. Under READ COMMITTED a concurrent second update waits and then changes nothing, so the first timestamp stands. No role rule: the acknowledgment of a compulsory notice calls it with the acknowledgment instant, because acknowledging implies viewing. |
+| `can_record_view(*, teacher_id, user_id, user_role, access)` | `False` for an admin, the current teacher and `BoardAccess.NONE`. |
+| `record_first_view(session, *, announcement, teacher_id, user_id, user_role, access, viewed_at=None)` | Applies `can_record_view`, then `mark_first_viewed` (now when `viewed_at` is omitted). Called by the notice page and by the view endpoint, with the access already resolved. |
+
+### `arena_class_board_acknowledgment_service.py`
+
+Compulsory class notices a user still owes, and their explicit acknowledgment. Both functions work
+only on the caller's own recipient rows. The row is the entitlement: membership and class dates are
+not consulted, so a removed student and a finished class still owe. Functions never commit.
+
+| Function | Description |
+|----------|-------------|
+| `pending_class_notices_statement(user_id)` | The `SELECT` behind the lookup. Its filter repeats the predicate of the partial index `ix_arena_class_announcement_recipients_pending` literally (`required` as a bare Boolean column, not `required IS TRUE`), because PostgreSQL uses a partial index only when the query provably implies its predicate. A PostgreSQL test checks the plan. |
+| `oldest_pending_class_notice(session, *, user_id)` | The oldest unacknowledged compulsory notice addressed to the user, as a `PendingClassNotice` (notice, class name, count of all pending ones), or `None`. One query through the partial index on the user's pending rows; ordered by publication, then id. Writes nothing. |
+| `acknowledge_class_notice(session, *, class_id, announcement_id, user_id, acknowledged_at=None)` | One conditional `UPDATE` of the caller's compulsory row of that notice of that class, then `mark_first_viewed` with the same instant, so acknowledging implies viewing and an earlier first view is kept. `True` also when the row was already acknowledged (nothing changes); `False` for an unknown notice, another class, a common notice or a non-recipient, which the route answers with 404. |
+
+### `required_notice_service.py`
+
+The single queue behind the mandatory pop-up, out of two sources that stay separate: platform
+announcements (`shared.services.announcement_acknowledgment_service`, activation cutoff, own ledger)
+and compulsory class notices (`arena_class_board_acknowledgment_service`). Each source runs its own
+query; nothing is merged in SQL and nothing is cached.
+
+| Symbol | Description |
+|--------|-------------|
+| `NoticeOrigin` | `GLOBAL` or `CLASS`. |
+| `PendingRequiredNotice` | Origin, id, title, body, publisher label, publication instant, `pending_total` over both sources, and `class_id`/`class_name` for a class notice. |
+| `next_pending_required_notice(session, *, user_id)` | The head of the queue or `None`. Order: publication instant ascending, then origin (`GLOBAL` before `CLASS`), then id inside a source. |
+
+### `arena_class_board_tracking_service.py`
+
+Per-notice tracking, computed from the materialized recipient rows and never from the
+membership history. Read-only. The functions take no actor: the route authorizes with
+`require_problem_set_manager` and checks that the notice belongs to the class.
+
+**Dataclasses:** `NoticeViewCount` (`recipients`,
+`viewed`), `NoticeTrackingTotals` (`recipients`, `viewed`, `acknowledged`, `active`, and the
+derived `not_viewed`, `not_acknowledged`, `removed`), `NoticeRecipientRow`.
+
+| Function | Description |
+|----------|-------------|
+| `count_views_for_announcements(session, announcement_ids)` | Recipient and view counts of several notices with one grouped query; a notice without recipients maps to zeros. Feeds the **Viewed** column of the management list. |
+| `get_tracking_totals(session, *, announcement_id, class_id)` | Totals over every recipient of the notice. `active` counts recipients whose latest membership in the class is `ACTIVE`; the rest are removed. |
+| `list_recipients(session, *, announcement_id, class_id)` | All recipients ordered by lower-cased full name, then user id, with `is_active`, `added_at`, `first_viewed_at` and `acknowledged_at`; no pagination. The notice template partitions this ordered list into completed and pending groups. |
 
 ### `arena_problem_set_service.py`
 
@@ -2912,7 +3093,7 @@ snapshot naturally elapsed sets without importing Arena.
 
 | Function | Description |
 |----------|-------------|
-| `snapshot_problem_set(session, *, set_id, now)` | Takes the derived-data advisory lock before the set-row lock, then freezes membership number/title and every submitting user's best verdict and accepted rating, plus the legacy user totals and AC rows. Once historical membership exists, later calls are read-only, including migrated frozen sets without a deadline. New snapshots require a deadline. |
+| `snapshot_problem_set(session, *, set_id, now)` | Takes the derived-data advisory lock before the set-row lock, then freezes membership number/title and every submitting user's best verdict and accepted rating, plus the legacy user totals and AC rows. Also writes per-verdict submission counts from the same active-judgment read as best verdicts and fills `verdict_counts_frozen_at`, even for zero submissions. Null verdicts are excluded; AC counts are stored for the denominator. Once historical membership exists, later calls are read-only, including migrated frozen sets without a deadline. New snapshots require a deadline. Older sets require the [v24.0.0 backfill](../../MIGRATE_BEFORE_v24.0.0.md) to populate counts. |
 | `list_snapshot_user_totals(session, *, actor_id, actor_role, set_id)` | Teacher/admin only. Per-user frozen totals. |
 | `list_snapshot_ratings(session, *, actor_id, actor_role, set_id)` | Teacher/admin only. Per (user, problem) frozen AC ratings. |
 
@@ -2926,7 +3107,7 @@ Administrator-only reopening of a closed problem set. Counterpart of
 
 | Function | Description |
 |----------|-------------|
-| `reopen_problem_set(session, *, actor_id, actor_role, set_id, new_deadline, now)` | Requires `ARENA_ADMIN` (`ArenaProblemSetPermissionError` otherwise). Takes the derived-data advisory lock before the set-row `FOR UPDATE`, the order used by the snapshot writer and the problem purge, so a concurrent snapshot cannot re-freeze the set. Accepts a set that is frozen or whose deadline has elapsed, even with no snapshot rows yet. Requires `new_deadline > now`, after `starts_on`, and inside the class period. Refuses with `ArenaProblemSetValidationError` when a snapshotted problem has no live membership row (it was purged and its submissions deleted, so the next closure could not rebuild it). Deletes the result, problem, user, and membership snapshots, clears `membership_frozen_at`, stores the deadline and `updated_at`, and resets `arena_badge_cycle_state.last_reconciled_at` so `ALMOST_LATE` is fully reconciled. Never commits; the route writes the `admin_action` audit row on the same session. Clearing the freeze also lets the teacher add/remove problems again. |
+| `reopen_problem_set(session, *, actor_id, actor_role, set_id, new_deadline, now)` | Requires `ARENA_ADMIN` (`ArenaProblemSetPermissionError` otherwise). Takes the derived-data advisory lock before the set-row `FOR UPDATE`, the order used by the snapshot writer and the problem purge, so a concurrent snapshot cannot re-freeze the set. Accepts a set that is frozen or whose deadline has elapsed, even with no snapshot rows yet. Requires `new_deadline > now`, after `starts_on`, and inside the class period. Refuses with `ArenaProblemSetValidationError` when a snapshotted problem has no live membership row (it was purged and its submissions deleted, so the next closure could not rebuild it). Deletes the verdict-count, result, problem, user, and membership snapshots, clears `membership_frozen_at` and `verdict_counts_frozen_at`, stores the deadline and `updated_at`, and resets `arena_badge_cycle_state.last_reconciled_at` so `ALMOST_LATE` is fully reconciled. Never commits; the route writes the `admin_action` audit row on the same session. Clearing the freeze also lets the teacher add/remove problems again. |
 
 ### `arena_problem_assignment_service.py`
 
@@ -2989,9 +3170,41 @@ tallest bin across every set, which the charts share as a fixed y maximum.
 **Dataclasses:** `FullReportSetColumn`, `FullReportCell`, `FullReportStudentRow`,
 `ClassFullReport`.
 
+`FullReportStudentRow.verdicts` carries per-set submission distributions and a
+student total from `arena_class_verdict_report_service`. The report also carries
+`verdict_set_averages` and `verdict_total_average` for CSV export. These values
+do not change the HTML matrix or the existing accepted-problem fields.
+
 | Function | Description |
 |----------|-------------|
-| `build_class_full_report(session, *, actor_id, actor_role, class_id, now)` | Teacher/admin only. Returns the legend columns, one row per active student, and the per-set and class-wide averages. Raises `ArenaProblemSetNotFoundError` for an unknown class and `ArenaProblemSetPermissionError` for any other actor. A class with no closed sets or no students is a valid empty report, not an error. |
+| `build_class_full_report(session, *, actor_id, actor_role, class_id, now)` | Teacher/admin only. Returns the legend columns, one row per active student, per-set and class-wide AC averages, and verdict-count blocks and averages. Raises `ArenaProblemSetNotFoundError` for an unknown class and `ArenaProblemSetPermissionError` for any other actor. A class with no closed sets or no students is a valid empty report, not an error. |
+
+### `arena_class_verdict_report_service.py`
+
+Builds submission distributions for the same active students and closed sets as
+the class-wide report. `load_verdict_report(session, *, problem_sets,
+frozen_history_set_ids, student_ids)` returns a `VerdictReport` with
+`VerdictStudentRow` cells and totals, and `VerdictAverage` blocks for the class.
+`VERDICT_COLUMNS` fixes PE, WA, TLE, MLE, OLE, RE, CE order;
+`VERDICT_COLUMN_COUNT` is 15, including judged submissions.
+
+Each `VerdictBlock` contains judged submissions, verdict counts, and rates.
+Judged submissions include AC; null final verdicts are excluded. Frozen sets
+with membership history and a count marker read the immutable count snapshots.
+Membership history without a marker yields `None` cells and empty averages.
+Other closed sets use live submissions joined to current membership and their
+active judgment. Each source uses one database `GROUP BY`, independent of the
+number of students or sets. Only the requested students contribute to the
+returned rows and class aggregates.
+
+Totals sum available set blocks and divide by their combined judged count.
+Class-average quantities divide aggregate counts by every active student,
+including those without submissions; percentages divide aggregate verdict
+counts by aggregate judged submissions. A zero judged count gives zero
+quantities and undefined (`None`) rates. No students means no averages.
+When no set has count data, student totals and the total average are `None`;
+an available set with zero submissions still contributes a zero-valued block.
+See [CSV semantics](ROUTES.md#class-wide-report-csv).
 
 ---
 
@@ -3009,6 +3222,17 @@ not across the whole class.
 | `normalize_sort_dir(value, default='desc')` | Normalizes a sort direction; correctly accepts both `"asc"` and `"desc"`. |
 | `list_student_problem_sets_paginated(session, *, actor_id, actor_role, class_id, now, params, sort='deadline', direction='desc')` | Active member/teacher/admin. Returns the paginated student list rows with problem count, per-user AC count, and per-user no-submission count. Frozen sets use durable membership and per-user result snapshots. |
 | `get_student_problem_set_detail(session, *, actor_id, actor_role, set_id, now)` | Active member/teacher/admin. Returns problem-set metadata, the ordered problem list with the student's best verdict per problem, and snapshot data (availability flag and the student's frozen total rating if the snapshot has been computed). A frozen set is read from the membership and result snapshots, marking a purged problem's row `purged`; when the set is frozen but its history has not been written yet, live membership and live verdicts are returned instead, as `list_problems_in_set` and `list_users_best_verdicts` also do. |
+
+**Submitted at** uses the earliest retained set-tied submission whose active
+judgment matches the displayed verdict, including frozen verdicts. The detail
+query uses `active_arena_judgment_subquery()`, like the snapshot writer, to
+select the latest non-superseded judgment per submission. Replaced judgments
+cannot supply a verdict or its submission time. The date remains absent when
+no matching submission survives, such as after a problem purge. Historical
+membership proves that a snapshot is available even when no legacy user-total
+rows exist. In that case, the student's total is the sum of the frozen AC
+ratings in the result rows, or zero when the student has no accepted problems.
+This also handles migrated history and completed sets with no submissions.
 
 ---
 

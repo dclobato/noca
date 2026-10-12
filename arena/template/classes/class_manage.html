@@ -1,0 +1,66 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{% extends "_base.html" %}
+{% from "_macros.html" import render_icon with context %}
+{% block title_suffix %}— Manage class{% endblock %}
+{% block nav_classes %}active{% endblock %}
+{% block nav_classes_manage %}active{% endblock %}
+{% block extra_head %}
+    {% if active_tab == "problem-sets" %}
+        <link rel="stylesheet"
+              href="{{ request.url_for('static_vendor', path='flatpickr/flatpickr.min.css') }}">
+    {% endif %}
+{% endblock %}
+{% block content %}
+    <div class="container-fluid px-0 px-md-3 py-3 arena-class-manage-page">
+        <div class="arena-card arena-class-manage-card mb-3">
+            <header class="d-flex flex-wrap align-items-center justify-content-between arena-class-manage-header">
+                <h1 class="arena-card-title mb-0">
+                    {{ render_icon(icon="school") }}
+                    {{ class_detail.name }}
+                </h1>
+                <a href="{{ back_url }}" class="btn btn-secondary btn-sm">
+                    {{ render_icon(icon="arrow_back") }}
+                    Back to classes
+                </a>
+            </header>
+            {% with tabs_label="Class management sections" %}
+                {% include "classes/_class_tabs.html" %}
+            {% endwith %}
+            <div class="arena-class-manage-panel"
+                 data-class-manage-tab="{{ active_tab }}">
+                {% if active_tab == "students" %}
+                    {% include "classes/_manage_tab_students.html" %}
+                {% elif active_tab == "problem-sets" %}
+                    {% include "classes/_manage_tab_problem_sets.html" %}
+                {% elif active_tab == "board" %}
+                    {% include "classes/_manage_tab_board.html" %}
+                {% else %}
+                    {% include "classes/_manage_tab_details.html" %}
+                {% endif %}
+            </div>
+        </div>
+    </div>
+{% endblock %}
+{% block extra_script %}
+    {% if active_tab == "students" %}
+        <script src="{{ request.url_for('static_shared_js', path='highlight-row.js') }}?v={{ app_version }}"></script>
+        <script src="{{ request.url_for('arena_static_js', path='arena-tooltips.js') }}?v={{ app_version }}"></script>
+        <script src="{{ request.url_for('arena_static_js', path='arena-classes.js') }}?v={{ app_version }}"></script>
+    {% elif active_tab == "problem-sets" %}
+        <script src="{{ request.url_for('static_vendor', path='flatpickr/flatpickr.min.js') }}"></script>
+        <script src="{{ request.url_for('static_vendor', path='flatpickr/l10n/default.min.js') }}"></script>
+        <script src="{{ request.url_for('static_vendor', path='flatpickr/plugins/rangePlugin.min.js') }}"></script>
+        <script src="{{ request.url_for('static_shared_js', path='flatpickr-init.js') }}?v={{ app_version }}"></script>
+        <script src="{{ request.url_for('static_shared_js', path='highlight-row.js') }}?v={{ app_version }}"></script>
+        <script src="{{ request.url_for('arena_static_js', path='arena-problem-sets.js') }}?v={{ app_version }}"></script>
+    {% elif active_tab == "board" %}
+        <script src="{{ request.url_for('static_shared_js', path='highlight-row.js') }}?v={{ app_version }}"></script>
+        <script src="{{ request.url_for('static_shared_js', path='row-href.js') }}?v={{ app_version }}"></script>
+    {% endif %}
+{% endblock %}

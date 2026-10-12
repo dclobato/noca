@@ -44,6 +44,11 @@ Use this endpoint for runtime health probes.
 
 ## Announcement Routes (`arena/routes/announcements.py`)
 
+The public list and detail retain the full Arena history. Compulsory modals
+include only unacknowledged required notices published strictly after the active
+account's latest activation; missing activation dates yield no compulsory
+notices. See [the route behavior](ROUTES.md#announcements-arenaroutesannouncementspy).
+
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
 | `GET /announcements` | `arena_announcement_list` | Query: `page=` | `announcements.py` |
@@ -74,7 +79,7 @@ Use this endpoint for runtime health probes.
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
 | `GET /` | *(redirect, no name)* | — | `root.py` |
-| `GET /dashboard` | `arena_dashboard` | — (anonymous; the leaderboard shows pseudonymous handles unless an adult opted in to their legal name) | `root.py` |
+| `GET /dashboard` | `arena_dashboard` | — (public; authenticated users additionally see recent notices from their actively registered or owned classes; the leaderboard shows pseudonymous handles unless an adult opted in to their legal name) | `root.py` |
 | `GET /assets/medal/{band}` | `arena_medal` | `band=` | `root.py` |
 | `GET /<favicon asset>` | `arena_favicon_<file>` *(not used in templates; base templates reference the literal root paths)* | — | `root.py` |
 | `GET /live` | `arena_live` | — | `live.py` |
@@ -113,36 +118,53 @@ Brazilian origins include the user's UF and local state-flag URL when available.
 
 ## Class Routes (`arena/routes/classes.py`)
 
+The management flow carries a navigation context: `page`, `sort`, and
+`direction` belong to the list of the active tab, and `back_page`,
+`back_search`, `back_sort`, and `back_direction` hold the state of the parent
+`/classes/manage` list. In Python, build these URLs with the helpers in
+`arena/routes/class_route_guards.py` (`class_manage_url`,
+`classes_manage_list_url`, `problem_set_list_url`, `problem_set_manage_url`,
+`problem_set_report_url`, `with_nav_context`) instead of assembling the query by
+hand. In templates, append the `nav_params` or `back_params` mapping with
+`.include_query_params(**nav_params)`, and include
+`classes/_nav_context_fields.html` in every form.
+
 | `url_for` call | Generated path | Notes |
 |---|---|---|
 | `request.url_for('arena_classes_index')` | `/classes` | Classes landing page with choice cards |
-| `request.url_for('arena_classes_registered')` | `/classes/registered` | Registered classes; query: `search`, `sort`, `dir`, `page` |
-| `request.url_for('arena_classes_open')` | `/classes/open` | Open for registration; query: `search`, `teacher_id`, `sort`, `dir`, `page` |
-| `request.url_for('arena_classes_manage')` | `/classes/manage` | Manage classes (judges/admins only); query: `search`, `sort`, `dir`, `page` |
+| `request.url_for('arena_classes_registered')` | `/classes/registered` | Registered classes; query: `search`, `sort`, `direction`, `page` |
+| `request.url_for('arena_classes_open')` | `/classes/open` | Open for registration; query: `search`, `teacher_id`, `sort`, `direction`, `page` |
+| `request.url_for('arena_classes_manage')` | `/classes/manage` | Manage classes (judges/admins only); query: `search`, `sort`, `direction`, `page` |
+| `request.url_for('arena_class_manage', class_id=ID)` | `/classes/{ID}/manage` | Teacher/admin class management page; query: `tab` (`details`\|`board`\|`students`\|`problem-sets`), the active tab's `page`, `sort`, `direction` (the `board` tab takes `page` only), and `back_*`. Build tab URLs with `class_manage_url()` |
 | `request.url_for('arena_class_new')` | `/classes/new` | Judge/admin create form |
 | `request.url_for('arena_class_create')` | `/classes/new` | POST only |
 | `request.url_for('arena_class_teacher_autocomplete')` | `/classes/teachers/autocomplete` | Authenticated JSON endpoint; query: `q`. Admins see all judges; regular users see affiliation-matching judges. |
-| `request.url_for('arena_class_detail', class_id=ID)` | `/classes/{ID}` | Authenticated class detail placeholder; shows a green registration indicator for active members |
+| `request.url_for('arena_class_detail', class_id=ID)` | `/classes/{ID}` | Student-facing class page; query: `tab` (`board`\|`problem-sets`, default `board`) and, on the board tab, `page`. Build tab URLs with `class_detail_url()` from `arena/routes/class_route_guards.py`, which omits the default tab and the first page and appends the row fragment |
+| `request.url_for('arena_class_board_new', class_id=ID)` | `/classes/{ID}/board/new` | Teacher/admin publication form of a class notice, with the compulsory and email options; optional `back_*` query params |
+| `request.url_for('arena_class_board_publish', class_id=ID)` | `/classes/{ID}/board` | POST only; `title`, `body`, `required` (checkbox, compulsory notice), `send_email` (checkbox, also email the notice; one per teacher and class per `NOCA_ARENA_CLASS_ANNOUNCEMENT_EMAIL_INTERVAL_SECONDS`, admins exempt), `confirm_permanent`, plus `back_*` |
+| `request.url_for('arena_class_board_detail', class_id=ID, announcement_id=NID)` | `/classes/{ID}/board/{NID}` | One class notice, with the tracking section and an unpaginated grid of recipient cards in collapsible groups, ordered by full name within each group (Pending first and expanded; Seen/Acknowledged second and collapsed) below its body for whoever manages the class (anchor `#notice-tracking`), and for a notice published with email an **Email delivery** summary (`#notice-email-status`, managers only); query: `page` (list page to return to) and, from the management tab, `origin=manage` plus `back_*`. Board rows add them through `board_link_params()` in `arena/routes/class_board_listing.py` |
+| `request.url_for('arena_class_board_view', class_id=ID, announcement_id=NID)` | `/classes/{ID}/board/{NID}/view` | POST only, no body; 204. Records the caller's first view of a compulsory notice. Called by `arena-announcement-required.js` when the mandatory-notice pop-up is shown; the partial exposes it as `data-view-url` |
+| `request.url_for('arena_class_board_acknowledge', class_id=ID, announcement_id=NID)` | `/classes/{ID}/board/{NID}/acknowledge` | POST only; form: `acknowledge` (checkbox). Form target of the mandatory-notice pop-up for a class notice; 303 back to the same-origin `Referer` |
 | `request.url_for('arena_class_request_registration', class_id=ID)` | `/classes/{ID}/request-registration` | POST only; creates in-app notification + best-effort email to teacher |
-| `request.url_for('arena_class_edit', class_id=ID)` | `/classes/{ID}/edit` | Judge/admin edit form |
-| `request.url_for('arena_class_update', class_id=ID)` | `/classes/{ID}/edit` | POST only |
-| `request.url_for('arena_class_members', class_id=ID)` | `/classes/{ID}/members` | Teacher/admin membership management page |
-| `request.url_for('arena_class_members_add', class_id=ID)` | `/classes/{ID}/members` | POST only; form fields: repeated `student_ids`; creates CLASS_MEMBERSHIP_ADDED in-app notification + best-effort email per added student |
+| `request.url_for('arena_class_edit', class_id=ID)` | `/classes/{ID}/edit` | Judge/admin edit form; optional `back_*` query params |
+| `request.url_for('arena_class_update', class_id=ID)` | `/classes/{ID}/edit` | POST only; form also sends `back_*` |
+| `request.url_for('arena_class_members', class_id=ID)` | `/classes/{ID}/members` | Legacy; redirects (303) to `arena_class_manage` with `tab=students`, preserving the query. Link to the tab directly in new code |
+| `request.url_for('arena_class_members_add', class_id=ID)` | `/classes/{ID}/members` | POST only; form fields: repeated `student_ids` plus the navigation context; creates CLASS_MEMBERSHIP_ADDED in-app notification + best-effort email per added student |
 | `request.url_for('arena_class_member_student_autocomplete', class_id=ID)` | `/classes/{ID}/members/autocomplete` | Teacher/admin JSON endpoint; query: `q` |
-| `request.url_for('arena_class_problem_set_list', class_id=ID)` | `/classes/{ID}/problem-sets` | Teacher/admin problem-set list; query: `page`, `sort`, `direction` |
-| `request.url_for('arena_class_problem_set_create', class_id=ID)` | `/classes/{ID}/problem-sets` | POST only |
-| `request.url_for('arena_class_full_report', class_id=ID)` | `/classes/{ID}/problem-sets/report` | Teacher/admin class-wide students x problem-sets report; optional return query params `page`, `sort`, `direction` |
-| `request.url_for('arena_class_full_report_csv', class_id=ID)` | `/classes/{ID}/problem-sets/report/csv` | Teacher/admin CSV download of the class-wide report; no query params |
-| `request.url_for('arena_class_problem_set_manage', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/problems` | Teacher/admin manage-problems page; optional return query params `page`, `sort`, `direction` |
+| `request.url_for('arena_class_problem_set_list', class_id=ID)` | `/classes/{ID}/problem-sets` | Legacy; redirects (303) to `arena_class_manage` with `tab=problem-sets`, preserving the query. Link to the tab directly in new code |
+| `request.url_for('arena_class_problem_set_create', class_id=ID)` | `/classes/{ID}/problem-sets` | POST only; form also sends the navigation context |
+| `request.url_for('arena_class_full_report', class_id=ID)` | `/classes/{ID}/problem-sets/report` | Teacher/admin class-wide students x problem-sets report; optional return query params `page`, `sort`, `direction`, `back_*` |
+| `request.url_for('arena_class_full_report_csv', class_id=ID)` | `/classes/{ID}/problem-sets/report/csv` | Teacher/admin CSV download: accepted-problem rates, then judged submissions and PE/WA/TLE/MLE/OLE/RE/CE counts and percentages per set and in total; submission totals are empty when no set has count data; no query params. See [CSV semantics](ROUTES.md#class-wide-report-csv). |
+| `request.url_for('arena_class_problem_set_manage', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/problems` | Teacher/admin manage-problems page; optional return query params `page`, `sort`, `direction`, `back_*` |
 | `request.url_for('arena_class_problem_set_problem_add', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/problems` | POST only; form fields: repeated `problem_refs`, optional legacy `problem_ref` |
 | `request.url_for('arena_class_problem_set_problem_remove', class_id=ID, set_id=SID, problem_id=PID)` | `/classes/{ID}/problem-sets/{SID}/problems/{PID}/remove` | POST only |
 | `request.url_for('arena_class_problem_set_update_schedule', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/schedule` | POST only; form fields: `description`, `starts_on`, `deadline` (all optional; dates use datetime-local format). Changed dates must not be in the past; an expired form deadline cannot undo reopening. |
 | `request.url_for('arena_class_problem_set_reopen', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/reopen` | POST only, admin only; form fields: `deadline` (datetime-local), `reason` |
 | `request.url_for('arena_class_problem_set_stop_now', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/stop-now` | POST only; no form fields |
-| `request.url_for('arena_class_problem_set_delete', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/delete` | POST only; form also sends `password`, `page`, `sort`, `direction` |
-| `request.url_for('arena_class_problem_set_report', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/report` | Teacher/admin report page; optional return query params `page`, `sort`, `direction` |
-| `request.url_for('arena_class_problem_set_report_student', class_id=ID, set_id=SID, user_id=UID)` | `/classes/{ID}/problem-sets/{SID}/report/student/{UID}` | Teacher/admin student drill-down; optional return query params `page`, `sort`, `direction` |
-| `request.url_for('arena_class_problem_set_batch_feedback', class_id=ID, set_id=SID, problem_id=PID)` | `/classes/{ID}/problem-sets/{SID}/problems/{PID}/batch-feedback` | Teacher/admin batch-feedback page for one problem |
+| `request.url_for('arena_class_problem_set_delete', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/delete` | POST only; form also sends `password`, `page`, `sort`, `direction`, `back_*` |
+| `request.url_for('arena_class_problem_set_report', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/report` | Teacher/admin report page; optional return query params `page`, `sort`, `direction`, `back_*` |
+| `request.url_for('arena_class_problem_set_report_student', class_id=ID, set_id=SID, user_id=UID)` | `/classes/{ID}/problem-sets/{SID}/report/student/{UID}` | Teacher/admin student drill-down; optional return query params `page`, `sort`, `direction`, `back_*` |
+| `request.url_for('arena_class_problem_set_batch_feedback', class_id=ID, set_id=SID, problem_id=PID)` | `/classes/{ID}/problem-sets/{SID}/problems/{PID}/batch-feedback` | Teacher/admin batch-feedback page for one problem; optional return query params `page`, `sort`, `direction`, `back_*` |
 | `request.url_for('arena_class_problem_set_batch_feedback_submit', class_id=ID, set_id=SID, problem_id=PID)` | `/classes/{ID}/problem-sets/{SID}/problems/{PID}/batch-feedback` | POST only; form fields: `feedback__{submission_id}` per entry |
 | `request.url_for('arena_class_problem_set_problem_autocomplete', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/problems/autocomplete` | Teacher/admin JSON endpoint; query: `q` |
 | `request.url_for('arena_class_request_approve', request_id=ID)` | `/classes/registration-requests/{ID}/approve` | POST only; creates CLASS_REGISTRATION_APPROVED in-app notification + best-effort email to student |
@@ -153,8 +175,7 @@ Brazilian origins include the user's UF and local state-flag URL when available.
 
 | `url_for` call | Generated path | Notes |
 |---|---|---|
-| `request.url_for('arena_student_class_problem_set_list', class_id=ID)` | `/classes/{ID}/my-problem-sets` | Student-facing problem-set list; query: `page`, `sort` (`deadline`\|`name`), `direction` (`asc`\|`desc`) |
-| `request.url_for('arena_student_class_problem_set_detail', class_id=ID, set_id=SID)` | `/classes/{ID}/my-problem-sets/{SID}` | Student-facing problem-set detail; optional return query params `page`, `sort`, `direction` forwarded to back button |
+| `request.url_for('arena_student_class_problem_set_detail', class_id=ID, set_id=SID)` | `/classes/{ID}/my-problem-sets/{SID}` | Student-facing problem-set detail with submission times matching displayed verdicts and frozen rating totals, including migrated history without legacy user-total rows; the back button goes to `/classes/{ID}?tab=problem-sets#set-{SID}` |
 
 ## Auth Routes (`arena/routes/auth.py`)
 
@@ -187,6 +208,7 @@ Brazilian origins include the user's UF and local state-flag URL when available.
 | `POST /auth/google/link` | `arena_google_link` | — (requires a logged-in Arena user; `404` while disabled) | `auth_google.py` |
 | `POST /auth/google/unlink` | `arena_google_unlink` | — (requires a logged-in Arena user; refused by the last-method guard when the account has no usable password) | `auth_google.py` |
 | `POST /auth/google/avatar-source` | `arena_google_avatar_source` | Form: `source` (`arena` or `google`; requires a logged-in user with a linked Google identity) | `auth_google.py` |
+| `POST /auth/google/name-source` | `arena_google_name_source` | Form: `source` (`arena` or `google`; requires a logged-in user with a linked Google identity, and a stored Google name to select `google`) | `auth_google.py` |
 | `GET /auth/google/complete` | `arena_google_complete` | — (requires a `pending_google_signup_uid` session key) | `auth_google_complete.py` |
 | `POST /auth/google/complete` | `arena_google_complete_submit` | Form: `date_of_birth`, `terms`, optional `email_responsavel_legal` (required for ages 13-17; disposable guardian domains return `422` before account-completion writes) | `auth_google_complete.py` |
 | `GET /auth/google/blocked` | `arena_google_blocked` | — (stateless; no session required) | `auth_google_complete.py` |
@@ -204,7 +226,7 @@ Brazilian origins include the user's UF and local state-flag URL when available.
 |---|---|---|---|
 | `GET /user/profile` | `arena_user_profile` | Query: `tab` (`badges` supported), `solved_page`, `attempted_page`, `notifications_page` | `users.py` |
 | `POST /user/profile/photo` | `arena_user_profile_photo_update` | — | `users.py` |
-| `POST /user/profile/personal-data` | `arena_user_profile_personal_data_update` | JSON: `name`, `date_of_birth`, optional location/affiliation/programming language, `prefered_language`, `ranking_visible`, `public_profile`, `full_name_public` (enabling either publication flag on an age-shielded account is `400 age_shielded`) | `user_profile_api.py` |
+| `POST /user/profile/personal-data` | `arena_user_profile_personal_data_update` | JSON: optional `name` (omit to keep the name and its source), `date_of_birth`, optional location/affiliation/programming language, `prefered_language`, `ranking_visible`, `public_profile`, `full_name_public` (enabling either publication flag on an age-shielded account is `400 age_shielded`) | `user_profile_api.py` |
 | `POST /user/profile/notifications/{notification_id}/delete` | `arena_user_profile_notification_delete` | `notification_id=` | `users.py` |
 | `POST /user/profile/notifications/delete-all` | `arena_user_profile_notifications_delete_all` | — | `users.py` |
 | `POST /user/profile/notifications/mark-all-read` | `arena_user_profile_notifications_mark_all_read` | — | `users.py` |

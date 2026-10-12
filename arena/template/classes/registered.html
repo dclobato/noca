@@ -12,7 +12,7 @@
 {% block nav_classes_registered %}active{% endblock %}
 {% macro sort_link(label, field, current_sort, current_dir, extra_class='') %}
     {% set next_dir = 'desc' if current_sort == field and current_dir == 'asc' else 'asc' %}
-    <a href="{{ request.url.include_query_params(sort=field, dir=next_dir, page=1) }}"
+    <a href="{{ request.url.include_query_params(sort=field, direction=next_dir, page=1) }}"
        class="arena-sort-link d-flex align-items-center gap-1 {{ extra_class }}">
         {{ label }}
         {% if current_sort == field and current_dir == 'asc' %}
@@ -46,7 +46,7 @@
                     {% include "_partials/filter_search_field.html" %}
                 {% endwith %}
                 <input type="hidden" name="sort" value="{{ sort }}">
-                <input type="hidden" name="dir" value="{{ dir }}">
+                <input type="hidden" name="direction" value="{{ direction }}">
                 {% include "_partials/filter_submit_button.html" %}
                 {% set _filters_active = search %}
                 {% with clear_url=request.url_for("arena_classes_registered"),
@@ -70,10 +70,10 @@
                 <table class="arena-table arena-classes-registered-table">
                     <thead>
                         <tr>
-                            <th class="arena-col-sortable arena-class-name">{{ sort_link("Class name", "name", sort, dir) }}</th>
+                            <th class="arena-col-sortable arena-class-name">{{ sort_link("Class name", "name", sort, direction) }}</th>
                             <th class="arena-class-teacher">Assigned teacher</th>
                             <th class="arena-col-sortable arena-class-date">
-                                {{ sort_link("Start date", "starts_on", sort, dir,
+                                {{ sort_link("Start date", "starts_on", sort, direction,
                                                                 "justify-content-center") }}
                             </th>
                             <th class="arena-class-date">End date</th>

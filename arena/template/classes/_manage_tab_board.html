@@ -1,0 +1,23 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{# Notice-board tab of the class management page: the notices of the class and the way to publish one. #}
+{% from "_macros.html" import render_icon with context %}
+<section class="arena-class-manage-board"
+         aria-labelledby="class-manage-board-heading">
+    <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between">
+        <h2 class="arena-class-manage-section-title"
+            id="class-manage-board-heading">Notice board</h2>
+        <a href="{{ board_new_url }}" class="btn btn-primary btn-sm">
+            {{ render_icon(icon="add") }}
+            Add new notice
+        </a>
+    </div>
+    {% with empty_class="arena-class-manage-empty" %}
+        {% include "classes/_board_list.html" %}
+    {% endwith %}
+</section>

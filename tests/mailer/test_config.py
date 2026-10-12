@@ -42,6 +42,14 @@ def test_worker_defaults_and_pace() -> None:
     assert s.valkey_url == "redis://127.0.0.1:6379/0"
 
 
+def test_class_limit_defaults_and_bounds() -> None:
+    assert _settings().MAILER_CLASS_MAX_PER_MINUTE == 60
+    assert _settings(NOCA_MAILER_CLASS_MAX_PER_MINUTE="10").MAILER_CLASS_MAX_PER_MINUTE == 10
+    for bad in ("0", "-1", "6001"):
+        with pytest.raises(ValidationError, match="MAILER_CLASS_MAX_PER_MINUTE"):
+            _settings(NOCA_MAILER_CLASS_MAX_PER_MINUTE=bad)
+
+
 def test_pace_follows_max_per_minute() -> None:
     assert _settings(NOCA_MAILER_MAX_PER_MINUTE="120").send_interval_seconds == 0.5
 

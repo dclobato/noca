@@ -41,6 +41,9 @@ class ArenaUserGoogleIdentity(ArenaBase):
         google_avatar_mime: Detected MIME type of the cached Google avatar.
         google_avatar_refreshed_at: Last successful picture refresh.
         use_google_avatar: Whether Arena currently serves the Google cache.
+        google_name: Last valid, normalized Google name claim.
+        use_google_name: Whether the account's name follows ``google_name``.
+        manual_name: The typed name kept for restoration while Google is the source.
         linked_at: When this identity was linked to the Arena account.
         last_login_at: Most recent Google login, or None until the identity is used.
         created_at: Record creation timestamp.
@@ -60,6 +63,9 @@ class ArenaUserGoogleIdentity(ArenaBase):
     google_avatar_mime: Mapped[str | None]
     google_avatar_refreshed_at: Mapped[datetime | None]
     use_google_avatar: Mapped[bool]
+    google_name: Mapped[str | None]
+    use_google_name: Mapped[bool]
+    manual_name: Mapped[str | None]
     linked_at: Mapped[datetime]
     last_login_at: Mapped[datetime | None]
     created_at: Mapped[datetime]

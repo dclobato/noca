@@ -119,6 +119,29 @@ async def test_anonymous_detail_binds_the_markdown_source_and_returns_to_the_sam
 
 
 @pytest.mark.asyncio
+async def test_historical_web_notices_remain_voluntary(session: AsyncSession) -> None:
+    """Web keeps old notices public without introducing a compulsory acknowledgment flow."""
+    row = await _publish(session, title="Historical Web notice")
+    await session.execute(
+        update(announcements).where(announcements.c.id == row.id).values(published_at=datetime(2020, 1, 1, tzinfo=UTC))
+    )
+    await session.commit()
+    app, _ = _build_app(session)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        board = await client.get("/announcements")
+        detail = await client.get(f"/announcements/{row.id}")
+        acknowledge = await client.post(f"/announcements/{row.id}/acknowledge", data={"acknowledge": "on"})
+
+    for response in (board, detail):
+        assert response.status_code == 200
+        assert "Historical Web notice" in response.text
+        assert 'id="announcement-required-modal"' not in response.text
+        assert "arena-announcement-required.js" not in response.text
+    assert acknowledge.status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_an_arena_announcement_is_invisible_on_web(session: AsyncSession, uberadmin) -> None:
     row = await _publish(session, domain=AnnouncementDomain.ARENA)
     app, auth_service = _build_app(session)

@@ -47,7 +47,6 @@ from arena.routes.problem_collections import router as arena_problem_collections
 from arena.services.ai_review_request_service import AI_REVIEW_RATE_LIMITER
 from arena.services.disposable_email_service import DisposableEmailService
 from arena.services.geocode_service import GEOCODE_USER_RATE_LIMITER
-from arena.services.required_announcement_cache import invalidate_required_announcements_cache
 from arena.template_globals import register_arena_template_globals
 from shared.services.email_reputation import EmailReputationService
 from shared.services.network_utils import NetworkService
@@ -209,19 +208,6 @@ def _reset_auth_fallback_limiters() -> Generator[None]:
     AI_REVIEW_RATE_LIMITER._buckets.clear()
     GEOCODE_USER_RATE_LIMITER._buckets.clear()
     reset_local_windows()
-
-
-@pytest.fixture(autouse=True)
-def _reset_required_announcement_cache() -> Generator[None]:
-    """Drop the process-local "no required announcement exists" answer around each test.
-
-    The cache is module-global, so a test that loaded a page with nothing
-    required would otherwise hide the pop-up from the next test that publishes
-    a required announcement straight through the service.
-    """
-    invalidate_required_announcements_cache()
-    yield
-    invalidate_required_announcements_cache()
 
 
 @pytest.fixture(autouse=True)

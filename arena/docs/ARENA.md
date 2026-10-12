@@ -384,7 +384,7 @@ The Arena admin area is already substantial:
 | Service | Purpose |
 |---|---|
 | `arena_auth_service.py` | login/logout, login history, pending flow tokens |
-| `arena_password_service.py` | password reset and basic profile updates |
+| `arena_password_service.py` | password reset |
 | `user_service.py` | registration, email confirmation, parental consent, activation, session invalidation, ToS acceptance |
 | `user_2fa_service.py` | TOTP setup/verification/disable logic |
 | `backup2fa_service.py` | backup-code generation, consumption, cleanup |
@@ -484,6 +484,8 @@ Arena intentionally uses an **autojudge-only** model:
 | `arena_classes` | a class owned by an assigned teacher (`ARENA_JUDGE`); `name`, optional `description`, `starts_on`/`finishes_on` (date only), `CHECK finishes_on >= starts_on`, `allow_self_registration` (default False) |
 | `arena_class_memberships` | dated membership-status history; composite PK `(class_id, user_id, event_date)` so same-day flips overwrite; current status is the latest `event_date` row (`ACTIVE`/`REMOVED`) |
 | `arena_class_registration_requests` | self-service join requests (`PENDING`/`APPROVED`/`DENIED`) with decider audit and optional `denial_reason`; partial unique index forbids duplicate pending requests per `(class, user)` |
+| `arena_class_announcements` | permanent notices of a class board; `title`, Markdown `body`, `required`, `email_requested`, opaque `published_by_id` (no FK) + `published_by_label` snapshot, `published_at`; never updated or deleted by the application; index `(class_id, published_at DESC, id DESC)` |
+| `arena_class_announcement_recipients` | one row per `(announcement_id, user_id)` (composite PK), written at publication and at enrolment and kept after removal; copy of `required`, `added_at`, `first_viewed_at`, `acknowledged_at`; partial index on `user_id` for unacknowledged compulsory notices; cascades with the notice and with the account |
 | `arena_problem_sets` | **placeholder** registering the class → problem-set relationship; no problem-set behavior implemented yet |
 
 Class behavior notes:

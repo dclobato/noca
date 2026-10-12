@@ -242,8 +242,17 @@ function setupProblemAutocomplete() {
   });
 }
 
+// A refused creation comes back with the modal flagged to reopen, so the
+// validation message and the values already typed are in front of the teacher.
+function reopenFlaggedModals() {
+  document.querySelectorAll(".modal[data-show-on-load]").forEach((modal) => {
+    bootstrap.Modal.getOrCreateInstance(modal).show();
+  });
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   initTooltips();
+  reopenFlaggedModals();
   setupProblemSetDeleteModal();
   setupProblemRemoveModal();
   setupProblemAutocomplete();

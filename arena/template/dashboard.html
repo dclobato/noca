@@ -21,7 +21,7 @@
             </h1>
             <p>
                 {% if current_user %}
-                    Here's what's new across problems, the leaderboard, and supported languages.
+                    Here's what's new across problems and the leaderboard.
                 {% else %}
                     Practice competitive programming, track your progress, and climb the leaderboard.
                 {% endif %}
@@ -30,10 +30,12 @@
         {% if latest_announcement %}
             {% include "_partials/dashboard/announcement_banner.html" %}
         {% endif %}
+        {% if class_announcements %}
+            {% include "_partials/dashboard/class_announcements_card.html" %}
+        {% endif %}
         <div class="row g-3">
             <div class="col-12 col-xl-6">{% include "_partials/dashboard/latest_problems_card.html" %}</div>
             <div class="col-12 col-xl-6">{% include "_partials/dashboard/leaderboard_card.html" %}</div>
-            <div class="col-12">{% include "_partials/dashboard/languages_card.html" %}</div>
         </div>
     </main>
 {% endblock %}

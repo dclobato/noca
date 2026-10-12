@@ -39,6 +39,9 @@ class ArenaProblemSet(ArenaBase):
         description: Teacher-facing notes/description for the problem set.
         starts_on: Startline; submissions are accepted from this moment (date/time).
         deadline: Deadline; submissions are accepted up to this moment (date/time).
+        membership_frozen_at: When problem membership became immutable.
+        verdict_counts_frozen_at: When the per-verdict submission counts were
+            frozen; ``None`` means the set carries no frozen counts.
         created_at: Record creation timestamp.
         updated_at: Record last-update timestamp.
         arena_class: Back-reference to the owning ArenaClass.
@@ -54,6 +57,7 @@ class ArenaProblemSet(ArenaBase):
     starts_on: Mapped[datetime | None]
     deadline: Mapped[datetime | None]
     membership_frozen_at: Mapped[datetime | None]
+    verdict_counts_frozen_at: Mapped[datetime | None]
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]
 

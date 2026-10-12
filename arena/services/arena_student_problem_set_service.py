@@ -47,6 +47,7 @@ from shared.db_schema.arena import (
     arena_submissions,
 )
 from shared.enumerations import ArenaRole, Verdict
+from shared.services.arena_query_helpers import active_arena_judgment_subquery
 
 StudentProblemSetSort = Literal["deadline", "name"]
 SortDir = Literal["asc", "desc"]
@@ -294,6 +295,7 @@ async def _historical_problem_rows(session: AsyncSession, *, set_id: str, actor_
             arena_problem_set_membership_snapshots.c.arena_number,
             arena_problem_set_membership_snapshots.c.title,
             arena_problem_set_result_snapshots.c.best_verdict,
+            arena_problem_set_result_snapshots.c.rating,
         )
         .outerjoin(
             arena_problem_set_result_snapshots,
@@ -363,7 +365,8 @@ async def get_student_problem_set_detail(
     if not historical:
         problem_rows = await _live_problem_rows(session, set_id=set_id)
 
-    # Load this user's set-tied verdicts for this specific set
+    # Match the snapshot writer's active-judgment selection after rejudging.
+    active_judgment = active_arena_judgment_subquery()
     verdict_rows = await session.execute(
         select(
             arena_submissions.c.problem_id,
@@ -372,8 +375,12 @@ async def get_student_problem_set_detail(
         )
         .select_from(
             arena_submissions.outerjoin(
+                active_judgment,
+                active_judgment.c.submission_id == arena_submissions.c.id,
+            ).outerjoin(
                 arena_submission_judgments,
-                arena_submission_judgments.c.submission_id == arena_submissions.c.id,
+                (arena_submission_judgments.c.submission_id == arena_submissions.c.id)
+                & (arena_submission_judgments.c.created_at == active_judgment.c.max_created_at),
             )
         )
         .where(
@@ -394,7 +401,9 @@ async def get_student_problem_set_detail(
             best_verdict=(
                 r.best_verdict if historical else best_verdict(v for v, _ in user_verdicts.get(str(r.id), []))
             ),
-            best_verdict_at=None if historical else _best_verdict_at(user_verdicts.get(str(r.id), [])),
+            best_verdict_at=_best_verdict_at(
+                [entry for entry in user_verdicts.get(str(r.id), []) if not historical or entry[0] == r.best_verdict]
+            ),
             purged=historical and r.problem_id is None,
         )
         for r in problem_rows
@@ -412,7 +421,9 @@ async def get_student_problem_set_detail(
             .where(arena_problem_set_user_snapshots.c.problem_set_id == set_id)
             .limit(1)
         )
-        snapshot_available = has_snapshot is not None
+        # Historical membership also proves that snapshotting completed, even
+        # for migrated sets or sets where nobody submitted (no legacy totals).
+        snapshot_available = historical or has_snapshot is not None
         if snapshot_available:
             user_rating = await session.scalar(
                 select(arena_problem_set_user_snapshots.c.total_rating).where(
@@ -420,8 +431,12 @@ async def get_student_problem_set_detail(
                     arena_problem_set_user_snapshots.c.user_id == actor_id,
                 )
             )
-            # No row means the user had no submissions → rating is 0
-            user_snapshot_rating = int(user_rating) if user_rating is not None else 0
+            frozen_total = (
+                sum(int(row.rating or 0) for row in problem_rows if row.best_verdict == Verdict.AC.value)
+                if historical
+                else 0
+            )
+            user_snapshot_rating = int(user_rating) if user_rating is not None else frozen_total
 
     feedback = await get_problem_set_student_feedback(
         session,

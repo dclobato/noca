@@ -14,6 +14,8 @@ dependency, the production template global and ``_base.html``.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
@@ -21,16 +23,30 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.dependencies.required_announcements import load_pending_required_announcement
-from arena.services.required_announcement_cache import required_announcements_known_absent
+from arena.models.arena_users import ArenaUser
 from shared.db_schema import arena_announcement_acknowledgments
 from shared.enumerations import AnnouncementDomain, ArenaRole
 from shared.services.announcement_service import AnnouncementRow, create_announcement
-from tests.arena.test_admin_categories import _build_admin_app, _create_arena_user, _login_token
+from tests.arena.test_admin_categories import _build_admin_app, _login_token
+from tests.arena.test_admin_categories import _create_arena_user as _create_user
 
 _MODAL = 'id="announcement-required-modal"'
 #: What a browser navigation sends; a bare ``*/*`` (httpx's and fetch's default) is
 #: deliberately *not* a page load for the pop-up dependency.
 _BROWSER = {"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"}
+
+
+async def _create_arena_user(
+    session: AsyncSession,
+    *,
+    email: str = "user@test.example",
+    role: ArenaRole = ArenaRole.ARENA_USER,
+) -> ArenaUser:
+    """Create an account activated before the notices these tests publish."""
+    user = await _create_user(session, email=email, role=role)
+    user.dta_ativacao_conta = datetime(2026, 1, 1, tzinfo=UTC)
+    await session.commit()
+    return user
 
 
 def _build_app(session: AsyncSession) -> FastAPI:
@@ -137,9 +153,10 @@ async def test_no_pop_up_without_a_pending_required_announcement(session: AsyncS
 
 
 @pytest.mark.asyncio
-async def test_page_loads_stop_querying_once_nothing_is_required(
+async def test_every_page_load_asks_both_sources_for_the_queue(
     session: AsyncSession, sql_statements: list[str]
 ) -> None:
+    """RF-06/RT-05: no process-wide "nothing required" answer stands in front of the queue."""
     await _publish(session, required=False)
     app = _build_app(session)
     user = await _create_arena_user(session)
@@ -148,13 +165,14 @@ async def test_page_loads_stop_querying_once_nothing_is_required(
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
         client.cookies.set("arena_access_token", token)
         first = await client.get("/legal/terms", headers=_BROWSER)
-        assert required_announcements_known_absent() is True
         sql_statements.clear()
         second = await client.get("/legal/terms", headers=_BROWSER)
 
     assert first.status_code == 200 and second.status_code == 200
     assert _MODAL not in second.text
-    assert not [s for s in sql_statements if "announcements" in s.lower()]
+    lowered = [statement.lower() for statement in sql_statements]
+    assert [s for s in lowered if "arena_announcement_acknowledgments" in s]
+    assert [s for s in lowered if "arena_class_announcement_recipients" in s]
 
 
 @pytest.mark.asyncio
@@ -168,7 +186,6 @@ async def test_publishing_through_the_admin_route_shows_the_pop_up_at_once(sessi
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
         client.cookies.set("arena_access_token", token)
         before = await client.get("/legal/terms", headers=_BROWSER)
-        assert required_announcements_known_absent() is True
         client.cookies.set("arena_access_token", admin_token)
         published = await client.post(
             "/admin/announcements",
@@ -180,7 +197,6 @@ async def test_publishing_through_the_admin_route_shows_the_pop_up_at_once(sessi
 
     assert _MODAL not in before.text
     assert published.status_code == 303
-    assert required_announcements_known_absent() is False
     assert _MODAL in after.text
     assert "Mandatory now" in after.text
 

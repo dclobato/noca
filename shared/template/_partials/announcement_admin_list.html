@@ -56,7 +56,7 @@
                         <a href="{{ request.url_for(detail_url_name, announcement_id=row.id) }}?page={{ pagination.page }}">{{ row.title }}</a>
                         {% if row.required %}
                             <span class="badge text-bg-warning ms-1"
-                                  title="Every user must acknowledge this announcement">Required</span>
+                                  title="Users activated before publication must acknowledge this announcement">Required</span>
                         {% endif %}
                     </td>
                     <td class="text-nowrap">{{ row.published_at.strftime("%Y-%m-%d %H:%M") }}</td>

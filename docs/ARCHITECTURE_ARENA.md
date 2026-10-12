@@ -21,8 +21,9 @@ Related references:
 
 The arena module is the public-facing FastAPI application for Arena users. It owns
 Arena signup and login, OTP-protected accounts, login history, LGPD age-gate handling,
-Arena submissions, classes (teacher-owned groups with dated membership history and a
-self-service registration-request workflow), problem sets (teacher-owned, scheduled
+Arena submissions, classes (teacher-owned groups with dated membership history, a
+self-service registration-request workflow and a private notice board of permanent
+notices), problem sets (teacher-owned, scheduled
 problem collections within a class; students may opt a submission into a set at submit
 time to make it visible to the teacher, and post-deadline rating snapshots freeze each
 student's AC totals), and Arena-specific user identity separate from contest users and
@@ -34,6 +35,16 @@ everyone), and `ARENA_ADMIN`-only management under `/admin/announcements` that
 publishes through the same shared service and editor Web uses, with one Arena-only
 control -- the `required` checkbox, chosen once at publication and stored now, whose
 acknowledgment pop-up is a separate feature.
+
+The public dashboard shows recent platform news within a 14-day window. For
+logged-in users, a second card lists the newest notice from each actively
+registered or owned class within that same window, newest first. Ownership
+qualifies even without enrollment. The read-only
+`arena_class_board_dashboard_service` selects these notices in one query, using
+latest membership status or current ownership. Class dates and administrative
+access alone do not qualify a class.
+Reading or acknowledgment does not hide recent notices, and loading the card
+records no view. Guests never query or receive this private class data.
 
 Teachers and Arena administrators can also attach one current Markdown feedback
 message to a student's work across a problem set after that student has made a
@@ -61,10 +72,15 @@ freezes only when the set closes or its snapshot is created. Explicit closure
 writes the snapshot in the request transaction. Natural deadline closure is
 captured at the start of the next single-replica rating cycle, before problem
 ratings are recomputed. The snapshot owns the historical Arena number and title
-and every submitting student's best verdict and accepted rating. Its nullable
+and every submitting student's best verdict, accepted rating, and submission
+counts by final verdict, all from the same active-judgment read. Its nullable
 live-problem foreign key uses `ON DELETE SET NULL`, so purge renders a
 non-linkable placeholder without changing the problems students faced, report
-columns, accepted counts, or frozen totals.
+columns, accepted counts, frozen submission counts, or frozen totals. The
+class-report CSV reads those counts only when `verdict_counts_frozen_at` is
+populated; older sets that cannot be backfilled faithfully have empty verdict
+blocks. Reopening discards the counts with the other snapshots and clears the
+marker. See the [v24.0.0 runbook](../MIGRATE_BEFORE_v24.0.0.md).
 
 Disabled and retired problems use one access predicate across detail, print,
 editorial, statistics, exports, samples, favourites, and submission routes.
@@ -449,6 +465,29 @@ network, status, size, or decode failure is non-fatal and preserves the previous
 source. A Google-first signup defaults to Arena until the user explicitly chooses otherwise,
 and uploading an Arena photo selects Arena without discarding the Google cache.
 
+The optional `name` claim offers the same choice for the account name, but it cannot be
+resolved the way the avatar is. The avatar has one read point; `arena_users.nome` is read
+directly by well over a hundred queries and templates, many of them `ilike`, `similarity`
+and `ORDER BY` in SQL. So the choice is **materialized on write**: `nome` stays the
+effective name, no read path changes, and the minor shield keeps reading it. Selecting
+Google copies the stored claim into `nome` and keeps the typed name aside; each later
+Google login that passes the account gates copies a changed claim again; selecting Arena
+or unlinking puts the typed name back. A teacher therefore sees a student's name change
+in reports at the student's next Google login, which is no new power -- the student can
+already edit the name -- but is where the change now originates. A claim that is absent,
+blank or longer than the column is ignored rather than truncated, leaving name and choice
+as they were, so a bad claim neither blocks a login nor ends the synchronization. A typed
+edit, by the user or an administrator, ends the synchronization and discards the kept
+name, so the next login cannot undo it; the profile form omits the name while it follows
+Google, so saving another field does not count as an edit. The name is a presentation
+datum only -- never evidence of identity or authorization -- and
+`arena/services/user_name_service.py` owns every write under the account lock, re-reading
+the state after taking it. Two rules keep that lock safe for the requests around it: the
+account is always locked before the identity row is written, so a login and a name change
+cannot each hold one row and wait for the other; and a login confirms under the lock that
+the identity it resolved is still the one linked, so a claim from a Google account that
+was unlinked or replaced in the meantime is written nowhere and signs nobody in.
+
 A Google-created account holds a **real** Werkzeug hash of a random secret, so
 `get_token_id()` and `session_version` are untouched; `arena_users.password_is_placeholder`
 is what records that no password can match it. Setting a password later -- through the
@@ -516,40 +555,295 @@ flag its meaning.
 
 The `required` flag is given its meaning by `arena_announcement_acknowledgments`:
 one row per Arena user per required announcement, composite primary key, absence
-meaning pending -- the `clarification_reads` shape -- with both foreign keys
-cascading, so deleting an announcement takes its acknowledgments with it (the
-#138 decision) and so does deleting the user. Append-only and small, on the
-server-wide autovacuum defaults. Existing users are not backfilled: a required
-announcement published before they acknowledge it is exactly what they should
-see. The pop-up itself is deliberately **not** part of the login redirect chain
+meaning pending for eligible notices -- the `clarification_reads` shape -- with
+both foreign keys cascading, so deleting an announcement takes its
+acknowledgments with it (the #138 decision), and so does deleting the user.
+Append-only and small, on the
+server-wide autovacuum defaults. Eligibility requires an active account and
+`published_at > arena_users.dta_ativacao_conta`: notices before or exactly at
+activation aren't compulsory, even if published after account creation. A
+missing activation date yields no compulsory notices; creation and first login
+aren't substitutes. Deactivation clears the date; reactivation records a new
+cutoff, preserving the acknowledgment ledger. Activating an already active
+account doesn't move the cutoff. The board and detail pages still expose the
+full Arena history for voluntary reading. Web has no compulsory flow.
+
+The pop-up itself is deliberately **not** part of the login redirect chain
 (terms, 2FA, forced password change): those redirects fire once, while a
-mandatory announcement must come back on every page until it is acknowledged.
+mandatory notice must come back on every page until it is acknowledged.
 It is instead a second app-level dependency beside the authentication gate that
 runs only for authenticated HTML `GET` page loads outside `/auth`, reads the
 user id from the validated token without loading the user, opens a session only
-past that gate, and leaves the oldest pending announcement -- with the pending
-count, for the modal's "1 of N" -- on the request for `_base.html` to render as a
-static-backdrop modal whose Acknowledge button the checkbox enables. The server
-never trusts the modal: an un-acknowledged announcement simply returns on the
-next page. The lookup is one query bounded by the number of *required*
-announcements (each a primary-key probe into the ledger), not by users or
-acknowledgments, which is why no per-user Valkey marker sits in front of it: a
-round trip is not cheaper than the query, and invalidating every user's marker
-on publication would need a generation scheme for nothing. What *does* sit in
-front of it is the user-independent half of the question. On almost every day
-in almost every deployment no required announcement exists at all, so
-`arena/services/required_announcement_cache.py` remembers that answer per
-process for a short TTL (30 seconds, a module constant) over the shared
-`SingleFlightCache`, and a page load that finds a live "none" opens no session
-and runs no query. The admin publish and delete routes invalidate their own
-process **after** commit -- an invalidation before it could be rebuilt from the
-pre-commit state and pin the stale answer -- and the TTL bounds how late a
-mandatory notice published on another replica reaches this replica's users.
-When a required announcement does exist, the per-user query runs exactly as
-before. A `POST` that re-renders
-a page shows no pop-up for that render; the next `GET` restores it. Because the
-`/announcements` prefix is public, the acknowledge `POST` requires the user
-itself rather than relying on the global gate.
+past that gate, and leaves the first notice of the user's queue -- with the
+size of the queue, for the modal's "1 of N" -- on the request for `_base.html`
+to render as a static-backdrop modal whose Acknowledge button the checkbox
+enables. The server never trusts the modal: an un-acknowledged notice simply
+returns on the next page. A `POST` that re-renders a page shows no pop-up for
+that render; the next `GET` restores it. Because the `/announcements` prefix is
+public, the platform acknowledge `POST` requires the user itself rather than
+relying on the global gate.
+
+**One queue, two sources.** The queue joins the platform announcements above
+and the compulsory notices of the user's classes (see "Class notice board").
+The sources share nothing but `arena/services/required_notice_service.py`:
+each keeps its own table, its own eligibility and its own acknowledge endpoint,
+and each answers with its own query for its oldest pending notice and its
+count. The platform query is bounded by the number of *required* announcements
+(each a primary-key probe into the ledger); the class query reads only the
+user's own pending recipient rows through a partial index. Nothing is merged in
+SQL, so neither rule set can leak into the other: the activation cutoff does
+not apply to class notices, and the retroactivity of class notices -- a student
+enrolled later owes the earlier ones -- does not apply to platform
+announcements. Acknowledging in one source never touches the other.
+
+The combiner only picks which head comes first and adds the two counts. The
+order is publication instant ascending, then origin, then id. The origin order
+is fixed: at the very same instant a platform announcement comes before a class
+notice. Ids are compared only inside one source. The modal says where the
+notice comes from ("Arena" or the class name) and posts to the endpoint of that
+source. This order is the queue's only; the boards list newest first.
+
+There is deliberately no cache in front of the lookup. An earlier version kept
+a process-local "no required announcement exists" answer that let most page
+loads skip the session; with class notices the question depends on the user's
+own rows, a session is opened anyway, and that answer would save nothing while
+adding an invalidation path. A per-user Valkey marker is not cheaper than the
+two index-bound queries either, and would need invalidating on every
+publication, enrolment and acknowledgment.
+
+## Class notice board
+
+Each class has a private notice board, separate from the platform announcement
+board above: its notices live in `arena_class_announcements`, never in
+`announcements`, so nothing that lists or gates on platform announcements can
+see them. The board has no page of its own. It is the **Notice board** tab of
+the student class page (read-only for everyone) and of the class management
+page (where the class teacher or an admin publishes), plus one page per notice.
+
+A published notice is **permanent**: no service function and no route edits,
+deletes or retracts one, for any role, and the publisher must confirm that
+before the backend accepts the publication. A mistake is corrected by publishing
+again. Authorship is an opaque id without a foreign key plus a display-name
+snapshot, so the notice survives the deletion of the account that wrote it.
+
+**Recipients are materialized.** `arena_class_announcement_recipients` holds one
+row per (notice, user), written when the notice is published, for the members
+active at that instant, and when a user is enrolled, by direct assignment or by
+approval of a request, for every notice the class already has. Removing a
+membership writes nothing there. This is what the dated membership history
+cannot give: it keeps one status per day, so a same-day enrol-and-remove leaves
+no trace of who was a member when a notice went out. Because the rows outlive
+the membership, a returning student gets only the pairs still missing and keeps
+the first-view and acknowledgment timestamps of the earlier stay. Each row
+copies the notice's immutable `required` flag, so "does this user owe an
+acknowledgment" is an index probe on the user alone.
+
+**Who reads.** An admin, the current class teacher and active members read the
+whole board, including what was published before they joined. A former member
+reads exactly the compulsory notices addressed to them and not yet acknowledged,
+whether already viewed or not, and never the list. Everything else is answered
+as if the notice did not exist.
+
+**Ordering of writers.** Publication, enrolment, approval and removal take one
+advisory transaction lock per class (`arena:class-board:{class_id}`) before
+reading the membership, so each sees what the previous one committed: an
+enrolment that goes first is in the audience, a publication that goes first is
+picked up by the enrolment, and a removal either precedes the publication or
+keeps the row it already had. The lock is advisory rather than a row lock on
+`arena_classes` because account deletion locks user rows first and then rewrites
+the class teacher; a class row lock held while recipient rows take key-share
+locks on users would run in the opposite order. Before inserting recipient rows
+the service locks the candidate accounts `FOR KEY SHARE` in id order and skips
+the ones that are gone, so a concurrent account deletion delays a publication
+instead of failing it. Enrolment, approval and removal take those account locks
+before they write any membership row: deletion holds the account lock while it
+cascade-deletes that account's memberships, so a membership row written first
+would leave the two waiting for each other. The teacher is read after the lock: a transfer that
+already committed refuses the former teacher.
+
+**Views.** A view is the first time the body of a notice was shown to a student
+it is addressed to; it is stored once in `first_viewed_at` and serves tracking
+only, never an authorization. Opening the notice page with an authorized `GET`
+records it. That makes this `GET` a write, by design: it is idempotent, touches
+only the reader's own row, and is committed before the page is rendered, so a
+rendering failure still leaves the view recorded. `HEAD` is not served for the
+page (405) and the handler records on `GET` only. Prefetch requests are
+deliberately not detected: Arena pages ask for none, and a request a browser
+makes on its own is counted like any other. The lists, the manager's tracking section and
+email never record a view.
+
+The write is one conditional `UPDATE ... WHERE first_viewed_at IS NULL`
+(`arena_class_board_view_service.mark_first_viewed`). It never inserts, so a
+read cannot create a recipient, and under READ COMMITTED a concurrent second
+update waits for the row and then changes nothing, which keeps the first
+timestamp. It locks that single row, so it has no order to keep against the
+class lock or account deletion. The acknowledgment of a compulsory notice calls
+the same function with its own instant: acknowledging implies viewing, and
+neither timestamp replaces an existing one.
+
+Only students are recorded. An admin and the current class teacher never are,
+from either view and even when they hold a recipient row (an enrolled admin, a
+teacher who was once a student of the class); a judge enrolled in another
+teacher's class is a student there. A former member is recorded through the
+exceptional access to a pending compulsory notice.
+
+`POST /classes/{class_id}/board/{announcement_id}/view` is the same operation
+for the mandatory-notice pop-up. It accepts compulsory notices only, takes no
+body, and can only affect the session's user and the one notice in the URL, so
+preparing a page or fetching the pending queue cannot mark a batch. The pop-up
+script calls it on `shown.bs.modal`, that is, once the body is on screen, and
+only for the notice displayed: the page holds no URL of a notice it does not
+show.
+
+**Acknowledgment.** A compulsory notice is owed by whoever holds a recipient
+row of it with no acknowledgment. The row is the entitlement: no membership
+and no date is consulted, so a removed student and the student of a finished
+class still owe it, also after viewing it, a student enrolled later owes the
+earlier notices, and a re-entry reopens nothing already acknowledged.
+`POST /classes/{class_id}/board/{announcement_id}/acknowledge` is authorized by
+that same row -- a compulsory notice of the class in the URL, addressed to the
+session's user -- and not by the right to read the board. A former member
+loses the exceptional access at the first acknowledgment; authorizing by the
+row keeps a repeated submit a harmless success. Everything else answers the
+same `404`. The write is one conditional `UPDATE` of that row, so a second
+acknowledgment waits, re-checks and changes nothing, and it takes no class
+lock, so it never waits for an enrolment, a removal or a publication.
+
+Acknowledging implies viewing: a row with no first view gets both timestamps at
+the same instant, and an existing first view is kept. This holds for every
+recipient, including an admin or the class teacher who holds a row of their
+own. Their passive reads are not recorded; an explicit acknowledgment is, so
+tracking never shows "acknowledged but not viewed". After acknowledging, the
+user returns to the page the pop-up was on, except a non-reader of the board
+who acknowledged from the page of that very notice, who goes to the dashboard
+because that page no longer exists for them.
+
+**Tracking.** The class teacher and admins, and nobody else, get the tracking
+as a section below the body of the notice page,
+`/classes/{class_id}/board/{announcement_id}#notice-tracking`; the management
+board tab, whose list shows `viewed / recipients` per notice, links straight to
+it. For anybody else the section is neither queried nor rendered. Totals and rows
+come from the recipient rows: a student enrolled after the publication is part
+of the earlier notices, a removed student stays listed and flagged, and a
+deleted account disappears with its cascade. Viewing and acknowledging are
+shown as separate facts, the second only for compulsory notices. All recipients
+appear without pagination, grouped by completion and ordered by full name within
+each group. Both groups are collapsible: pending appears first and expanded,
+while seen/acknowledged appears second and collapsed by default. Cards show full
+name and email; tooltips carry membership and, for
+completed recipients, one **Seen at** timestamp (acknowledgment time for
+compulsory notices, first-view time for common notices). In the student
+list each student sees their own state (**New**, **Confirmation pending**),
+read from their own row; staff see none.
+
+Publication runs in the caller's transaction, which owns the commit. The
+publication form offers the compulsory option, which is what puts a notice in
+the mandatory pop-up of its recipients, and the email option described next.
+The two are independent.
+
+### Email of a notice (outbox and dispatcher)
+
+A notice published with **Also send by email** is also emailed to the members
+active at that instant. Email never records a view, never acknowledges and
+never changes who owes an acknowledgment; a student enrolled later is not
+emailed (the notice is addressed to them, the email is not retroactive).
+
+**One transaction.** After the class lock and the teacher/admin check the
+publication (1) checks the window, (2) resolves and locks the audience, (3)
+renders every message, and only then (4) inserts the notice, the recipients and
+one row per addressee in `arena_class_announcement_email_outbox`. A refusal at
+any step, or a rollback afterwards, leaves nothing: no notice, no recipients,
+no outbox rows, no consumed window. The messages are rendered once, in the
+request, from the Arena template `class_announcement_published` (class, title,
+body as plain text, student name, absolute link to the student's detail page
+built with `request.url_for`); the subject and body are stored, so a retry never
+re-renders and a later change of template, override, name or address cannot
+alter it. The template grammar limits a subject to 200 characters on one line
+and a body to 16 KiB of UTF-8; content beyond that is refused with the draft
+kept, never truncated. The link is not a capability: the page still applies the
+same authorization as any visit.
+
+**Window.** One publication with email per teacher and class every
+`NOCA_ARENA_CLASS_ANNOUNCEMENT_EMAIL_INTERVAL_SECONDS` (default 3600). It is
+derived, not stored: the latest `published_at` of that teacher's
+`email_requested` notices in the class, read under the class lock the
+publication already holds, so check and insert are one atomic step and it rolls
+back with the transaction. Publishing without email never counts, other
+classes and teachers are independent, an `arena_admin` is exempt (but their
+emails pace under the mailer's class and global limits like anyone's), and
+nothing about a delivery -- failure, retry, expiry -- can release or renew it.
+The refusal names the first permitted instant in the user's timezone and the
+draft stays in the form.
+
+**Outbox state machine.** Terminal states are final.
+
+```text
+scheduled -> claimed -> enqueued -> delivered | rejected | expired
+                                    | exhausted | discarded | lost
+claimed   -> scheduled            (enqueue refused; backoff, error kept)
+scheduled | claimed -> dispatch_expired   (recovery window closed)
+```
+
+`enqueued` means the shared queue took the job -- never that the message was
+delivered. `delivered` means the provider accepted it. `lost` and
+`dispatch_expired` mean the outcome could not be confirmed; the message is
+never sent again. The manager's notice page shows these as four groups (waiting
+to be queued, queued for delivery, accepted by the provider, not sent).
+
+**Dispatcher** (`class_notice_email_dispatcher`, started in the Arena
+lifespan, one per replica): a sweep at startup, then on a wake-up after each
+publication commit or every 30 s. It never runs before the commit because the
+rows are invisible until then.
+
+1. *Claim* due rows in batches of 50 with `FOR UPDATE SKIP LOCKED`, a 120 s
+   lease, `claimed_by` and an owner token. A lease that ended (crashed replica)
+   makes the row claimable again. Every later write of a claimed row must match
+   state and token, so a worker that lost its lease cannot overwrite the new
+   owner.
+2. *Enqueue* with `send_email(job_id="class-notice:<notice>:<user>",
+   rate_key="class:<class id>", actor_key=None)`; the queue deduplicates
+   atomically. A crash between the enqueue and the row update is repaired by the
+   repeat, which returns `deduplicated` and moves the row to `enqueued`. Just
+   before the call the row is locked (`FOR UPDATE`) and its claim re-checked: an
+   account deletion that already cascaded the row stops the handoff, and one
+   that arrives later waits for it. Time is read per row. Lock acquisition and
+   enqueue share one timeout at whichever comes first, the end of the row's
+   lease or its `recover_until`; time is checked again after the lock is
+   acquired. A lock wait that runs out of time rolls back without enqueueing
+   or spending an attempt, leaving the claim for a later recovery sweep.
+   Enqueue and retry timestamps include the lock wait. A slow earlier row or
+   lock wait cannot push a handoff past its deadline, and a short job TTL still
+   gets its enqueue.
+3. *Deadline.* Each row has an immutable `recover_until = created_at +
+   min(NOCA_EMAIL_QUEUE_JOB_TTL_SECONDS, 12 h)`, and nothing is enqueued after
+   it. The shared queue keeps the job's state record for at least 24 h after the
+   first enqueue (`MAIL_STATE_GRACE_SECONDS`), so while enqueuing is allowed any
+   earlier enqueue of the row is still remembered and a repeat is a no-op,
+   whatever TTL the process that enqueued had. Past the deadline a row is
+   *settled*, not sent: the queue's state record is adopted if it exists,
+   otherwise the row becomes `dispatch_expired`. A hash that is absent is never
+   read as delivery.
+4. *Reconcile* `enqueued` rows (200 per sweep, least recently checked first so
+   unchanged rows rotate) from `get_mail_job_state`: queue outcomes are stored
+   as they are, and a missing record becomes `lost`.
+5. *Prune* terminal rows older than `mail_state_horizon_seconds(ttl)` (500 per
+   sweep). Non-terminal rows are never pruned and notices and recipients are
+   never touched; no code path recreates an outbox row, so pruning cannot cause
+   a resend.
+
+A Valkey outage fails a sweep softly: the refused row returns to `scheduled`
+with a backoff (30 s doubling to 10 min), the rest of the batch is released
+without an attempt, and the rows stay in PostgreSQL. Deleting an addressee's
+account cascades its outbox rows (a not yet enqueued email is then never sent).
+Poll interval, lease, batch sizes and backoff are code constants, not settings.
+
+**Delivery guarantee.** At-least-once, bounded by the recovery window and the
+mailer's TTL and retries. The outbox and the idempotent enqueue prevent a
+second *scheduling*; they do not make SMTP exactly-once: a crash after the
+provider accepted a message and before the mailer recorded it can send it
+twice. There is no promise that every addressee receives it before it expires,
+and TTL must be sized for backlog, concurrent classes, the global rate, pauses
+and retries (`docs/CONFIG.md`, `NOCA_MAILER_*`).
 
 ## Worker pause and resume tables
 
@@ -819,7 +1113,10 @@ stored for display only because a Google account's address can change while its
 subject identifier cannot. The same row stores the latest optional `picture` claim,
 a validated local avatar cache, its MIME type and refresh time, and the user's explicit
 Arena/Google source preference. The Arena photo remains untouched while Google is selected,
-so switching back or unlinking is lossless. Uniqueness is enforced by those constraints alone, never
+so switching back or unlinking is lossless. For the name it stores `google_name` (the last
+valid claim), `use_google_name` and `manual_name`, the typed name kept while Google is the
+source; a CHECK constraint ties the backup to the choice, and the migration's downgrade
+restores every kept name before dropping the columns. Uniqueness is enforced by those constraints alone, never
 by a lookup-then-insert, which would be a TOCTOU; the resulting `IntegrityError` is
 presented as a stated conflict. There is deliberately **no** separate index on
 `user_id`: the UNIQUE constraint already provides one over exactly that column. The

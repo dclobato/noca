@@ -8,8 +8,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any
+from datetime import UTC, datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -27,7 +27,14 @@ from arena.routes.auth_throttle import (
     reset_verification_throttle,
     throttled_response,
 )
-from arena.routes.class_route_guards import html, problem_set_list_url, require_problem_set_manager
+from arena.routes.class_route_guards import (
+    html,
+    problem_set_list_url,
+    problem_set_manage_url,
+    read_nav_context,
+    require_problem_set_manager,
+)
+from arena.routes.classes_manage import legacy_tab_redirect, render_class_manage_page
 from arena.services import (
     arena_batch_feedback_service,
     arena_problem_set_management_service,
@@ -41,7 +48,6 @@ from arena.services.arena_problem_set_service import (
     stop_problem_set_now,
     update_problem_set_details,
 )
-from arena.services.pagination_service import build_pagination_params
 from arena.services.user_timezone_service import parse_user_datetime_local
 
 router = APIRouter(tags=["arena-classes"])
@@ -55,61 +61,25 @@ def _parse_datetime_local(value: str, current_user: ArenaUser) -> datetime | Non
         raise ArenaProblemSetValidationError(str(exc)) from exc
 
 
-async def _render_problem_set_list_page(
-    request: Request,
-    *,
-    current_user: ArenaUser,
-    class_detail: Any,
-    session: AsyncSession,
-    page: str | None,
-    sort: str | None,
-    direction: str | None,
-) -> HTMLResponse:
-    """Render the teacher problem-set list page."""
-    now = datetime.now(UTC)
-    pagination = await arena_problem_set_management_service.list_problem_sets_paginated(
-        session,
-        actor_id=current_user.id,
-        actor_role=current_user.role,
-        class_id=class_detail.class_id,
-        now=now,
-        params=build_pagination_params(page, per_page=25),
-        sort=arena_problem_set_management_service.normalize_problem_set_sort(sort, "deadline"),
-        direction=arena_problem_set_management_service.normalize_sort_dir(direction, "desc"),
-    )
-    templates = request.app.state.arena_templates
-    return html(
-        templates.TemplateResponse(
-            request,
-            "classes/problem_set_list.html",
-            {
-                "current_user": current_user,
-                "class_detail": class_detail,
-                "pagination": pagination,
-                "sort": sort or "deadline",
-                "direction": direction or "desc",
-                "problem_set_default_starts_on": now + timedelta(minutes=2),
-            },
-        )
-    )
+async def _manage_redirect(request: Request, *, class_id: str, set_id: str) -> RedirectResponse:
+    """Redirect to the manage-problems page, keeping the submitted navigation context."""
+    url = problem_set_manage_url(request, class_id=class_id, set_id=set_id, context=await read_nav_context(request))
+    return RedirectResponse(url=url, status_code=303)
 
 
-@router.get(
-    "/classes/{class_id}/problem-sets",
-    response_class=HTMLResponse,
-    name="arena_class_problem_set_list",
-)
+@router.get("/classes/{class_id}/problem-sets", name="arena_class_problem_set_list")
 async def class_problem_set_list(
     request: Request,
     class_id: str,
-    page: str | None = None,
-    sort: str | None = None,
-    direction: str | None = None,
     current_user: ArenaUser | None = Depends(get_current_arena_user),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Render the teacher problem-set list for one class."""
-    user_or_redirect, class_detail = await require_problem_set_manager(
+    """Redirect the retired problem-set list to the problem-sets tab of the class.
+
+    The URL stays alive for links already sent; it authorizes the caller exactly
+    like the management page and then forwards the query string to the tab.
+    """
+    user_or_redirect, _class_detail = await require_problem_set_manager(
         request,
         current_user,
         class_id=class_id,
@@ -117,18 +87,7 @@ async def class_problem_set_list(
     )
     if isinstance(user_or_redirect, RedirectResponse):
         return user_or_redirect
-    try:
-        return await _render_problem_set_list_page(
-            request,
-            current_user=user_or_redirect,
-            class_detail=class_detail,
-            session=session,
-            page=page,
-            sort=sort,
-            direction=direction,
-        )
-    except (ArenaProblemSetNotFoundError, ArenaProblemSetPermissionError) as exc:
-        raise HTTPException(status_code=403, detail="Forbidden") from exc
+    return legacy_tab_redirect(request, class_id=class_id, tab="problem-sets")
 
 
 @router.post("/classes/{class_id}/problem-sets", name="arena_class_problem_set_create")
@@ -143,7 +102,11 @@ async def class_problem_set_create(
     current_user: ArenaUser | None = Depends(get_current_arena_user),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Create a new problem set and redirect to the manage-problems page."""
+    """Create a new problem set and redirect to the manage-problems page.
+
+    A refused creation re-renders the management page on the problem-sets tab,
+    with the message and the submitted values inside the reopened modal.
+    """
     user_or_redirect, class_detail = await require_problem_set_manager(
         request,
         current_user,
@@ -177,21 +140,18 @@ async def class_problem_set_create(
     except ArenaProblemSetValidationError as exc:
         await session.rollback()
         await session.refresh(user_or_redirect)
-        flash(str(exc), FlashCategory.WARNING)
-        return await _render_problem_set_list_page(
+        return await render_class_manage_page(
             request,
             current_user=user_or_redirect,
             class_detail=class_detail,
             session=session,
-            page="1",
-            sort=None,
-            direction=None,
+            tab="problem-sets",
+            context=await read_nav_context(request),
+            problem_set_form={"name": name, "description": description, "starts_on": starts_on, "deadline": deadline},
+            problem_set_error=str(exc),
         )
     flash("Problem set created.", FlashCategory.SUCCESS)
-    return RedirectResponse(
-        url=str(request.url_for("arena_class_problem_set_manage", class_id=class_id, set_id=problem_set.id)),
-        status_code=303,
-    )
+    return await _manage_redirect(request, class_id=class_id, set_id=problem_set.id)
 
 
 @router.get(
@@ -203,9 +163,6 @@ async def class_problem_set_manage(
     request: Request,
     class_id: str,
     set_id: str,
-    page: str | None = None,
-    sort: str | None = None,
-    direction: str | None = None,
     current_user: ArenaUser | None = Depends(get_current_arena_user),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -239,6 +196,7 @@ async def class_problem_set_manage(
     except ArenaProblemSetPermissionError as exc:
         raise HTTPException(status_code=403, detail="Forbidden") from exc
     templates = request.app.state.arena_templates
+    nav_context = await read_nav_context(request)
     now = datetime.now(UTC)
     started = problem_set.starts_on is None or problem_set.starts_on <= now
     not_closed = problem_set.deadline is None or problem_set.deadline > now
@@ -258,10 +216,10 @@ async def class_problem_set_manage(
                 "back_url": problem_set_list_url(
                     request,
                     class_id=class_id,
-                    page=page,
-                    sort=sort,
-                    direction=direction,
+                    context=nav_context,
+                    fragment=f"set-{problem_set.id}",
                 ),
+                "nav_params": nav_context.params(),
                 "autocomplete_url": str(
                     request.url_for("arena_class_problem_set_problem_autocomplete", class_id=class_id, set_id=set_id)
                 ),
@@ -280,9 +238,6 @@ async def class_problem_set_problem_add(
     set_id: str,
     flash: FlashDep,
     problem_ref: Annotated[str, Form()] = "",
-    page: Annotated[str, Form()] = "1",
-    sort: Annotated[str, Form()] = "deadline",
-    direction: Annotated[str, Form()] = "desc",
     current_user: ArenaUser | None = Depends(get_current_arena_user),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -317,10 +272,7 @@ async def class_problem_set_problem_add(
     except ArenaProblemSetValidationError as exc:
         await session.rollback()
         flash(str(exc), FlashCategory.WARNING)
-    return RedirectResponse(
-        url=str(request.url_for("arena_class_problem_set_manage", class_id=class_id, set_id=set_id)),
-        status_code=303,
-    )
+    return await _manage_redirect(request, class_id=class_id, set_id=set_id)
 
 
 @router.post(
@@ -362,10 +314,7 @@ async def class_problem_set_problem_remove(
     except ArenaProblemSetValidationError as exc:
         await session.rollback()
         flash(str(exc), FlashCategory.WARNING)
-    return RedirectResponse(
-        url=str(request.url_for("arena_class_problem_set_manage", class_id=class_id, set_id=set_id)),
-        status_code=303,
-    )
+    return await _manage_redirect(request, class_id=class_id, set_id=set_id)
 
 
 @router.post(
@@ -411,10 +360,7 @@ async def class_problem_set_update_schedule(
     except ArenaProblemSetValidationError as exc:
         await session.rollback()
         flash(str(exc), FlashCategory.WARNING)
-    return RedirectResponse(
-        url=str(request.url_for("arena_class_problem_set_manage", class_id=class_id, set_id=set_id)),
-        status_code=303,
-    )
+    return await _manage_redirect(request, class_id=class_id, set_id=set_id)
 
 
 @router.post(
@@ -460,10 +406,7 @@ async def class_problem_set_stop_now(
     except (ArenaProblemSetNotFoundError, ArenaProblemSetPermissionError) as exc:
         await session.rollback()
         raise HTTPException(status_code=403, detail="Forbidden") from exc
-    return RedirectResponse(
-        url=str(request.url_for("arena_class_problem_set_manage", class_id=class_id, set_id=set_id)),
-        status_code=303,
-    )
+    return await _manage_redirect(request, class_id=class_id, set_id=set_id)
 
 
 @router.post(
@@ -476,9 +419,6 @@ async def class_problem_set_delete(
     set_id: str,
     flash: FlashDep,
     password: Annotated[str, Form()] = "",
-    page: Annotated[str, Form()] = "1",
-    sort: Annotated[str, Form()] = "deadline",
-    direction: Annotated[str, Form()] = "desc",
     current_user: ArenaUser | None = Depends(get_current_arena_user),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -497,6 +437,7 @@ async def class_problem_set_delete(
     )
     if isinstance(user_or_redirect, RedirectResponse):
         return user_or_redirect
+    list_url = problem_set_list_url(request, class_id=class_id, context=await read_nav_context(request))
     identity, retry_after = await check_verification_throttle(
         request, session, action=PASSWORD_VERIFY_ACTION, user=user_or_redirect
     )
@@ -505,18 +446,14 @@ async def class_problem_set_delete(
             request,
             flash,
             retry_after,
-            back_route="arena_class_problem_set_list",
-            back_params={"class_id": class_id},
+            back_url=list_url,
         )
     if not user_or_redirect.check_password(password):
         await record_verification_failure(
             request, session, identity, action=PASSWORD_VERIFY_ACTION, user=user_or_redirect
         )
         flash("Incorrect password.", FlashCategory.DANGER)
-        return RedirectResponse(
-            url=problem_set_list_url(request, class_id=class_id, page=page, sort=sort, direction=direction),
-            status_code=303,
-        )
+        return RedirectResponse(url=list_url, status_code=303)
     await reset_verification_throttle(request, identity)
     try:
         await arena_problem_set_service.delete_problem_set(
@@ -530,7 +467,4 @@ async def class_problem_set_delete(
     except (ArenaProblemSetNotFoundError, ArenaProblemSetPermissionError) as exc:
         await session.rollback()
         raise HTTPException(status_code=403, detail="Forbidden") from exc
-    return RedirectResponse(
-        url=problem_set_list_url(request, class_id=class_id, page=page, sort=sort, direction=direction),
-        status_code=303,
-    )
+    return RedirectResponse(url=list_url, status_code=303)

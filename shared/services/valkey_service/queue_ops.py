@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from typing import cast
 
 import valkey.asyncio as aivalkey
@@ -24,6 +25,7 @@ from shared.queue_schema import (
     CustomValidatorValidationJob,
     JudgeJob,
     MailJob,
+    MailJobState,
     ProfilingJob,
     SolutionTestJob,
     SubmissionEvent,
@@ -48,6 +50,16 @@ from shared.services.valkey_service.constants import (
     QUEUE_RESULTS_CHANNEL,
     QUEUE_SUBMISSIONS_CHANNEL,
 )
+from shared.services.valkey_service.mail_queue import (
+    REQUEUE_STALE_SCRIPT as _REQUEUE_STALE_MAIL_JOB_SCRIPT,
+)
+from shared.services.valkey_service.mail_queue import (
+    complete_mail_job_with_client as _complete_mail_job_script,
+)
+from shared.services.valkey_service.mail_queue import (
+    enqueue_mail_job_with_client as _enqueue_mail_job_script,
+)
+from shared.services.valkey_service.mail_queue import state_key as _mail_state_key
 
 logger = logging.getLogger(__name__)
 
@@ -537,56 +549,19 @@ end
 return nil
 """
 
-# Requeue-or-drop for one stale inflight job, in one atomic step so a crash
-# between "remove from inflight" and "push to pending" can never lose the job,
-# and a completion racing with the reaper can never resurrect a delivered
-# message: the job is only touched while it is still inflight and its hash
-# still exists. The hash keeps its original TTL -- a retry must not extend
-# the credential-at-rest bound.
-_REQUEUE_STALE_MAIL_JOB_SCRIPT = """
-local jid = ARGV[1]
-local max_requeues = tonumber(ARGV[2])
-if not redis.call("LPOS", KEYS[2], jid) then
-    redis.call("ZREM", KEYS[3], jid)
-    return "not_inflight"
-end
-if redis.call("EXISTS", KEYS[4]) == 0 then
-    redis.call("LREM", KEYS[2], 0, jid)
-    redis.call("ZREM", KEYS[3], jid)
-    return "expired"
-end
-local requeue_count = tonumber(redis.call("HGET", KEYS[4], "requeue_count") or "0") or 0
-if requeue_count >= max_requeues then
-    redis.call("DEL", KEYS[4])
-    redis.call("LREM", KEYS[2], 0, jid)
-    redis.call("ZREM", KEYS[3], jid)
-    return "dropped"
-end
-redis.call("HSET", KEYS[4], "requeue_count", requeue_count + 1)
-redis.call("LREM", KEYS[2], 0, jid)
-redis.call("ZREM", KEYS[3], jid)
-redis.call("LPUSH", KEYS[1], jid)
-return "requeued"
-"""
 
-
-async def enqueue_mail_job_with_client(client: aivalkey.Valkey, job: MailJob, *, ttl_seconds: int) -> None:
+async def enqueue_mail_job_with_client(client: aivalkey.Valkey, job: MailJob, *, ttl_seconds: int) -> str:
     """Store a MailJob hash (with a TTL) and push its job_id onto the mail pending queue.
 
     The TTL is the credential-at-rest bound: a rendered password that nobody
     delivered within ``ttl_seconds`` disappears from Valkey on its own, and the
-    worker drops a list entry whose hash is gone.
+    worker drops a list entry whose hash is gone. A job whose id the caller
+    supplied is deduplicated; see :mod:`shared.services.valkey_service.mail_queue`.
+
+    Returns:
+        ``"enqueued"`` or ``"duplicate"``.
     """
-    job_key = f"{QUEUE_MAIL_JOB_HASH_PREFIX}:{job.job_id}"
-    job_mapping = {
-        key: str(value).lower() if isinstance(value, bool) else str(value)
-        for key, value in job.model_dump(mode="python", exclude_none=True).items()
-    }
-    pipe = client.pipeline()
-    pipe.hset(job_key, mapping=job_mapping)
-    pipe.expire(job_key, ttl_seconds)
-    pipe.lpush(QUEUE_MAIL_PENDING_KEY, job.job_id)
-    await pipe.execute()
+    return await _enqueue_mail_job_script(client, job, ttl_seconds=ttl_seconds)
 
 
 async def dequeue_mail_job_id_with_client(client: aivalkey.Valkey) -> str | None:
@@ -622,13 +597,15 @@ async def requeue_stale_mail_job_with_client(client: aivalkey.Valkey, job_id: st
     """
     result = client.eval(
         _REQUEUE_STALE_MAIL_JOB_SCRIPT,
-        4,
+        5,
         QUEUE_MAIL_PENDING_KEY,
         QUEUE_MAIL_INFLIGHT_KEY,
         QUEUE_MAIL_INFLIGHT_TIMES_KEY,
         f"{QUEUE_MAIL_JOB_HASH_PREFIX}:{job_id}",
+        _mail_state_key(job_id),
         job_id,
         str(max_requeue_count),
+        repr(time.time()),
     )
     if asyncio.iscoroutine(result):
         result = await result
@@ -643,15 +620,15 @@ async def remove_from_mail_inflight_with_client(client: aivalkey.Valkey, job_id:
     await pipe.execute()
 
 
-async def complete_mail_job_with_client(client: aivalkey.Valkey, job_id: str) -> None:
-    """Atomically remove all Valkey state for a terminal mail job."""
-    job_key = f"{QUEUE_MAIL_JOB_HASH_PREFIX}:{job_id}"
-    pipe = client.pipeline(transaction=True)
-    pipe.lrem(QUEUE_MAIL_PENDING_KEY, 0, job_id)
-    pipe.lrem(QUEUE_MAIL_INFLIGHT_KEY, 0, job_id)
-    pipe.zrem(QUEUE_MAIL_INFLIGHT_TIMES_KEY, job_id)
-    pipe.delete(job_key)
-    await pipe.execute()
+async def complete_mail_job_with_client(
+    client: aivalkey.Valkey, job_id: str, state: MailJobState | None = None
+) -> None:
+    """Atomically remove all Valkey state for a terminal mail job.
+
+    ``state`` is recorded on the job's state record (when it has one) in the
+    same step, so a finished job stays answerable after its hash is gone.
+    """
+    await _complete_mail_job_script(client, job_id, state=state)
 
 
 async def get_stale_mail_job_ids_with_client(client: aivalkey.Valkey, stale_threshold_s: float) -> list[str]:
@@ -675,14 +652,13 @@ async def get_mail_job_hash_with_client(client: aivalkey.Valkey, job_id: str) ->
     }
 
 
-async def enqueue_mail_job(client_or_runtime: aivalkey.Valkey | object, job: MailJob, *, ttl_seconds: int) -> None:
-    """Enqueue one rendered email for the mailer worker."""
+async def enqueue_mail_job(client_or_runtime: aivalkey.Valkey | object, job: MailJob, *, ttl_seconds: int) -> str:
+    """Enqueue one rendered email for the mailer worker; ``"enqueued"`` or ``"duplicate"``."""
     from shared.services.valkey_service.runtime import ValkeyRuntime
 
     if isinstance(client_or_runtime, ValkeyRuntime):
-        await client_or_runtime.enqueue_mail_job(job, ttl_seconds=ttl_seconds)
-        return
-    await enqueue_mail_job_with_client(cast(aivalkey.Valkey, client_or_runtime), job, ttl_seconds=ttl_seconds)
+        return await client_or_runtime.enqueue_mail_job(job, ttl_seconds=ttl_seconds)
+    return await enqueue_mail_job_with_client(cast(aivalkey.Valkey, client_or_runtime), job, ttl_seconds=ttl_seconds)
 
 
 async def dequeue_mail_job_id(client_or_runtime: aivalkey.Valkey | object) -> str | None:
@@ -720,15 +696,17 @@ async def remove_from_mail_inflight(client_or_runtime: aivalkey.Valkey | object,
         logger.error(f"Failed to remove mail job '{job_id}' from inflight list: {str(exc)}")
 
 
-async def complete_mail_job(client_or_runtime: aivalkey.Valkey | object, job_id: str) -> None:
-    """Remove all Valkey state for a terminal mail job."""
+async def complete_mail_job(
+    client_or_runtime: aivalkey.Valkey | object, job_id: str, state: MailJobState | None = None
+) -> None:
+    """Remove all Valkey state for a terminal mail job, recording its final ``state``."""
     from shared.services.valkey_service.runtime import ValkeyRuntime
 
     if isinstance(client_or_runtime, ValkeyRuntime):
-        await client_or_runtime.complete_mail_job(job_id)
+        await client_or_runtime.complete_mail_job(job_id, state=state)
         return
     try:
-        await complete_mail_job_with_client(cast(aivalkey.Valkey, client_or_runtime), job_id)
+        await complete_mail_job_with_client(cast(aivalkey.Valkey, client_or_runtime), job_id, state)
     except Exception as exc:
         logger.error(f"Failed to complete mail job '{job_id}': {str(exc)}")
 

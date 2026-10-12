@@ -22,8 +22,7 @@
                     {{ render_icon(icon="list_alt") }}
                     Manage Problems
                 </h1>
-                <a href="{{ back_url }}#set-{{ problem_set.id }}"
-                   class="btn btn-secondary btn-sm">
+                <a href="{{ back_url }}" class="btn btn-secondary btn-sm">
                     {{ render_icon(icon="arrow_back") }}
                     Back to problem sets
                 </a>
@@ -57,6 +56,9 @@
                 <form method="post"
                       action="{{ request.url_for('arena_class_problem_set_update_schedule', class_id=class_detail.class_id, set_id=problem_set.id) }}"
                       class="arena-problem-set-schedule-form">
+                    {% with fields=nav_params %}
+                        {% include "classes/_nav_context_fields.html" %}
+                    {% endwith %}
                     <div class="row g-3 align-items-end">
                         <div class="col-12">
                             <label class="form-label" for="ps_description">Notes / description</label>
@@ -148,7 +150,7 @@
                                     <td class="arena-problem-feedback" data-label="Feedback">
                                         {% set n = non_ac_counts.get(row.problem_id, 0) %}
                                         {% if n > 0 %}
-                                            <a href="{{ request.url_for('arena_class_problem_set_batch_feedback', class_id=class_detail.class_id, set_id=problem_set.id, problem_id=row.problem_id) }}"
+                                            <a href="{{ request.url_for('arena_class_problem_set_batch_feedback', class_id=class_detail.class_id, set_id=problem_set.id, problem_id=row.problem_id).include_query_params(**nav_params) }}"
                                                class="btn arena-icon-button btn-sm text-primary"
                                                data-bs-toggle="tooltip"
                                                data-bs-container="body"
@@ -217,15 +219,9 @@
                 <form method="post"
                       action="{{ request.url_for('arena_class_problem_set_problem_add', class_id=class_detail.class_id, set_id=problem_set.id) }}"
                       class="arena-problem-set-add">
-                    <input type="hidden"
-                           name="page"
-                           value="{{ request.query_params.get('page', '1') }}">
-                    <input type="hidden"
-                           name="sort"
-                           value="{{ request.query_params.get('sort', 'deadline') }}">
-                    <input type="hidden"
-                           name="direction"
-                           value="{{ request.query_params.get('direction', 'desc') }}">
+                    {% with fields=nav_params %}
+                        {% include "classes/_nav_context_fields.html" %}
+                    {% endwith %}
                     <div data-problem-ref-list></div>
                     <h2 class="arena-problem-set-section-title">Add problems</h2>
                     <p class="arena-problem-set-section-copy">
@@ -277,6 +273,9 @@
                 <form method="post"
                       class="modal-content"
                       action="{{ request.url_for('arena_class_problem_set_reopen', class_id=class_detail.class_id, set_id=problem_set.id) }}">
+                    {% with fields=nav_params %}
+                        {% include "classes/_nav_context_fields.html" %}
+                    {% endwith %}
                     <div class="modal-header">
                         <h2 class="modal-title fs-5" id="problem-set-reopen-modal-label">Reopen problem set</h2>
                         <button type="button"
@@ -330,6 +329,9 @@
          aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
             <form method="post" class="modal-content" data-problem-remove-form>
+                {% with fields=nav_params %}
+                    {% include "classes/_nav_context_fields.html" %}
+                {% endwith %}
                 <div class="modal-header">
                     <h2 class="modal-title fs-5" id="problem-remove-modal-label">Remove problem</h2>
                     <button type="button"

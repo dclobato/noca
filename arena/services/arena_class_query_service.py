@@ -64,6 +64,8 @@ def normalize_class_sort(value: str | None, default: ClassSort = "name") -> Clas
     Returns:
         A valid ``ClassSort`` literal.
     """
+    if value == "name":
+        return "name"
     return "starts_on" if value == "starts_on" else default
 
 
@@ -77,6 +79,8 @@ def normalize_sort_dir(value: str | None, default: SortDir = "asc") -> SortDir:
     Returns:
         A valid ``SortDir`` literal.
     """
+    if value == "asc":
+        return "asc"
     return "desc" if value == "desc" else default
 
 

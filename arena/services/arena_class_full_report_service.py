@@ -22,6 +22,12 @@ verdict per submission taken from its active judgment, and only for problems the
 set currently contains. The total is the per-set rates weighted by problem count,
 which is simply the student's accepted problems over every problem in the report.
 
+Those same submissions are also counted per verdict, a *submission* statistic that
+answers a different question from the AC *problem* statistic. That block is built
+by ``arena_class_verdict_report_service``, which owns its three sources (live,
+frozen, absent) and the meaning of an empty cell; this service only carries the
+result next to the AC cells.
+
 All queries are batched across the whole class: adding a problem set or a student
 does not add a query. The caller owns the transaction boundary; nothing here
 writes.
@@ -38,6 +44,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_classes import ArenaClass
 from arena.models.arena_problem_sets import ArenaProblemSet
+from arena.services.arena_class_verdict_report_service import (
+    VerdictAverage,
+    VerdictReport,
+    VerdictStudentRow,
+    load_verdict_report,
+)
 from arena.services.arena_problem_set_report_service import best_verdict
 from arena.services.arena_problem_set_service import (
     ArenaProblemSetNotFoundError,
@@ -88,6 +100,7 @@ class FullReportStudentRow:
     user_id: str
     user_name: str
     cells: tuple[FullReportCell, ...]
+    verdicts: VerdictStudentRow
     total_ac_count: int
     total_problem_count: int
     total_rate: float | None
@@ -105,6 +118,8 @@ class ClassFullReport:
     total_problem_count: int
     set_average_rates: tuple[float | None, ...]
     class_average_rate: float | None
+    verdict_set_averages: tuple[VerdictAverage | None, ...]
+    verdict_total_average: VerdictAverage | None
     histogram_max: int = 0
     """Tallest bin across every set's histogram. The legend charts share it as a
     fixed y-axis maximum so their bar heights are comparable set to set rather
@@ -279,8 +294,9 @@ async def build_class_full_report(
         now: Reference time deciding which problem sets are already closed.
 
     Returns:
-        ClassFullReport: The legend columns, one row per active student, and the
-        per-set and class-wide averages. A class with no closed sets or no
+        ClassFullReport: The legend columns, one row per active student, the
+        per-set and class-wide AC averages, and the per-verdict submission
+        statistics of the same slices. A class with no closed sets or no
         students is a valid, empty report rather than an error.
 
     Raises:
@@ -298,6 +314,12 @@ async def build_class_full_report(
     counts, historical_set_ids = await _problem_counts(session, problem_sets)
     students = await _active_students(session, class_id)
     accepted = await _accepted_problem_counts(session, set_ids, historical_set_ids)
+    verdict_report: VerdictReport = await load_verdict_report(
+        session,
+        problem_sets=problem_sets,
+        frozen_history_set_ids=historical_set_ids,
+        student_ids=[user_id for user_id, _name, _avatar in students],
+    )
 
     columns = tuple(
         FullReportSetColumn(
@@ -322,6 +344,7 @@ async def build_class_full_report(
                 user_id=user_id,
                 user_name=user_name,
                 cells=cells,
+                verdicts=verdict_report.students[user_id],
                 total_ac_count=total_ac_count,
                 total_problem_count=total_problem_count,
                 total_rate=_rate(total_ac_count, total_problem_count),
@@ -355,5 +378,7 @@ async def build_class_full_report(
         total_problem_count=total_problem_count,
         set_average_rates=set_average_rates,
         class_average_rate=class_average_rate,
+        verdict_set_averages=verdict_report.set_averages,
+        verdict_total_average=verdict_report.total_average,
         histogram_max=max((max(column.histogram, default=0) for column in columns), default=0),
     )

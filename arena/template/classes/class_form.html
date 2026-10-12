@@ -28,15 +28,17 @@
                     {{ render_icon(icon="school") }}
                     {{ 'Edit class' if class_detail else 'Add new class' }}
                 </h1>
-                <a href="{{ request.url_for("arena_classes_manage") }}"
-                   class="btn btn-secondary btn-sm">
+                <a href="{{ cancel_url }}" class="btn btn-secondary btn-sm">
                     {{ render_icon(icon="arrow_back") }}
-                    Back to classes
+                    {{ 'Back to class' if class_detail else 'Back to classes' }}
                 </a>
             </header>
             <form method="post"
                   action="{{ request.url_for('arena_class_update', class_id=class_detail.class_id) if class_detail else request.url_for('arena_class_create') }}"
                   class="arena-class-form">
+                {% with fields=back_params %}
+                    {% include "classes/_nav_context_fields.html" %}
+                {% endwith %}
                 {% if errors or truncation_warning %}
                     <div class="arena-class-form-feedback">
                         {% for error in errors %}<div class="alert alert-danger py-2 small mb-2" role="alert">{{ error }}</div>{% endfor %}
@@ -162,8 +164,7 @@
                         {{ render_icon(icon="save") }}
                         {{ 'Apply and truncate problem sets' if truncation_warning else 'Save class' }}
                     </button>
-                    <a href="{{ request.url_for("arena_classes_manage") }}"
-                       class="btn btn-secondary btn-sm">Cancel</a>
+                    <a href="{{ cancel_url }}" class="btn btn-secondary btn-sm">Cancel</a>
                 </div>
             </form>
         </div>

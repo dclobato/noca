@@ -1,0 +1,146 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{#
+  Publication form of a class notice. The body uses the announcement editor: the form and textarea
+  carry the ids `announcement-editor.js` mounts on, and the vendor set is the one of
+  admin/announcement_form.html. The textarea has no `required` attribute because EasyMDE hides it;
+  the server validates the body. A published notice is permanent, hence the confirmation checkbox,
+  which the server enforces as well. The compulsory option puts the notice in the mandatory pop-up
+  of every recipient; the email option also sends it to the students active now, at most once per
+  interval for a teacher.
+#}
+{% extends "_base.html" %}
+{% from "_macros.html" import render_icon with context %}
+{% block title_suffix %}— New notice{% endblock %}
+{% block nav_classes %}active{% endblock %}
+{% block nav_classes_manage %}active{% endblock %}
+{% block extra_head %}
+    <link rel="stylesheet"
+          href="{{ request.url_for('static_vendor', path='easymde.min.css') }}">
+    <link rel="stylesheet"
+          href="{{ request.url_for('static_vendor', path='fontawesome-all.min.css') }}">
+    <link rel="stylesheet"
+          href="{{ request.url_for('static_vendor', path='katex.min.css') }}">
+{% endblock %}
+{% block content %}
+    <div class="container-fluid px-3 py-3">
+        <div class="arena-card mb-3">
+            <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
+                <h1 class="arena-card-title mb-0">
+                    {{ render_icon(icon="campaign") }}
+                    New notice — {{ class_detail.name }}
+                </h1>
+                <a href="{{ back_url }}" class="btn btn-secondary btn-sm">
+                    {{ render_icon(icon="arrow_back") }}
+                    Back to notice board
+                </a>
+            </div>
+            <form id="announcement-form" method="post" action="{{ create_url }}">
+                {% with fields=nav_params %}
+                    {% include "classes/_nav_context_fields.html" %}
+                {% endwith %}
+                {% if errors %}
+                    <div class="alert alert-danger" role="alert" id="announcement-form-errors">
+                        <ul class="mb-0">
+                            {% for message in errors %}<li>{{ message }}</li>{% endfor %}
+                        </ul>
+                    </div>
+                {% endif %}
+                <div class="mb-3">
+                    <label class="form-label" for="announcement-title">Title</label>
+                    <input type="text"
+                           class="form-control"
+                           id="announcement-title"
+                           name="title"
+                           value="{{ form.title }}"
+                           maxlength="{{ title_max_length }}"
+                           required
+                           autocomplete="off"
+                           {% if errors %}aria-describedby="announcement-form-errors"{% endif %}>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label" for="announcement-body-editor">Body (Markdown)</label>
+                    <textarea class="form-control"
+                              id="announcement-body-editor"
+                              name="body"
+                              rows="16">{{ form.body | e }}</textarea>
+                    <div class="form-text">
+                        Markdown with LaTeX, Mermaid diagrams and external links. Raw HTML and images are not allowed.
+                    </div>
+                </div>
+                <div class="mb-3">
+                    <div class="form-check">
+                        <input type="checkbox"
+                               class="form-check-input"
+                               id="announcement-required"
+                               name="required"
+                               value="on"
+                               aria-describedby="announcement-required-help"
+                               {% if form.required %}checked{% endif %}>
+                        <label class="form-check-label" for="announcement-required">Compulsory notice</label>
+                    </div>
+                    <div class="form-text" id="announcement-required-help">
+                        Every student of this class must acknowledge it in a pop-up before going on using the Arena,
+                        including students who join later and students removed after the publication.
+                    </div>
+                </div>
+                <div class="mb-3">
+                    <div class="form-check">
+                        <input type="checkbox"
+                               class="form-check-input"
+                               id="announcement-send-email"
+                               name="send_email"
+                               value="on"
+                               aria-describedby="announcement-send-email-help"
+                               {% if form.send_email %}checked{% endif %}>
+                        <label class="form-check-label" for="announcement-send-email">Also send by email</label>
+                    </div>
+                    <div class="form-text" id="announcement-send-email-help">
+                        Emails the notice to the students enrolled right now. Students who join later are not emailed,
+                        and an email never counts as having read or acknowledged the notice. To avoid flooding the
+                        class, you can publish with email once every {{ email_interval_hours }} hour(s) in this class.
+                    </div>
+                </div>
+                <div class="mb-3">
+                    <div class="form-check">
+                        <input type="checkbox"
+                               class="form-check-input"
+                               id="announcement-confirm-permanent"
+                               name="confirm_permanent"
+                               value="on"
+                               required
+                               aria-describedby="announcement-confirm-permanent-help"
+                               {% if form.confirm_permanent %}checked{% endif %}>
+                        <label class="form-check-label" for="announcement-confirm-permanent">{{ permanence_statement }}</label>
+                    </div>
+                    <div class="form-text" id="announcement-confirm-permanent-help">
+                        Every student of this class will be able to read it, including students who join later.
+                        To correct a published notice, publish another one.
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap gap-2">
+                    <button type="submit" class="btn btn-primary">
+                        {{ render_icon(icon="publish") }}
+                        Publish
+                    </button>
+                    <a href="{{ back_url }}" class="btn btn-outline-secondary">Cancel</a>
+                </div>
+            </form>
+        </div>
+    </div>
+{% endblock %}
+{% block extra_script %}
+    <script src="{{ request.url_for('static_vendor', path='marked.min.js') }}"></script>
+    <script src="{{ request.url_for('static_vendor', path='purify.min.js') }}"></script>
+    <script src="{{ request.url_for('static_vendor', path='katex.min.js') }}"></script>
+    <script src="{{ request.url_for('static_vendor', path='auto-render.min.js') }}"></script>
+    <script src="{{ request.url_for('static_vendor', path='mermaid.tiny.min.js') }}"></script>
+    <script src="{{ request.url_for('static_vendor', path='easymde.min.js') }}"></script>
+    <script src="{{ request.url_for('static_shared_js', path='problem-statement-editor-core.js') }}?v={{ app_version }}"></script>
+    <script src="{{ request.url_for('static_shared_js', path='announcement-editor.js') }}?v={{ app_version }}"></script>
+{% endblock %}

@@ -1,0 +1,79 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{# Basic-data tab of the class management page: read-only class data and the entry to the edit form. #}
+{% from "_macros.html" import render_icon with context %}
+<section class="arena-class-manage-details"
+         aria-labelledby="class-manage-details-heading">
+    <div class="arena-class-manage-details-header">
+        <h2 class="arena-class-manage-section-title"
+            id="class-manage-details-heading">Basic data</h2>
+        <a href="{{ request.url_for('arena_class_edit', class_id=class_detail.class_id).include_query_params(**back_params) }}"
+           class="btn btn-primary btn-sm">
+            {{ render_icon(icon="edit") }}
+            Edit
+        </a>
+    </div>
+    <dl class="arena-class-manage-details-list">
+        <div class="arena-class-manage-details-wide">
+            <dt>Name</dt>
+            <dd>
+                {{ class_detail.name }}
+            </dd>
+        </div>
+        <div class="arena-class-manage-details-wide">
+            <dt>Description</dt>
+            <dd class="arena-class-manage-description">
+                {{ class_detail.description or "No description." }}
+            </dd>
+        </div>
+        <div>
+            <dt>Period</dt>
+            <dd>
+                <time datetime="{{ class_detail.starts_on.isoformat() }}">{{ class_detail.starts_on.isoformat() }}</time>
+                <span aria-hidden="true">–</span>
+                <time datetime="{{ class_detail.finishes_on.isoformat() }}">{{ class_detail.finishes_on.isoformat() }}</time>
+            </dd>
+        </div>
+        <div>
+            <dt>Status</dt>
+            <dd>
+                {% if class_detail.is_upcoming %}
+                    <span class="badge text-info-emphasis bg-info-subtle border border-info-subtle arena-class-status">Upcoming</span>
+                {% elif class_detail.is_running %}
+                    <span class="badge text-success-emphasis bg-success-subtle border border-success-subtle arena-class-status">Running</span>
+                {% else %}
+                    <span class="badge text-secondary-emphasis bg-secondary-subtle border border-secondary-subtle arena-class-status">Ended</span>
+                {% endif %}
+            </dd>
+        </div>
+        <div>
+            <dt>Assigned teacher</dt>
+            <dd>
+                {{ class_detail.teacher_name }}
+            </dd>
+        </div>
+        <div>
+            <dt>Affiliation</dt>
+            <dd>
+                {{ class_detail.teacher_affiliation or "No affiliation" }}
+            </dd>
+        </div>
+        <div>
+            <dt>Self registration</dt>
+            <dd>
+                {{ "Allowed" if class_detail.allow_self_registration else "Not allowed" }}
+            </dd>
+        </div>
+        <div>
+            <dt>Students</dt>
+            <dd>
+                {{ class_detail.member_count }}
+            </dd>
+        </div>
+    </dl>
+</section>

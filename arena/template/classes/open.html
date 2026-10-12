@@ -12,7 +12,7 @@
 {% block nav_classes_open %}active{% endblock %}
 {% macro sort_link(label, field, current_sort, current_dir) %}
     {% set next_dir = 'desc' if current_sort == field and current_dir == 'asc' else 'asc' %}
-    <a href="{{ request.url.include_query_params(sort=field, dir=next_dir, page=1) }}"
+    <a href="{{ request.url.include_query_params(sort=field, direction=next_dir, page=1) }}"
        class="arena-sort-link d-flex align-items-center gap-1">
         {{ label }}
         {% if current_sort == field and current_dir == 'asc' %}
@@ -63,7 +63,7 @@
                     </div>
                 </div>
                 <input type="hidden" name="sort" value="{{ sort }}">
-                <input type="hidden" name="dir" value="{{ dir }}">
+                <input type="hidden" name="direction" value="{{ direction }}">
                 {% include "_partials/filter_submit_button.html" %}
                 {% set _filters_active = search or teacher_id %}
                 {% with clear_url=request.url_for("arena_classes_open"),
@@ -88,11 +88,11 @@
                     <thead>
                         <tr>
                             <th scope="col" class="arena-class-name">
-                                {% set class_name_sort_link = sort_link("Class name", "name", sort, dir) %}
+                                {% set class_name_sort_link = sort_link("Class name", "name", sort, direction) %}
                                 {{ class_name_sort_link }}
                             </th>
                             <th scope="col" class="arena-class-teacher">Assigned teacher</th>
-                            <th scope="col" class="arena-class-date">{{ sort_link("Start date", "starts_on", sort, dir) }}</th>
+                            <th scope="col" class="arena-class-date">{{ sort_link("Start date", "starts_on", sort, direction) }}</th>
                             <th scope="col" class="arena-class-date">End date</th>
                         </tr>
                     </thead>

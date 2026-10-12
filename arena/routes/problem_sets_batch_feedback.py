@@ -18,7 +18,12 @@ from arena.dependencies.auth import get_current_arena_user
 from arena.models.arena_problem_sets import ArenaProblemSet
 from arena.models.arena_problems import ArenaProblem
 from arena.models.arena_users import ArenaUser
-from arena.routes.class_route_guards import html, require_problem_set_manager
+from arena.routes.class_route_guards import (
+    html,
+    problem_set_manage_url,
+    read_nav_context,
+    require_problem_set_manager,
+)
 from arena.services import arena_batch_feedback_service
 from arena.services.arena_problem_set_service import (
     ArenaProblemSetNotFoundError,
@@ -74,6 +79,7 @@ async def class_problem_set_batch_feedback(
     except ArenaProblemSetPermissionError as exc:
         raise HTTPException(status_code=403, detail="Forbidden") from exc
     templates = request.app.state.arena_templates
+    nav_context = await read_nav_context(request)
     return html(
         templates.TemplateResponse(
             request,
@@ -84,6 +90,8 @@ async def class_problem_set_batch_feedback(
                 "class_id": class_id,
                 "set_id": set_id,
                 "data": data,
+                "back_url": problem_set_manage_url(request, class_id=class_id, set_id=set_id, context=nav_context),
+                "nav_params": nav_context.params(),
             },
         )
     )
@@ -113,12 +121,8 @@ async def class_problem_set_batch_feedback_submit(
         return user_or_redirect
     await _require_set_in_class(session, class_id=class_id, set_id=set_id)
 
-    redirect_url = str(
-        request.url_for(
-            "arena_class_problem_set_manage",
-            class_id=class_id,
-            set_id=set_id,
-        )
+    redirect_url = problem_set_manage_url(
+        request, class_id=class_id, set_id=set_id, context=await read_nav_context(request)
     )
 
     form = await request.form()

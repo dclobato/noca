@@ -6,8 +6,9 @@
 
 """Administrator-only reopening of a closed Arena problem set.
 
-Closing a set freezes it in four snapshot tables and stamps
-``arena_problem_sets.membership_frozen_at``. Extending the deadline alone would
+Closing a set freezes it in five snapshot tables and stamps
+``arena_problem_sets.membership_frozen_at`` plus
+``arena_problem_sets.verdict_counts_frozen_at``. Extending the deadline alone would
 leave reports reading that frozen history while the set accepts new submissions,
 so reopening discards the snapshots, clears the freeze, and stores the new
 deadline in one transaction. The next closure snapshots the then-current state.
@@ -39,6 +40,7 @@ from shared.db_schema.arena import (
     arena_problem_set_problems,
     arena_problem_set_result_snapshots,
     arena_problem_set_user_snapshots,
+    arena_problem_set_verdict_count_snapshots,
     arena_problem_sets,
 )
 from shared.enumerations import ArenaRole
@@ -46,6 +48,7 @@ from shared.services.arena_account_lifecycle import lock_arena_derived_data
 
 # Delete order: children before the membership rows they describe.
 _SNAPSHOT_TABLES = (
+    ("verdict_counts", arena_problem_set_verdict_count_snapshots),
     ("result", arena_problem_set_result_snapshots),
     ("problem", arena_problem_set_problem_snapshots),
     ("user", arena_problem_set_user_snapshots),
@@ -166,7 +169,12 @@ async def reopen_problem_set(
     await session.execute(
         update(arena_problem_sets)
         .where(arena_problem_sets.c.id == set_id)
-        .values(deadline=deadline_utc, membership_frozen_at=None, updated_at=now_utc)
+        .values(
+            deadline=deadline_utc,
+            membership_frozen_at=None,
+            verdict_counts_frozen_at=None,
+            updated_at=now_utc,
+        )
     )
     # ALMOST_LATE depends on the deadline; the incremental pass never revokes badges.
     await session.execute(update(arena_badge_cycle_state).values(last_reconciled_at=None))

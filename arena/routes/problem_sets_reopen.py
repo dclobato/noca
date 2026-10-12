@@ -20,6 +20,7 @@ from arena.database import get_db
 from arena.dependencies.admin import require_arena_admin
 from arena.models.arena_problem_sets import ArenaProblemSet
 from arena.models.arena_users import ArenaUser
+from arena.routes.class_route_guards import problem_set_manage_url, read_nav_context
 from arena.services.arena_problem_set_reopen_service import reopen_problem_set
 from arena.services.arena_problem_set_service import (
     ArenaProblemSetNotFoundError,
@@ -52,7 +53,9 @@ async def class_problem_set_reopen(
     problem_set = await session.get(ArenaProblemSet, set_id)
     if problem_set is None or problem_set.class_id != class_id:
         raise HTTPException(status_code=404, detail="Problem set not found")
-    manage_url = str(request.url_for("arena_class_problem_set_manage", class_id=class_id, set_id=set_id))
+    manage_url = problem_set_manage_url(
+        request, class_id=class_id, set_id=set_id, context=await read_nav_context(request)
+    )
     reason_text = reason.strip()
     try:
         if not reason_text or len(reason_text) > _MAX_REASON_LENGTH:

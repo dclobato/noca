@@ -27,7 +27,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 
-from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_classes import ArenaClass
@@ -41,7 +41,7 @@ from shared.db_schema.arena import (
 )
 from shared.enumerations import ArenaRole, Verdict
 from shared.services.arena_account_lifecycle import lock_arena_derived_data
-from shared.services.arena_query_helpers import active_arena_judgment_subquery, active_class_members_subquery
+from shared.services.arena_query_helpers import active_class_members_subquery, set_tied_submissions_join
 
 
 class ArenaProblemSetServiceError(Exception):
@@ -670,7 +670,6 @@ async def set_tied_verdicts_for_sets(
     """
     if not set_ids:
         return {}
-    active_j = active_arena_judgment_subquery()
     rows = await session.execute(
         select(
             arena_submissions.c.problem_set_id,
@@ -678,26 +677,7 @@ async def set_tied_verdicts_for_sets(
             arena_submissions.c.problem_id,
             arena_submission_judgments.c.final_verdict,
         )
-        .select_from(
-            arena_submissions.join(
-                arena_problem_set_problems,
-                and_(
-                    arena_problem_set_problems.c.problem_set_id == arena_submissions.c.problem_set_id,
-                    arena_problem_set_problems.c.problem_id == arena_submissions.c.problem_id,
-                ),
-            )
-            .outerjoin(
-                active_j,
-                active_j.c.submission_id == arena_submissions.c.id,
-            )
-            .outerjoin(
-                arena_submission_judgments,
-                and_(
-                    arena_submission_judgments.c.submission_id == arena_submissions.c.id,
-                    arena_submission_judgments.c.created_at == active_j.c.max_created_at,
-                ),
-            )
-        )
+        .select_from(set_tied_submissions_join())
         .where(arena_submissions.c.problem_set_id.in_(set_ids))
     )
     grouped: dict[tuple[str, str, str], list[str | None]] = {}

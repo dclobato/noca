@@ -1,0 +1,169 @@
+/*
+ * NOCA -- Next Online Contest Administrator
+ * Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ */
+
+/* ============================================================
+   Class management page (tabbed)
+   ============================================================ */
+.arena-class-manage-page {
+    max-width: var(--arena-max-width);
+    margin-inline: auto;
+}
+
+.arena-class-manage-card {
+    padding: 0;
+}
+
+.arena-class-manage-header {
+    gap: var(--arena-space-md);
+    padding: var(--arena-space-md) var(--arena-gutter);
+}
+
+.arena-class-manage-header .arena-card-title {
+    min-width: 0;
+    padding-bottom: 0;
+    overflow-wrap: anywhere;
+    border-bottom: 0;
+}
+
+.arena-class-manage-nav {
+    padding-inline: var(--arena-gutter);
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-bottom: 1px solid var(--arena-outline-variant);
+    scrollbar-width: thin;
+}
+
+.arena-class-manage-tabs {
+    flex-wrap: nowrap;
+    gap: 0.25rem;
+    border-bottom: 0;
+}
+
+.arena-class-manage-tabs .nav-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-height: 2.75rem;
+    margin-bottom: 0;
+    color: var(--arena-on-surface-variant);
+    white-space: nowrap;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+}
+
+.arena-class-manage-tabs .nav-link .material-symbols-outlined {
+    font-size: 1.125rem;
+}
+
+.arena-class-manage-tabs .nav-link:hover {
+    color: var(--arena-primary);
+}
+
+.arena-class-manage-tabs .nav-link.active {
+    color: var(--arena-primary);
+    font-weight: 600;
+    background-color: transparent;
+    border-bottom-color: var(--arena-primary);
+}
+
+.arena-class-manage-section-title {
+    margin: 0;
+    font-size: 1rem;
+    line-height: 1.4;
+}
+
+.arena-class-manage-details,
+.arena-class-manage-board {
+    padding: var(--arena-gutter);
+}
+
+.arena-class-manage-details-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--arena-space-sm);
+    margin-bottom: var(--arena-space-md);
+}
+
+.arena-class-manage-details-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--arena-space-md) var(--arena-space-lg);
+    margin: 0;
+}
+
+.arena-class-manage-details-list > div {
+    min-width: 0;
+}
+
+.arena-class-manage-details-wide {
+    grid-column: 1 / -1;
+}
+
+.arena-class-manage-details-list dt {
+    color: var(--arena-on-surface-variant);
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    line-height: 1.1;
+    text-transform: uppercase;
+}
+
+.arena-class-manage-details-list dd {
+    margin: 0.2rem 0 0;
+    overflow-wrap: anywhere;
+}
+
+.arena-class-manage-description {
+    white-space: pre-line;
+}
+
+.arena-class-manage-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.35rem;
+    padding: var(--arena-space-lg) var(--arena-space-md);
+    color: var(--arena-on-surface-variant);
+    text-align: center;
+}
+
+.arena-class-manage-empty .material-symbols-outlined {
+    color: var(--arena-outline);
+    font-size: 2rem;
+}
+
+.arena-class-manage-empty strong {
+    color: var(--arena-on-surface);
+    font-family: 'Public Sans', sans-serif;
+    font-size: 1rem;
+}
+
+@media (max-width: 575.98px) {
+    .arena-class-manage-card {
+        border-inline: 0;
+        border-radius: 0;
+    }
+
+    .arena-class-manage-header,
+    .arena-class-manage-nav,
+    .arena-class-manage-details,
+    .arena-class-manage-board {
+        padding-inline: var(--arena-space-md);
+    }
+
+    .arena-class-manage-header > .btn {
+        width: 100%;
+    }
+
+    .arena-class-manage-details-list {
+        grid-template-columns: 1fr;
+    }
+}

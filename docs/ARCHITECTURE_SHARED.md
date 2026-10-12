@@ -32,8 +32,12 @@ Arena's explicit closure route and the standalone rating worker both need to
 freeze the same self-contained assignment history. The schema-only writer lives
 in `shared.services.arena_problem_set_snapshots`, so the rating package does not
 import Arena. It takes the global `arena:derived-data` advisory lock before the
-problem-set row lock and writes membership, best-verdict, accepted-rating, and
-total-rating rows in the caller's transaction. The single-replica rating worker
+problem-set row lock and writes membership, best-verdict, accepted-rating,
+total-rating, and per-verdict submission-count rows in the caller's transaction.
+Counts and best verdicts use the same active-judgment read. The count rows
+reference frozen membership keys, so problem purge preserves them, and
+`verdict_counts_frozen_at` distinguishes an empty count snapshot from unavailable
+historical counts. The single-replica rating worker
 runs the due-set pass before each problem-rating recomputation; Arena retains
 the authorization and presentation wrappers.
 
@@ -58,9 +62,12 @@ account that wrote it is gone. The body is statement-grade Markdown, authored
 with the same editor as a problem statement and validated by the same sanitizer,
 with exactly one difference: external links are allowed (`allow_links`). The
 `required` flag lands with the table so the Arena slice can mark an announcement
-as one every user must acknowledge; Web never sets it. A handful of inserts a
-month makes this a low-churn reference table on the server-wide autovacuum
-defaults. See [SHARED_SERVICES.md](SHARED_SERVICES.md) for the service contract.
+as one users activated before publication must acknowledge; missing activation
+dates don't create compulsory history. Web never sets it, and both boards keep
+their complete domain-scoped history available for voluntary reading. A handful
+of inserts a month makes this a low-churn reference table on the server-wide
+autovacuum defaults. See [SHARED_SERVICES.md](SHARED_SERVICES.md) for the service
+contract.
 
 ## Problem model
 

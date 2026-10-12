@@ -31,12 +31,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_user_google_identity import ArenaUserGoogleIdentity
 from arena.models.arena_users import ArenaUser
-from arena.services import google_identity_service, user_registration_service
+from arena.services import google_identity_service, user_name_service, user_registration_service
 from arena.services.disposable_email_service import DisposableEmailService
 from arena.services.google_oauth_service import GoogleIdentityClaims
 from arena.services.user_service import UserOperationStatus, UserServiceResult
 from shared.age_check import AgeStatus, check_age
 from shared.db_schema.arena import arena_users as arena_users_table
+from shared.services.arena_account_lifecycle import lock_arena_user
 from shared.services.email_service import EmailService
 from shared.services.email_validation import EmailValidationService
 
@@ -59,13 +60,9 @@ def _display_name(claims: GoogleIdentityClaims) -> str:
         claims: Verified Google claims.
 
     Returns:
-        str: A non-empty display name.
+        str: A non-empty display name that fits ``arena_users.nome``.
     """
-    if claims.name:
-        return claims.name.strip()[:180]
-    if claims.email:
-        return claims.email.split("@", 1)[0][:180]
-    return "Arena user"
+    return user_name_service.signup_name(claims.name, claims.email)
 
 
 async def create_google_first_account(
@@ -213,6 +210,9 @@ async def transfer_pending_signup_identity(
     mapping cascades through relationships the async session cannot lazily load;
     the database cascades take the orphan's satellites with it.
 
+    The stored Google name travels with the identity, but the receiving account
+    keeps its own name and starts with Google not selected as the name source.
+
     Args:
         session: Active async database session; the caller commits.
         orphan: The never-completed Google-first account.
@@ -237,10 +237,13 @@ async def transfer_pending_signup_identity(
         sub=identity.google_sub,
         email=identity.google_email,
         email_verified=identity.google_email_verified,
-        name=None,
+        name=identity.google_name,
         picture=identity.google_picture_url,
     )
     orphan_id = orphan.id
+    # Two accounts are written, so both are locked in one consistent order.
+    for locked_id in sorted((orphan_id, user_id)):
+        await lock_arena_user(session, locked_id)
     # The subject's UNIQUE constraint means the orphan's row must be gone before
     # the same subject can be inserted under the real account.
     await google_identity_service.unlink_identity(session, identity)

@@ -9,66 +9,10 @@
 /* ============================================================
    Class member management
    ============================================================ */
-.arena-class-members-page {
-    max-width: var(--arena-max-width);
-    margin-inline: auto;
-}
-
-.arena-class-members-card {
-    padding: 0;
-}
-
-.arena-class-members-header {
-    gap: var(--arena-space-md);
-    padding: var(--arena-space-md) var(--arena-gutter);
-    border-bottom: 1px solid var(--arena-outline-variant);
-}
-
-.arena-class-members-header .arena-card-title {
-    padding-bottom: 0;
-    border-bottom: 0;
-}
-
-.arena-class-members-context {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--arena-space-sm) var(--arena-space-lg);
-    padding: var(--arena-space-md) var(--arena-gutter);
-}
-
-.arena-class-members-name {
-    margin: 0;
-    overflow-wrap: anywhere;
-    font-family: 'Public Sans', sans-serif;
-    font-size: 1.25rem;
-    font-weight: 600;
-}
-
-.arena-class-members-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--arena-space-sm) var(--arena-space-md);
-    color: var(--arena-on-surface-variant);
-    font-size: 0.875rem;
-}
-
-.arena-class-members-meta > span {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-}
-
-.arena-class-members-meta .material-symbols-outlined {
-    color: var(--arena-outline);
-    font-size: 1rem;
-}
-
 .arena-class-members-add {
     padding: var(--arena-gutter);
     background-color: var(--arena-surface-container-low);
-    border-block: 1px solid var(--arena-outline-variant);
+    border-bottom: 1px solid var(--arena-outline-variant);
 }
 
 .arena-class-members-section-title {
@@ -273,19 +217,11 @@
 }
 
 @media (max-width: 575.98px) {
-    .arena-class-members-card {
-        border-inline: 0;
-        border-radius: 0;
-    }
-
-    .arena-class-members-header,
-    .arena-class-members-context,
     .arena-class-members-add,
     .arena-class-members-roster {
         padding-inline: var(--arena-space-md);
     }
 
-    .arena-class-members-header > .btn,
     .arena-class-members-add-controls > .btn {
         width: 100%;
     }

@@ -1,0 +1,11 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{# Hidden fields that carry the class navigation context through a POST. Pass the mapping as `fields`. #}
+{% for field_name, field_value in fields.items() %}
+    <input type="hidden" name="{{ field_name }}" value="{{ field_value }}">
+{% endfor %}

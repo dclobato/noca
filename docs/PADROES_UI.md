@@ -7,6 +7,7 @@ Este documento descreve padrões de UI e boilerplates reutilizáveis usados no p
 - [Admin List Page](#admin-list-page)
 - [Paginação](#paginação)
 - [Linhas de tabela clicáveis](#linhas-de-tabela-clicáveis)
+- [Página de gerenciamento em abas (`tab=`)](#página-de-gerenciamento-em-abas-tab)
 - [Card de ação no dashboard (POST)](#card-de-ação-no-dashboard-post)
 - [Coluna de Tabela Ordenável (sort_by)](#coluna-de-tabela-ordenável-sort_by)
 - [Combobox de sugestões (nunca `<datalist>`)](#combobox-de-sugestões-nunca-datalist)
@@ -250,6 +251,13 @@ depois (margem padrão `mt-2`):
   com `--arena-on-primary` no texto. Não use o azul padrão do Bootstrap.
 - Renderizar sempre a mesma paginação acima e abaixo da tabela (somente `nav_margin` muda).
 
+### URL base diferente da requisição
+
+Por padrão o partial monta os links a partir de `request.url`. Quando a página pode
+ser renderizada por uma requisição cuja URL não é a da lista (por exemplo, um `POST`
+recusado que devolve a própria página com o erro), passe `pagination_base_url` com um
+objeto `URL` da lista. Os links de ordenação da mesma página devem partir da mesma URL.
+
 ### Casos especiais (perfil)
 
 As abas do perfil que combinam `tab=` + filtros usam partials dedicados que codificam esse
@@ -266,7 +274,7 @@ Ambos aceitam `nav_margin` (default vazio).
 |---|---|
 | `arena/template/admin/user_list.html` | Inline genérico (`page`) |
 | `arena/template/ranking/users.html` | Ranking |
-| `arena/template/classes/class_list.html` | Três abas, três `page_param` |
+| `arena/template/classes/_manage_tab_students.html` | Aba de página em abas; usa `pagination_base_url` |
 | `arena/template/users/_submissions_list.html` | Partial dedicado com filtros |
 
 ---
@@ -326,6 +334,84 @@ Siga estas regras para manter a navegação previsível e acessível:
 - `arena/template/problems/problem_list.html`
 - `arena/template/classes/registered.html`
 - `arena/template/ranking/users.html`
+
+---
+
+## Página de gerenciamento em abas (`tab=`)
+
+Use este padrão quando um recurso concentra várias áreas de gerenciamento, cada uma
+com lista própria. A referência é a página de gerenciamento da disciplina
+(`arena/routes/classes_manage.py`, `arena/template/classes/class_manage.html`).
+
+### Regras
+
+As abas são links comuns e a aba ativa é renderizada no servidor.
+
+- A aba ativa vem de `tab=` na URL. Valor ausente ou desconhecido abre a aba padrão,
+  sem redirect e sem erro. A aba padrão não aparece na URL.
+- Só a aba ativa é consultada e incluída no HTML. Assim, a linha destacada por
+  `highlight-row.js` está sempre visível, e os assets de uma aba (Flatpickr, scripts de
+  página) só carregam quando ela está ativa.
+- Cada aba é um partial só de conteúdo e modais (`_manage_tab_<nome>.html`), sem
+  `extends`, cabeçalho de página ou blocos de assets. O template da página é o único
+  documento base.
+- A navegação usa `nav nav-tabs` com `aria-current="page"` na aba ativa. Em tela
+  estreita, a faixa de abas rola na horizontal em vez de quebrar linha.
+- Não use as abas JavaScript do Bootstrap (`data-bs-toggle="tab"`) neste padrão.
+
+### Contrato de estado
+
+Dois estados convivem na URL e não podem se sobrepor.
+
+| Parâmetro | Responsabilidade |
+|---|---|
+| `tab` | Aba ativa. |
+| `page`, `sort`, `direction` | Paginação e ordenação da lista da aba ativa. |
+| `back_page`, `back_search`, `back_sort`, `back_direction` | Estado da lista pai, de onde o usuário veio. Não controlam as listas das abas. |
+
+- Os links de troca de aba levam apenas `tab` e os `back_*`. A paginação e a ordenação
+  da aba anterior são descartadas.
+- O botão de voltar converte os `back_*` em `page`, `search`, `sort` e `direction` da
+  lista pai e acrescenta o fragmento da linha (`#class-{id}`).
+- Formulários enviam o contexto em campos ocultos
+  (`classes/_nav_context_fields.html`). As rotas `POST` o leem e o devolvem no
+  redirect e nas re-renderizações de erro.
+- Monte as URLs com os helpers de `arena/routes/class_route_guards.py`
+  (`ClassNavContext`, `class_manage_url`, `with_nav_context`). Eles codificam os
+  valores e omitem os parâmetros com valor padrão.
+- O parâmetro de direção se chama `direction` em todo o fluxo de disciplinas e problem
+  sets, nas URLs e nos campos de formulário.
+
+### URLs antigas
+
+Quando uma tela vira aba, o `GET` antigo permanece como redirect 303 para a aba
+correspondente, depois de aplicar a mesma autorização. O redirect preserva a query e
+não define fragmento: o servidor não recebe `#...`, e o navegador reaplica o fragmento
+original ao destino.
+
+### Barra de abas compartilhada
+
+A faixa de abas tem uma única implementação: o partial
+`arena/template/classes/_class_tabs.html`, estilizado pelas classes
+`arena-class-manage-nav` e `arena-class-manage-tabs` de
+`arena/static/css/arena/_class-manage.css`. Não copie a marcação nem crie outro
+conjunto de regras de abas.
+
+- A rota entrega `tabs` (lista de `key`, `label`, `icon`, `url`) e `active_tab`. O
+  template define `tabs_label`, o `aria-label` da navegação, ao incluir o partial.
+- Use o mesmo nome de aba para o mesmo conteúdo em páginas diferentes (`board`,
+  `problem-sets`).
+
+A página da disciplina na visão do aluno (`arena/routes/classes_detail.py`,
+`arena/template/classes/class_detail.html`) usa o mesmo padrão, sem listas paginadas
+e sem `back_*`:
+
+- O cabeçalho e os dados básicos ficam acima das abas e se repetem em todas elas.
+- Os partials de aba se chamam `_detail_tab_<nome>.html`, e as URLs vêm de
+  `class_detail_url`.
+- Quem pode abrir a página sem poder ler o conteúdo vê as abas, e cada uma mostra só
+  a nota de acesso (`_detail_access_note.html`). A decisão é do servidor, que não
+  consulta o conteúdo nesse caso.
 
 ---
 
@@ -416,7 +502,7 @@ Usado por `arena/template/admin/problem_list.html` e pelos exemplos novos abaixo
 (`web/template/contest/clarifications_list.html`, `web/template/contest/runs_list.html`).
 
 **B) Dois parâmetros separados `sort` + `direction`**
-Usado por `arena/template/classes/problem_set_list.html`,
+Usado por `arena/template/classes/_manage_tab_problem_sets.html`,
 `arena/template/classes/*` e `arena/template/admin/_user_login_history.html`
 (este último com nomes de campo prefixados, ex. `login_sort_dir`, para não colidir
 com outros `sort`/`direction` da mesma página com múltiplas tabelas).
@@ -582,7 +668,7 @@ cada módulo tem tokens de cor próprios):
 | `arena/template/admin/problem_list.html` | A (`sort_by`) | Referência original da variação A |
 | `web/template/contest/clarifications_list.html` | A (`sort_by`), via macro `sort_link` | Ordena por Time / Problem, tie-break por tempo |
 | `web/template/contest/runs_list.html` | A (`sort_by`), via macro `sort_link` | Idem, preserva `sort_by` no `hx-get` de polling |
-| `arena/template/classes/problem_set_list.html` | B (`sort`/`direction`) | Macro `sort_link` local ao template (não compartilhado) |
+| `arena/template/classes/_manage_tab_problem_sets.html` | B (`sort`/`direction`) | Macro `sort_link` local ao template (não compartilhado) |
 | `arena/template/admin/_user_login_history.html` | B, prefixado (`login_sort_dir`) | Evita colisão com outra tabela/aba na mesma página |
 
 ### Checklist de Implementação

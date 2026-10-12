@@ -8,7 +8,7 @@
 {% extends "_base.html" %}
 {% from "_macros.html" import render_icon, render_avatar with context %}
 {% macro student_report_link(row) %}
-    <a href="{{ request.url_for('arena_class_problem_set_report_student', class_id=class_id, set_id=report.set_id, user_id=row.user_id) }}"
+    <a href="{{ request.url_for('arena_class_problem_set_report_student', class_id=class_id, set_id=report.set_id, user_id=row.user_id).include_query_params(**nav_params) }}"
        class="arena-report-student-link">
         {{ render_avatar(row.user_id, request.url_for('arena_user_avatar_by_id', user_id=row.user_id) ~ '?v=' ~ row.avatar_revision, img_class="rounded-circle object-fit-cover flex-shrink-0") }}
         <span>{{ row.user_name }}</span>
@@ -25,8 +25,7 @@
                     {{ render_icon(icon="table_view") }}
                     Problem Set Report
                 </h1>
-                <a href="{{ back_url }}#set-{{ report.set_id }}"
-                   class="btn btn-secondary btn-sm">
+                <a href="{{ back_url }}" class="btn btn-secondary btn-sm">
                     {{ render_icon(icon="arrow_back") }}
                     Return to problem sets list
                 </a>

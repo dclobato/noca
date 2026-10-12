@@ -26,7 +26,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from arena.database import get_db
 from arena.dependencies.admin import require_arena_admin
 from arena.models.arena_users import ArenaUser
-from arena.services.required_announcement_cache import invalidate_required_announcements_cache
 from shared.enumerations import AnnouncementDomain
 from shared.services.announcement_service import (
     create_announcement,
@@ -147,8 +146,6 @@ async def arena_admin_announcement_create(
         announcement=announcement,
     )
     await session.commit()
-    if announcement.required:
-        invalidate_required_announcements_cache()
     flash(f"Announcement “{announcement.title}” published.", FlashCategory.SUCCESS)
     return RedirectResponse(
         url=_list_url(request, anchor=f"announcement-{announcement.id}"),
@@ -186,7 +183,5 @@ async def arena_admin_announcement_delete(
         announcement=announcement,
     )
     await session.commit()
-    if announcement.required:
-        invalidate_required_announcements_cache()
     flash(f"Announcement “{announcement.title}” removed.", FlashCategory.SUCCESS)
     return RedirectResponse(url=_list_url(request, page=parse_page(page)), status_code=303)

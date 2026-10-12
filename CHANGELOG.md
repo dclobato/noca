@@ -4,6 +4,40 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [24.0.0] - 2026-10-12
+
+### Features
+
+- **arena:** Add the tabbed class management page
+- **arena:** Add tabs to the student class page
+- **arena:** Add frozen verdict counts to class report CSV
+- **arena:** Drop the supported languages card from the dashboard
+- **arena:** Add the private class notice board
+- **arena:** Record first views and track class notices
+- **arena:** Add compulsory class notices to the mandatory pop-up
+- **mailer:** Add idempotent enqueue, job states and per-class pacing
+- **arena:** Show the notice tracking below the notice for managers
+- **arena:** Show recent class announcements on the dashboard
+- **arena:** Add optional email for class notices with a transactional outbox
+- **arena:** Let users choose between their typed name and their Google name (#281)
+
+### Bug Fixes
+
+- **arena:** Show required notices published after account activation
+- **autojudge:** Await in-flight replenish tasks on pool shutdown
+- **arena:** Simplify notice tracking with collapsible cards
+- **autojudge:** Close the attached exec's HTTP response deterministically
+
+### Refactoring
+
+- **arena:** Remove unused profile update service
+
+### Documentation
+
+- **mailer:** Document running more than one mailer replica
+
+
+
 ## [23.2.0] - 2026-10-10
 
 ### Features

@@ -260,11 +260,46 @@ async function testRankingToggleRespectsTheShield() {
   );
 }
 
+// ── 5. A name that follows Google is neither validated nor sent ─────────────
+
+// The server reads a missing `name` as "leave the name and its source alone".
+// Sending the disabled field's value would instead count as a manual edit and
+// end the Google synchronization on every unrelated save.
+async function testDisabledNameIsOmittedFromThePayload() {
+  const { els, requests } = loadScript({ name: "Google Person", age_shielded: false }, false);
+  const nameInput = els.get("profile-name-input");
+  nameInput.disabled = true;
+  nameInput.value = "";
+
+  await els.get("personal-data-form").fire("submit");
+
+  assert.strictEqual(requests.length, 1, "a disabled name field must not block the save");
+  const sent = JSON.parse(requests[0].init.body);
+  assert.ok(!("name" in sent), "the name key must be omitted while the name follows Google");
+  assert.strictEqual(sent.date_of_birth, "1990-06-15", "the other fields are still sent");
+  assert.strictEqual(nameInput.classList.contains("is-invalid"), false);
+}
+
+async function testEditableNameIsStillValidatedAndSent() {
+  const { els, requests } = loadScript({ name: "Fulano de Tal", age_shielded: false }, false);
+  const nameInput = els.get("profile-name-input");
+
+  nameInput.value = "   ";
+  await els.get("personal-data-form").fire("submit");
+  assert.strictEqual(requests.length, 0, "a blank editable name must be refused before the request");
+
+  nameInput.value = "  Fulano de Tal ";
+  await els.get("personal-data-form").fire("submit");
+  assert.strictEqual(JSON.parse(requests[0].init.body).name, "Fulano de Tal");
+}
+
 async function main() {
   await testSaveDoesNotThrowOnTheShieldSync();
   await testShieldIsRederivedFromTheResponse();
   await testLeavingTheShieldReEnablesBothOptIns();
   await testRankingToggleRespectsTheShield();
+  await testDisabledNameIsOmittedFromThePayload();
+  await testEditableNameIsStillValidatedAndSent();
   console.log("arena profile visibility save contract: all checks passed");
 }
 

@@ -283,8 +283,8 @@ Canonical location:
 Main entrypoints:
 - `snapshot_problem_set(session, *, set_id, now) -> int` — takes the
   `arena:derived-data` advisory lock before the set-row lock, writes immutable
-  membership, best-verdict, accepted-rating, and total-rating rows, and returns
-  the number of submitting users captured
+  membership, best-verdict, accepted-rating, total-rating, and per-verdict
+  submission-count rows, and returns the number of submitting users captured
 - `snapshot_due_problem_sets(session, *, now) -> int` — snapshots elapsed sets
   that still lack durable membership history, using each stored deadline as its
   freeze timestamp
@@ -295,9 +295,40 @@ Notes:
 - functions flush but do not commit; the caller owns the transaction
 - the rating worker runs the due-set pass before recomputing problem ratings,
   preserving the last completed rating state in newly closed sets
+- `arena_problem_set_verdict_count_snapshots` stores one count per set, user,
+  snapshot problem key, and verdict, including AC. Counts and best verdicts use
+  the same active-judgment read; null verdicts are excluded from both. Later
+  rejudgment and pending-judgment completion do not alter frozen counts
+- the count rows reference membership history, not live problems; purge only
+  nulls membership's `problem_id`. Deleting a user cascades to their count rows
+- `verdict_counts_frozen_at` marks a complete count snapshot, even when it has no
+  rows. A null marker on a set with membership history means counts are
+  unavailable. The [v24.0.0 backfill](../MIGRATE_BEFORE_v24.0.0.md) reconstructs
+  older sets only when there are no purged problems and every rebuilt best
+  verdict matches the frozen result; it reports rejected sets and problem keys
 - an administrator reopening a set (`arena_problem_set_reopen_service`) deletes
-  these rows under the same advisory lock and clears `membership_frozen_at`, so
-  the due-set pass snapshots it again after the new deadline
+  all five snapshot tables under the same advisory lock and clears both
+  `membership_frozen_at` and `verdict_counts_frozen_at`, so the due-set pass
+  snapshots it again after the new deadline
+
+---
+
+## `arena_problem_set_verdict_counts.py`
+
+Builds and writes the attempt distributions used by the class-report CSV.
+The snapshot writer and the v24.0.0 backfill share this implementation.
+The snapshot table requires positive counts and verdicts from the `Verdict`
+enum. Database checks reject zero or negative counts and unknown verdicts.
+
+- `count_judged_verdicts(verdicts)` counts each non-null active verdict once.
+- `best_verdict_from_counts(counts)` derives the strongest verdict with a
+  positive count using `VERDICT_PRIORITY`, for backfill consistency checks.
+- `verdict_count_rows(*, set_id, verdicts, problem_ids)` builds one row per
+  user, member problem, and observed verdict.
+- `write_verdict_counts(session, *, set_id, verdicts, problem_ids, now)` replaces
+  that set's rows and fills `verdict_counts_frozen_at` in the same transaction.
+  It flushes without committing. Callers must acquire the derived-data advisory
+  lock before locking the problem-set row and reading its snapshot inputs.
 
 ---
 
@@ -582,6 +613,11 @@ Main entrypoints:
   judgment timestamp per submission (`submission_id`, `max_created_at`); join it back
   against `arena_submission_judgments` on `(submission_id, created_at)` to pick the
   active row
+- `set_tied_submissions_join() -> Join` — submissions joined to current set
+  membership by both set and problem, then outer-joined to the active judgment.
+  Preserves pending submissions with null verdicts. The snapshot writer,
+  per-set result reader, and grouped class-report counts share this join;
+  callers supply their set filter and decide whether to exclude null verdicts.
 - `active_class_members_subquery() -> Select` — `(class_id, user_id)` for every
   membership whose latest `arena_class_memberships` row (by `event_date`) is
   `ACTIVE`. Used by the Arena class and problem-set services and by the set
@@ -2562,7 +2598,15 @@ Delivery contract (issue #155):
 - that enqueue is **never buffered**: unlike the other queue writes it has no
   database row a reconciler could recover from, so an unreachable Valkey
   raises `EmailProviderError` ("Mail queue unavailable") and the caller reports
-  "not sent" -- the UI never claims a message is queued when it is not
+  "not sent" -- the UI never claims a message is queued when it is not. A
+  producer that does own such a row owns the recovery: the Arena class-notice
+  outbox (`arena_class_announcement_email_outbox`, dispatched by
+  `class_notice_email_dispatcher`) keeps the rendered message in PostgreSQL,
+  enqueues with a stable `job_id`, `rate_key=class:<id>` and `actor_key=None`,
+  and never enqueues after its own `recover_until` (at most half of
+  `MAIL_STATE_GRACE_SECONDS`), so the deduplication record described below
+  always outlives its last possible repeat; see "Email of a notice" in
+  `ARCHITECTURE_ARENA.md`
 - without a Valkey runtime (`EmailService(..., valkey_runtime=None)`) the
   service keeps an in-process `MockProvider` outbox instead. That is a **test
   double**, logged as such at construction, never a deployment mode; both
@@ -2576,6 +2620,35 @@ Delivery contract (issue #155):
 - `EmailBudgetExceeded` (an `EmailProviderError`) is raised before anything is
   queued when the actor is over budget; existing "not sent" handling covers it
   without knowing about it
+- `send_email` also takes two optional keyword-only arguments (issue #293;
+  every existing producer omits them and is unchanged):
+  - `job_id` -- a stable idempotency key (1-128 of `[A-Za-z0-9_.:-]`). Sending
+    the same id again never creates a second logical job, concurrently or after
+    a crash, and also not after the job finished or its payload expired. The
+    result is `success=True`, the same `message_id`, `deduplicated=True`. The
+    repeat renews neither age nor TTL. A repeat is still charged to `actor_key`,
+    so idempotent system batches pass `actor_key=None`. Only the queue path
+    deduplicates; the in-process mock outbox (tests) does not
+  - `rate_key` -- a sub-limiter identity (`class:<id>`). The mailer paces these
+    jobs per key under `NOCA_MAILER_CLASS_MAX_PER_MINUTE` *and* under the
+    global pace
+- **Job states and horizon (consumer contract for the Arena outbox).** A job
+  enqueued with a caller id has a state record, `mail:state:<job_id>`, that
+  outlives its payload hash for `mail_state_horizon_seconds(ttl)` =
+  `NOCA_EMAIL_QUEUE_JOB_TTL_SECONDS` + 86 400 s (`MAIL_STATE_GRACE_SECONDS`).
+  `get_mail_job_state(runtime, job_id)` reads it:
+  `queued → deferred → queued → delivered | rejected | expired | exhausted | discarded`;
+  terminal states are final. `delivered` means the provider *accepted* the
+  message, never that the recipient got it (SMTP stays at-least-once: a crash
+  after acceptance and before completion can duplicate the email). `rejected`:
+  provider answered failure, not retried. `expired`: past the TTL or hash gone.
+  `exhausted`: requeue cap reached. `discarded`: unreadable payload. `None`
+  means *no record* -- never enqueued idempotently, or past the horizon -- and
+  is **not** proof of delivery; an unreachable Valkey raises
+  `MailQueueUnavailableError` instead of answering `None`. A producer that
+  recovers its own outbox must stop re-enqueuing a given id no later than the
+  horizon after the first enqueue and may prune its rows then; inside the
+  horizon a repeat enqueue is always safe and returns `duplicate`
 
 Notes:
 - provider selection is environment-driven (`NOCA_SEND_EMAIL`, `NOCA_EMAIL_PROVIDER`, `NOCA_SMTP_*`)
@@ -3202,16 +3275,19 @@ Arena AI review queue helpers (used by `aiassistant/`):
 - `get_ai_review_queued_ids(client_or_runtime) -> set[str]` — union of `ai:queue:pending` and `ai:queue:inflight`; used by the reconciler to detect submissions flagged `submit_to_ai` whose queue job was lost after commit
 - AI review queue constants: `QUEUE_AI_REVIEW_PENDING_KEY`, `QUEUE_AI_REVIEW_INFLIGHT_KEY`, `QUEUE_AI_REVIEW_INFLIGHT_TIMES_KEY`, `QUEUE_AI_REVIEW_JOB_HASH_PREFIX`
 Outbound mail queue helpers (filled by `EmailService`, drained by `mailer/`):
-- `enqueue_mail_job(client_or_runtime, job, *, ttl_seconds) -> None` — HSET the `MailJob` at `mail:job:<job_id>` **with an `EXPIRE`** and LPUSH the id onto `mail:queue:pending`, one pipeline; the TTL is the credential-at-rest bound. Through the runtime it is **never buffered**: `ValkeyRuntime.enqueue_mail_job` raises `MailQueueUnavailableError` when Valkey is unreachable, so the producer reports the message as not sent
+- `enqueue_mail_job(client_or_runtime, job, *, ttl_seconds) -> str` — one Lua script (`valkey_service/mail_queue.py`): HSET the `MailJob` at `mail:job:<job_id>` **with an `EXPIRE`**, LPUSH the id onto `mail:queue:pending` and, for a caller-supplied id, create `mail:state:<job_id>`; returns `"enqueued"` or `"duplicate"` (the id already exists or has a state record; nothing is touched); the TTL is the credential-at-rest bound. Through the runtime it is **never buffered**: `ValkeyRuntime.enqueue_mail_job` raises `MailQueueUnavailableError` when Valkey is unreachable, so the producer reports the message as not sent
 - `dequeue_mail_job_id(client_or_runtime) -> str | None` — one Lua script moves the id from `mail:queue:pending` to `mail:queue:inflight` **and** records the dispatch time in `mail:queue:inflight:times`, so a crash cannot strand a job the reaper never sees
 - `requeue_stale_mail_job(client_or_runtime, job_id, *, max_requeue_count) -> str` — one Lua script that requeues a stale job with `requeue_count + 1` only while it is still inflight and its hash still exists (`requeued`), drops it past the cap (`dropped`), cleans an expired one (`expired`) or leaves a completed one alone (`not_inflight`); the hash keeps its original TTL. The runtime answers `unavailable` during an outage
 - `remove_from_mail_inflight(client_or_runtime, job_id) -> None`
-- `complete_mail_job(client_or_runtime, job_id) -> None` — atomically removes pending and inflight entries, the dispatch time, and the hash
+- `complete_mail_job(client_or_runtime, job_id, state=None) -> None` — atomically removes pending, inflight and deferred entries, the dispatch time, and the hash, and records the terminal `MailJobState` on the job's state record (never over an already-terminal one)
+- `consume_class_capacity(target, rate_key, *, limit) -> float` — check-then-consume fixed one-minute counter `mail:rate:<rate_key>`; `0.0` when capacity was spent, otherwise seconds until the window resets (a denied attempt spends nothing)
+- `defer_mail_job(target, job_id, *, not_before, now)` / `promote_due_deferred(target, *, now, batch=100) -> (promoted, expired)` — park an inflight job in the `mail:queue:deferred` ZSET without touching its hash (age, TTL, `requeue_count`), and re-pend due ones at the consumer end of the queue; a deferred job whose hash expired is marked `expired`
+- `get_mail_job_state(target, job_id) -> MailJobState | None` and `mail_state_horizon_seconds(ttl) -> int` — see "Job states and horizon" above
 - `get_stale_mail_job_ids(client_or_runtime, stale_threshold_s) -> list[str]`
 - `get_mail_job_hash(client_or_runtime, job_id) -> dict[str, str] | None` — `None` once the TTL expired the hash; through the runtime an outage also answers `None` but flips `is_available`, which the worker checks before treating `None` as "nothing to deliver"
-- `ValkeyRuntime.get_mail_queue_size() -> int | None` — pending + inflight, for the Arena dashboard card
+- `ValkeyRuntime.get_mail_queue_size() -> int | None` — pending + inflight + deferred, for the Arena dashboard card
 - inflight removal and completion are buffered `PendingCommand`s replayed after an outage; the enqueue deliberately is not (see above)
-- Mail queue constants: `QUEUE_MAIL_PENDING_KEY`, `QUEUE_MAIL_INFLIGHT_KEY`, `QUEUE_MAIL_INFLIGHT_TIMES_KEY`, `QUEUE_MAIL_JOB_HASH_PREFIX`
+- Mail queue constants: `QUEUE_MAIL_PENDING_KEY`, `QUEUE_MAIL_INFLIGHT_KEY`, `QUEUE_MAIL_INFLIGHT_TIMES_KEY`, `QUEUE_MAIL_JOB_HASH_PREFIX`, `QUEUE_MAIL_DEFERRED_KEY`, `MAIL_STATE_PREFIX`, `MAIL_RATE_PREFIX`
 - `AI_BATCH_TURNAROUND_STATS_KEY = "ai:batch:turnaround:stats"` — persistent
   JSON statistics for the 100 most recent successful platform-key reviews.
   `AIBatchTurnaroundStats` defines the versioned payload with average, median,
@@ -3530,29 +3606,28 @@ Shared templates (both apps resolve `shared/template` after their own):
 
 ## `announcement_acknowledgment_service.py`
 
-The mandatory half of the announcement board (#184): an Arena announcement
-published with `required` must be acknowledged by every user, and
-`arena_announcement_acknowledgments` (`shared/db_schema/announcement.py`,
-migration `202609010005`) records who did. Absence means pending -- the
-`clarification_reads` shape: composite PK `(announcement_id, user_id)`,
-written once, never updated, removed only by cascade when the announcement or
-the user is deleted (deleting an announcement takes its acknowledgments with
-it, by decision on #138). Arena-only: Web never sets `required`.
+The mandatory half of the announcement board (#184, #286): an Arena announcement
+published with `required` after a user's latest account activation must be
+acknowledged by that user. The ledger `arena_announcement_acknowledgments`
+(`shared/db_schema/announcement.py`,
+migration `202609010005`) records who did. For eligible notices, absence means
+pending -- the `clarification_reads` shape: composite PK
+`(announcement_id, user_id)`, written once, never updated, removed only by
+cascade when the announcement or the user is deleted (deleting an announcement
+takes its acknowledgments with it, by decision on #138). Arena-only: Web never
+sets `required`.
 
-- `has_required_announcements(session) -> bool` -- whether any required Arena
-  announcement exists at all: the user-independent half of the question below,
-  one `EXISTS` over `(domain, required)`. Arena caches its answer per process
-  (`arena/services/required_announcement_cache.py`) so the common page load,
-  with nothing required, runs no query.
 - `pending_required_announcement(session, *, user_id) -> PendingRequiredAnnouncement | None`
-  -- the oldest required Arena announcement with no ledger row for the user,
-  plus a window count of how many are pending (the pop-up's "1 of N"), in **one**
-  query. Its cost is bounded by the number of *required* announcements (each
-  one a PK probe into the ledger), never by the number of users or
-  acknowledgments, which is why there is no *per-user* cache in front of it: a
-  Valkey round trip is not cheaper than the query, and a "nothing pending"
-  marker would need a publication-generation scheme to invalidate every user on
-  publish. Only the existence answer above is cached, and only in-process.
+  -- the oldest required Arena announcement with no ledger row for the user
+  and `published_at > arena_users.dta_ativacao_conta`, plus a window count of
+  eligible pending notices (the pop-up's "1 of N"), in **one** query. A scalar
+  subquery reads the active account's activation date by primary key; no ORM
+  user load or extra round trip is needed. Its cost is bounded by the number of
+  *required* announcements (each one a PK probe into the ledger), never by the
+  number of users or acknowledgments, which is why there is no *per-user* cache
+  in front of it: a Valkey round trip is not cheaper than the query. A "nothing
+  pending" marker would need a publication-generation scheme to invalidate every user on
+  publish. Nothing is cached in front of it.
 - `acknowledge_announcement(session, *, user_id, announcement_id) -> bool` --
   `False` when the id is not a required Arena announcement (the route answers
   `404`); otherwise idempotent: an existing row is left alone, and the insert
@@ -3560,12 +3635,29 @@ it, by decision on #138). Arena-only: Web never sets `required`.
   duplicate raises. `ON CONFLICT DO NOTHING` says the same thing but is
   dialect-bound, and the suite runs on SQLite. No commit; the caller commits.
 
-Consumers: the Arena app-level dependency `load_pending_required_announcement`
-(`arena/dependencies/required_announcements.py`) through the existence cache in
-`arena/services/required_announcement_cache.py`, the `_base.html` modal partial
-`_partials/_announcement_required_modal.html`, and `POST
-/announcements/{id}/acknowledge`. The shared admin-list partial marks required
-rows with a "Required" badge.
+The activation cutoff is strict: notices before or exactly at activation,
+including those published between account creation and activation, aren't
+compulsory. Missing activation dates, including on active legacy accounts,
+produce no pending notices. Neither creation nor first login substitutes for
+an unknown activation date. Inactive and unknown users also have no queue.
+The existing lifecycle clears the date on deactivation and records a new one
+on reactivation, which starts a new cutoff; calling activation on an already
+active account leaves its cutoff unchanged. Acknowledgments are retained.
+
+This restriction applies to compulsory presentation and its pending count.
+`list_announcements` and `get_announcement` continue to expose the complete
+domain-scoped history for voluntary reading. An explicit acknowledgment POST
+retains its existing idempotent contract, including for historical notices.
+Web remains a public board without compulsory notices or acknowledgments.
+
+Consumers: `arena/services/required_notice_service.py`, which puts the pending
+announcement in one queue with the compulsory class notices for the Arena
+app-level dependency `load_pending_required_announcement`
+(`arena/dependencies/required_announcements.py`) and the `_base.html` modal
+partial `_partials/_announcement_required_modal.html`; and `POST
+/announcements/{id}/acknowledge`. Class notices have their own storage and
+their own acknowledgment service in Arena and never reach this ledger. The
+shared admin-list partial marks required rows with a "Required" badge.
 
 ---
 

@@ -12,7 +12,7 @@ owns the transaction boundary.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import Select, and_, func, select
@@ -76,6 +76,15 @@ def _member_count_col() -> Select[tuple[int]]:
     """Return scalar member count query correlated to ``arena_classes``."""
     active = active_class_members_subquery().subquery()
     return select(func.count()).select_from(active).where(active.c.class_id == arena_classes.c.id)
+
+
+def _registration_day(value: date | datetime) -> date:
+    """Reduce a roster date to a calendar day so members and requests compare.
+
+    Active members carry the ``date`` they joined on, pending requests the
+    ``datetime`` they were filed at; the two do not order against each other.
+    """
+    return value.date() if isinstance(value, datetime) else value
 
 
 def _class_detail_columns(today: date) -> tuple[Any, ...]:
@@ -256,7 +265,7 @@ async def list_class_members_management_paginated(
     )
     reverse = direction == "desc"
     if sort == "registered_at":
-        items.sort(key=lambda item: (item.registered_at, item.name.lower()), reverse=reverse)
+        items.sort(key=lambda item: (_registration_day(item.registered_at), item.name.lower()), reverse=reverse)
     else:
         items.sort(key=lambda item: (item.name.lower(), str(item.registered_at)), reverse=reverse)
     start = params.offset

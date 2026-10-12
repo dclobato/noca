@@ -4,14 +4,14 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""Arena password reset and basic profile update service.
+"""Arena password reset service.
 
 All database operations accept an ``AsyncSession`` so the caller controls
 the transaction boundary.
 """
 
 import logging
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -140,37 +140,4 @@ async def redefinir_senha_por_token(
         return UserServiceResult(status=UserOperationStatus.DATABASE_ERROR, error_message=str(exc))
     except SQLAlchemyError as exc:
         logger.error("Database error resetting password for %s: %s", usuario.email, exc)
-        return UserServiceResult(status=UserOperationStatus.DATABASE_ERROR, error_message=str(exc))
-
-
-async def atualizar_perfil(
-    usuario: ArenaUser,
-    session: AsyncSession,
-    novo_nome: str | None = None,
-    nova_dta_nascimento: date | None = None,
-) -> UserServiceResult:
-    """Update basic profile fields for a user.
-
-    Only ``nome`` and ``dta_nascimento`` are handled here.  Photo and email
-    changes require dedicated service calls.
-
-    Args:
-        usuario: Arena user whose profile is being updated.
-        session: Active async database session.
-        novo_nome: Replacement display name (skipped when ``None`` or blank).
-        nova_dta_nascimento: Replacement date of birth (skipped when ``None``).
-
-    Returns:
-        UserServiceResult: ``SUCCESS`` with the updated user, or an error.
-    """
-    try:
-        if novo_nome and novo_nome.strip():
-            usuario.nome = novo_nome.strip()
-        if nova_dta_nascimento is not None:
-            usuario.dta_nascimento = nova_dta_nascimento
-        await session.flush()
-        logger.info("Profile updated for %s", usuario.email)
-        return UserServiceResult(status=UserOperationStatus.SUCCESS, user=usuario)
-    except SQLAlchemyError as exc:
-        logger.error("Database error updating profile for %s: %s", usuario.email, exc)
         return UserServiceResult(status=UserOperationStatus.DATABASE_ERROR, error_message=str(exc))

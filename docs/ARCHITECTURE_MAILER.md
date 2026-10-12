@@ -25,7 +25,14 @@ that job is really sent, and through what (`NOCA_SEND_EMAIL`,
 dequeues one job at a time -- the move to inflight and its dispatch timestamp
 are one atomic script -- delivers it through the configured `EmailProvider` on a
 worker thread, and rests `60 / NOCA_MAILER_MAX_PER_MINUTE` seconds after every
-attempt — the deployment-wide sending rate, set in exactly one place. A provider
+attempt — the deployment-wide sending rate, set in exactly one place. A job with
+a `rate_key` (`class:<id>`) additionally spends one of that key's
+`NOCA_MAILER_CLASS_MAX_PER_MINUTE` attempts per minute; with none left it is
+parked in `mail:queue:deferred` — no attempt, no global pace, age and TTL
+intact — and other jobs proceed. A producer-supplied job id is deduplicated
+through a state record that outlives the payload for the TTL plus 24 h, and the
+worker records `delivered`/`rejected`/`expired`/`exhausted`/`discarded` on it.
+There is no fairness between keys and delivery stays at-least-once. A provider
 refusal leaves the job inflight on purpose; the reaper requeues it after the
 stale threshold in one atomic step that keeps the hash's original TTL, bounded
 by a requeue cap. A job older than `NOCA_EMAIL_QUEUE_JOB_TTL_SECONDS` is dropped

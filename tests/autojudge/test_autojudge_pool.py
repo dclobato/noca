@@ -168,3 +168,43 @@ def test_sync_create_container_passes_configured_apparmor_profile(monkeypatch: p
     assert run_kwargs["security_opt"] == ["apparmor=unconfined"]
 
     pool._executor.shutdown(wait=False)
+
+
+@pytest.mark.asyncio
+async def test_pool_shutdown_awaits_inflight_replenish_and_discards_container(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A replenish spawned by acquire() mid-creation must not leak its container past shutdown()."""
+    pool = ContainerPool(
+        language=_make_language(),
+        docker_client=object(),
+        executor=ThreadPoolExecutor(max_workers=1),
+    )
+    removed: list[str] = []
+    release_create = asyncio.Event()
+
+    async def _slow_create_container() -> str:
+        await release_create.wait()
+        return "late-container"
+
+    async def _fake_kill_and_remove(container_id: str) -> None:
+        removed.append(container_id)
+
+    monkeypatch.setattr("autojudge.pool.settings.PRE_WARM_CONTAINERS", True)
+    monkeypatch.setattr("autojudge.pool.settings.POOL_ACQUIRE_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(pool, "_create_container", _slow_create_container)
+    monkeypatch.setattr(pool, "_kill_and_remove", _fake_kill_and_remove)
+    await pool._available.put("warm-container")
+
+    assert await pool.acquire() == "warm-container"
+    await asyncio.sleep(0)  # let the replenish task start and block inside creation
+
+    shutdown_task = asyncio.create_task(pool.shutdown())
+    await asyncio.sleep(0.05)
+    assert not shutdown_task.done(), "shutdown() returned while a replenish was still creating a container"
+
+    release_create.set()
+    await shutdown_task
+
+    assert removed == ["late-container"]
+    assert pool._replenish_tasks == set()
+
+    pool._executor.shutdown(wait=False)

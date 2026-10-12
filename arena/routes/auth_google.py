@@ -59,6 +59,7 @@ from arena.services import (
     google_identity_service,
     google_oauth_service,
     google_signup_service,
+    user_name_service,
     user_security_notification_service,
 )
 from arena.services.google_avatar_service import GoogleAvatarError, GoogleAvatarService
@@ -197,12 +198,39 @@ async def arena_google_avatar_source(
         Response: Redirect to the profile's linked-accounts settings.
     """
     require_google_client(request)
+    if source not in ("arena", "google"):
+        flash("Choose either Arena or Google as your avatar source.", FlashCategory.DANGER)
+        return _linked_accounts_redirect(request)
+
     identity = await google_identity_service.get_identity_for_user(session, current_user.id)
     if identity is None:
         flash("Link a Google account before selecting its profile picture.", FlashCategory.WARNING)
         return _linked_accounts_redirect(request)
 
-    if source == "arena":
+    # Download before locking: the identity is written only under the account
+    # lock, and no call that leaves the process may run while it is held.
+    processed_avatar = None
+    if source == "google":
+        if not identity.google_picture_url:
+            flash("Google did not provide a profile picture for this account.", FlashCategory.WARNING)
+            return _linked_accounts_redirect(request)
+        avatar_service: GoogleAvatarService = request.app.state.google_avatar_service
+        try:
+            processed_avatar = await avatar_service.download(identity.google_picture_url)
+        except GoogleAvatarError as exc:
+            logger.warning("Google avatar selection failed for user %s: %s", current_user.id, exc)
+            flash(
+                "Google's profile picture could not be imported. Arena kept your current avatar.",
+                FlashCategory.WARNING,
+            )
+            return _linked_accounts_redirect(request)
+
+    if not await google_identity_service.lock_linked_identity(session, identity):
+        await session.rollback()
+        flash("Link a Google account before selecting its profile picture.", FlashCategory.WARNING)
+        return _linked_accounts_redirect(request)
+
+    if processed_avatar is None:
         changed = await google_identity_service.set_google_avatar_selected(
             session,
             identity=identity,
@@ -214,40 +242,66 @@ async def arena_google_avatar_source(
         flash(message, FlashCategory.SUCCESS if changed else FlashCategory.INFO)
         return _linked_accounts_redirect(request)
 
-    if source != "google":
-        flash("Choose either Arena or Google as your avatar source.", FlashCategory.DANGER)
-        return _linked_accounts_redirect(request)
-
-    if not identity.google_picture_url:
-        flash("Google did not provide a profile picture for this account.", FlashCategory.WARNING)
-        return _linked_accounts_redirect(request)
-
-    avatar_service: GoogleAvatarService = request.app.state.google_avatar_service
-    try:
-        await google_identity_service.refresh_google_avatar(
-            session,
-            identity=identity,
-            user=current_user,
-            avatar_service=avatar_service,
-        )
-        changed = await google_identity_service.set_google_avatar_selected(
-            session,
-            identity=identity,
-            user=current_user,
-            selected=True,
-        )
-    except (GoogleAvatarError, ValueError) as exc:
-        logger.warning("Google avatar selection failed for user %s: %s", current_user.id, exc)
-        await session.rollback()
-        flash(
-            "Google's profile picture could not be imported. Arena kept your current avatar.",
-            FlashCategory.WARNING,
-        )
-        return _linked_accounts_redirect(request)
-
+    await google_identity_service.store_google_avatar(
+        session, identity=identity, user=current_user, processed=processed_avatar
+    )
+    changed = await google_identity_service.set_google_avatar_selected(
+        session,
+        identity=identity,
+        user=current_user,
+        selected=True,
+    )
     await session.commit()
     message = "Google is now your avatar source." if changed else "Your Google avatar was refreshed."
     flash(message, FlashCategory.SUCCESS)
+    return _linked_accounts_redirect(request)
+
+
+@router.post("/name-source", name="arena_google_name_source")
+async def arena_google_name_source(
+    request: Request,
+    flash: FlashDep,
+    source: Annotated[str, Form()],
+    session: AsyncSession = Depends(get_db),
+    current_user: ArenaUser = Depends(require_arena_user),
+) -> Response:
+    """Select the linked Google name or the typed Arena name.
+
+    Args:
+        request: Current HTTP request.
+        flash: Flash message dependency.
+        source: Requested source, either ``google`` or ``arena``.
+        session: Active async database session.
+        current_user: Authenticated Arena user.
+
+    Returns:
+        Response: Redirect to the profile's linked-accounts settings.
+    """
+    require_google_client(request)
+    if source not in ("arena", "google"):
+        flash("Choose either Arena or Google as your name source.", FlashCategory.DANGER)
+        return _linked_accounts_redirect(request)
+
+    use_google = source == "google"
+    try:
+        changed = await user_name_service.select_name_source(session, user_id=current_user.id, use_google=use_google)
+    except user_name_service.NameSourceUnavailableError as exc:
+        await session.rollback()
+        if exc.reason == "not_linked":
+            flash("Link a Google account before selecting its name.", FlashCategory.WARNING)
+        else:
+            flash(
+                "Google has not provided a usable name for this account yet. Sign in with Google and try again.",
+                FlashCategory.WARNING,
+            )
+        return _linked_accounts_redirect(request)
+    await session.commit()
+
+    label = "Google" if use_google else "Arena"
+    if changed:
+        flash(f"{label} is now your name source. Your name is {current_user.nome}.", FlashCategory.SUCCESS)
+    else:
+        flash(f"{label} is already your name source.", FlashCategory.INFO)
     return _linked_accounts_redirect(request)
 
 
@@ -527,20 +581,54 @@ async def _complete_login(
         )
         return gate_response if gate_response is not None else _redirect_to(request, "arena_login")
 
-    await google_identity_service.update_picture_claim(session, identity, claims.picture)
-    if identity.use_google_avatar and claims.picture:
+    # The picture is downloaded first, with nothing written and no lock held.
+    processed_avatar = None
+    picture_url = google_identity_service.normalized_picture_url(claims.picture)
+    if identity.use_google_avatar and picture_url:
         avatar_service: GoogleAvatarService = request.app.state.google_avatar_service
         try:
-            await google_identity_service.refresh_google_avatar(
-                session,
-                identity=identity,
-                user=usuario,
-                avatar_service=avatar_service,
-            )
-        except (GoogleAvatarError, ValueError) as exc:
+            processed_avatar = await avatar_service.download(picture_url)
+        except GoogleAvatarError as exc:
             logger.warning("Google avatar refresh failed for user %s: %s", usuario.id, exc)
 
+    # Every identity write of this login follows, account lock first, in one
+    # short transaction: a name change locks the account and then writes the
+    # identity, so writing the identity first here would deadlock against it.
+    # The lock also settles whether the identity resolved above is still the
+    # one linked -- it may have been unlinked, or replaced by another Google
+    # account, since -- and an identity that is gone must not sign anyone in.
+    # Read before the rollback, which expires every loaded attribute.
+    user_id, actor_label = usuario.id, usuario.email_normalizado
+    if not await google_identity_service.lock_linked_identity(session, identity):
+        await session.rollback()
+        logger.warning("Google login refused for user %s: the identity is no longer linked", user_id)
+        await record_google_event(
+            session,
+            request,
+            event_type="google_login_failure",
+            severity="warning",
+            user_id=user_id,
+            actor_label=actor_label,
+            metadata={"reason": "identity_no_longer_linked"},
+        )
+        await session.commit()
+        flash(GENERIC_FAILURE_MESSAGE, FlashCategory.DANGER)
+        return _redirect_to(request, "arena_login")
+
+    await google_identity_service.update_picture_claim(session, identity, claims.picture)
+    if processed_avatar is not None:
+        await google_identity_service.store_google_avatar(
+            session, identity=identity, user=usuario, processed=processed_avatar
+        )
+    await user_name_service.record_google_name_claim(
+        session, user_id=usuario.id, identity_id=identity.id, claim=claims.name
+    )
     await google_identity_service.touch_last_login(session, identity)
+    # Committed at once, before the geolocation lookup below, so the account
+    # lock is never held across a call that leaves the process. It also keeps
+    # these writes when the login then stops at a later gate, such as the
+    # second factor, whose branch returns without committing.
+    await session.commit()
 
     # Mirrors efetuar_login: history is recorded here for a non-2FA login, and by
     # the 2FA route once the second factor is verified.
