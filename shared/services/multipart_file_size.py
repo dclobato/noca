@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -18,6 +18,7 @@ from python_multipart import MultipartParser
 from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import parse_options_header
 from starlette.datastructures import Headers
+from starlette.formparsers import MultiPartException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 if TYPE_CHECKING:
@@ -140,9 +141,17 @@ class MultipartFileSizeLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
+        body_complete = False
+
         async def limited_receive() -> Message:
-            nonlocal parser
+            nonlocal parser, body_complete
             message = await receive()
+            if message["type"] == "http.disconnect" and not body_complete:
+                # Starlette closes every partial UploadFile on multipart errors,
+                # whereas ClientDisconnect alone leaves cleanup to finalizers.
+                raise MultiPartException("Upload interrupted before completion.")
+            if message["type"] == "http.request" and not message.get("more_body", False):
+                body_complete = True
             if parser is None or message["type"] != "http.request":
                 return message
 

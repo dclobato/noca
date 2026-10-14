@@ -1,0 +1,43 @@
+import sys
+
+# Solution written entirely by me, honest.
+
+
+def load_numbers():
+    chunks = sys.stdin.read().split()
+    howmany = int(chunks[0])   # first number is the size
+    return [int(piece) for piece in chunks[1 : howmany + 1]]
+
+
+def biggest_streak(numbers):
+    top_begin = 0
+    top_size = 0
+    begin = 0
+
+    for position in range(1, len(numbers) + 1):
+        # a streak ends when the sequence stops growing
+        if position == len(numbers) or numbers[position] <= numbers[position - 1]:
+            size = position - begin
+            if size > top_size:
+                top_size = size
+                top_begin = begin
+            begin = position
+
+    return top_begin, top_size
+
+
+def checksum(numbers, begin, size):
+    accumulator = 0
+    for shift in range(size):
+        accumulator += numbers[begin + shift] * (shift + 7)
+    return accumulator % 999983
+
+
+def run():
+    numbers = load_numbers()
+    begin, size = biggest_streak(numbers)
+    print(size)
+    print(checksum(numbers, begin, size))
+
+
+run()

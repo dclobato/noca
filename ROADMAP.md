@@ -185,11 +185,52 @@ pipeline.
 
 [Open `docs-rendering` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=52&state=open)
 
+## Similarity analysis
+
+The Arena side has landed: the `similarity` worker runs Dolos over problem-set
+submissions, and Arena shows a restricted report with a per-problem heat map,
+aggregated groups, a cluster graph, and a pair screen with a line diff. The
+report is an investigative hint and never changes a verdict.
+
+What is open is its reach. The accepted item widens the engine from the five
+languages it covers today to fifteen, seven of them already bundled with the
+pinned Dolos and three needing Tree-sitter parsers whose compatibility with
+that exact Dolos and Node is still to be proven. It carries no module label,
+so it is found by title. Two ideas, neither an accepted contract, sit beside
+it: taking the same engine to ended Web contests, with team anonymity,
+shared-template handling, and who may see it as open decisions; and deciding
+whether the supported-language list should live once in `shared` instead of
+being duplicated and guarded by a parity test.
+
+[Search open similarity issues](https://git.lobato.org:10880/dclobato/noca/issues?q=similarity&state=open) ·
+[`shared`](https://git.lobato.org:10880/dclobato/noca/issues?labels=49&state=open)
+
+## Resizable table columns
+
+Wide Web and Arena tables give the user no way to change column widths. The
+accepted item is a small shared, dependency-free script that enhances opted-in
+server-rendered tables rather than a grid library: layout stays untouched until
+the first drag, widths persist per stable table key instead of per URL, and the
+grips are keyboard-accessible and survive live re-rendering of the runs list.
+
+[Open `shared`](https://git.lobato.org:10880/dclobato/noca/issues?labels=49&state=open) ·
+[`web`](https://git.lobato.org:10880/dclobato/noca/issues?labels=50&state=open) ·
+[`arena`](https://git.lobato.org:10880/dclobato/noca/issues?labels=51&state=open)
+
 ## Arena
 
-Beyond the token and API work above, one idea, not an accepted contract: a
-Telegram bot, both for pushing notifications to users and as a second-factor
-device.
+Beyond the token and API work above, one accepted proposal and one idea.
+
+The proposal extends Arena's badge set, which reconciles awards from live data
+on every rating pass. It grades candidates by implementation effort: variations
+of existing rules (new day, streak and problem-count tiers, holiday dates),
+rules that need a new cross-reference such as deadlines, inactivity gaps or
+category coverage, and a high-effort tier — rating-threshold and community
+badges — that first needs an architecture decision on how a historical
+milestone fits a reconciled model.
+
+The idea, not an accepted contract, is a Telegram bot, both for pushing
+notifications to users and as a second-factor device.
 
 [Open `arena` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=51&state=open)
 

@@ -42,6 +42,7 @@ from arena.routes.admin_collections import router as arena_admin_collections_rou
 from arena.routes.admin_dashboard_lockouts import router as arena_admin_dashboard_lockouts_router
 from arena.routes.announcements import router as arena_announcements_router
 from arena.routes.auth_common import AUTH_RATE_LIMITER, SIGNUP_RATE_LIMITER, SIGNUP_REQUEST_RATE_LIMITER
+from arena.routes.help import router as arena_help_router
 from arena.routes.presence import router as arena_presence_router
 from arena.routes.problem_collections import router as arena_problem_collections_router
 from arena.services.ai_review_request_service import AI_REVIEW_RATE_LIMITER
@@ -135,6 +136,9 @@ def mount_arena_base_routes(app: FastAPI) -> None:
     # _base.html.
     app.include_router(arena_problem_collections_router)
     app.include_router(arena_admin_collections_router)
+    # Help navigation and similarity report screens resolve the restricted guide.
+    # Mount the real router so tests exercise production routes, not URL stubs.
+    app.include_router(arena_help_router)
 
 
 @pytest.fixture

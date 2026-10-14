@@ -48,6 +48,7 @@ group "release" {
     "healthmonitor",
     "animator",
     "landingpage",
+    "similarity",
     "judge-bash-compile",
     "judge-bash-run",
     "judge-c-sharp-compile",
@@ -290,6 +291,25 @@ target "mailer" {
         "${ALT_REPO}${ALT_NAME_SEPARATOR}mailer",
         "${ALT_REPO}${ALT_NAME_SEPARATOR}mailer:${VERSION}",
       ] : ["${ALT_REPO}${ALT_NAME_SEPARATOR}mailer"]
+    ) : [],
+  )
+}
+
+# The similarity worker and the one Dolos installation it drives. Node is in
+# this image only; the HTTP images do not carry it.
+target "similarity" {
+  inherits = ["_app-consumer"]
+  dockerfile = "containers/similarity/Dockerfile"
+  tags = concat(
+    VERSION != "" ? [
+      "${REPO}${NAME_SEPARATOR}similarity",
+      "${REPO}${NAME_SEPARATOR}similarity:${VERSION}",
+    ] : ["${REPO}${NAME_SEPARATOR}similarity"],
+    ALT_REPO != "" ? (
+      VERSION != "" ? [
+        "${ALT_REPO}${ALT_NAME_SEPARATOR}similarity",
+        "${ALT_REPO}${ALT_NAME_SEPARATOR}similarity:${VERSION}",
+      ] : ["${ALT_REPO}${ALT_NAME_SEPARATOR}similarity"]
     ) : [],
   )
 }

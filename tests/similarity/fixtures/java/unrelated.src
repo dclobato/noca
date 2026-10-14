@@ -1,0 +1,37 @@
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.Map;
+
+public class Brackets {
+    private static final Map<Character, Character> CLOSERS = new HashMap<>();
+
+    static {
+        CLOSERS.put(')', '(');
+        CLOSERS.put(']', '[');
+        CLOSERS.put('}', '{');
+    }
+
+    static boolean balanced(String text) {
+        Deque<Character> open = new ArrayDeque<>();
+        for (char symbol : text.toCharArray()) {
+            if (CLOSERS.containsValue(symbol)) {
+                open.push(symbol);
+            } else if (CLOSERS.containsKey(symbol)) {
+                if (open.isEmpty() || open.pop() != CLOSERS.get(symbol)) {
+                    return false;
+                }
+            }
+        }
+        return open.isEmpty();
+    }
+
+    public static void main(String[] args) throws java.io.IOException {
+        java.io.BufferedReader reader =
+                new java.io.BufferedReader(new java.io.InputStreamReader(System.in));
+        String line;
+        while ((line = reader.readLine()) != null) {
+            System.out.println(balanced(line) ? "yes" : "no");
+        }
+    }
+}

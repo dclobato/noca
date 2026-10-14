@@ -1,0 +1,10 @@
+{
+  "name": "noca-similarity-dolos",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pinned Dolos CLI for the NOCA similarity image. Change the version only together with VALIDATED_DOLOS_VERSION in similarity/engine/dolos_runner.py, and re-run the contract tests.",
+  "license": "MIT",
+  "dependencies": {
+    "@dodona/dolos": "2.9.3"
+  }
+}

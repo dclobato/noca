@@ -1,0 +1,42 @@
+#include <iostream>
+#include <utility>
+#include <vector>
+
+std::pair<int, int> longest_run(const std::vector<int> &values) {
+    int best_start = 0;
+    int best_length = 0;
+    int start = 0;
+    const int count = static_cast<int>(values.size());
+    for (int index = 1; index <= count; ++index) {
+        if (index == count || values[index] <= values[index - 1]) {
+            const int length = index - start;
+            if (length > best_length) {
+                best_length = length;
+                best_start = start;
+            }
+            start = index;
+        }
+    }
+    return {best_start, best_length};
+}
+
+long weighted_sum(const std::vector<int> &values, int start, int length) {
+    long total = 0;
+    for (int offset = 0; offset < length; ++offset) {
+        total += static_cast<long>(values[start + offset]) * (offset + 1);
+    }
+    return total % 1000007;
+}
+
+int main() {
+    int count = 0;
+    std::cin >> count;
+    std::vector<int> values(count);
+    for (auto &value : values) {
+        std::cin >> value;
+    }
+    const auto [start, length] = longest_run(values);
+    std::cout << length << "\n";
+    std::cout << weighted_sum(values, start, length) << "\n";
+    return 0;
+}

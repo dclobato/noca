@@ -10,11 +10,12 @@ from functools import partial
 
 import anyio
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi_flash import FlashCategory, FlashDep
 from starlette.background import BackgroundTask
 
 from shared.enumerations import ProblemValidatorType
+from shared.error_handlers import is_ajax_request
 from shared.services.contest_report_cache import invalidate_contest_report_cache
 from shared.services.custom_validator import build_validation_job
 from shared.services.imageprocessing_service import ImageProcessingError
@@ -79,16 +80,34 @@ async def download_sample_problem_package(
     return await sample_problem_package_response(request)
 
 
-@router.post("/import", response_class=HTMLResponse, response_model=None, name="import_problem_submit")
+@router.post("/import", response_model=None, name="import_problem_submit")
 async def import_problem_submit(
     request: Request,
     flash: FlashDep,
     ctx: ContestAdminContext = Depends(get_contest_admin_context),
     zip_file: UploadFile = File(...),
-) -> HTMLResponse | RedirectResponse:
+) -> Response:
+    """Import a problem package and redirect to the edit page on success.
+
+    AJAX posts (``X-Requested-With: XMLHttpRequest``) receive a JSON envelope
+    instead of redirects: guard and validation failures answer ``422`` with no
+    flash, while success keeps the flashes -- the edit page shows them after
+    the client navigates to ``redirect_to``.
+    """
+    form_url = str(request.url_for("import_problem_form", slug=ctx.contest.login_slug))
+    if not zip_file or not zip_file.filename:
+        if is_ajax_request(request):
+            return JSONResponse(
+                {"ok": False, "errors": ["Please choose a ZIP file to import."]},
+                status_code=422,
+            )
+        flash("Please choose a ZIP file to import.", FlashCategory.DANGER)
+        return _redirect(form_url)
     if not _is_edit_allowed(ctx.contest):
+        if is_ajax_request(request):
+            return JSONResponse({"ok": False, "errors": ["Contest is not editable."]}, status_code=422)
         flash("Contest is not editable.", FlashCategory.DANGER)
-        return _redirect(str(request.url_for("import_problem_form", slug=ctx.contest.login_slug)))
+        return _redirect(form_url)
     try:
         # The upload is spooled to disk in bounded chunks and the archive is
         # opened exactly once; nothing here ever holds the package in RAM.
@@ -110,8 +129,10 @@ async def import_problem_submit(
                 await anyio.to_thread.run_sync(staged.staging.close)
     except (ImageProcessingError, ValueError) as exc:
         await ctx.session.rollback()
+        if is_ajax_request(request):
+            return JSONResponse({"ok": False, "errors": [str(exc)]}, status_code=422)
         flash(str(exc), FlashCategory.DANGER)
-        return _redirect(str(request.url_for("import_problem_form", slug=ctx.contest.login_slug)))
+        return _redirect(form_url)
     await invalidate_contest_report_cache(getattr(request.app.state, "valkey_runtime", None), str(ctx.contest.id))
     if import_result.validator_candidate_token is not None:
         await enqueue_custom_validator_validation_job(
@@ -136,9 +157,12 @@ async def import_problem_submit(
             "shows no examples. Add them on the edit page below.",
             FlashCategory.WARNING,
         )
-    return _redirect(
-        str(request.url_for("edit_problem_form", slug=ctx.contest.login_slug, problem_id=import_result.problem.id))
+    edit_url = str(
+        request.url_for("edit_problem_form", slug=ctx.contest.login_slug, problem_id=import_result.problem.id)
     )
+    if is_ajax_request(request):
+        return JSONResponse({"ok": True, "redirect_to": edit_url})
+    return _redirect(edit_url)
 
 
 # ---------------------------------------------------------------------------

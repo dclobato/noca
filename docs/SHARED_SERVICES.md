@@ -31,6 +31,39 @@ Main entrypoints:
 
 ---
 
+## `connection_urls.py`
+
+Purpose:
+- build the PostgreSQL and Valkey connection URLs with percent-encoded
+  credentials, so a user or password containing `@`, `:`, `/`, `#` (or any
+  other reserved character) cannot change which part of the URL is parsed as
+  the host
+
+Canonical location:
+- `shared/connection_urls.py`
+
+Main entrypoints:
+- `build_database_url(user, password, server, port, name) -> str` — the
+  `postgresql+asyncpg://` URL; user and password go through
+  `quote(..., safe="")`, the database name is inserted verbatim (SQLAlchemy
+  does not decode `%2F` in the path)
+- `build_valkey_url(server, port, db, user=None, password=None) -> str` — the
+  `redis://` URL, with the authority section present only when a password is
+  set
+
+Reused by:
+- the `db_url` / `valkey_url` properties of every module's `config.py`
+  (`web`, `arena`, `autojudge`, `rating`, `aiassistant`, `mailer`, `animator`,
+  `renderer`, `healthmonitor`)
+
+Notes:
+- the container entrypoints apply the same `quote(..., safe="")` encoding in
+  their readiness probes, so probe and application agree on the credentials
+- round-trips are covered by `tests/shared/test_connection_urls.py` through
+  `sqlalchemy.engine.make_url` and `valkey.asyncio.ConnectionPool.from_url`
+
+---
+
 ## `signal_names.py`
 
 Purpose:
@@ -284,7 +317,11 @@ Main entrypoints:
 - `snapshot_problem_set(session, *, set_id, now) -> int` — takes the
   `arena:derived-data` advisory lock before the set-row lock, writes immutable
   membership, best-verdict, accepted-rating, total-rating, and per-verdict
-  submission-count rows, and returns the number of submitting users captured
+  submission-count rows, and returns the number of submitting users captured.
+  When it writes history, it first deletes the set's row in
+  `arena_similarity_runs` (its pairs cascade), so a similarity run never
+  outlives the composition it was computed for; an already-snapshotted set
+  returns early and keeps its run
 - `snapshot_due_problem_sets(session, *, now) -> int` — snapshots elapsed sets
   that still lack durable membership history, using each stored deadline as its
   freeze timestamp
@@ -307,9 +344,17 @@ Notes:
   older sets only when there are no purged problems and every rebuilt best
   verdict matches the frozen result; it reports rejected sets and problem keys
 - an administrator reopening a set (`arena_problem_set_reopen_service`) deletes
-  all five snapshot tables under the same advisory lock and clears both
-  `membership_frozen_at` and `verdict_counts_frozen_at`, so the due-set pass
-  snapshots it again after the new deadline
+  all five snapshot tables and the set's similarity run and pairs under the same
+  advisory lock, clears both `membership_frozen_at` and
+  `verdict_counts_frozen_at`, and increments `closure_generation`, so the
+  due-set pass snapshots it again after the new deadline as a new closure
+- the set row lock taken here is the closure barrier: Arena's submission
+  creation decides whether a tied submission is accepted only after holding the
+  same lock, and refuses a frozen set. Every tied submission is therefore either
+  committed before the freeze, and read by this snapshot, or refused
+- `shared/db_schema/arena/arena_similarity.py` defines `arena_similarity_runs`
+  and `arena_similarity_pairs`, written by the similarity worker's Arena source.
+  See [ARCHITECTURE_SIMILARITY.md](ARCHITECTURE_SIMILARITY.md#result-tables)
 
 ---
 
@@ -612,7 +657,18 @@ Main entrypoints:
 - `active_arena_judgment_subquery() -> Subquery` — most-recent non-`SUPERSEDED`
   judgment timestamp per submission (`submission_id`, `max_created_at`); join it back
   against `arena_submission_judgments` on `(submission_id, created_at)` to pick the
-  active row
+  active row. Two non-superseded judgments sharing a timestamp make that join
+  return two rows for the submission
+- `single_active_arena_judgment_subquery(submission_ids=None) -> Subquery` —
+  exactly one active judgment per submission (`submission_id`, `id`, `status`,
+  `final_verdict`, `created_at`): the most recent non-`SUPERSEDED` one, with the
+  judgment id breaking a timestamp tie. Join it on `submission_id` alone. Pass
+  a select of submission ids to scope the window. It never filters on a
+  finished status: the caller inspects the chosen row, so a running rejudge
+  does not resurrect the superseded verdict. Used by the solution evolution
+  page (`arena_submission_evolution_service.py`); the older consumers still use
+  `active_arena_judgment_subquery()`, and moving them changes which row they
+  see on a tie
 - `set_tied_submissions_join() -> Join` — submissions joined to current set
   membership by both set and problem, then outer-joined to the active judgment.
   Preserves pending submissions with null verdicts. The snapshot writer,
@@ -1116,7 +1172,7 @@ Main entrypoints:
   `ProblemPackage` plus the staging area holding its payloads. Leaving the context removes every
   temporary path, which is why the live handle lives *outside* the frozen value object
 - `build_package(package, destination, *, profile, require_importable=True)` — writes `"full"`
-  (importable, every version-2 key and optional editorial) or `"public"`
+  (importable, every version-4 key and optional editorial) or `"public"`
   (contestant statement bundle, no `problem.json` or editorial)
   to a path on disk. `require_importable=False` waives the version-2 completeness rules for a
   caller whose package is not a restore source of record; the contest backup exporter and the
@@ -1541,6 +1597,14 @@ arena modules now live once in `shared/static/js/` and are served by both apps
 through the `static_shared_js` mount (`/static/shared-js`). Templates reference
 them via `request.url_for('static_shared_js', path='<file>.js')`.
 
+- `noca-similarity-matrix.js`: draws participant x participant `<table>` matrices of
+  the similarity report (per problem and aggregate) from the server payload. It
+  draws only the lower triangle (diagonal included; one cell and one link per
+  pair). It never aggregates, groups or orders: it takes the received participant order, the
+  `intensity` bucket and the `url` of each compared cell, and inserts every name
+  and number with `textContent`. Cells carry their score as text, a pair without
+  comparison is `n/c` (never `0.00`), and aggregate cells are not links. Styles
+  live in `shared/static/css/similarity-matrix.css` (imported by `common.css`).
 - `live-feed-core.js`: shared live-feed engine (see above).
 - `noca-sse.js`: the `NocaSse.open(url, handlers)` wrapper every plain SSE
   consumer uses (`runs-sse.js`, `problems-sse.js`, `live-feed-core.js`,
@@ -2218,8 +2282,10 @@ Canonical location:
 
 Main types:
 - `RenderTemplate` — the print templates the renderer knows: `document`, `cover`,
-  `problem`, `contest_report`, and `contest_records` (administrative
-  clarification and submission lists)
+  `problem`, `contest_report`, `contest_records` (administrative
+  clarification and submission lists), `submission_evolution` (Arena's
+  printable evolution of one student's solution to a problem), and
+  `problem_set_report` (Arena's printable teacher problem set matrix)
 - `RenderJobSpec` — frozen dataclass with `template`, `markdown`, plain-text `fields`,
   JSON-serializable `data`, `images` (bytes by safe file name), and an optional page
   footer: `footer_credit` (bottom-left text on every page) and `number_pages` (page
@@ -3134,9 +3200,10 @@ Main entrypoints:
 - Queue key constants: `QUEUE_PENDING_KEY`, `QUEUE_PRIORITY_KEY`, `QUEUE_INFLIGHT_KEY`, `QUEUE_INFLIGHT_TIMES_KEY`, `QUEUE_JOB_HASH_PREFIX`, `QUEUE_RESULTS_CHANNEL`, `QUEUE_SUBMISSIONS_CHANNEL`
 
 Worker presence:
-- `WorkerClass` defines `autojudge`, `rating`, `aiassistant`, `mailer`, `web`,
-  `arena`, and `animator`. The first four are worker classes shown on the Arena
-  admin dashboard; `web`, `arena`, and `animator` are presence-only HTTP server
+- `WorkerClass` defines `autojudge`, `rating`, `aiassistant`, `mailer`,
+  `renderer`, `similarity`, `web`, `arena`, and `animator`. The first six are
+  worker classes shown on the Arena admin dashboard (`similarity` is pausable
+  like the queue consumers, though it consumes no queue); `web`, `arena`, and `animator` are presence-only HTTP server
   classes published from each server's lifespan and read by the health monitor.
   They never
   appear in the Arena dashboard worker cards or pause UI (the dashboard
@@ -3264,15 +3331,16 @@ Reveal ceremony persistence and projection pub/sub (`revelation.py` + `reveal_sc
 - **Subscription-established signal.** The optional `on_subscribed` callback fires exactly once, immediately after the `SUBSCRIBE` completes — the instant from which no publication can be missed. A consumer that must tell *its* clients "you are covered now" cannot derive that moment from the first yielded event, because a quiet channel may never produce one; the animator's spectator SSE stream uses it to emit its `reveal_ready` event, closing the window between an SSE response starting (which fires the browser's `open`) and the subscription actually existing. When the runtime has no client or subscription setup fails, the generator ends without invoking the callback; consumers must observe termination separately and must not announce coverage.
 
 Arena AI review queue helpers (used by `aiassistant/`):
-- `enqueue_arena_ai_review_job(client_or_runtime, job) -> None`
+- `enqueue_arena_ai_review_job(client_or_runtime, job) -> None` — stores `ai:job:<job.queue_id>` and pushes `job.queue_id`. `ArenaAIReviewJob.request_id` (issue #298) makes `queue_id` the request id; a job without it (queued before request records existed, or read from an old hash) falls back to the submission id and is adopted into a request by the worker
 - `dequeue_arena_ai_review_job_id(client_or_runtime) -> str | None` — atomically moves item from `ai:queue:pending` to `ai:queue:inflight` and records dispatch timestamp in `ai:queue:inflight:times`
-- `remove_from_ai_review_inflight(client_or_runtime, submission_id) -> None`
-- `complete_arena_ai_review_job(client_or_runtime, submission_id) -> None` —
+- `remove_from_ai_review_inflight(client_or_runtime, job_id) -> None` — `job_id` is the queue id: the request id, or the submission id for a legacy job
+- `complete_arena_ai_review_job(client_or_runtime, job_id) -> None` —
   atomically removes matching pending and inflight entries, the dispatch
-  timestamp, and `ai:job:<submission_id>` after terminal handling
+  timestamp, and `ai:job:<job_id>` after terminal handling. Because the id is
+  per request, cleaning up request A never touches request B of the same submission
 - `get_stale_ai_review_job_ids(client_or_runtime, stale_threshold_s) -> list[str]` — ZRANGEBYSCORE on `ai:queue:inflight:times` for jobs older than `stale_threshold_s` seconds
-- `get_ai_review_job_hash(client_or_runtime, submission_id) -> dict[str, str] | None` — retrieves job metadata hash at `ai:job:<submission_id>`
-- `get_ai_review_queued_ids(client_or_runtime) -> set[str]` — union of `ai:queue:pending` and `ai:queue:inflight`; used by the reconciler to detect submissions flagged `submit_to_ai` whose queue job was lost after commit
+- `get_ai_review_job_hash(client_or_runtime, job_id) -> dict[str, str] | None` — retrieves job metadata hash at `ai:job:<job_id>`
+- `get_ai_review_queued_ids(client_or_runtime) -> set[str]` — union of `ai:queue:pending` and `ai:queue:inflight`; used by the reconciler to detect pending requests (or legacy flagged submissions) whose queue job was lost after commit
 - AI review queue constants: `QUEUE_AI_REVIEW_PENDING_KEY`, `QUEUE_AI_REVIEW_INFLIGHT_KEY`, `QUEUE_AI_REVIEW_INFLIGHT_TIMES_KEY`, `QUEUE_AI_REVIEW_JOB_HASH_PREFIX`
 Outbound mail queue helpers (filled by `EmailService`, drained by `mailer/`):
 - `enqueue_mail_job(client_or_runtime, job, *, ttl_seconds) -> str` — one Lua script (`valkey_service/mail_queue.py`): HSET the `MailJob` at `mail:job:<job_id>` **with an `EXPIRE`**, LPUSH the id onto `mail:queue:pending` and, for a caller-supplied id, create `mail:state:<job_id>`; returns `"enqueued"` or `"duplicate"` (the id already exists or has a state record; nothing is touched); the TTL is the credential-at-rest bound. Through the runtime it is **never buffered**: `ValkeyRuntime.enqueue_mail_job` raises `MailQueueUnavailableError` when Valkey is unreachable, so the producer reports the message as not sent
@@ -3921,6 +3989,230 @@ Notes:
 
 ---
 
+## `similarity_reading/`
+
+Purpose:
+- single owner of how stored similarity scores are read: recurrence of a pair
+  across problems, groups of participants, the reading parameters, per-problem
+  statistics, the color-scale transform and the display order
+- the second layer of the similarity report, between the engine
+  ([ARCHITECTURE_SIMILARITY.md](ARCHITECTURE_SIMILARITY.md)) and the module
+  that presents it; to be consumed by the Arena report services and later by Web
+- pure: standard library only, no database, engine, clock, network or global
+  configuration. The same arguments always give the same reading, and changing
+  a parameter never triggers an analysis
+
+Canonical location:
+- `shared/services/similarity_reading/`
+
+| Module | Holds |
+| --- | --- |
+| `types.py` | Input and output dataclasses and the state enums |
+| `parameters.py` | `normalize_parameters`, `ReadingParameterError`, `automatic_minimum_problems` |
+| `projection.py` | Input order, `canonical_pair`, coherence checks, projection onto the universe |
+| `aggregation.py` | The count `C(a, b)` and the aggregate matrix |
+| `groups.py` | Edges, connected components, support edges, display order |
+| `problem_statistics.py` | Median score, typical size, `scale_intensity` and the per-problem matrix |
+| `reading.py` | `read_similarity`, `index_by_pair` |
+
+The vocabulary is the engine's: participant, problem, grouper. One call reads
+one grouper.
+
+Inputs:
+- `Participant(participant_id, sort_key="")` — the universe: who exists for
+  this reading, including participants with no submission. The caller applies
+  the current roster; the library never looks anyone up
+- `Problem(problem_id, sort_key="", available=True)` — every problem of the
+  grouper. `available=False` is a purged problem
+- `PairScoreInput(problem_id, participant_low, participant_high, score,
+  submission_low, submission_high)` — the engine's `PairScore` field names
+  without grouper and language, which is also what `arena_similarity_pairs`
+  stores. Either participant order is accepted
+- `AttemptSize(problem_id, participant_id, size_bytes)` — one per eligible
+  attempt, in UTF-8 bytes (`source_size_bytes`)
+- `RequestedParameters(problems=None, threshold=0.9, minimum_problems=None)`
+
+Key functions:
+- `read_similarity(*, participants, problems, scores, attempt_sizes=(),
+  requested=None) -> SimilarityReading` — the one entry point a caller needs
+- `normalize_parameters(problems, requested=None) -> EffectiveParameters` —
+  the parameter rules alone, for a caller that only needs to validate or
+  canonicalize a URL
+- `automatic_minimum_problems(selected_count)` — the automatic N
+- `scale_intensity(score, median)` — the color-scale transform
+- `canonical_pair(a, b)` and `index_by_pair(items)` — symmetric lookup of a
+  cell, an aggregate pair or an edge: `index_by_pair(reading.aggregate)[canonical_pair(a, b)]`
+
+Output, `SimilarityReading`:
+- `parameters` — `EffectiveParameters(selected_problems, threshold,
+  minimum_problems_mode, minimum_problems_requested, minimum_problems,
+  groups_applicable)`
+- `participants` — identifiers in display order; rows and columns of every
+  matrix
+- `problems` — one `ProblemReading(problem_id, available, selected,
+  median_score, typical_size_bytes, scale_state, cells)` per problem, selected
+  or not, so deselecting a problem never removes its matrix
+- `aggregate` — one `AggregatePair(participant_low, participant_high, state,
+  count, compared_problems, matched_problems)` per unordered pair
+- `groups` — `Group(members, edges)`, each edge a `SupportEdge(participant_low,
+  participant_high, count, evidence)` with one `EdgeEvidence(problem_id, score,
+  submission_low, submission_high)` per counted problem
+
+Every pair is identified in the engine's canonical order
+(`participant_low < participant_high` by plain string comparison), whatever
+the display order is.
+
+### Reading rules
+
+**Count.** `C(a, b)` is the number of selected problems on which the pair was
+compared and its raw score is `>= threshold`. Each problem adds at most one.
+The comparison is inclusive and uses the stored float as it is; nothing in the
+package rounds.
+
+**Compared versus not compared.** Every matrix is dense: each unordered pair of
+the universe appears once with `state` `COMPARED` or `NO_COMPARISON`. A pair
+compared on a selected problem and never reaching the threshold has `count ==
+0`; a pair compared on none of the selected problems has `count is None`. In a
+problem matrix an uncompared cell has `score is None`, never `0.0`.
+
+**Parameters**, with `m` the number of selected problems:
+
+| Parameter | Requested | Effective |
+| --- | --- | --- |
+| Problems | `None` (omitted) | Every available problem |
+| | `()` | None; valid |
+| | One or more identifiers | Those problems, without duplicates, in problem order |
+| Threshold | Omitted | `0.9` |
+| | Finite number in `[0, 1]` | That number, as a float |
+| N | `None` (automatic) | `max(2, ceil(m / 2))`; mode `AUTO` |
+| | Integer `>= 2` (manual) | `min(N, m)`; mode stays `MANUAL`, and `minimum_problems_requested` keeps what was asked |
+| N, when `m < 2` | Either mode | `minimum_problems is None`, `groups_applicable is False`, no group. Not an error, and never 0 or 1 |
+
+Rejected with `ReadingParameterError`, a `ValueError` carrying a stable `code`:
+
+| `code` | Cause |
+| --- | --- |
+| `unknown_problem` | A selected identifier is not an available problem of the grouper (unknown or purged) |
+| `invalid_threshold` | Not a number, not finite, outside `[0, 1]`, or a `bool` |
+| `invalid_minimum_problems` | Below 2, not an `int` (a float is rejected even when integral), or a `bool`. Validated even when `m < 2` |
+
+The contract is independent of HTTP. A caller maps its own representation, such
+as `problems`, `threshold` and `n=auto|<integer>` in a URL, to
+`RequestedParameters` and serializes `EffectiveParameters` back; the mode and
+the value are separate fields so a capped manual N does not turn into an
+automatic one on reload.
+
+**Groups.** Two participants are linked when `C(a, b) >= N`. A group is a
+connected component with at least two participants. It is not a clique: with
+A–B and B–C linked, A and C are in one group with exactly two edges. `edges`
+lists only the pairs that are linked, each with the problems that counted and
+the two witness submissions per problem. The library returns identifiers only;
+the caller authorizes access to the submissions. A group gives no direction
+and no order in time.
+
+**Order.** Participants sort by `(sort_key, participant_id)` and problems by
+`(sort_key, problem_id)`. `sort_key` is opaque: a name, a zero-padded position.
+The position of an item in an input sequence never matters, so permuting any
+input returns an equal reading. The display order of participants is: groups
+from the largest to the smallest, ties by the first member's key; members by
+key inside a group; then the participants in no group, by key. Each group is
+contiguous in every matrix.
+
+**Per-problem statistics.**
+- `median_score` takes each compared unordered pair of the universe once,
+  zeros included. The diagonal, uncompared pairs and participants outside the
+  universe never enter it. With no compared pair it is `None`, not zero
+- `typical_size_bytes` is the median of every supplied attempt size of the
+  universe on that problem, not of the witnesses; `None` with no attempt
+- both use `statistics.median`: the mean of the two middle values for an even
+  count
+
+**Color scale.** `scale_intensity(score, median)` is `0.0` (neutral) for a
+score up to the median and `(score - median) / (1 - median)` above it, so a
+score of 1.0 is always `1.0` when the scale has a range. Each `ProblemCell`
+carries its raw `score` and its `intensity`; a client maps intensity to a color
+and must not re-derive the rule. `scale_state` is:
+
+| `ScaleState` | When | Cells |
+| --- | --- | --- |
+| `CONTRAST` | The median is below 1.0 | Intensities in `[0, 1]` |
+| `NO_CONTRAST` | The median is exactly 1.0 | All `0.0`; the interface explains that there is no relative contrast |
+| `NO_DATA` | No compared pair, or the problem is unavailable | All `0.0` |
+
+### Example
+
+```python
+from shared.services.similarity_reading import (
+    PairScoreInput, Participant, Problem, RequestedParameters, read_similarity,
+)
+
+reading = read_similarity(
+    participants=[Participant("ana"), Participant("bia"), Participant("caio"), Participant("davi")],
+    problems=[Problem("p1"), Problem("p2"), Problem("p3")],
+    scores=[
+        PairScoreInput("p1", "ana", "bia", 1.0, "s1", "s2"),
+        PairScoreInput("p2", "ana", "bia", 0.93, "s3", "s4"),
+        PairScoreInput("p2", "bia", "caio", 0.95, "s4", "s5"),
+        PairScoreInput("p3", "bia", "caio", 0.9, "s6", "s7"),
+        PairScoreInput("p3", "ana", "caio", 0.0, "s8", "s7"),
+    ],
+    requested=RequestedParameters(),  # all problems, threshold 0.9, automatic N
+)
+
+reading.parameters.minimum_problems   # 2  (max(2, ceil(3 / 2)))
+reading.participants                  # ("ana", "bia", "caio", "davi")
+reading.groups[0].members             # ("ana", "bia", "caio")
+[(e.participant_low, e.participant_high, e.count) for e in reading.groups[0].edges]
+# [("ana", "bia", 2), ("bia", "caio", 2)]   no ana–caio edge
+```
+
+In `reading.aggregate`, ana–caio is `COMPARED` with `count == 0`, and every
+pair with davi is `NO_COMPARISON` with `count is None`.
+
+### Edge cases
+
+- **Roster changes.** Scores and sizes of a participant outside the universe
+  are dropped. Passing the participant again brings them back; nothing stored
+  changes and no analysis runs
+- **Purged problem.** Pass it as `Problem(key, available=False)`, where `key` is
+  the stable identifier the caller still holds. Arena uses the membership
+  snapshot's `snapshot_problem_key`, which survives the purge while the live
+  `problem_id` becomes NULL. The problem is listed with no cells, no median and
+  no typical size, is left out of "all problems", and cannot be selected
+- **Empty and single selections.** Valid; the aggregate counts over zero or one
+  problem and there are no groups
+- **Threshold 0.** Every compared pair counts on every problem; uncompared
+  pairs still don't
+- **Incoherent input** raises a plain `ValueError`, which is a caller error and
+  not a `ReadingParameterError`: a repeated participant or problem, a score that
+  pairs a participant with itself, a repeated problem and pair (in either
+  order), a score that is not a finite number in `[0, 1]`, a score or size for
+  an unknown or unavailable problem, a size that is not a non-negative integer.
+  Scores are checked before the roster is applied, so a stored score that
+  cannot be true is refused even between two participants who left
+- **A bare string as the selection** raises `TypeError`, since it would be read
+  as its characters
+
+Notes:
+- `SUPPORTED_LANGUAGE_IDS` (`languages.py`) is the set of NOCA language keys
+  whose submissions are compared, so a reader (the Arena report) can tell which
+  attempts are eligible without depending on the worker package. The engine
+  keeps its own parser map because it may import only the standard library;
+  `tests/similarity/test_supported_languages_parity.py` asserts both name the same keys
+- the Arena report is the first consumer: `arena/services/similarity_report/`
+  (see `arena/docs/SERVICES.md`). The two-panel pair diff it needs is
+  Arena-presentational and was not moved here; it reuses the pure matcher of
+  `arena/services/source_evolution_diff.py`. A primitive moves to shared when
+  the Web report (#301) needs it
+- the package never receives source code, and returns only identifiers
+- it does not authorize anything; the caller checks permissions and the roster
+  on every read
+- it must never import from `arena/`, `web/` or `similarity/`;
+  `tests/shared/test_similarity_reading_isolation.py` enforces this and pins
+  `PairScoreInput` to the engine's `PairScore` field names
+
+---
+
 ## `security_headers.py`
 
 Purpose:
@@ -4378,8 +4670,9 @@ passes its resolved language overrides; Arena passes only its problem limit. Int
 and empty case sets produce no warning. Legacy rows with unknown size metadata produce a separate
 warning instead of being treated as zero.
 
-Recommendations use the smallest power of two at or above 125% of `largest + 1`. This is
-deterministic headroom for ordinary encoding differences, not a worst-case CRLF guarantee. When the
+Recommendations add 25% headroom to the minimum safe limit (`largest + 1`),
+rounding upward only to a whole byte. This is deterministic headroom for ordinary
+encoding differences, not a worst-case CRLF guarantee. When the
 expected output itself reaches the global ceiling, the message directs the operator to the shared
 configuration instead of suggesting an ineffective problem-limit edit.
 `flash_output_limit_advisories` is the common FastAPI-flash adapter used by both authoring domains.
@@ -4818,6 +5111,14 @@ Main entrypoints:
   bytes through `python_multipart` while the body streams, without buffering the
   complete request
 
+For matching multipart requests, a client disconnect before the final body
+chunk raises `MultiPartException` into Starlette's form parser. This activates
+the parser's explicit cleanup of every temporary upload file, including files
+already completed within the same multipart body. Memory buffers and disk
+descriptors are closed without waiting for garbage collection. The import
+handler does not run for an interrupted body. A disconnect after the full body
+has arrived does not cancel server processing.
+
 Consumers:
 - web (`web/main.py`, `web/error_handlers.py`) and arena (`arena/main.py`,
   `arena/error_handlers.py`, `arena/image_upload_limits.py`) — mounted as ASGI
@@ -5048,7 +5349,7 @@ of them public — global limits, and `python3` / `rust` per-language limits) of
 from both import pages. It writes to a caller-owned path, exactly as a real export does.
 
 It is generated from code rather than committed as a binary so it cannot drift from the reader,
-and it goes through the **shared writer**, so it carries every version-2 key and a valid `sha256`
+and it goes through the **shared writer**, so it carries every version-4 key and a valid `sha256`
 manifest — what a real export looks like. Its fields deliberately span both domains (Arena's
 `source` / `license` / `statement_language`, the Contest's `color` / `language_limits`), because
 the format is their union and each importer keeps what its own schema can store. Round-trip tests

@@ -17,11 +17,13 @@ Related references:
 ## Responsibilities
 
 The aiassistant module is a standalone async worker. It owns dequeuing Arena AI
-review jobs from the Valkey `ai:queue:pending` list, calling the OpenAI Responses
-API when the submitting user has a personal `ai_api_key`, and submitting an
-OpenAI Batch API job when the worker falls back to the platform key configured
-via `NOCA_AI_OPENAI_API_KEY`. Online user-key jobs store the AI review immediately.
-Platform-key jobs first insert a durable `arena_ai_batch_jobs` row with
+review jobs from the Valkey `ai:queue:pending` list. Each job belongs to a row of
+`arena_ai_review_requests`, which freezes the delivery mode and the API key
+origin. The worker calls the OpenAI Responses API synchronously for personal-key
+requests and for *immediate* platform-key requests (paid with extra credits),
+and submits an OpenAI Batch API job for *batch* platform-key requests using
+`NOCA_AI_OPENAI_API_KEY`. Synchronous requests store the AI review immediately.
+Batch requests first insert a durable `arena_ai_batch_jobs` row with
 `local_status='staged'`, without calling OpenAI. The batch flusher periodically
 collects all staged rows into one multi-item OpenAI batch, and the batch poller
 stores each result after OpenAI completes that batch.

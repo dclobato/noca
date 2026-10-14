@@ -1,0 +1,186 @@
+/*
+ * NOCA -- Next Online Contest Administrator
+ * Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ *
+ * Print layout of a teacher's problem set report. The paper orientation is the
+ * producer's choice, expressed as a body modifier that selects a named page.
+ * Verdict codes carry the result, so the tints are only a reinforcement that
+ * may be lost on a greyscale printer.
+ */
+
+@page set-report-portrait {
+  size: A4 portrait;
+  margin: 16mm 12mm 20mm;
+}
+
+@page set-report-landscape {
+  size: A4 landscape;
+  margin: 16mm 12mm 20mm;
+}
+
+.noca-set-report--portrait {
+  page: set-report-portrait;
+}
+
+.noca-set-report--landscape {
+  page: set-report-landscape;
+}
+
+.noca-set-report-header {
+  margin-bottom: 5mm;
+}
+
+.noca-set-report-header h1 {
+  font-size: 18pt;
+  margin: 0 0 1mm;
+}
+
+.noca-set-report-header p {
+  margin: 1mm 0;
+  font-size: 9pt;
+}
+
+.noca-set-report-header .noca-set-report-class {
+  margin: 0 0 3mm;
+  font-size: 13pt;
+  font-weight: 600;
+}
+
+.noca-set-report h2 {
+  font-size: 12pt;
+  margin: 0 0 2mm;
+  break-after: avoid;
+}
+
+.noca-set-report-progress {
+  margin-bottom: 6mm;
+  break-inside: avoid;
+}
+
+/* The four figures always share one line, whatever the orientation. */
+.noca-set-report-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3mm;
+}
+
+.noca-set-report-card {
+  display: flex;
+  flex-direction: column;
+  padding: 2mm 2.5mm;
+  border: 1px solid #777;
+  border-radius: 1.5mm;
+}
+
+.noca-set-report-card strong {
+  font-size: 16pt;
+  line-height: 1.1;
+}
+
+.noca-set-report-card span {
+  font-size: 9pt;
+  font-weight: 600;
+}
+
+.noca-set-report-card small {
+  margin-top: 0.5mm;
+  color: #444;
+  font-size: 7.5pt;
+  line-height: 1.3;
+}
+
+.noca-set-report-legend {
+  margin: 0 0 2mm;
+  font-size: 8pt;
+  font-style: italic;
+}
+
+/* The student column takes whatever the numeric columns leave: those shrink to
+   their content, so a wide set narrows the names instead of leaving the page. */
+.noca-set-report-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 8.5pt;
+  line-height: 1.3;
+}
+
+.noca-set-report-table thead {
+  display: table-header-group;
+}
+
+.noca-set-report-table tr {
+  break-inside: avoid;
+}
+
+.noca-set-report-table th,
+.noca-set-report-table td {
+  padding: 0.8mm 1.2mm;
+  border: 1px solid #aaa;
+  vertical-align: middle;
+}
+
+.noca-set-report-table th {
+  background: #eee;
+  font-size: 7.5pt;
+  font-weight: 700;
+}
+
+.noca-set-report-student {
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.noca-set-report-number,
+.noca-set-report-problem {
+  width: 1%;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.noca-set-report-number {
+  text-align: right;
+}
+
+/* The header of a rate or rating column may break between its two words. */
+.noca-set-report-table th.noca-set-report-number {
+  white-space: normal;
+}
+
+.noca-set-report-problem {
+  text-align: center;
+}
+
+.noca-set-report-table td.noca-set-report-problem {
+  font-family: "IBM Plex Mono", monospace;
+}
+
+.noca-set-report-accepted {
+  background: #dcefe2;
+  font-weight: 700;
+}
+
+.noca-set-report-none {
+  color: #777;
+}
+
+.noca-set-report-totals td {
+  background: #eee;
+  font-weight: 700;
+}
+
+/* Past eighteen problems the columns tighten so the names keep a usable width. */
+.noca-set-report--dense .noca-set-report-table {
+  font-size: 7pt;
+}
+
+.noca-set-report--dense .noca-set-report-table th {
+  font-size: 6.5pt;
+}
+
+.noca-set-report--dense .noca-set-report-table th,
+.noca-set-report--dense .noca-set-report-table td {
+  padding: 0.6mm 0.7mm;
+}

@@ -1,0 +1,112 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  A teacher's problem set report for paper: the set's context, the four student
+  progress figures on one line, and the student matrix. The producer picks the
+  paper orientation from the problem count; anything but "landscape" prints
+  upright. Verdict codes, not the tints, carry the meaning, so a greyscale
+  printout reads the same.
+#}
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <title>{{ fields.title }}</title>
+        <link rel="stylesheet" href="/static/vendor/noca-fonts.css">
+        <link rel="stylesheet" href="/renderer/print.css">
+        <link rel="stylesheet" href="/renderer/problem-set-report.css">
+        <script src="/renderer/print.js" defer></script>
+    </head>
+    {% set problems = data.problems %}
+    {% set students = data.students %}
+    {% set summary = data.summary %}
+    {% set orientation = "landscape" if data.orientation == "landscape" else "portrait" %}
+    <body class="noca-print noca-set-report noca-set-report--{{ orientation }}{{ " noca-set-report--dense" if problems | length > 18 else "" }}">
+        <main>
+            <header class="noca-set-report-header">
+                <h1>{{ data.set }}</h1>
+                <p class="noca-set-report-class">{{ data.class }}</p>
+                {% if data.description %}<p>{{ data.description }}</p>{% endif %}
+                <p>
+                    {% if data.starts %}Starts {{ data.starts }} ·{% endif %}
+                    {% if data.due %}Due {{ data.due }} ·{% endif %}
+                    {{ students | length }} student{{ "" if students | length == 1 else "s" }} across {{ problems | length }} problem{{ "" if problems | length == 1 else "s" }}
+                </p>
+                <p>Generated {{ generated_at }}</p>
+            </header>
+            {% if students %}
+                <section class="noca-set-report-progress">
+                    <h2>Student progress</h2>
+                    <div class="noca-set-report-cards">
+                        <div class="noca-set-report-card">
+                            <strong>{{ summary.no_submissions }}</strong>
+                            <span>student{{ "" if summary.no_submissions == 1 else "s" }} with no submissions</span>
+                            <small>Nothing submitted to this set yet.</small>
+                        </div>
+                        <div class="noca-set-report-card">
+                            <strong>{{ summary.no_ac }}</strong>
+                            <span>student{{ "" if summary.no_ac == 1 else "s" }} with no AC yet</span>
+                            <small>{{ summary.submitted_no_ac }} submitted without an accepted solution; includes students with no submissions.</small>
+                        </div>
+                        <div class="noca-set-report-card">
+                            <strong>{{ summary.with_ac }}</strong>
+                            <span>student{{ "" if summary.with_ac == 1 else "s" }} with an AC</span>
+                            <small>At least one problem accepted.</small>
+                        </div>
+                        <div class="noca-set-report-card">
+                            <strong>{{ summary.complete }}</strong>
+                            <span>student{{ "" if summary.complete == 1 else "s" }} with 100% AC</span>
+                            <small>Accepted every problem in the set.</small>
+                        </div>
+                    </div>
+                </section>
+                <section class="noca-set-report-matrix">
+                    <h2>Student matrix</h2>
+                    <p class="noca-set-report-legend">
+                        Each problem column shows the student's best verdict; "–" means no submission.
+                        {% if data.snapshot %}Snapshot rating adds up the ratings of the problems accepted when the set closed.{% endif %}
+                    </p>
+                    <table class="noca-set-report-table">
+                        <thead>
+                            <tr>
+                                <th class="noca-set-report-student">Student</th>
+                                {% if data.snapshot %}<th class="noca-set-report-number">Snapshot rating</th>{% endif %}
+                                <th class="noca-set-report-number">AC rate</th>
+                                <th class="noca-set-report-number">Sub rate</th>
+                                {% for number in problems %}<th class="noca-set-report-problem">{{ number }}</th>{% endfor %}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for row in students %}
+                                <tr>
+                                    <td class="noca-set-report-student">{{ row.name }}</td>
+                                    {% if data.snapshot %}
+                                        <td class="noca-set-report-number">{{ row.snapshot if row.snapshot is not none else "—" }}</td>
+                                    {% endif %}
+                                    <td class="noca-set-report-number">{{ row.ac_rate }}</td>
+                                    <td class="noca-set-report-number">{{ row.sub_rate }}</td>
+                                    {% for verdict in row.verdicts %}
+                                        <td class="noca-set-report-problem{{ " noca-set-report-accepted" if verdict == "AC" else "" }}{{ " noca-set-report-none" if not verdict else "" }}">
+                                            {{ verdict if verdict else "–" }}
+                                        </td>
+                                    {% endfor %}
+                                </tr>
+                            {% endfor %}
+                            <tr class="noca-set-report-totals">
+                                <td class="noca-set-report-student"
+                                    colspan="{{ 4 if data.snapshot else 3 }}">AC per problem</td>
+                                {% for count in data.accepted %}<td class="noca-set-report-problem">{{ count }}</td>{% endfor %}
+                            </tr>
+                        </tbody>
+                    </table>
+                </section>
+            {% else %}
+                <p>No students are registered in this class.</p>
+            {% endif %}
+        </main>
+    </body>
+</html>

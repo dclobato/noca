@@ -1,0 +1,48 @@
+using System;
+using System.Linq;
+
+// Streak exercise - my solution
+public static class Solution
+{
+    private static (int Begin, int Size) BiggestStreak(int[] numbers)
+    {
+        int topBegin = 0;
+        int topSize = 0;
+        int begin = 0;
+
+        for (int position = 1; position <= numbers.Length; position++)
+        {
+            /* a streak ends when the next number is not larger */
+            if (position == numbers.Length || numbers[position] <= numbers[position - 1])
+            {
+                int size = position - begin;
+                if (size > topSize)
+                {
+                    topSize = size;
+                    topBegin = begin;
+                }
+                begin = position;
+            }
+        }
+        return (topBegin, topSize);
+    }
+
+    private static long Checksum(int[] numbers, int begin, int size)
+    {
+        long accumulator = 0;
+        for (int shift = 0; shift < size; shift++)
+        {
+            accumulator += (long)numbers[begin + shift] * (shift + 7);
+        }
+        return accumulator % 999983;
+    }
+
+    public static void Main()
+    {
+        int howMany = int.Parse(Console.ReadLine());
+        int[] numbers = Console.ReadLine().Split(';').Take(howMany).Select(int.Parse).ToArray();
+        var (begin, size) = BiggestStreak(numbers);
+        Console.WriteLine(size);
+        Console.WriteLine(Checksum(numbers, begin, size));
+    }
+}

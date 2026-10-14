@@ -181,6 +181,15 @@
                                         {% endif %}
                                     </span>
                                 </button>
+                                {# A link cannot live inside the toggle button; the header grid places it before the attempt count. #}
+                                {# A single attempt has nothing to compare with. #}
+                                {% if group.submissions | length > 1 %}
+                                    <a href="{{ request.url_for('arena_class_problem_set_report_student_evolution', class_id=class_id, set_id=set_id, user_id=user_id, problem_id=group.problem_id) }}{% if nav_params %}?{{ nav_params | urlencode }}{% endif %}"
+                                       class="btn btn-outline-secondary btn-sm arena-icon-button arena-problem-set-student-report-evolution">
+                                        {{ render_icon(icon="timeline") }}
+                                        <span>View evolution <span class="visually-hidden">of problem {{ group.arena_number }}</span></span>
+                                    </a>
+                                {% endif %}
                             </h2>
                             <div id="student-problem-{{ loop.index }}"
                                  class="accordion-collapse collapse"
@@ -235,7 +244,7 @@
                                                             {% endif %}
                                                         </td>
                                                         <td class="arena-col-actions text-end" data-label="Actions">
-                                                            <a href="{{ request.url_for('arena_submission_detail', submission_id=entry.submission_id) }}?back_class_id={{ class_id }}&back_set_id={{ set_id }}&back_user_id={{ user_id }}&back_context=student_report"
+                                                            <a href="{{ request.url_for('arena_submission_detail', submission_id=entry.submission_id) }}?back_class_id={{ class_id }}&back_set_id={{ set_id }}&back_user_id={{ user_id }}&back_context=student_report{% if nav_params %}&{{ nav_params | urlencode }}{% endif %}"
                                                                class="btn btn-outline-secondary btn-sm arena-icon-button"
                                                                aria-label="View submission">
                                                                 {{ render_icon(icon="open_in_new") }}

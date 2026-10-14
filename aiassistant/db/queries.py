@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -25,12 +25,18 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from shared.db_schema import (
     arena_ai_batch_jobs,
+    arena_ai_review_requests,
     arena_problems,
     arena_submission_ai_reviews,
     arena_submissions,
     arena_users,
 )
-from shared.enumerations import ARENA_AI_BATCH_JOB_TERMINAL_STATUSES, ArenaNotificationKind
+from shared.enumerations import (
+    ARENA_AI_BATCH_JOB_TERMINAL_STATUSES,
+    ArenaAIKeySource,
+    ArenaAIRequestStatus,
+    ArenaNotificationKind,
+)
 from shared.services.arena_notification_service import create_arena_notification
 
 
@@ -69,7 +75,10 @@ class StuckAIReviewSubmission:
         problem_id: Problem UUID for the submission.
         language_id: Language key of the submission.
         use_platform_key: ``True`` when the owner has no personal API key, so the
-            re-enqueued job should use the platform (batch) path.
+            re-enqueued job should use the platform (batch) path. For a request
+            this is the frozen key origin.
+        request_id: The pending review request; ``None`` for a legacy flagged
+            submission that still has to be adopted.
     """
 
     submission_id: str
@@ -77,6 +86,8 @@ class StuckAIReviewSubmission:
     problem_id: str
     language_id: str
     use_platform_key: bool
+    request_id: str | None = None
+    adopted_legacy: bool = False
 
 
 async def get_stuck_ai_review_submissions(
@@ -123,6 +134,13 @@ async def get_stuck_ai_review_submissions(
                     arena_ai_batch_jobs.c.local_status.not_in(ARENA_AI_BATCH_JOB_TERMINAL_STATUSES),
                 )
             ),
+            # Submissions with a pending request are recovered from the request itself.
+            ~sa.exists().where(
+                sa.and_(
+                    arena_ai_review_requests.c.submission_id == arena_submissions.c.id,
+                    arena_ai_review_requests.c.status == ArenaAIRequestStatus.PENDING.value,
+                )
+            ),
         )
         .order_by(arena_submissions.c.updated_at.asc())
         .limit(limit)
@@ -135,6 +153,67 @@ async def get_stuck_ai_review_submissions(
             problem_id=str(r["problem_id"]),
             language_id=str(r["language_id"]),
             use_platform_key=bool(r["use_platform_key"]),
+        )
+        for r in rows
+    ]
+
+
+async def get_stuck_pending_requests(
+    conn: AsyncConnection,
+    older_than: datetime,
+    limit: int,
+) -> list[StuckAIReviewSubmission]:
+    """Return pending review requests that may have lost their queue job.
+
+    A request qualifies when it is still ``pending``, was created before
+    ``older_than``, its submission has no review row, and it has no non-terminal
+    batch row (a live batch is finished by the poller). The key origin comes from
+    the request row, never from the owner's current profile.
+
+    Args:
+        conn: Active async database connection.
+        older_than: Only requests created strictly before this instant.
+        limit: Maximum number of rows to return in one sweep.
+
+    Returns:
+        Stuck requests ordered by creation time ascending.
+    """
+    req = arena_ai_review_requests.c
+    stmt = (
+        sa.select(
+            req.id,
+            req.submission_id,
+            req.user_id,
+            req.key_source,
+            req.adopted_legacy,
+            arena_submissions.c.problem_id,
+            arena_submissions.c.language_id,
+        )
+        .select_from(arena_ai_review_requests.join(arena_submissions, req.submission_id == arena_submissions.c.id))
+        .where(
+            req.status == ArenaAIRequestStatus.PENDING.value,
+            req.created_at < older_than,
+            ~sa.exists().where(arena_submission_ai_reviews.c.submission_id == req.submission_id),
+            ~sa.exists().where(
+                sa.and_(
+                    arena_ai_batch_jobs.c.submission_id == req.submission_id,
+                    arena_ai_batch_jobs.c.local_status.not_in(ARENA_AI_BATCH_JOB_TERMINAL_STATUSES),
+                )
+            ),
+        )
+        .order_by(req.created_at.asc())
+        .limit(limit)
+    )
+    rows = (await conn.execute(stmt)).mappings().all()
+    return [
+        StuckAIReviewSubmission(
+            submission_id=str(r["submission_id"]),
+            user_id=str(r["user_id"]),
+            problem_id=str(r["problem_id"]),
+            language_id=str(r["language_id"]),
+            use_platform_key=str(r["key_source"]) == ArenaAIKeySource.PLATFORM.value,
+            request_id=str(r["id"]),
+            adopted_legacy=bool(r["adopted_legacy"]),
         )
         for r in rows
     ]
@@ -390,6 +469,7 @@ async def store_ai_review_failed_notification(
     conn: AsyncConnection,
     submission: SubmissionForReview,
     is_user_key: bool,
+    credits_refunded: int = 1,
 ) -> None:
     """Insert the user notification for a failed AI review.
 
@@ -406,16 +486,23 @@ async def store_ai_review_failed_notification(
         submission: Submission metadata for the failed AI review.
         is_user_key: True when the request used the user's own API key;
             False when it used the platform key.
+        credits_refunded: Credits returned to the user (platform key only); the
+            refund sentence is omitted when nothing was charged.
     """
     if is_user_key:
         title = "AI review failed"
         message = "Your OpenAI API key is invalid. Please update it in your profile settings."
     else:
-        title = "AI review credit refunded"
+        title = "AI review credit refunded" if credits_refunded else "AI review failed"
+        if credits_refunded == 1:
+            refund_note = "Your credit has been refunded — you can request the review again."
+        elif credits_refunded > 1:
+            refund_note = f"Your {credits_refunded} credits have been refunded — you can request the review again."
+        else:
+            refund_note = "You can request the review again."
         message = (
             f"Your AI review for problem {submission.problem_number} - "
-            f"{submission.problem_title} could not be completed due to a service issue. "
-            f"Your credit has been refunded — you can request the review again."
+            f"{submission.problem_title} could not be completed due to a service issue. {refund_note}"
         )
 
     await create_arena_notification(

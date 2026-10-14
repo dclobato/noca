@@ -31,7 +31,7 @@ build/
 #.claude/memory/
 #CLAUDE.md
 
-/.docker/
+/.docker
 /caddy_logs/
 /email_log/
 /problem_statements/

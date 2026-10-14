@@ -370,6 +370,37 @@ ARENA_AI_BATCH_JOB_TERMINAL_STATUSES: frozenset[str] = frozenset(
     )
 )
 
+
+class ArenaAIReviewMode(StrEnum):
+    """Delivery mode of an AI review request, frozen on ``arena_ai_review_requests``."""
+
+    BATCH = "batch"  # Windowed OpenAI batch (platform key, 1 credit)
+    ONLINE = "online"  # Immediate synchronous call
+
+
+class ArenaAIKeySource(StrEnum):
+    """Which API key pays for an AI review request, frozen at request time."""
+
+    PLATFORM = "platform"  # NOCA_AI_OPENAI_API_KEY, paid with Arena credits
+    USER = "user"  # The owner's personal OpenAI key
+
+
+class ArenaAIRequestOrigin(StrEnum):
+    """Who created an AI review request."""
+
+    USER = "user"
+    ADMIN_REQUEUE = "admin_requeue"
+
+
+class ArenaAIRequestStatus(StrEnum):
+    """State of an AI review request; it leaves ``PENDING`` exactly once."""
+
+    PENDING = "pending"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    EXPIRED = "expired"
+
+
 # Maps each notification kind to a Material Symbols icon name rendered in the UI.
 # The fallback icon used when a kind is absent from this dict is "notifications".
 ARENA_NOTIFICATION_ICONS: dict[ArenaNotificationKind, str] = {

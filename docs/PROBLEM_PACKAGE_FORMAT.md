@@ -7,8 +7,8 @@ on the other. Every format decision (integer coercion, null semantics, string le
 image resolution, archive safety, export field sets) is made there exactly once; a domain
 importer only decides what its own schema can store.
 
-This document is the canonical reference for **format version 2**, and for reading the version 1
-packages this build still accepts. The UI on the import pages is
+This document is the canonical reference for **format version 4**, and for reading
+the version 1, 2, and 3 packages this build still accepts. The UI on the import pages is
 rendered from `shared/template/_partials/problem_package_format.html`, the downloadable sample ZIP
 is built by `shared/services/sample_problem_package.py`, and
 `scripts/validate_problem_package.py` checks a package offline with the same reader.
@@ -31,7 +31,7 @@ A package is written in one of two profiles, and they are **not** interchangeabl
 
 | Profile | Contains | Importable |
 | --- | --- | --- |
-| `full` | `problem.json` with every version-2 key, statement, optional editorial, image, **all** test cases with explanations, sample interactions, validator source | **Yes** |
+| `full` | `problem.json` with every version-4 key, statement, optional editorial, image, **all** test cases with explanations, sample interactions, validator source | **Yes** |
 | `public` | statement, image, **public** test cases with their explanations, sample interactions | **No** |
 
 The `public` profile is a **contestant-facing statement bundle**. It deliberately carries no
@@ -117,8 +117,9 @@ The version the package declares is what decides how it is read.
 
 ### Version 2 consistency rules
 
-Because version 2 states the strategy *and* still carries the validator declaration, the two can
-disagree. A package where they do is refused before anything is persisted:
+Starting with version 2, packages state the strategy *and* carry the validator
+declaration, so the two can disagree. These rules also apply to versions 3 and 4.
+A package where they disagree is refused before anything is persisted:
 
 | Rule | Checked by |
 | --- | --- |
@@ -135,9 +136,9 @@ lands with it.
 
 ### Exporting
 
-Only version 2 is written. A `full` export therefore refuses two problems it cannot represent:
+Only version 4 is written. A `full` export refuses two problems it cannot represent:
 
-- an **interactive problem with no validator source** — version 2 cannot express it, and writing it
+- an **interactive problem with no validator source** — version 4 cannot express it, and writing it
   anyway would produce an archive this build's own reader rejects. Upload a validator source and
   export again;
 - a **`checker` problem**, which this build cannot represent at all.
@@ -274,7 +275,7 @@ any ratio a decompression bomb would.
 ## `problem.json` fields
 
 `problem.json` is a single JSON object at the package root. A `full` export writes **every**
-version-2 key, including keys the exporting domain cannot store — as `null`, `false`, or `{}`
+version-4 key, including keys the exporting domain cannot store — as `null`, `false`, or `{}`
 rather than omitted, so a consumer never has to guess whether absence means "unset" or
 "unsupported by the producer".
 
@@ -329,7 +330,7 @@ rather than omitted, so a consumer never has to guess whether absence means "uns
 | Field | Type | Required | Default when absent | Description |
 | --- | --- | --- | --- | --- |
 | `format_version` | integer | no | `1` | Must be `1`, `2`, `3`, or `4` when present. New exports write `4`. |
-| `validator_type` | `"standard"`\|`"interactive"` | **yes on v2** | derived on v1 | The validation strategy. Required in version 2; derived from `custom_validator` presence in version 1, where the key is ignored if present. `"checker"` parses but is rejected as unsupported. |
+| `validator_type` | `"standard"`\|`"interactive"` | **yes on v2–v4** | derived on v1 | The validation strategy. Required in versions 2, 3, and 4; derived from `custom_validator` presence in version 1, where the key is ignored if present. `"checker"` parses but is rejected as unsupported. |
 | `title` | string | **yes** | — | Non-empty after trim. Max **256** characters. |
 | `author` | string \| null | no | `null` | Free-text authorship, max **256**. On Arena, absent means the importing user is recorded as both owner and author. |
 | `notes` | string \| null | no | `null` | Internal management note, max **512**. |
@@ -792,7 +793,7 @@ languages named in `language_limits`. Those are decided at import.
 
 | Constant | Value | Defined in |
 | --- | --- | --- |
-| `FORMAT_VERSION` | 2 | `shared/services/problem_package/constants.py` |
+| `FORMAT_VERSION` | 4 | `shared/services/problem_package/constants.py` |
 | `MAX_UPLOAD_BYTES` | 256 MiB | `shared/services/problem_package/constants.py` |
 | `MAX_ARCHIVE_MEMBERS` | 10 000 | `shared/services/problem_package/constants.py` |
 | `MAX_MEMBER_UNCOMPRESSED_BYTES` | 64 MiB | `shared/services/problem_package/constants.py` |

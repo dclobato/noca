@@ -25,10 +25,19 @@
                     {{ render_icon(icon="table_view") }}
                     Problem Set Report
                 </h1>
-                <a href="{{ back_url }}" class="btn btn-secondary btn-sm">
-                    {{ render_icon(icon="arrow_back") }}
-                    Return to problem sets list
-                </a>
+                <div class="d-flex flex-wrap gap-2 arena-problem-set-report-header-actions">
+                    {% if report.students %}
+                        <a href="{{ request.url_for('arena_class_problem_set_report_print', class_id=class_id, set_id=report.set_id) }}"
+                           class="btn btn-outline-secondary btn-sm"
+                           target="_blank"
+                           aria-label="Open a printable view of this report"
+                           title="Open a printable view of this report">{{ render_icon(icon="print") }}</a>
+                    {% endif %}
+                    <a href="{{ back_url }}" class="btn btn-secondary btn-sm">
+                        {{ render_icon(icon="arrow_back") }}
+                        Return to problem sets list
+                    </a>
+                </div>
             </header>
             <div class="arena-problem-set-report-context">
                 <div>
@@ -194,7 +203,17 @@
                             {{ total_students }} student{{ 's' if total_students != 1 else '' }} across {{ report.problems | length }} problem{{ 's' if report.problems | length != 1 else '' }}.
                         </p>
                     </div>
-                    <span class="arena-problem-set-report-matrix-hint">Scroll horizontally to compare problem columns.</span>
+                    <div class="d-flex flex-wrap gap-2 align-items-center">
+                        {% if similarity_url %}
+                            <a href="{{ similarity_url }}"
+                               class="btn btn-outline-secondary btn-sm"
+                               data-similarity-entry>
+                                {{ render_icon(icon="compare_arrows") }}
+                                Similarity report
+                            </a>
+                        {% endif %}
+                        <span class="arena-problem-set-report-matrix-hint">Scroll horizontally to compare problem columns.</span>
+                    </div>
                 </div>
                 <div class="table-responsive arena-problem-set-report-table-wrapper">
                     <table class="arena-table arena-problem-set-report-table">
@@ -202,6 +221,7 @@
                         <thead>
                             <tr>
                                 <th class="arena-problem-set-report-student-column">Student</th>
+                                {% if report.snapshot_available %}<th class="text-end">Snapshot rating</th>{% endif %}
                                 <th class="arena-problem-set-report-progress-column text-end">AC rate</th>
                                 <th class="arena-problem-set-report-progress-column text-end">Sub rate</th>
                                 {% for problem in report.problems %}
@@ -209,7 +229,6 @@
                                         <a href="{{ request.url_for('arena_problem_detail', arena_number=problem.arena_number) }}">{{ problem.arena_number }}</a>
                                     </th>
                                 {% endfor %}
-                                {% if report.snapshot_available %}<th class="text-end">Snapshot rating</th>{% endif %}
                             </tr>
                         </thead>
                         <tbody>
@@ -221,6 +240,11 @@
                                 {% set problem_noun = 'problem' if problem_count == 1 else 'problems' %}
                                 <tr id="student-{{ row.user_id }}">
                                     <td class="arena-problem-set-report-student-cell" data-label="Student">{{ student_report_link(row) }}</td>
+                                    {% if report.snapshot_available %}
+                                        <td class="text-end" data-label="Snapshot rating">
+                                            {{ row.snapshot_rating if row.snapshot_rating is not none else '—' }}
+                                        </td>
+                                    {% endif %}
                                     <td class="arena-problem-set-report-progress-cell text-end text-nowrap small"
                                         data-label="AC rate"
                                         title="{{ ac_count }} of {{ problem_count }} {{ problem_noun }} accepted">
@@ -240,9 +264,6 @@
                                             {% endif %}
                                         </td>
                                     {% endfor %}
-                                    {% if report.snapshot_available %}
-                                        <td class="text-end">{{ row.snapshot_rating if row.snapshot_rating is not none else '—' }}</td>
-                                    {% endif %}
                                 </tr>
                             {% else %}
                                 <tr>
@@ -252,7 +273,8 @@
                             {% endfor %}
                             {% if report.students %}
                                 <tr class="fw-semibold text-muted small">
-                                    <td colspan="3">AC per problem</td>
+                                    <td class="arena-problem-set-report-student-cell">AC per problem</td>
+                                    <td colspan="{{ 3 if report.snapshot_available else 2 }}"></td>
                                     {% for i in range(report.problems | length) %}
                                         {% set ns = namespace(count=0) %}
                                         {% for student in report.students %}
@@ -262,7 +284,6 @@
                                         {% endfor %}
                                         <td class="text-end">{{ ns.count }}</td>
                                     {% endfor %}
-                                    {% if report.snapshot_available %}<td></td>{% endif %}
                                 </tr>
                             {% endif %}
                         </tbody>

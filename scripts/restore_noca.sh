@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -204,7 +204,7 @@ service_exists postgres || die "Backed-up Compose file has no 'postgres' service
 service_exists valkey || die "Backed-up Compose file has no 'valkey' service"
 
 APPLICATION_SERVICES=()
-for service in web arena autojudge rating aiassistant mailer renderer healthmonitor; do
+for service in web arena autojudge rating aiassistant mailer renderer similarity healthmonitor; do
     if service_exists "$service"; then
         APPLICATION_SERVICES+=("$service")
     fi

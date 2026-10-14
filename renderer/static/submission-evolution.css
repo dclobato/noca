@@ -1,0 +1,151 @@
+/*
+ * NOCA -- Next Online Contest Administrator
+ * Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ *
+ * Print layout of a student's solution evolution. Source lines wrap instead of
+ * scrolling, and the "+" / "−" marks carry the comparison so the tints are
+ * only a reinforcement that may be lost on a greyscale printer.
+ */
+
+.noca-evolution-header {
+  margin-bottom: 5mm;
+}
+
+.noca-evolution-header h1 {
+  font-size: 18pt;
+  margin: 0 0 2mm;
+}
+
+.noca-evolution-header p {
+  margin: 1mm 0;
+  font-size: 9pt;
+}
+
+/* The problem reads as a subheading of the student's name; the set and class
+   line starts a new group below it. */
+.noca-evolution-header .noca-evolution-problem {
+  margin: 0 0 4mm;
+  font-size: 13pt;
+  font-weight: 600;
+}
+
+.noca-evolution-legend {
+  margin: 0 0 6mm;
+  font-size: 9pt;
+}
+
+.noca-evolution-legend-added,
+.noca-evolution-legend-removed {
+  padding: 0 1mm;
+  white-space: nowrap;
+}
+
+.noca-evolution-attempt {
+  border-top: 1px solid #777;
+  padding-top: 4mm;
+  margin-bottom: 7mm;
+}
+
+/* An attempt's heading and notes never end a page on their own. */
+.noca-evolution-attempt > header {
+  break-inside: avoid;
+  break-after: avoid;
+  margin-bottom: 2mm;
+}
+
+.noca-evolution-attempt h2 {
+  font-size: 13pt;
+  margin: 0 0 1mm;
+}
+
+.noca-evolution-verdict {
+  margin-left: 2mm;
+  padding: 0 1.5mm;
+  border: 1px solid #000;
+  border-radius: 1mm;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 9pt;
+  font-weight: 600;
+  vertical-align: 1pt;
+}
+
+.noca-evolution-attempt > header p {
+  margin: 0.5mm 0;
+  font-size: 9pt;
+}
+
+.noca-evolution-note {
+  font-style: italic;
+}
+
+.noca-evolution-empty {
+  font-size: 9pt;
+  font-style: italic;
+}
+
+.noca-evolution-code {
+  width: 100%;
+  border: 1px solid #aaa;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 8.5pt;
+  line-height: 1.35;
+}
+
+.noca-evolution-code tr {
+  break-inside: avoid;
+}
+
+.noca-evolution-code td {
+  padding: 0;
+  vertical-align: top;
+}
+
+.noca-evolution-code .noca-evolution-no {
+  width: 11mm;
+  padding-right: 1.5mm;
+  border-right: 1px solid #aaa;
+  color: #555;
+  text-align: right;
+}
+
+.noca-evolution-mark {
+  width: 5mm;
+  font-weight: 700;
+  text-align: center;
+}
+
+/* Long lines wrap at any character so nothing is cut at the page edge. */
+.noca-evolution-code .noca-evolution-text {
+  padding-right: 1mm;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+
+.noca-evolution-added > td,
+.noca-evolution-legend-added {
+  background: #dcefe2;
+}
+
+.noca-evolution-removed > td,
+.noca-evolution-label > td,
+.noca-evolution-legend-removed {
+  background: #f6dede;
+}
+
+.noca-evolution-code .noca-evolution-label > .noca-evolution-text {
+  padding-top: 0.5mm;
+  font-family: "Inter", system-ui, sans-serif;
+  font-size: 7.5pt;
+  font-style: italic;
+}
+
+/* Never leave the label as the last row of a page, apart from its lines. */
+.noca-evolution-label {
+  break-after: avoid;
+}

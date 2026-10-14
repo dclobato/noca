@@ -17,6 +17,7 @@ members = [
     "noca-rating",
     "noca-renderer",
     "noca-shared",
+    "noca-similarity",
     "noca-web",
     "noca-workspace",
 ]
@@ -1042,6 +1043,7 @@ dependencies = [
     { name = "asyncpg" },
     { name = "email-validator" },
     { name = "fastapi" },
+    { name = "fastapi-flash" },
     { name = "markdown-sanitize" },
     { name = "pillow" },
     { name = "puremagic" },
@@ -1064,6 +1066,7 @@ requires-dist = [
     { name = "asyncpg", specifier = "==0.31.0" },
     { name = "email-validator", specifier = "==2.3.0" },
     { name = "fastapi", specifier = "==0.136.3" },
+    { name = "fastapi-flash", git = "https://github.com/dclobato/fastapi_flash.git?rev=v0.1.0" },
     { name = "markdown-sanitize", git = "https://github.com/dclobato/markdown_sanitize.git?rev=v2.0.0" },
     { name = "pillow", specifier = "==12.2.0" },
     { name = "puremagic", specifier = "==2.2.0" },
@@ -1079,6 +1082,16 @@ requires-dist = [
     { name = "tzdata", specifier = "==2026.2" },
     { name = "valkey", specifier = "==6.1.1" },
 ]
+
+[[package]]
+name = "noca-similarity"
+source = { editable = "similarity" }
+dependencies = [
+    { name = "noca-shared" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "noca-shared", editable = "shared" }]
 
 [[package]]
 name = "noca-web"
@@ -1116,7 +1129,7 @@ requires-dist = [
 
 [[package]]
 name = "noca-workspace"
-version = "24.0.0"
+version = "24.1.0"
 source = { virtual = "." }
 
 [package.dev-dependencies]

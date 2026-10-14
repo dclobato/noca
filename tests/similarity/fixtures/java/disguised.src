@@ -1,0 +1,43 @@
+import java.util.Scanner;
+
+// My answer to the streak problem.
+public class Answer {
+    private static int[] biggestStreak(int[] numbers) {
+        int topBegin = 0;
+        int topSize = 0;
+        int begin = 0;
+
+        for (int position = 1; position <= numbers.length; position++) {
+            /* the streak stops when the next number is not larger */
+            if (position == numbers.length || numbers[position] <= numbers[position - 1]) {
+                int size = position - begin;
+                if (size > topSize) {
+                    topSize = size;
+                    topBegin = begin;
+                }
+                begin = position;
+            }
+        }
+        return new int[] {topBegin, topSize};
+    }
+
+    private static long checksum(int[] numbers, int begin, int size) {
+        long accumulator = 0;
+        for (int shift = 0; shift < size; shift++) {
+            accumulator += (long) numbers[begin + shift] * (shift + 7);
+        }
+        return accumulator % 999983;
+    }
+
+    public static void main(String[] parameters) {
+        Scanner reader = new Scanner(System.in);
+        int howMany = reader.nextInt();
+        int[] numbers = new int[howMany];
+        for (int position = 0; position < howMany; position++) {
+            numbers[position] = reader.nextInt();
+        }
+        int[] streak = biggestStreak(numbers);
+        System.out.println(streak[1]);
+        System.out.println(checksum(numbers, streak[0], streak[1]));
+    }
+}

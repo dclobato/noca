@@ -4,20 +4,24 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""Arena help pages: rating system and languages/verdicts documentation."""
+"""Arena help pages: ratings, languages, verdicts, and teacher similarity guidance."""
 
 import logging
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi_flash import FlashCategory
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.database import get_db
 from arena.dependencies.auth import get_current_arena_user
 from arena.models.arena_users import ArenaUser
+from arena.routes.class_route_guards import is_manager, require_user
+from arena.services.session_service import write_flash_message
+from arena.services.similarity_help_examples import build_help_examples
 from shared.db_schema import languages as languages_table
 from shared.db_schema.arena import arena_rating_cycle_state
 from shared.db_schema.arena.arena_rating_cycle_state import RATING_CYCLE_STATE_ID
@@ -46,6 +50,40 @@ from shared.services.arena_rating import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["arena-help"])
+
+
+@router.get("/help/similarity", response_class=HTMLResponse, name="arena_help_similarity")
+async def arena_help_similarity(
+    request: Request,
+    current_user: Annotated[ArenaUser | None, Depends(get_current_arena_user)],
+) -> Response:
+    """Explain similarity results to teachers and administrators only.
+
+    The public Help prefix bypasses the global authentication gate, so this
+    handler explicitly checks both authentication and role before rendering.
+
+    Args:
+        request: Current HTTP request.
+        current_user: Authenticated user, or None for a guest.
+
+    Returns:
+        The private guide, a login redirect, or a dashboard permission warning.
+    """
+    viewer = require_user(request, current_user)
+    if isinstance(viewer, RedirectResponse):
+        return viewer
+    if not is_manager(viewer):
+        write_flash_message(request, "You do not have permission to view the similarity guide.", FlashCategory.WARNING)
+        return RedirectResponse(str(request.url_for("arena_dashboard")), status_code=303)
+    return _html(
+        request.app.state.arena_templates.TemplateResponse(
+            request,
+            "help_similarity.html",
+            {"current_user": viewer, "examples": build_help_examples()},
+            headers={"Cache-Control": "private, no-store"},
+        )
+    )
+
 
 _VERDICT_DESCRIPTIONS: dict[Verdict, str] = {
     Verdict.AC: (

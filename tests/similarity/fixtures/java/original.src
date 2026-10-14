@@ -1,0 +1,40 @@
+import java.util.Scanner;
+
+public class Main {
+    private static int[] longestRun(int[] values) {
+        int bestStart = 0;
+        int bestLength = 0;
+        int start = 0;
+        for (int index = 1; index <= values.length; index++) {
+            if (index == values.length || values[index] <= values[index - 1]) {
+                int length = index - start;
+                if (length > bestLength) {
+                    bestLength = length;
+                    bestStart = start;
+                }
+                start = index;
+            }
+        }
+        return new int[] {bestStart, bestLength};
+    }
+
+    private static long weightedSum(int[] values, int start, int length) {
+        long total = 0;
+        for (int offset = 0; offset < length; offset++) {
+            total += (long) values[start + offset] * (offset + 1);
+        }
+        return total % 1000007;
+    }
+
+    public static void main(String[] args) {
+        Scanner input = new Scanner(System.in);
+        int count = input.nextInt();
+        int[] values = new int[count];
+        for (int index = 0; index < count; index++) {
+            values[index] = input.nextInt();
+        }
+        int[] run = longestRun(values);
+        System.out.println(run[1]);
+        System.out.println(weightedSum(values, run[0], run[1]));
+    }
+}

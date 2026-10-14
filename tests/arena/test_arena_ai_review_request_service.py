@@ -190,3 +190,143 @@ async def test_cap_can_be_disabled(session: AsyncSession, monkeypatch: pytest.Mo
             resp = await client.post(f"/submissions/{sub_id}/request-ai-review", follow_redirects=False)
             assert resp.status_code == 303
     enqueue.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# Delivery modes (issue #298): the request record freezes mode, key and charge
+# ---------------------------------------------------------------------------
+
+
+async def _requests_of(session: AsyncSession, sub_id: str) -> list[dict]:  # type: ignore[type-arg]
+    from shared.db_schema.arena import arena_ai_review_requests
+
+    rows = (
+        (
+            await session.execute(
+                select(arena_ai_review_requests).where(arena_ai_review_requests.c.submission_id == sub_id)
+            )
+        )
+        .mappings()
+        .all()
+    )
+    return [dict(r) for r in rows]
+
+
+async def _transactions_of(session: AsyncSession, sub_id: str) -> list[dict]:  # type: ignore[type-arg]
+    from shared.db_schema.arena import arena_ai_credit_transactions
+
+    rows = (
+        (
+            await session.execute(
+                select(arena_ai_credit_transactions).where(arena_ai_credit_transactions.c.submission_id == sub_id)
+            )
+        )
+        .mappings()
+        .all()
+    )
+    return [dict(r) for r in rows]
+
+
+async def test_online_request_charges_the_configured_cost_once(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    enqueue = AsyncMock()
+    monkeypatch.setattr(service, "enqueue_arena_ai_review_job", enqueue)
+    monkeypatch.setattr(service.settings, "AI_ONLINE_REVIEW_CREDIT_COST", 3)
+    owner, sub_id = await _owned_submission(session, prefix="svc-online", credits=5)
+
+    outcome = await request_ai_review(session, object(), owner, sub_id, mode="online")
+
+    assert outcome is AIReviewRequestOutcome.ENQUEUED
+    [request] = await _requests_of(session, sub_id)
+    assert (request["mode"], request["key_source"], request["credits_charged"], request["status"]) == (
+        "online",
+        "platform",
+        3,
+        "pending",
+    )
+    [tx] = await _transactions_of(session, sub_id)
+    assert (tx["transaction_type"], tx["amount"], tx["request_id"], tx["balance_after"]) == (
+        "consumption",
+        -3,
+        request["id"],
+        2,
+    )
+    job = enqueue.await_args.args[1]
+    assert job.request_id == request["id"]
+    assert job.queue_id == request["id"]
+    await session.refresh(owner)
+    assert owner.ai_backend_credits == 2
+    from shared.db_schema.arena import arena_ai_batch_jobs
+
+    assert await session.scalar(select(arena_ai_batch_jobs.c.id)) is None
+
+
+@pytest.mark.parametrize("raw_mode", [None, "", "batch", "turbo", "ONLINE"])
+async def test_missing_or_unknown_mode_means_batch(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, raw_mode: str | None
+) -> None:
+    monkeypatch.setattr(service, "enqueue_arena_ai_review_job", AsyncMock())
+    owner, sub_id = await _owned_submission(session, prefix=f"svc-mode-{raw_mode or 'none'}", credits=4)
+
+    assert await request_ai_review(session, object(), owner, sub_id, mode=raw_mode) is AIReviewRequestOutcome.ENQUEUED
+
+    [request] = await _requests_of(session, sub_id)
+    assert (request["mode"], request["credits_charged"]) == ("batch", 1)
+    await session.refresh(owner)
+    assert owner.ai_backend_credits == 3
+
+
+async def test_online_request_below_cost_creates_nothing_and_never_falls_back_to_batch(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    enqueue = AsyncMock()
+    monkeypatch.setattr(service, "enqueue_arena_ai_review_job", enqueue)
+    owner, sub_id = await _owned_submission(session, prefix="svc-short", credits=1)
+
+    outcome = await request_ai_review(session, object(), owner, sub_id, mode="online")
+
+    assert outcome is AIReviewRequestOutcome.INSUFFICIENT_CREDIT
+    assert await _requests_of(session, sub_id) == []
+    assert await _transactions_of(session, sub_id) == []
+    enqueue.assert_not_awaited()
+    await session.refresh(owner)
+    assert owner.ai_backend_credits == 1
+
+
+async def test_personal_key_request_ignores_mode_and_charges_nothing(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(service, "enqueue_arena_ai_review_job", AsyncMock())
+    owner, sub_id = await _owned_submission(session, prefix="svc-own-key", credits=0)
+    from unittest.mock import PropertyMock, patch
+
+    from arena.models.arena_users import ArenaUser
+
+    with patch.object(ArenaUser, "ai_api_key", new_callable=PropertyMock, return_value="sk-personal"):
+        outcome = await request_ai_review(session, object(), owner, sub_id, mode="batch")
+
+    assert outcome is AIReviewRequestOutcome.ENQUEUED
+    [request] = await _requests_of(session, sub_id)
+    assert (request["mode"], request["key_source"], request["credits_charged"]) == ("online", "user", 0)
+    assert await _transactions_of(session, sub_id) == []
+
+
+async def test_a_second_pending_request_is_refused_by_the_database(session: AsyncSession) -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    from arena.services.ai_review_request_service import create_review_request
+    from shared.enumerations import ArenaAIKeySource, ArenaAIReviewMode
+
+    owner, sub_id = await _owned_submission(session, prefix="svc-unique")
+    kwargs = {
+        "submission_id": sub_id,
+        "user_id": owner.id,
+        "mode": ArenaAIReviewMode.BATCH,
+        "key_source": ArenaAIKeySource.PLATFORM,
+        "credits_charged": 1,
+    }
+    await create_review_request(session, **kwargs)  # type: ignore[arg-type]
+    with pytest.raises(IntegrityError):
+        await create_review_request(session, **kwargs)  # type: ignore[arg-type]
+    await session.rollback()

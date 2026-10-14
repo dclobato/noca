@@ -76,6 +76,8 @@ class RenderTemplate(StrEnum):
     PROBLEM = "problem"
     CONTEST_REPORT = "contest_report"
     CONTEST_RECORDS = "contest_records"
+    SUBMISSION_EVOLUTION = "submission_evolution"
+    PROBLEM_SET_REPORT = "problem_set_report"
 
 
 class RenderSpoolError(RuntimeError):

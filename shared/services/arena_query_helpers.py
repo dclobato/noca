@@ -91,6 +91,60 @@ def active_arena_judgment_subquery() -> Subquery:
     )
 
 
+def single_active_arena_judgment_subquery(submission_ids: Select[Any] | None = None) -> Subquery:
+    """Return exactly one active judgment row per submission.
+
+    The active judgment is the most recent non-superseded one, with the
+    judgment id breaking a ``created_at`` tie. That tie-break is what
+    :func:`active_arena_judgment_subquery` lacks: joining back on
+    ``max(created_at)`` yields two rows for a submission whose non-superseded
+    judgments share a timestamp. Use this one wherever a duplicated submission
+    row would be wrong.
+
+    The status is deliberately not filtered beyond ``SUPERSEDED``: callers
+    inspect ``status`` and ``final_verdict`` of the chosen row. Filtering for
+    finished judgments before choosing would resurrect a stale verdict while a
+    rejudge is still running.
+
+    Args:
+        submission_ids: Select of the submission ids to consider, or None for
+            every submission. Name one whenever the caller has a scope, so the
+            window does not run over the whole table.
+
+    Returns:
+        Subquery: ``submission_id``, ``id``, ``status``, ``final_verdict`` and
+        ``created_at`` of the active judgment, at most one row per submission.
+        Outer-join it on ``submission_id`` to keep unjudged submissions.
+    """
+    ranked = select(
+        arena_submission_judgments.c.submission_id,
+        arena_submission_judgments.c.id,
+        arena_submission_judgments.c.status,
+        arena_submission_judgments.c.final_verdict,
+        arena_submission_judgments.c.created_at,
+        func.row_number()
+        .over(
+            partition_by=arena_submission_judgments.c.submission_id,
+            order_by=(arena_submission_judgments.c.created_at.desc(), arena_submission_judgments.c.id.desc()),
+        )
+        .label("position"),
+    ).where(arena_submission_judgments.c.status != _SUPERSEDED)
+    if submission_ids is not None:
+        ranked = ranked.where(arena_submission_judgments.c.submission_id.in_(submission_ids))
+    candidates = ranked.subquery()
+    return (
+        select(
+            candidates.c.submission_id,
+            candidates.c.id,
+            candidates.c.status,
+            candidates.c.final_verdict,
+            candidates.c.created_at,
+        )
+        .where(candidates.c.position == 1)
+        .subquery()
+    )
+
+
 def set_tied_submissions_join() -> Join:
     """Join set-member submissions to their active judgment, including pending ones.
 

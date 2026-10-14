@@ -1,0 +1,320 @@
+/*
+ * NOCA -- Next Online Contest Administrator
+ * Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ */
+
+/* Teacher view of one student's attempts at one problem (see
+   arena/services/source_evolution_diff.py). Added and removed lines use the
+   Bootstrap subtle tokens, which flip with `data-bs-theme`. */
+.arena-evolution-page {
+    /* One row of jump links (2.75rem) plus the bar's block padding. */
+    --arena-evolution-nav-height: 3.75rem;
+    max-width: var(--arena-max-width);
+    margin-inline: auto;
+}
+.arena-evolution-card { padding: 0; }
+.arena-evolution-header {
+    gap: var(--arena-space-md);
+    padding: var(--arena-space-md) var(--arena-gutter);
+    border-bottom: 1px solid var(--arena-outline-variant);
+}
+.arena-evolution-header .arena-card-title {
+    padding-bottom: 0;
+    border-bottom: 0;
+}
+.arena-evolution-header-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--arena-space-sm);
+}
+.arena-evolution-context {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--arena-space-sm) var(--arena-space-lg);
+    padding: var(--arena-space-md) var(--arena-gutter);
+}
+.arena-evolution-problem {
+    margin: 0;
+    overflow-wrap: anywhere;
+    font-family: 'Public Sans', sans-serif;
+    font-size: 1.25rem;
+    font-weight: 600;
+}
+.arena-evolution-problem-number {
+    margin-right: 0.35rem;
+    color: var(--arena-primary);
+    font-variant-numeric: var(--noca-font-variant-numeric-tabular);
+}
+.arena-evolution-origin,
+.arena-evolution-count {
+    overflow-wrap: anywhere;
+    color: var(--arena-on-surface-variant);
+    font-size: 0.875rem;
+}
+.arena-evolution-count {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+.arena-evolution-count .material-symbols-outlined {
+    color: var(--arena-outline);
+    font-size: 1rem;
+}
+/* Jump list: one link per attempt, in a single row that scrolls sideways and
+   stays under the top bar, so any attempt is one click away on a long page. */
+.arena-evolution-nav {
+    position: sticky;
+    z-index: 2;
+    top: var(--arena-topbar-height);
+    border-block: 1px solid var(--arena-outline-variant);
+    background-color: var(--arena-surface-container-lowest);
+}
+.arena-evolution-nav-list {
+    /* Contains the visually hidden labels, which are absolutely positioned
+       and would otherwise widen the page once scrolled out of view. */
+    position: relative;
+    display: flex;
+    gap: var(--arena-space-sm);
+    margin: 0;
+    padding: var(--arena-space-sm) var(--arena-gutter);
+    overflow-x: auto;
+    list-style: none;
+    scrollbar-color: var(--arena-outline-variant) transparent;
+    scrollbar-width: thin;
+}
+.arena-evolution-nav-list > li { flex: 0 0 auto; }
+.arena-evolution-nav-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-height: 2.75rem;
+    padding: 0.25rem 0.75rem;
+    border: 1px solid var(--arena-outline-variant);
+    border-radius: var(--bs-border-radius);
+    font-size: 0.875rem;
+    text-decoration: none;
+    white-space: nowrap;
+}
+.arena-evolution-nav-link:hover,
+.arena-evolution-nav-link:focus-visible {
+    background-color: var(--arena-surface-container-low);
+}
+
+/* Reading key for the marks: a quiet note ahead of the first attempt. */
+.arena-evolution-legend {
+    padding: var(--arena-space-md) var(--arena-gutter);
+    border-bottom: 1px solid var(--arena-outline-variant);
+    color: var(--arena-on-surface-variant);
+    font-size: 0.875rem;
+}
+.arena-evolution-legend > p { max-width: 75ch; }
+.arena-evolution-legend-added,
+.arena-evolution-legend-removed {
+    padding: 0.05rem 0.35rem;
+    border-radius: var(--bs-border-radius-sm);
+    color: var(--arena-on-surface);
+    white-space: nowrap;
+}
+.arena-evolution-legend-added { background-color: var(--bs-success-bg-subtle); }
+.arena-evolution-legend-removed { background-color: var(--bs-danger-bg-subtle); }
+
+/* Generous between attempts, tight within one: the heading, its facts and the
+   comparison summary read as a caption of the code that follows. */
+.arena-evolution-attempt {
+    padding: var(--arena-gutter) var(--arena-gutter) var(--arena-space-lg);
+    border-bottom: 1px solid var(--arena-outline-variant);
+    /* Clear the sticky top bar and jump list when reached through a fragment link. */
+    scroll-margin-top: calc(var(--arena-topbar-height) + var(--arena-evolution-nav-height));
+}
+.arena-evolution-attempt:last-child { border-bottom: 0; }
+.arena-evolution-attempt:focus { outline: none; }
+.arena-evolution-attempt:target {
+    background-color: var(--arena-surface-container-low);
+}
+.arena-evolution-attempt:target .arena-evolution-attempt-title { color: var(--arena-primary); }
+.arena-evolution-attempt-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+        "heading actions"
+        "meta    meta";
+    align-items: center;
+    gap: 0.25rem var(--arena-space-lg);
+}
+.arena-evolution-attempt-heading {
+    display: flex;
+    grid-area: heading;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--arena-space-sm);
+}
+.arena-evolution-attempt-title {
+    margin: 0;
+    font-size: 1.125rem;
+    line-height: 1.4;
+}
+.arena-evolution-meta {
+    display: flex;
+    grid-area: meta;
+    flex-wrap: wrap;
+    gap: 0.125rem var(--arena-space-md);
+    margin: 0;
+    font-size: 0.875rem;
+}
+.arena-evolution-meta > div {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+.arena-evolution-meta dt {
+    color: var(--arena-on-surface-variant);
+    font-weight: 400;
+}
+.arena-evolution-meta dd { margin: 0; }
+.arena-evolution-meta .material-symbols-outlined { font-size: 1rem; }
+.arena-evolution-actions {
+    display: flex;
+    grid-area: actions;
+    gap: var(--arena-space-sm);
+}
+.arena-evolution-actions .arena-icon-button { min-height: 2.75rem; }
+
+.arena-evolution-notes {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin: var(--arena-space-md) 0 var(--arena-space-sm);
+    padding: 0;
+    color: var(--arena-on-surface-variant);
+    font-size: 0.875rem;
+    list-style: none;
+}
+.arena-evolution-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.35rem;
+}
+.arena-evolution-note .material-symbols-outlined {
+    flex: 0 0 auto;
+    font-size: 1.125rem;
+}
+.arena-evolution-note--language,
+.arena-evolution-note--unavailable {
+    color: var(--bs-warning-text-emphasis);
+}
+
+/* The code scrolls sideways on its own so a long line never widens the page. */
+.arena-evolution-code {
+    overflow-x: auto;
+    border: 1px solid var(--arena-outline-variant);
+    border-radius: var(--bs-border-radius);
+    background-color: var(--arena-surface-container-lowest);
+}
+.arena-evolution-code:focus-visible {
+    outline: 2px solid var(--arena-primary);
+    outline-offset: 2px;
+}
+.arena-evolution-code-table {
+    min-width: 100%;
+    border-collapse: collapse;
+    font-family: var(--noca-font-mono);
+    font-variant-numeric: var(--noca-font-variant-numeric-mono);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+}
+.arena-evolution-line > td {
+    height: 1.5em;
+    padding: 0;
+    vertical-align: top;
+}
+.arena-evolution-code-table .arena-evolution-no {
+    width: 1%;
+    min-width: 3rem;
+    padding-inline: 0.5rem;
+    border-right: 1px solid var(--arena-outline-variant);
+    color: var(--arena-on-surface-variant);
+    text-align: right;
+    white-space: nowrap;
+    user-select: none;
+}
+.arena-evolution-code-table .arena-evolution-mark {
+    width: 1%;
+    min-width: 1.5rem;
+    font-weight: 700;
+    text-align: center;
+    user-select: none;
+}
+.arena-evolution-text {
+    padding-right: 0.75rem;
+    white-space: pre;
+    tab-size: 4;
+}
+.arena-evolution-line--added > td {
+    background-color: var(--bs-success-bg-subtle);
+}
+.arena-evolution-line--added > .arena-evolution-mark {
+    color: var(--bs-success-text-emphasis);
+}
+
+/* Lines of the previous attempt: tinted, unnumbered, set apart by a label and
+   excluded from text selection so they are never mistaken for current code. */
+.arena-evolution-line--removed > td,
+.arena-evolution-line--removed-label > td {
+    background-color: var(--bs-danger-bg-subtle);
+    user-select: none;
+}
+.arena-evolution-line--removed > .arena-evolution-mark,
+.arena-evolution-line--removed > .arena-evolution-text {
+    color: var(--bs-danger-text-emphasis);
+}
+.arena-evolution-code-table .arena-evolution-removed-label {
+    padding-top: 0.15rem;
+    color: var(--bs-danger-text-emphasis);
+    font-family: var(--bs-body-font-family);
+    font-size: 0.75rem;
+    font-style: italic;
+    white-space: nowrap;
+}
+.arena-evolution-empty-source {
+    color: var(--arena-on-surface-variant);
+    font-size: 0.875rem;
+    font-style: italic;
+}
+.arena-evolution-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.35rem;
+    padding: var(--arena-space-lg) var(--arena-gutter);
+    color: var(--arena-on-surface-variant);
+    text-align: center;
+}
+.arena-evolution-empty h2 {
+    margin: 0;
+    color: var(--arena-on-surface);
+    font-size: 1.125rem;
+}
+@media (max-width: 767.98px) {
+    /* Narrow: the actions drop below the facts and fill the row, stacking when they cannot share it. */
+    .arena-evolution-attempt-header {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas:
+            "heading"
+            "meta"
+            "actions";
+    }
+    .arena-evolution-actions {
+        flex-wrap: wrap;
+        margin-top: var(--arena-space-sm);
+    }
+    .arena-evolution-actions .arena-icon-button {
+        flex: 1 1 auto;
+        justify-content: center;
+        white-space: nowrap;
+    }
+}

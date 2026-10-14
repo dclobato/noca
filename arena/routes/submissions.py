@@ -21,7 +21,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, cast
-from urllib.parse import urlencode
 
 import anyio
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -36,10 +35,23 @@ from arena.dependencies.admin import require_arena_admin
 from arena.dependencies.auth import get_current_arena_user
 from arena.dependencies.user_read_rate_limit import arena_user_read_rate_limit
 from arena.models.arena_users import ArenaUser
+from arena.routes.class_route_guards import read_nav_context
 from arena.routes.safe_redirect import same_origin_referer_path
+from arena.routes.similarity_report_context import (
+    authorize_similarity_context,
+    authorize_similarity_context_for_submission,
+)
+from arena.routes.submission_report_context import (
+    REPORT_BACK_CONTEXTS,
+    STUDENT_EVOLUTION_BACK_CONTEXT,
+    feedback_redirect_url,
+    read_similarity_return,
+    report_back_link,
+)
 from arena.services import admin_submission_service
 from arena.services.ai_review_request_service import (
     AIReviewRequestOutcome,
+    ai_review_modal_context,
     ai_review_request_verdict,
     request_ai_review,
 )
@@ -78,6 +90,7 @@ from shared.enumerations import (
 )
 from shared.language_registry import highlightjs_language_for_language_id
 from shared.services.arena_notification_service import create_arena_notification
+from shared.services.arena_query_helpers import single_active_arena_judgment_subquery
 from shared.services.testcase_files import read_testcase_output_prefix
 from shared.services.valkey_service.queue_ops import (
     enqueue_arena_submission_job,
@@ -87,7 +100,6 @@ from shared.signal_names import describe_signal
 router = APIRouter(tags=["arena-submissions"], dependencies=[Depends(arena_user_read_rate_limit)])
 
 _SUPERSEDED = JudgmentStatus.SUPERSEDED.value
-_STUDENT_REPORT_BACK_CONTEXT = "student_report"
 
 
 @dataclass(frozen=True)
@@ -286,9 +298,28 @@ async def arena_submission_detail(
         raise HTTPException(status_code=404, detail="Submission not found.")
 
     is_owner = submission_row[1] == current_user.id
+    # The similarity context names a second student, so it is checked against the
+    # stored pair here as well; an owner reaching their own page needs no context.
+    similarity_return = (
+        None
+        if is_owner
+        else await authorize_similarity_context(
+            request,
+            session,
+            viewer=current_user,
+            back_context=back_context,
+            class_id=submission_row[16],
+            set_id=submission_row[14],
+            problem_id=submission_row[5],
+            submission_id=submission_id,
+            owner_id=submission_row[1],
+        )
+    )
     is_teacher = current_user.role == ArenaRole.ARENA_JUDGE.value
     is_teacher_view = False
     teacher_view_back_url: str | None = None
+    teacher_view_from_evolution = False
+    report_nav_params: dict[str, str] = {}
     teacher_view_user_name: str | None = None
 
     submission_problem_set_id = submission_row[14]
@@ -305,7 +336,7 @@ async def arena_submission_detail(
     )
     admin_report_context = bool(
         is_admin
-        and back_context == _STUDENT_REPORT_BACK_CONTEXT
+        and back_context in REPORT_BACK_CONTEXTS
         and back_class_id
         and back_set_id
         and back_user_id
@@ -331,31 +362,26 @@ async def arena_submission_detail(
         teacher_view_user_name = await session.scalar(
             select(arena_users.c.nome).where(arena_users.c.id == back_user_id)
         )
-        teacher_view_back_url = (
-            str(
-                request.url_for(
-                    "arena_class_problem_set_report_student",
-                    class_id=back_class_id,
-                    set_id=back_set_id,
-                    user_id=back_user_id,
-                )
-            )
-            + f"#{submission_id}"
+        teacher_view_from_evolution = back_context == STUDENT_EVOLUTION_BACK_CONTEXT
+        nav_context = await read_nav_context(request)
+        report_nav_params = {**nav_context.params(), **(similarity_return.params() if similarity_return else {})}
+        teacher_view_back_url = report_back_link(
+            request,
+            back_context=back_context,
+            class_id=back_class_id,
+            set_id=back_set_id,
+            user_id=back_user_id,
+            # The problem is the submission's own, never a request parameter.
+            problem_id=submission_row[5],
+            submission_id=submission_id,
+            nav_context=nav_context,
+            similarity=similarity_return,
         )
         is_teacher_view = True
 
-    # Load the active (non-superseded) judgment — most recent one
-    active_j_sq = (
-        select(
-            arena_submission_judgments.c.submission_id,
-            func.max(arena_submission_judgments.c.created_at).label("max_created_at"),
-        )
-        .where(
-            arena_submission_judgments.c.submission_id == submission_id,
-            arena_submission_judgments.c.status != _SUPERSEDED,
-        )
-        .group_by(arena_submission_judgments.c.submission_id)
-        .subquery()
+    # The active (non-superseded) judgment: one row even when two share a timestamp.
+    active_j_sq = single_active_arena_judgment_subquery(
+        select(arena_submissions.c.id).where(arena_submissions.c.id == submission_id)
     )
     judgment_row = (
         await session.execute(
@@ -370,13 +396,7 @@ async def arena_submission_detail(
                 arena_submission_judgments.c.max_output_bytes,
                 arena_submission_judgments.c.held_at,
             ).select_from(
-                arena_submission_judgments.join(
-                    active_j_sq,
-                    and_(
-                        arena_submission_judgments.c.submission_id == active_j_sq.c.submission_id,
-                        arena_submission_judgments.c.created_at == active_j_sq.c.max_created_at,
-                    ),
-                )
+                arena_submission_judgments.join(active_j_sq, arena_submission_judgments.c.id == active_j_sq.c.id)
             )
         )
     ).one_or_none()
@@ -472,14 +492,10 @@ async def arena_submission_detail(
         session, actor=current_user, submission_problem_set_id=submission_problem_set_id
     )
 
-    ai_review_current_balance = current_user.ai_backend_credits or 0
-    ai_review_uses_platform_credit = not bool(current_user.ai_api_key)
-    ai_review_request_allowed = not ai_review_uses_platform_credit or ai_review_current_balance > 0
-    ai_review_projected_balance = (
-        ai_review_current_balance - 1
-        if ai_review_uses_platform_credit and ai_review_request_allowed
-        else ai_review_current_balance
+    ai_review_modal = ai_review_modal_context(
+        current_user.ai_backend_credits or 0, uses_platform_credit=not bool(current_user.ai_api_key)
     )
+    ai_review_uses_platform_credit = bool(ai_review_modal["ai_review_uses_platform_credit"])
     ai_turnaround_stats = None
     batch_review_active = batch_local_status not in (None, "completed", "failed", "expired", "cancelled")
     if (
@@ -587,10 +603,7 @@ async def arena_submission_detail(
                 "submission_submit_to_ai": submission_submit_to_ai,
                 "batch_local_status": batch_local_status,
                 "ai_review": ai_review,
-                "ai_review_current_balance": ai_review_current_balance,
-                "ai_review_projected_balance": ai_review_projected_balance,
-                "ai_review_request_allowed": ai_review_request_allowed,
-                "ai_review_uses_platform_credit": ai_review_uses_platform_credit,
+                **ai_review_modal,
                 "ai_batch_window_minutes": arena_settings.ai_batch_window_minutes,
                 "ai_turnaround_stats": ai_turnaround_stats,
                 # First failing test case
@@ -599,6 +612,9 @@ async def arena_submission_detail(
                 # Report view context (set when a teacher or admin drills into a student's submission)
                 "is_teacher_view": is_teacher_view,
                 "teacher_view_back_url": teacher_view_back_url,
+                "teacher_view_from_evolution": teacher_view_from_evolution,
+                "report_nav_params": report_nav_params,
+                "similarity_params": similarity_return.params() if similarity_return else {},
                 "teacher_view_user_name": teacher_view_user_name,
                 # Teacher feedback
                 "teacher_feedback": teacher_feedback,
@@ -660,6 +676,7 @@ async def arena_submission_source_download(
                 languages_table.c.source_filename,
                 arena_submissions.c.problem_set_id,
                 arena_classes.c.id,
+                arena_submissions.c.problem_id,
             )
             .select_from(
                 arena_submissions.join(
@@ -679,16 +696,28 @@ async def arena_submission_source_download(
     if row is None:
         raise HTTPException(status_code=404, detail="Submission not found.")
 
-    submission_owner_id, source_code, source_filename, problem_set_id, class_id = row
+    submission_owner_id, source_code, source_filename, problem_set_id, class_id, problem_id = row
     is_admin = current_user.role == ArenaRole.ARENA_ADMIN.value
     is_owner = submission_owner_id == current_user.id
+    if not is_owner:
+        await authorize_similarity_context(
+            request,
+            session,
+            viewer=current_user,
+            back_context=back_context,
+            class_id=class_id,
+            set_id=problem_set_id,
+            problem_id=problem_id,
+            submission_id=submission_id,
+            owner_id=submission_owner_id,
+        )
     has_report_context = bool(
         current_user.role == ArenaRole.ARENA_JUDGE.value
         and not is_owner
         and back_class_id
         and back_set_id
         and back_user_id
-        and back_context == _STUDENT_REPORT_BACK_CONTEXT
+        and back_context in REPORT_BACK_CONTEXTS
         and back_user_id == submission_owner_id
         and back_set_id == problem_set_id
         and back_class_id == class_id
@@ -723,6 +752,7 @@ async def arena_submission_request_ai_review(
     submission_id: str,
     request: Request,
     flash: FlashDep,
+    mode: str = Form("batch"),
     current_user: ArenaUser | None = Depends(get_current_arena_user),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -739,6 +769,8 @@ async def arena_submission_request_ai_review(
         submission_id: UUID of the ``arena_submissions`` row.
         request: Current HTTP request.
         flash: Flash-message dependency for user feedback.
+        mode: Delivery mode chosen in the modal, ``batch`` or ``online``. It only
+            selects one of the two known modes; the price is decided server-side.
         current_user: Authenticated Arena user, or ``None`` for guests.
         session: Active database session.
 
@@ -762,7 +794,7 @@ async def arena_submission_request_ai_review(
         flash(f"Too many AI review requests. Try again in {retry_after} s.", FlashCategory.DANGER)
         return RedirectResponse(url=detail_url, status_code=303)
 
-    outcome = await request_ai_review(session, request.app.state.valkey_runtime, current_user, submission_id)
+    outcome = await request_ai_review(session, request.app.state.valkey_runtime, current_user, submission_id, mode=mode)
     if outcome is AIReviewRequestOutcome.NOT_FOUND:
         raise HTTPException(status_code=404, detail="Submission not found.")
     if outcome is AIReviewRequestOutcome.PENDING:
@@ -770,41 +802,6 @@ async def arena_submission_request_ai_review(
     elif outcome is AIReviewRequestOutcome.INSUFFICIENT_CREDIT:
         flash("You do not have enough AI credits for this action.", FlashCategory.DANGER)
     return RedirectResponse(url=detail_url, status_code=303)
-
-
-def _feedback_redirect_url(
-    request: Request,
-    submission_id: str,
-    *,
-    back_class_id: str,
-    back_set_id: str,
-    back_user_id: str,
-    back_context: str,
-) -> str:
-    """Build the detail-page redirect, forwarding report-view params when present.
-
-    Args:
-        request: Current HTTP request.
-        submission_id: UUID of the submission detail page.
-        back_class_id: Navigation-only class id for the return link.
-        back_set_id: Navigation-only problem-set id for the return link.
-        back_user_id: Navigation-only student id for the return link.
-        back_context: Navigation-only origin identifier.
-
-    Returns:
-        str: The detail-page URL, optionally with report navigation parameters.
-    """
-    url = str(request.url_for("arena_submission_detail", submission_id=submission_id))
-    if back_set_id and back_user_id:
-        query_params = {
-            "back_class_id": back_class_id,
-            "back_set_id": back_set_id,
-            "back_user_id": back_user_id,
-        }
-        if back_context == _STUDENT_REPORT_BACK_CONTEXT:
-            query_params["back_context"] = back_context
-        return f"{url}?{urlencode(query_params)}"
-    return url
 
 
 @router.post(
@@ -910,14 +907,20 @@ async def arena_submission_teacher_feedback_submit(
     # Non-AC only: feedback targets submissions the student has not yet got accepted.
     if final_verdict in (None, "AC"):
         raise HTTPException(status_code=404, detail="Submission not found.")
+    # A form opened before the pair stopped being valid must not change anything.
+    await authorize_similarity_context_for_submission(
+        request, session, viewer=current_user, back_context=back_context, submission_id=submission_id
+    )
 
-    redirect_url = _feedback_redirect_url(
+    redirect_url = feedback_redirect_url(
         request,
         submission_id,
         back_class_id=back_class_id,
         back_set_id=back_set_id,
         back_user_id=back_user_id,
         back_context=back_context,
+        nav_context=await read_nav_context(request),
+        similarity=await read_similarity_return(request),
     )
 
     feedback_text = feedback.strip()
@@ -1005,14 +1008,19 @@ async def arena_submission_teacher_feedback_remove(
 
     if not await _can_manage_feedback(session, actor=current_user, submission_problem_set_id=problem_set_id):
         raise HTTPException(status_code=404, detail="Submission not found.")
+    await authorize_similarity_context_for_submission(
+        request, session, viewer=current_user, back_context=back_context, submission_id=submission_id
+    )
 
-    redirect_url = _feedback_redirect_url(
+    redirect_url = feedback_redirect_url(
         request,
         submission_id,
         back_class_id=back_class_id,
         back_set_id=back_set_id,
         back_user_id=back_user_id,
         back_context=back_context,
+        nav_context=await read_nav_context(request),
+        similarity=await read_similarity_return(request),
     )
 
     deleted = await delete_teacher_feedback(session, submission_id=submission_id)

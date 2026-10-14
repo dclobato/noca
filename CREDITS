@@ -24,6 +24,12 @@ Supporting Ecosystem
 Pydantic, Uvicorn, and Starlette, which form the backbone of our 
 backend services.
 
+- Dolos
+  Author: Team Dodona, Ghent University (@dodona-edu)
+  License: MIT
+  NOCA runs the Dolos command-line tool from https://dolos.ugent.be/ to
+  measure the structural similarity of submitted source code.
+
 - Country Flags SVG
   Author: Hampus Borgos (@hampusborgos)
   License: Unlicense / Public Domain

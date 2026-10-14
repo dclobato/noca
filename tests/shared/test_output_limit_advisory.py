@@ -25,11 +25,18 @@ def assess(
     )
 
 
-def test_warns_at_limit_and_recommends_power_of_two() -> None:
+def test_warns_at_limit_and_recommends_25_percent_headroom() -> None:
     messages = assess([1024], [ResolvedOutputLimit(None, 1024)])
     assert len(messages) == 1
     assert "1024 bytes (1.00 KiB)" in messages[0]
-    assert "2048 bytes (2.00 KiB)" in messages[0]
+    assert "Consider at least 1282 bytes (1.25 KiB)" in messages[0]
+
+
+def test_large_output_adds_only_25_percent_headroom() -> None:
+    """Recommendations do not inflate the headroom to reach a power of two."""
+    messages = assess([900009], [ResolvedOutputLimit(None, 65536)])
+    assert ("Consider at least 1125013 bytes (1.07 MiB) (25% headroom, rounded up to a whole byte).") in messages[0]
+    assert "power of two" not in messages[0]
 
 
 def test_below_limit_and_interactive_problem_do_not_warn() -> None:
@@ -66,9 +73,17 @@ def test_global_ceiling_and_reduced_headroom_messages() -> None:
     reduced = assess([3500], [ResolvedOutputLimit(None, 3000)], ceiling=4096)
     assert "Set at least 3501 bytes" in reduced[0]
     assert "preferred 25% headroom" in reduced[0]
+    assert "4377 bytes (4.27 KiB), above the global ceiling of 4096 bytes (4.00 KiB)" in reduced[0]
 
 
 def test_preferred_value_equal_to_ceiling_is_actionable() -> None:
-    messages = assess([3000], [ResolvedOutputLimit(None, 3000)], ceiling=4096)
-    assert "Consider at least 4096 bytes (4.00 KiB)" in messages[0]
+    messages = assess([3275], [ResolvedOutputLimit(None, 3275)], ceiling=4095)
+    assert "Consider at least 4095 bytes (4.00 KiB)" in messages[0]
+    assert "above the global ceiling" not in messages[0]
+
+
+def test_headroom_below_ceiling_does_not_require_a_power_of_two() -> None:
+    """A valid 25% recommendation stays actionable below the judge ceiling."""
+    messages = assess([3000], [ResolvedOutputLimit(None, 3000)], ceiling=4000)
+    assert "Consider at least 3752 bytes (3.66 KiB)" in messages[0]
     assert "above the global ceiling" not in messages[0]

@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -195,3 +195,22 @@ async def test_refresh_deletes_key_for_empty_population(engine: object) -> None:
     assert stats is None
     runtime.delete.assert_awaited_once_with(AI_BATCH_TURNAROUND_STATS_KEY)
     runtime.set.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_immediate_platform_review_is_not_a_turnaround_sample(engine: object) -> None:
+    """RT-04: an immediate platform-key review has no batch row, so it never enters the sample."""
+    db_engine: AsyncEngine = engine  # type: ignore[assignment]
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            arena_submission_ai_reviews.insert().values(
+                submission_id="turnaround-immediate",
+                ai_response="Review",
+                ai_response_at=datetime(2026, 1, 1, tzinfo=UTC),
+                _ai_review_cost=1,
+                used_platform_key=True,
+            )
+        )
+
+    async with db_engine.connect() as conn:
+        assert await get_recent_batch_turnaround_seconds(conn, limit=100) == []

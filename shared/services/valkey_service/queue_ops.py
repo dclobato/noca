@@ -158,15 +158,20 @@ return nil
 
 
 async def enqueue_arena_ai_review_job_with_client(client: aivalkey.Valkey, job: ArenaAIReviewJob) -> None:
-    """Store an ArenaAIReviewJob hash and push its submission_id onto the AI review pending queue."""
-    job_key = f"{QUEUE_AI_REVIEW_JOB_HASH_PREFIX}:{job.submission_id}"
+    """Store an ArenaAIReviewJob hash and push its queue id onto the AI review pending queue.
+
+    The queue id is the request id (or the submission id for a legacy job), so the
+    hash, the list items and the inflight timestamp of one request are never shared
+    with another request of the same submission.
+    """
+    job_key = f"{QUEUE_AI_REVIEW_JOB_HASH_PREFIX}:{job.queue_id}"
     job_mapping = {
         key: str(value).lower() if isinstance(value, bool) else str(value)
         for key, value in job.model_dump(mode="python", exclude_none=True).items()
     }
     pipe = client.pipeline()
     pipe.hset(job_key, mapping=job_mapping)
-    pipe.lpush(QUEUE_AI_REVIEW_PENDING_KEY, job.submission_id)
+    pipe.lpush(QUEUE_AI_REVIEW_PENDING_KEY, job.queue_id)
     await pipe.execute()
 
 

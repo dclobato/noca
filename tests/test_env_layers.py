@@ -54,6 +54,7 @@ SETTINGS_MODULES = (
     "aiassistant",
     "mailer",
     "renderer",
+    "similarity",
     "healthmonitor",
     "animator",
 )

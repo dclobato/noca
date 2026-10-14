@@ -1,0 +1,432 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{% extends "_base.html" %}
+{% block title_suffix %}
+    — How to read the similarity report
+{% endblock title_suffix %}
+{% block nav_help %}
+    active
+{% endblock nav_help %}
+{% block nav_help_similarity %}
+    active
+{% endblock nav_help_similarity %}
+{% block content %}
+    <div class="arena-help-page container-fluid px-3 px-lg-4">
+        <header class="arena-help-masthead">
+            <h1 class="arena-help-masthead-title">How to read the similarity report</h1>
+            <p class="arena-help-masthead-lede">
+                Start with recurring pairs, then read the actual submissions. This report provides
+                clues for investigation; it does not decide whether someone copied, who copied from whom,
+                or what academic or disciplinary action to take.
+            </p>
+        </header>
+        <div class="arena-help-shell">
+            <div class="arena-help-body">
+                <section class="arena-help-section" id="score">
+                    <h2 class="arena-help-heading">What the score measures</h2>
+                    <p>
+                        The score runs from 0 to 1 and measures shared structural fingerprints, not the
+                        fraction of identical lines. Dolos normalizes comments, spacing, identifier names
+                        and literal values. The same inputs produce the same score with the pinned engine.
+                        Normalization has limits: changing syntax, such as an escape sequence inside a
+                        string or adding a Python docstring, can change the result.
+                    </p>
+                    <p>
+                        Each comparison uses the same language: Python, C, C++, C# or Java. Attempts in
+                        other languages are ignored. The ignored-submission count describes the analyzed
+                        set, including authors who may since have left the class; it is not a count of
+                        just the current roster.
+                    </p>
+                    <p>
+                        Only submissions linked to this problem set are analyzed. Private submissions
+                        are excluded. Every reading uses the current active class roster; removing or
+                        reinstating a participant changes the next reading without running Dolos again.
+                    </p>
+                </section>
+                <section class="arena-help-section" id="witnesses">
+                    <h2 class="arena-help-heading">Why these two attempts?</h2>
+                    <p>
+                        For a pair of participants on one problem, the report keeps the highest score
+                        across all combinations of their eligible attempts, with any verdict, including
+                        pending judgments. If they share several supported languages, the highest score
+                        across those languages wins. This helps keep a later edit from hiding an earlier
+                        similar attempt. The two displayed submissions are witnesses of that maximum,
+                        not necessarily the final or accepted attempts.
+                    </p>
+                    <p>
+                        Equal maxima are resolved by the smaller tuple of submission IDs, in canonical
+                        participant order. This deterministic tie-break has no relationship to verdict
+                        or submission time. An AC and a WA can therefore be displayed together even if
+                        another pair of attempts has the same score.
+                    </p>
+                    <p>
+                        Registration order comes separately from <code>created_at</code>. Equal timestamps
+                        are shown as simultaneous in the record. Earlier registration is auxiliary
+                        evidence, not a direction of copying. The verdict shown is the current judgment.
+                    </p>
+                </section>
+                <section class="arena-help-section" id="groups">
+                    <h2 class="arena-help-heading">Read recurrence and support edges</h2>
+                    <p>
+                        The aggregate counts how many selected problems a pair scores at or above the
+                        threshold. The default threshold is 0.9. Two participants are linked when that
+                        count reaches N. Automatic N is half the selected problems, rounded up, with a
+                        minimum of two. For eight selected problems, automatic N is four.
+                    </p>
+                    <p>
+                        Manual N stays manual and is capped at the number of selected problems. With
+                        zero or one selected problem there are no groups and N does not apply; it never
+                        becomes zero or one. An omitted selection means all available problems; an
+                        explicitly empty selection means none. Deselecting a problem affects recurrence,
+                        not access to that problem's matrix. Filters read stored results and never start
+                        a new analysis or save preferences.
+                    </p>
+                    <h3 class="arena-help-subheading">Example: a chain is not an all-to-all match</h3>
+                    <p>
+                        These invented stored scores use two problems, threshold 0.9 and automatic
+                        N = {{ examples.chain.parameters.minimum_problems }}. The actual reader produces
+                        the group {{ examples.chain.groups[0].members | join(" – ") }} with these support edges:
+                    </p>
+                    <ul data-example="chain-edges">
+                        {% for edge in examples.chain.groups[0].edges %}
+                            <li>{{ edge.participant_low }} – {{ edge.participant_high }}: {{ edge.count }} problems</li>
+                        {% endfor %}
+                    </ul>
+                    <p>
+                        A–C scores 0.2 on both problems, so there is no A–C support edge. A and C are in
+                        the same group through B. Read each support pair and its relevant problems,
+                        witnesses and registration times; membership alone is not evidence that every
+                        member resembles every other. Matrix order keeps groups together and isolated
+                        participants accessible.
+                    </p>
+                </section>
+                <section class="arena-help-section" id="graph">
+                    <h2 class="arena-help-heading">Reading the graph</h2>
+                    <p>
+                        The report offers a graph of the groups: <strong>Open the graph</strong> in the
+                        Graph section shows it full screen. It draws one point per student and one line per
+                        support pair of a group. Each group has its own color and number; the number sits
+                        inside every grouped point and appears in the legend and in the group tables, so
+                        color is never the only cue. Hover a point to see the student's name. Students
+                        outside any group are small grey circles without lines.
+                    </p>
+                    <h3 class="arena-help-subheading">Example: the chain as a graph</h3>
+                    <p>
+                        This is the chain example above, drawn with the same code as the report. A, B and C
+                        form group 1 through A–B and B–C; there is no A–C line, because A and C were never
+                        similar to each other. D has no support pair, so it stays a grey point. Here the
+                        points carry the students' letters; in the report the group number sits inside
+                        each point and the name appears on hover.
+                    </p>
+                    <div class="arena-sim-help-graph"
+                         data-help-similarity-graph="help-graph-data"
+                         role="img"
+                         aria-label="Example graph: students A, B and C linked in a chain as group 1, and D outside any group">
+                    </div>
+                    <script id="help-graph-data" type="application/json">{{ examples.chain_graph() | tojson }}</script>
+                    <h3 class="arena-help-subheading">What a line and its length mean</h3>
+                    <p>
+                        A line is stronger when the pair reached the threshold on more of the selected
+                        problems: it is drawn thicker and the layout tries to keep the two students closer.
+                        That number is the only strength used. It measures recurrence and does not
+                        distinguish two pairs with the same count but different raw scores.
+                    </p>
+                    <p>
+                        Distances are approximate: the layout is a force simulation, so repulsion and other
+                        connections move points. Use it to spot clusters, not as a similarity scale. It is a
+                        graph of students, not of every submission; each score is the most similar attempt
+                        of that pair on that problem. Lines and groups do not establish copying or its
+                        direction, and members of a chain may not resemble each other.
+                    </p>
+                    <h3 class="arena-help-subheading">Working with it</h3>
+                    <ul>
+                        <li>
+                            Select a line to see each problem, its score and a link to the pair comparison.
+                            Select a point to list that student's pairs. Close the details with their
+                            button or by clicking the empty background.
+                        </li>
+                        <li>Hover a group in the legend to isolate it.</li>
+                        <li>
+                            Drag a point to pull its neighbours, drag the background to pan, and hold
+                            Ctrl (Cmd on a Mac) while scrolling to zoom; scrolling alone moves the page.
+                        </li>
+                        <li>Changing the selected problems, threshold or N redraws the graph with the tables.</li>
+                        <li>The group tables remain the precise and accessible view of the same data.</li>
+                    </ul>
+                </section>
+                <section class="arena-help-section" id="matrices">
+                    <h2 class="arena-help-heading">Reading the matrices</h2>
+                    <p>
+                        The report has one aggregate matrix and one matrix per problem, each listing the
+                        same current students in the same order: groups first, isolated students last.
+                        Headers are numbers to fit many students; hover or focus a header, or read the
+                        name beside the row number, for the full name.
+                    </p>
+                    <ul>
+                        <li>
+                            <strong>A score</strong> (for example <code>0.93</code>) is the raw score of that
+                            pair on that problem. It is a link that opens exactly the two stored submissions
+                            behind it. Darker means further above the problem's median, never a probability.
+                        </li>
+                        <li>
+                            <strong><code>n/c</code></strong> (dashed) means no comparison was possible. It is
+                            not a score of zero; a measured zero is shown as <code>0.00</code>.
+                        </li>
+                        <li>
+                            <strong>Only the lower triangle</strong> is drawn: the matrix is symmetric, so each
+                            pair has one cell. To read one student, follow the row up to the diagonal and then
+                            the column downward.
+                        </li>
+                        <li>
+                            <strong>Hatched cells</strong> on the diagonal are a student against themselves and
+                            are never comparable.
+                        </li>
+                        <li>
+                            <strong>In the aggregate matrix</strong> a cell reads <code>count/compared</code>:
+                            the selected problems on which the pair reached the threshold, out of the
+                            problems where both could be compared. It is not a link; open the per-problem
+                            matrices, or the support edges in the groups, to reach the code.
+                        </li>
+                    </ul>
+                    <p>
+                        Each problem has its own collapsible section with its median and typical size, for
+                        selected and deselected problems alike. Every cell is a real table cell: use Tab to
+                        move across the score links; the table is also the text alternative, so no color
+                        is needed to read it.
+                    </p>
+                    <h3 class="arena-help-subheading">Example: a small matrix</h3>
+                    {% set chain_problem = examples.chain.problems[0] %}
+                    {% set chain_people = examples.chain.participants %}
+                    <p>
+                        The same fictional chain as above, on problem P1 only. A–D was compared and
+                        scored 0; B–D was not compared.
+                    </p>
+                    <div class="noca-sim-scroll" data-example="matrix">
+                        <table class="noca-sim-matrix">
+                            <caption class="visually-hidden">Fictional scores on P1</caption>
+                            <thead>
+                                <tr>
+                                    <th scope="col" class="noca-sim-corner">#</th>
+                                    {% for person in chain_people %}
+                                        <th scope="col" class="noca-sim-head" title="{{ person }}">{{ loop.index }}</th>
+                                    {% endfor %}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for row in chain_people %}
+                                    {% set row_index = loop.index %}
+                                    <tr>
+                                        <th scope="row" class="noca-sim-rowhead">
+                                            <span class="noca-sim-rownum">{{ loop.index }}</span>
+                                            <span class="noca-sim-rowname">{{ row }}</span>
+                                        </th>
+                                        {% for col in chain_people %}
+                                            {% if loop.index > row_index %}
+                                                <td class="noca-sim-cell noca-sim-cell--empty" aria-hidden="true"></td>
+                                            {% elif row == col %}
+                                                <td class="noca-sim-cell noca-sim-cell--diagonal">&mdash;</td>
+                                            {% else %}
+                                                {% set found = namespace(cell=none) %}
+                                                {% for cell in chain_problem.cells %}
+                                                    {% if (cell.participant_low == row and cell.participant_high == col) or (cell.participant_low == col and cell.participant_high == row) %}
+                                                        {% set found.cell = cell %}
+                                                    {% endif %}
+                                                {% endfor %}
+                                                {% if found.cell is none or found.cell.state.value != "compared" %}
+                                                    <td class="noca-sim-cell noca-sim-cell--none">n/c</td>
+                                                {% else %}
+                                                    <td class="noca-sim-cell noca-sim-cell--i{{ (found.cell.intensity * 5) | round(0, 'ceil') | int }}">
+                                                        {{ "%.2f" | format(found.cell.score) }}
+                                                    </td>
+                                                {% endif %}
+                                            {% endif %}
+                                        {% endfor %}
+                                    </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
+                <section class="arena-help-section" id="median">
+                    <h2 class="arena-help-heading">Color is relative to the problem</h2>
+                    <p>
+                        A short, obvious solution can make many pairs score highly. Use the problem's
+                        median and typical source size to put a raw score in context. The median counts
+                        each compared pair once, including measured zeros; it excludes the diagonal and
+                        pairs without a comparison. Typical size is the median UTF-8 byte size of all
+                        eligible attempts of current participants, not just the winning witnesses.
+                    </p>
+                    <p>
+                        Scores up to the median stay neutral. Above it, color intensity increases
+                        linearly to 1.0 at a raw score of 1.0. Neutral does not mean unrelated, and color
+                        does not mean a probability of plagiarism. Always read the raw score and median.
+                        With median 1.0 there is no relative contrast: every cell stays neutral. Without
+                        compared pairs, the median is absent, not zero.
+                    </p>
+                    <h3 class="arena-help-subheading">Example: high scores can be typical</h3>
+                    {% set short = examples.short_problem.problems[0] %}
+                    <p>
+                        Invented scores for a short problem have median
+                        <strong data-example="short-median">{{ "%.2f" | format(short.median_score) }}</strong>.
+                        The actual reader returns the following intensities:
+                    </p>
+                    <div class="table-responsive">
+                        <table class="table table-sm">
+                            <caption>Fictional stored scores; intensity 0 means neutral.</caption>
+                            <thead>
+                                <tr>
+                                    <th scope="col">Pair</th>
+                                    <th scope="col">Raw score</th>
+                                    <th scope="col">Intensity</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for cell in short.cells %}
+                                    <tr>
+                                        <th scope="row">{{ cell.participant_low }} – {{ cell.participant_high }}</th>
+                                        <td>{{ "%.2f" | format(cell.score) }}</td>
+                                        <td>{{ "%.2f" | format(cell.intensity) }}</td>
+                                    </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                    <h3 class="arena-help-subheading">Example: no comparison is different from zero</h3>
+                    <p>
+                        In the chain example, A–D has a measured score of 0 on P1; B–D has no comparison.
+                        The aggregate count for A–D is 0, while B–D has no count. No comparison can mean
+                        no common supported language or no usable fingerprints: empty, comment-only or
+                        very short attempts can be uncomparable. It does not mean measured similarity zero.
+                        The diagonal is never comparable.
+                    </p>
+                </section>
+                <section class="arena-help-section" id="pair">
+                    <h2 class="arena-help-heading">Read the source text as well as the score</h2>
+                    <p>
+                        The pair screen shows both complete sources, names, languages, registration
+                        times, current verdicts and links to submission details, alongside the raw score
+                        and current problem median. The line diff compares text; it does not show Dolos's
+                        internal matching fragments.
+                    </p>
+                    <ul>
+                        <li>
+                            <code>~</code>: differing text aligned in the same position.
+                        </li>
+                        <li>
+                            <code>−</code>: a line present only in the left source.
+                        </li>
+                        <li>
+                            <code>+</code>: a line present only in the right source.
+                        </li>
+                        <li>A blank alignment row keeps the opposite source aligned; it is not a source line.</li>
+                    </ul>
+                    <p>
+                        If either source exceeds 32 KiB in UTF-8, or the matcher exceeds its work budget,
+                        highlighting is unavailable. Both sources remain complete and copyable; the
+                        stored score does not change.
+                    </p>
+                    <p class="arena-help-note">
+                        All examples below are fictional Python code. Structural scores are illustrative,
+                        not Dolos measurements of these snippets. Their line differences use the same
+                        matcher as the pair screen.
+                    </p>
+                    {% for example in examples.sources %}
+                        <div id="example-{{ example.key }}" class="arena-help-section">
+                            <h3 class="arena-help-subheading">{{ example.title }}</h3>
+                            <p>{{ example.explanation }}</p>
+                            <div class="row g-3">
+                                <div class="col-12 col-lg-6">
+                                    <p class="small mb-1">Left source</p>
+                                    <pre tabindex="0" aria-label="{{ example.title }}: left source"><code>{{ example.left }}</code></pre>
+                                </div>
+                                <div class="col-12 col-lg-6">
+                                    <p class="small mb-1">Right source</p>
+                                    <pre tabindex="0" aria-label="{{ example.title }}: right source"><code>{{ example.right }}</code></pre>
+                                </div>
+                            </div>
+                            <p class="arena-help-note" data-example-diff="{{ example.key }}">
+                                Changed rows: {{ example.diff.replaced_lines }}; left-only lines:
+                                {{ example.diff.left_only_lines }}; right-only lines: {{ example.diff.right_only_lines }}.
+                            </p>
+                        </div>
+                    {% endfor %}
+                </section>
+                <section class="arena-help-section" id="availability">
+                    <h2 class="arena-help-heading">Unavailable is not a score</h2>
+                    <dl>
+                        <dt>Awaiting analysis</dt>
+                        <dd>
+                            The closed set has no current frozen snapshot or published analysis yet.
+                        </dd>
+                        <dt>Report unavailable</dt>
+                        <dd>
+                            The analysis failed. This version does not automatically retry a recorded failure.
+                        </dd>
+                        <dt>Empty report</dt>
+                        <dd>
+                            The analysis completed but no stored comparison pair remains.
+                        </dd>
+                        <dt>Purged problem</dt>
+                        <dd>
+                            The historical problem is listed as unavailable, without a matrix or invented zeros.
+                        </dd>
+                    </dl>
+                    <p>
+                        Reopening a set invalidates the report and its evidence links. A new closure
+                        requires a new snapshot and analysis. A participant removed from the active
+                        roster cannot be recovered through an old evidence URL.
+                    </p>
+                </section>
+                <section class="arena-help-section" id="limits">
+                    <h2 class="arena-help-heading">What this cannot establish</h2>
+                    <p>
+                        A high structural score does not prove copying, identify an author or distinguish
+                        collaboration from an obvious solution. It does not guarantee the same behavior
+                        or verdict: a changed output literal can matter to the judge while preserving
+                        the normalized structure. Low scores cannot rule out a restructured copy. This
+                        method cannot reliably identify rewritten logic; the text diff is not a semantic
+                        comparison. Internal Dolos fragment highlighting is outside this version.
+                    </p>
+                </section>
+                <section class="arena-help-section" id="next-steps">
+                    <h2 class="arena-help-heading">Investigate the context</h2>
+                    <ol>
+                        <li>Start with recurring pairs and inspect the support problems of each group.</li>
+                        <li>Read both full witnesses and compare registration times without inferring direction.</li>
+                        <li>Open submission details to inspect the verdict, test case and execution time.</li>
+                        <li>Compare final accepted attempts as well as the displayed maximum-score witnesses.</li>
+                        <li>Consider the task's typical solution and discuss the evidence before drawing conclusions.</li>
+                    </ol>
+                    <p>This guide is for teachers and administrators. Students do not see the report or receive analysis notifications.</p>
+                </section>
+            </div>
+            <nav class="arena-help-index" aria-label="On this page" data-help-index>
+                <p class="arena-help-index-title">On this page</p>
+                <ul class="arena-help-index-list">
+                    {% for anchor, label in (("score", "The score"), ("witnesses", "The witnesses"), ("groups", "Groups & recurrence"), ("graph", "Reading the graph"), ("matrices", "Reading the matrices"), ("median", "Median & color"), ("pair", "Reading the code"), ("availability", "Availability"), ("limits", "Limits"), ("next-steps", "Next steps")) %}
+                        <li>
+                            <a class="arena-help-index-link" href="#{{ anchor }}">{{ label }}</a>
+                        </li>
+                    {% endfor %}
+                </ul>
+            </nav>
+        </div>
+    </div>
+{% endblock content %}
+{% block extra_script %}
+    <script src="{{ request.url_for('arena_static_js', path='arena-help-nav.js') }}"
+            defer></script>
+    <script src="{{ request.url_for('static_vendor', path='echarts.min.js') }}"
+            defer></script>
+    <script src="{{ request.url_for('static_shared_js', path='noca-echarts-theme.js') }}?v={{ app_version }}"
+            defer></script>
+    <script src="{{ request.url_for('arena_static_js', path='arena-similarity-graph.js') }}?v={{ app_version }}"
+            defer></script>
+    <script src="{{ request.url_for('arena_static_js', path='arena-help-similarity-graph.js') }}?v={{ app_version }}"
+            defer></script>
+{% endblock extra_script %}

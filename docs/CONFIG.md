@@ -63,7 +63,7 @@ These variables are read by every runtime module (`web`, `arena`, `autojudge`,
 | `NOCA_VALKEY_PASSWORD` | *(empty)* | Valkey password. Leave empty if auth is not configured. |
 | `NOCA_VALKEY_HEALTHCHECK_INTERVAL_SECONDS` | `5` | How often the app pings Valkey and attempts reconnection while running (1–300 s) |
 | `NOCA_STARTUP_TIMEOUT_SECONDS` | `60` | Maximum seconds each module waits for PostgreSQL and Valkey to become reachable at startup before aborting. Set to `0` to skip the wait and fail immediately. Applied to **web**, **arena**, **autojudge**, **aiassistant**, **mailer**, and **animator**; **web** and **arena** also wait this long for a live `noca-mailer` worker (they queue every email for it and cannot send on their own); the **rating** module only waits for PostgreSQL, and **healthmonitor** only waits for Valkey (0–300 s). |
-| `NOCA_WORKER_COMMAND_SECRET` | *(empty)* | Shared `HMAC-SHA256` secret for the authenticated worker pause/resume protocol. Read by **arena** (signs/publishes), **autojudge**, **aiassistant**, and **mailer** (verify/apply). When empty the feature is disabled: the Arena dashboard hides pause/resume buttons, direct POSTs are rejected (`rejected_disabled`), and worker command loops do not start. Keep it secret; theft allows pausing queue consumers. |
+| `NOCA_WORKER_COMMAND_SECRET` | *(empty)* | Shared `HMAC-SHA256` secret for the authenticated worker pause/resume protocol. Read by **arena** (signs/publishes), **autojudge**, **aiassistant**, **mailer**, and **similarity** (verify/apply). When empty the feature is disabled: the Arena dashboard hides pause/resume buttons, direct POSTs are rejected (`rejected_disabled`), and worker command loops do not start. The similarity worker still re-reads its durable pause state from PostgreSQL every `NOCA_SIMILARITY_PAUSE_RECONCILE_SECONDS`. Keep it secret; theft allows pausing queue consumers. |
 
 #### Server memory bounds
 
@@ -681,6 +681,12 @@ Judges, staff, and admins are unaffected: they cannot use these routes at all, a
 | `NOCA_WEB_CLARIFICATION_RATE_LIMIT_MAX_REQUESTS` | `5` | Clarifications a team may ask within the window; `0` disables this limit. |
 | `NOCA_WEB_CLARIFICATION_RATE_LIMIT_MAX_UNANSWERED` | `3` | Unanswered clarifications a team may hold at once; released when a judge answers one. `0` disables this limit. |
 
+### Immediate AI review cost
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NOCA_ARENA_AI_ONLINE_REVIEW_CREDIT_COST` | `2` | Credits debited when a user without a personal key asks for an immediate (online) review with the platform key (1–100). A batch review always costs 1 credit and a personal-key review none. Read only by Arena; the worker refunds the amount stored on the request, so it never needs this value. The default tracks the OpenAI batch discount (`NOCA_AI_OPENAI_BATCH_*_TOKEN_PRICE` default to half the online prices). |
+
 ### Mass rejudge cooldown
 
 `POST /c/{slug}/admin/problems/{id}/limit-change-batches/{batch}/rejudge-all` queues one
@@ -1233,7 +1239,7 @@ and requeues them up to a configurable limit.
 |----------|---------|-------------|
 | `NOCA_AI_STALE_THRESHOLD_SECONDS` | `300.0` | Age in seconds after which an in-flight AI review job is considered stale and eligible for requeue (minimum 30 s). Should be set above the expected maximum OpenAI API call duration including upload time. |
 | `NOCA_AI_REAPER_INTERVAL_SECONDS` | `60.0` | How often the reaper scans the inflight sorted set for stale jobs in seconds (minimum 5 s). |
-| `NOCA_AI_MAX_REQUEUE_COUNT` | `3` | Maximum number of times a stale AI review job is requeued before being discarded. Prevents poison-pill jobs from cycling indefinitely (1–20). |
+| `NOCA_AI_MAX_REQUEUE_COUNT` | `3` | Retries after the first attempt (1–20). The limit is `1 + value` attempts — four with the default — and is stored durably on the review request in PostgreSQL, so a restart or a lost Valkey does not reset it. It bounds processing attempts and, with a separate counter, batch preparation/send attempts while a request is `staged`. A request that exhausts it ends in failure with a refund instead of being discarded. |
 | `NOCA_AI_RECONCILER_INTERVAL_SECONDS` | `120.0` | How often the reconciler sweeps PostgreSQL for AI review jobs lost after commit (jobs flagged `submit_to_ai` with no Valkey queue presence), in seconds (minimum 10 s). |
 | `NOCA_AI_RECONCILER_GRACE_SECONDS` | `120.0` | Minimum age in seconds since a submission was flagged before the reconciler will re-enqueue it, so it does not race a fresh request whose Valkey enqueue is still in flight (minimum 10 s). |
 | `NOCA_AI_RECONCILER_BATCH_SIZE` | `100` | Maximum number of lost AI review jobs re-enqueued per reconciler sweep (1–1000). |
@@ -1278,6 +1284,37 @@ queue, into its log, which is what a development install wants.
 | `NOCA_MAILER_WORKER_COMMAND_POLL_SECONDS` | `3` | Seconds between pause/resume command-key polls (0.5–60). |
 | `NOCA_MAILER_WORKER_COMMAND_FRESHNESS_SECONDS` | `30` | Freshness window for accepting a signed command (1–300). |
 | `NOCA_MAILER_WORKER_COMMAND_NONCE_TTL_SECONDS` | `60` | TTL of the single-use command nonce; must exceed the freshness window (2–3600). |
+
+---
+
+## Similarity worker
+
+The `noca-similarity` worker finds closed, snapshotted problem sets in
+PostgreSQL by polling, runs the pinned Dolos CLI on their submissions and
+publishes the result in one transaction. **No queue or Valkey message finds
+work**: a list stays due in the database until its result is published, so a
+list closed while the worker was down, or before it was deployed, is processed
+when it runs. Valkey carries presence and the signed pause nudge only. Run
+**one replica**. It reads the common `NOCA_DB_*`, `NOCA_VALKEY_*`,
+`NOCA_ENVIRONMENT`, `NOCA_LOG_LEVEL` and `NOCA_STARTUP_TIMEOUT_SECONDS` and the
+shared `NOCA_WORKER_COMMAND_SECRET`; its own settings are below. See
+[the similarity architecture](ARCHITECTURE_SIMILARITY.md#the-worker).
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NOCA_SIMILARITY_POLL_INTERVAL_SECONDS` | `60` | Seconds to wait when nothing is due. Also the wait after an infrastructure error and the first hold of a list whose publication was stale (5–3600). |
+| `NOCA_SIMILARITY_DOLOS_EXECUTABLE` | `dolos` | Name or path of the Dolos executable. The worker refuses to start when it is missing or is not the validated version. |
+| `NOCA_SIMILARITY_ANALYSIS_TIMEOUT_SECONDS` | `300` | Wall-clock limit of **one Dolos run** (one problem and language of one list); a list with many problems takes up to that per run. An operational guard, not a service level (5–3600). |
+| `NOCA_SIMILARITY_PAUSE_RECONCILE_SECONDS` | `60` | Seconds between re-reads of the durable pause state in PostgreSQL, independent of Valkey (5–3600). |
+| `NOCA_SIMILARITY_WORKER_ID` | *(empty)* | Stable worker identifier; defaults to `<fqdn>:<pid>`. Set it so a pause survives a container recreation. |
+| `NOCA_SIMILARITY_PRESENCE_INTERVAL_SECONDS` | `30` | Seconds between Valkey worker-presence heartbeats (1–300). |
+| `NOCA_SIMILARITY_PRESENCE_TTL_SECONDS` | `60` | TTL of the presence live marker; must exceed the interval (2–3600). |
+| `NOCA_SIMILARITY_HEARTBEAT_FILE` | `/tmp/similarity-heartbeat` | Absolute path the worker touches while healthy; the container healthcheck (`python -m similarity.healthcheck`) reads it. |
+| `NOCA_SIMILARITY_HEARTBEAT_INTERVAL_SECONDS` | `10` | How often the heartbeat file is refreshed (1–300). |
+| `NOCA_SIMILARITY_HEARTBEAT_STALE_SECONDS` | `30` | Heartbeat age after which the container is unhealthy; must exceed the interval (2–3600). |
+| `NOCA_SIMILARITY_WORKER_COMMAND_POLL_SECONDS` | `3` | Seconds between pause/resume command-key polls (0.5–60). |
+| `NOCA_SIMILARITY_WORKER_COMMAND_FRESHNESS_SECONDS` | `30` | Freshness window for accepting a signed command (1–300). |
+| `NOCA_SIMILARITY_WORKER_COMMAND_NONCE_TTL_SECONDS` | `60` | TTL of the single-use command nonce; must exceed the freshness window (2–3600). |
 
 ---
 

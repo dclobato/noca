@@ -30,6 +30,7 @@ from arena.services.admin_ai_requeue_service import (
     requeue_failed_ai_review,
 )
 from shared.db_schema.arena.arena_ai_credit_transactions import arena_ai_credit_transactions
+from shared.db_schema.arena.arena_ai_review_requests import arena_ai_review_requests
 from shared.db_schema.arena.arena_submissions import arena_submissions
 from tests.arena.test_admin_dashboard_ai_usage import (
     _insert_ai_review,
@@ -333,6 +334,12 @@ async def test_a_twice_failed_submission_can_be_requeued_again(session: AsyncSes
     sub_id = await _insert_submission(session, user.id)
     await _insert_batch_job(session, sub_id, created_at=datetime.now(UTC), local_status="failed")
     await requeue_failed_ai_review(session, submission_id=sub_id, admin_id=_ADMIN_ID)
+    # The retry fails in turn: its request ends, which is what makes it requeueable again.
+    await session.execute(
+        sa.update(arena_ai_review_requests)
+        .where(arena_ai_review_requests.c.submission_id == sub_id)
+        .values(status="failed")
+    )
     await _clear_flag(session, sub_id)
 
     second = await requeue_failed_ai_review(session, submission_id=sub_id, admin_id=_ADMIN_ID)
@@ -356,3 +363,82 @@ async def test_requeue_rejects_a_submission_whose_owner_is_gone(session: AsyncSe
     result = await requeue_failed_ai_review(session, submission_id=sub_id, admin_id=_ADMIN_ID)
 
     assert result.outcome is AdminAIRequeueOutcome.NOT_FOUND
+
+
+@pytest.mark.asyncio
+async def test_failed_immediate_request_is_requeued_as_a_batch_request(session: AsyncSession) -> None:
+    """RF-07: a failed immediate request has no batch row, yet is requeueable, always in batch mode."""
+    from sqlalchemy import insert, select
+
+    user = await _make_user(session)
+    sub_id = await _insert_submission(session, user.id)
+    await _clear_flag(session, sub_id)
+    await session.execute(
+        insert(arena_ai_review_requests).values(
+            id="req-online-failed",
+            submission_id=sub_id,
+            user_id=user.id,
+            mode="online",
+            key_source="platform",
+            credits_charged=2,
+            status="failed",
+        )
+    )
+    await session.flush()
+
+    result = await requeue_failed_ai_review(session, submission_id=sub_id, admin_id=_ADMIN_ID)
+
+    assert result.outcome is AdminAIRequeueOutcome.REQUEUED
+    assert result.job is not None and result.job.request_id is not None
+    new = (
+        (
+            await session.execute(
+                select(arena_ai_review_requests).where(arena_ai_review_requests.c.id == result.job.request_id)
+            )
+        )
+        .mappings()
+        .one()
+    )
+    assert (new["mode"], new["key_source"], new["origin"], new["credits_charged"], new["status"]) == (
+        "batch",
+        "platform",
+        "admin_requeue",
+        1,
+        "pending",
+    )
+    rows = (
+        (
+            await session.execute(
+                select(arena_ai_credit_transactions).where(arena_ai_credit_transactions.c.request_id == new["id"])
+            )
+        )
+        .mappings()
+        .all()
+    )
+    assert sorted(r["transaction_type"] for r in rows) == ["consumption", "topup"]
+
+
+@pytest.mark.asyncio
+async def test_submission_with_a_pending_request_is_not_requeueable(session: AsyncSession) -> None:
+    from sqlalchemy import insert
+
+    user = await _make_user(session)
+    sub_id = await _insert_submission(session, user.id)
+    await _clear_flag(session, sub_id)
+    await session.execute(
+        insert(arena_ai_review_requests).values(
+            id="req-pending",
+            submission_id=sub_id,
+            user_id=user.id,
+            mode="batch",
+            key_source="platform",
+            credits_charged=1,
+            status="pending",
+        )
+    )
+    await _insert_batch_job(session, sub_id, created_at=datetime.now(UTC), local_status="failed")
+    await session.flush()
+
+    result = await requeue_failed_ai_review(session, submission_id=sub_id, admin_id=_ADMIN_ID)
+
+    assert result.outcome is AdminAIRequeueOutcome.NOT_FAILED

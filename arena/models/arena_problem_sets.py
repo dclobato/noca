@@ -42,6 +42,8 @@ class ArenaProblemSet(ArenaBase):
         membership_frozen_at: When problem membership became immutable.
         verdict_counts_frozen_at: When the per-verdict submission counts were
             frozen; ``None`` means the set carries no frozen counts.
+        closure_generation: How many times the set was reopened; part of the
+            identity of each closure.
         created_at: Record creation timestamp.
         updated_at: Record last-update timestamp.
         arena_class: Back-reference to the owning ArenaClass.
@@ -58,6 +60,7 @@ class ArenaProblemSet(ArenaBase):
     deadline: Mapped[datetime | None]
     membership_frozen_at: Mapped[datetime | None]
     verdict_counts_frozen_at: Mapped[datetime | None]
+    closure_generation: Mapped[int]
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]
 

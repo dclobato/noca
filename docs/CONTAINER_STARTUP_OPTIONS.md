@@ -46,6 +46,13 @@ Startup never creates run containers solely because
 `NOCA_JUDGE_PRE_WARM_CONTAINERS=true`. Startup still validates required images
 for all active languages before accepting work.
 
+## Other containers
+
+This page covers the autojudge only. The similarity worker's container starts
+as a pure schema consumer (it waits for PostgreSQL, Valkey and the migrations
+and never runs them); its sequence, shutdown grace and restrictions are in
+[BOOTSTRAP.md](BOOTSTRAP.md#similarity-container-bootstrap).
+
 ## Test coverage
 
 The startup matrix is covered by

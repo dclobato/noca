@@ -95,8 +95,8 @@ SLEEP_SECONDS = 2
 
 
 def build_db_url() -> str:
-    user = quote(os.environ["NOCA_DB_USER"])
-    password = quote(os.environ["NOCA_DB_PASSWORD"])
+    user = quote(os.environ["NOCA_DB_USER"], safe="")
+    password = quote(os.environ["NOCA_DB_PASSWORD"], safe="")
     server = os.environ["NOCA_DB_SERVER"]
     name = os.environ["NOCA_DB_NAME"]
     return f"postgresql://{user}:{password}@{server}/{name}"
@@ -143,9 +143,9 @@ def build_valkey_url() -> str:
 
     auth = ""
     if user and password:
-        auth = f"{quote(user)}:{quote(password)}@"
+        auth = f"{quote(user, safe='')}:{quote(password, safe='')}@"
     elif password:
-        auth = f":{quote(password)}@"
+        auth = f":{quote(password, safe='')}@"
 
     return f"redis://{auth}{server}:{port}/{db}"
 

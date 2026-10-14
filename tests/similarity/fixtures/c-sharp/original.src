@@ -1,0 +1,45 @@
+using System;
+using System.Linq;
+
+public static class Program
+{
+    private static (int Start, int Length) LongestRun(int[] values)
+    {
+        int bestStart = 0;
+        int bestLength = 0;
+        int start = 0;
+        for (int index = 1; index <= values.Length; index++)
+        {
+            if (index == values.Length || values[index] <= values[index - 1])
+            {
+                int length = index - start;
+                if (length > bestLength)
+                {
+                    bestLength = length;
+                    bestStart = start;
+                }
+                start = index;
+            }
+        }
+        return (bestStart, bestLength);
+    }
+
+    private static long WeightedSum(int[] values, int start, int length)
+    {
+        long total = 0;
+        for (int offset = 0; offset < length; offset++)
+        {
+            total += (long)values[start + offset] * (offset + 1);
+        }
+        return total % 1000007;
+    }
+
+    public static void Main()
+    {
+        int count = int.Parse(Console.ReadLine());
+        int[] values = Console.ReadLine().Split(' ').Take(count).Select(int.Parse).ToArray();
+        var (start, length) = LongestRun(values);
+        Console.WriteLine(length);
+        Console.WriteLine(WeightedSum(values, start, length));
+    }
+}

@@ -281,7 +281,7 @@ Finished contests whose problem set has been released (`is_past` and
 `release_problem_set_after_end`) expose their complete problem materials to
 **anonymous** callers:
 `GET /problem-set/{slug}.zip` (listed in Web's public auth allowlist) streams one
-ZIP with an `index.json` manifest plus each problem's full version-2 package
+ZIP with an `index.json` manifest plus each problem's full version-4 package
 spliced under `problems/{ordinal:03d}-{label}/`. Because the packages are built
 with `require_importable=False`, a contest holding an interactive problem whose
 validator source was removed still exports. The package-merge step lives in

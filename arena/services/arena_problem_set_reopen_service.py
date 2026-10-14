@@ -13,6 +13,11 @@ leave reports reading that frozen history while the set accepts new submissions,
 so reopening discards the snapshots, clears the freeze, and stores the new
 deadline in one transaction. The next closure snapshots the then-current state.
 
+The similarity analysis of the closure is derived from the same frozen state,
+so its run and pairs are discarded in that transaction too, and
+``closure_generation`` is incremented: a result still being computed for the
+old closure can then never be published for the next one.
+
 The function takes an explicit ``AsyncSession`` and never commits; the caller
 owns the transaction boundary and writes the audit row on the same session.
 """
@@ -42,12 +47,17 @@ from shared.db_schema.arena import (
     arena_problem_set_user_snapshots,
     arena_problem_set_verdict_count_snapshots,
     arena_problem_sets,
+    arena_similarity_pairs,
+    arena_similarity_runs,
 )
 from shared.enumerations import ArenaRole
 from shared.services.arena_account_lifecycle import lock_arena_derived_data
 
-# Delete order: children before the membership rows they describe.
+# Delete order: children before the rows they describe. The similarity pairs
+# hang off both their run and the membership rows, so they go first.
 _SNAPSHOT_TABLES = (
+    ("similarity_pairs", arena_similarity_pairs),
+    ("similarity_run", arena_similarity_runs),
     ("verdict_counts", arena_problem_set_verdict_count_snapshots),
     ("result", arena_problem_set_result_snapshots),
     ("problem", arena_problem_set_problem_snapshots),
@@ -173,6 +183,7 @@ async def reopen_problem_set(
             deadline=deadline_utc,
             membership_frozen_at=None,
             verdict_counts_frozen_at=None,
+            closure_generation=arena_problem_sets.c.closure_generation + 1,
             updated_at=now_utc,
         )
     )

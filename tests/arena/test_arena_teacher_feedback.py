@@ -45,6 +45,7 @@ from arena.models.arena_problem_sets import ArenaProblemSet
 from arena.models.arena_problems import ArenaProblem
 from arena.models.arena_users import ArenaUser
 from arena.routes.legal import router as arena_legal_router
+from arena.routes.problem_sets_evolution import router as arena_problem_sets_evolution_router
 from arena.routes.problem_sets_student_feedback import router as arena_problem_sets_student_feedback_router
 from arena.routes.submissions import router as arena_submissions_router
 from arena.services.arena_problem_set_feedback_service import (
@@ -253,6 +254,8 @@ def _build_app(session: AsyncSession) -> FastAPI:
 
     app.include_router(arena_submissions_router)
     app.include_router(arena_problem_sets_student_feedback_router)
+    # The student report links to it, and the submission detail returns to it.
+    app.include_router(arena_problem_sets_evolution_router)
     app.include_router(arena_legal_router)
     return app
 

@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -392,3 +392,53 @@ async def test_runtime_buffers_and_replays_ai_review_completion() -> None:
 
     assert runtime.pending_count == 0
     assert [command[0] for command in healthy_client.executed] == ["lrem", "lrem", "zrem", "delete"]
+
+
+# ---------------------------------------------------------------------------
+# Request isolation (issue #298, RF-05)
+# ---------------------------------------------------------------------------
+
+
+def _job(submission_id: str, request_id: str | None) -> ArenaAIReviewJob:
+    return ArenaAIReviewJob(
+        submission_id=submission_id,
+        request_id=request_id,
+        user_id="u",
+        problem_id="p",
+        language_id="python3",
+        use_platform_key=True,
+    )
+
+
+def test_queue_id_is_the_request_id_and_falls_back_to_the_submission_id() -> None:
+    assert _job("sub-1", "req-1").queue_id == "req-1"
+    assert _job("sub-1", None).queue_id == "sub-1"
+    # A job hash written before request records existed has no request_id and still validates.
+    legacy = ArenaAIReviewJob(submission_id="sub-1", user_id="u", problem_id="p", language_id="python3")
+    assert legacy.request_id is None
+    assert legacy.queue_id == "sub-1"
+
+
+@pytest.mark.asyncio
+async def test_two_requests_of_one_submission_never_share_valkey_state() -> None:
+    """A delayed cleanup of request A leaves request B's hash and queue item intact."""
+    from tests.web.test_arena_ai_review_queue import _FakeValkey  # noqa: PLC0415
+
+    client = _FakeValkey()
+    await enqueue_arena_ai_review_job(client, _job("sub-shared", "req-a"))  # type: ignore[arg-type]
+    await enqueue_arena_ai_review_job(client, _job("sub-shared", "req-b"))  # type: ignore[arg-type]
+
+    hashes = {cmd[1] for cmd in client.executed if cmd[0] == "hset"}
+    pushed = [cmd[2] for cmd in client.executed if cmd[0] == "lpush"]
+    assert hashes == {f"{QUEUE_AI_REVIEW_JOB_HASH_PREFIX}:req-a", f"{QUEUE_AI_REVIEW_JOB_HASH_PREFIX}:req-b"}
+    assert pushed == ["req-a", "req-b"]
+
+    client.executed.clear()
+    await complete_arena_ai_review_job(client, "req-a")  # type: ignore[arg-type]
+
+    touched = {str(cmd[1]) for cmd in client.executed}
+    assert f"{QUEUE_AI_REVIEW_JOB_HASH_PREFIX}:req-a" in touched
+    assert f"{QUEUE_AI_REVIEW_JOB_HASH_PREFIX}:req-b" not in touched
+    for cmd in client.executed:
+        if cmd[0] in ("lrem", "zrem"):
+            assert "req-b" not in str(cmd[2])

@@ -227,7 +227,7 @@ a {
     z-index: 20;
     padding: var(--space-2) var(--space-3);
     border-radius: var(--radius-sm);
-    background: var(--brand);
+    background: var(--brand-deep);
     color: var(--on-brand);
     font-weight: 600;
     text-decoration: none;
@@ -472,7 +472,7 @@ a {
 }
 
 .button--primary {
-    background: #2f9e41;
+    background: #09872d;
     color: #ffffff;
 }
 

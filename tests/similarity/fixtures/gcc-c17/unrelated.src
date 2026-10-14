@@ -1,0 +1,40 @@
+#include <stdio.h>
+#include <string.h>
+
+struct counter {
+    char word[32];
+    int seen;
+};
+
+static struct counter table[256];
+static int used = 0;
+
+static struct counter *find(const char *word) {
+    int slot = 0;
+    while (slot < used && strcmp(table[slot].word, word) != 0) {
+        slot++;
+    }
+    if (slot == used) {
+        strncpy(table[used].word, word, sizeof table[used].word - 1);
+        table[used].seen = 0;
+        used++;
+    }
+    return &table[slot];
+}
+
+int main(void) {
+    char word[32];
+    while (scanf("%31s", word) == 1) {
+        find(word)->seen++;
+    }
+    struct counter *winner = NULL;
+    for (struct counter *entry = table; entry != table + used; entry++) {
+        if (winner == NULL || entry->seen > winner->seen) {
+            winner = entry;
+        }
+    }
+    if (winner != NULL) {
+        puts(winner->word);
+    }
+    return 0;
+}

@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -29,10 +29,16 @@ from typing import TYPE_CHECKING
 from aiassistant._loop_helpers import interruptible_sleep
 from aiassistant.batch_reviewer import StagedItem, submit_windowed_batch
 from aiassistant.config import settings
-from aiassistant.db.batch_queries import get_staged_batch_jobs, mark_staged_jobs_submitted
+from aiassistant.db.batch_queries import (
+    BatchJobRow,
+    get_staged_batch_jobs,
+    mark_staged_jobs_submitted,
+)
 from aiassistant.db.interactive_queries import get_interactive_context
 from aiassistant.db.queries import get_problem_data, get_submission_for_review, get_user_prefered_language
+from aiassistant.db.request_queries import begin_batch_send_attempts, get_send_exhausted_requests
 from aiassistant.interactive_context import build_interactive_note
+from aiassistant.request_lifecycle import TERMINAL_OPENAI_ERRORS, FailureNotice, adopt_batch_rows, fail_request
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -91,8 +97,32 @@ async def run_batch_flusher_loop(
     log.info("Batch flusher loop stopped")
 
 
+async def _fail_staged(
+    engine: AsyncEngine,
+    rows: list[BatchJobRow],
+    reason: str,
+) -> None:
+    """End the requests of ``rows`` in failure (refund, notify, close the staged row)."""
+    for row in rows:
+        async with engine.begin() as conn:
+            await fail_request(
+                conn,
+                row.submission_id,
+                request_id=row.request_id,
+                reason=reason,
+                notice=FailureNotice.PLATFORM,
+                use_platform_key_hint=True,
+            )
+
+
 async def _flush_cycle(engine: AsyncEngine, log: logging.Logger) -> None:
     """Collect staged rows and submit them as one OpenAI batch.
+
+    Terminal outcomes (RF-08): a missing or rejected platform key, and a spent
+    durable send budget, end the affected requests in failure with a refund. A
+    recoverable failure keeps them staged until the budget is used up. The budget
+    is ``1 + AI_MAX_REQUEUE_COUNT`` send attempts, counted in PostgreSQL before each
+    attempt, so a restart or a lost Valkey never resets it.
 
     Args:
         engine: Async SQLAlchemy engine for database access.
@@ -104,49 +134,88 @@ async def _flush_cycle(engine: AsyncEngine, log: logging.Logger) -> None:
     if not staged:
         return
 
+    staged = await adopt_batch_rows(engine, staged, log, close_orphans=True)
+    if not staged:
+        return
+
     api_key = settings.OPENAI_API_KEY
     if api_key is None:
-        log.error("No platform OpenAI API key configured — cannot flush %d staged job(s)", len(staged))
+        log.error("No platform OpenAI API key configured — failing %d staged job(s) with refund", len(staged))
+        await _fail_staged(engine, staged, "platform key not configured")
+        return
+
+    max_attempts = 1 + settings.AI_MAX_REQUEUE_COUNT
+    by_request = {row.request_id: row for row in staged if row.request_id is not None}
+    async with engine.begin() as conn:
+        started, exhausted = await begin_batch_send_attempts(conn, list(by_request), max_attempts)
+    if exhausted:
+        log.error("Batch send budget spent for %d staged job(s); failing with refund", len(exhausted))
+        await _fail_staged(engine, [by_request[rid] for rid in exhausted], "batch send attempts exhausted")
+    staged = [by_request[rid] for rid in started]
+    if not staged:
         return
 
     log.info("Batch flusher: collecting %d staged job(s) into one OpenAI batch", len(staged))
 
     items: list[StagedItem] = []
-    async with engine.connect() as conn:
-        for row in staged:
-            sub = await get_submission_for_review(conn, row.submission_id)
-            if sub is None:
-                log.warning("Staged submission %s not found; skipping", row.submission_id)
-                continue
-            problem = await get_problem_data(conn, sub.problem_id)
-            preferred_language = await get_user_prefered_language(conn, sub.user_id)
-            interactive_ctx = await get_interactive_context(conn, row.submission_id)
-            interactive_note = build_interactive_note(interactive_ctx) if interactive_ctx is not None else None
-            items.append(
-                StagedItem(
-                    submission_id=row.submission_id,
-                    source_code=sub.source_code,
-                    problem_statement=problem.problem_statement or "",
-                    language_id=sub.language_id,
-                    extra_task_instructions=_prefered_language_instruction(preferred_language),
-                    image_base64=problem.image_base64,
-                    image_mime=problem.image_mime,
-                    image_caption=problem.image_caption,
-                    interactive_note=interactive_note or None,
+    try:
+        async with engine.connect() as conn:
+            for row in staged:
+                sub = await get_submission_for_review(conn, row.submission_id)
+                if sub is None:
+                    log.warning("Staged submission %s not found; skipping", row.submission_id)
+                    continue
+                problem = await get_problem_data(conn, sub.problem_id)
+                preferred_language = await get_user_prefered_language(conn, sub.user_id)
+                interactive_ctx = await get_interactive_context(conn, row.submission_id)
+                interactive_note = build_interactive_note(interactive_ctx) if interactive_ctx is not None else None
+                items.append(
+                    StagedItem(
+                        submission_id=row.submission_id,
+                        source_code=sub.source_code,
+                        problem_statement=problem.problem_statement or "",
+                        language_id=sub.language_id,
+                        extra_task_instructions=_prefered_language_instruction(preferred_language),
+                        image_base64=problem.image_base64,
+                        image_mime=problem.image_mime,
+                        image_caption=problem.image_caption,
+                        interactive_note=interactive_note or None,
+                    )
                 )
-            )
 
-    if not items:
-        log.warning("All staged rows were missing from DB — nothing to flush")
+        if not items:
+            log.warning("All staged rows were missing from DB — nothing to flush")
+            return
+
+        result = await submit_windowed_batch(
+            items=items,
+            api_key=api_key,
+            model=settings.OPENAI_MODEL,
+            max_output_tokens=settings.OPENAI_MAX_OUTPUT_TOKENS,
+            reasoning_effort=settings.OPENAI_REASONING_EFFORT,
+        )
+    except TERMINAL_OPENAI_ERRORS as exc:
+        log.error(
+            "OpenAI rejected the batch send (%s: %s); failing %d job(s) with refund",
+            type(exc).__name__,
+            exc,
+            len(items),
+        )
+        await _fail_staged(engine, staged, f"openai: {type(exc).__name__}")
         return
-
-    result = await submit_windowed_batch(
-        items=items,
-        api_key=api_key,
-        model=settings.OPENAI_MODEL,
-        max_output_tokens=settings.OPENAI_MAX_OUTPUT_TOKENS,
-        reasoning_effort=settings.OPENAI_REASONING_EFFORT,
-    )
+    except Exception:
+        # Recoverable: the rows stay staged for the next window -- unless this was
+        # their last permitted attempt, which ends them (refund + notice) right now
+        # rather than one window later.
+        log.exception("Batch preparation or send failed for %d job(s)", len(staged))
+        async with engine.connect() as conn:
+            spent = await get_send_exhausted_requests(
+                conn, [r.request_id for r in staged if r.request_id is not None], max_attempts
+            )
+        if spent:
+            log.error("Batch send budget spent for %d job(s); failing with refund", len(spent))
+            await _fail_staged(engine, [r for r in staged if r.request_id in spent], "batch send attempts exhausted")
+        return
 
     submission_ids = [it.submission_id for it in items]
     async with engine.begin() as conn:

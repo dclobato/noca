@@ -46,8 +46,12 @@ token usage when OpenAI provides usage data.
 
 ### Batch path
 
-The batch path runs when the queued job is marked `use_platform_key=True` and
-`NOCA_AI_OPENAI_API_KEY` is configured. The dequeue loop writes a `staged`
+The batch path runs when the request row says `key_source=platform` and
+`mode=batch` (the job hash is only a locator) and `NOCA_AI_OPENAI_API_KEY` is
+configured. A platform-key request with `mode=online` (an *immediate* review, paid
+with `NOCA_ARENA_AI_ONLINE_REVIEW_CREDIT_COST` credits) takes the synchronous path
+with the platform key and never creates a batch row. A missing platform key fails
+the request with a refund in both modes. The dequeue loop writes a `staged`
 `arena_ai_batch_jobs` row without calling OpenAI. `aiassistant/batch_flusher.py`
 later collects all staged rows in a flush window, and
 `aiassistant/batch_reviewer.py` uploads the files, builds one multi-item JSONL,
@@ -58,11 +62,14 @@ returns a completed output file, `aiassistant/batch_results.py` extracts the
 review text, stores the review, creates the user notification, updates local
 batch state, and deletes uploaded OpenAI files on terminal states.
 
-Batch reviews set `used_platform_key=True`. Platform credits are consumed by the
-Arena request route before enqueueing. Stale batch expiry refunds that credit
-(`UPDATE arena_user_ai_credits ... RETURNING` plus a `refund` row in the same transaction)
-when the batch never reaches a usable terminal result within
-`NOCA_AI_BATCH_STALE_HOURS`.
+Batch and immediate platform reviews set `used_platform_key=True`. Platform credits
+are consumed by the Arena request route before enqueueing and recorded on the
+`arena_ai_review_requests` row. Every terminal failure — batch failure, stale expiry
+after `NOCA_AI_BATCH_STALE_HOURS`, exhausted attempts, missing platform key —
+refunds exactly the credits that request charged, once, through the single
+terminal transition (see [AI review flow, 4.1](AIREVIEW_FLOW.md#41-review-requests-issue-298)).
+Requests, adoption of pre-request jobs, the durable attempt budget and the OpenAI
+error classification are described there.
 
 ## Runtime loops
 
@@ -71,11 +78,13 @@ separate failure boundary so one loop can log an error without silently stopping
 the whole worker.
 
 - **Dequeue loop**: claims pending jobs from `ai:queue:pending` and dispatches
-  them to the online or batch path.
+  them to the online or batch path by the request's frozen mode and key origin;
+  jobs without a request are adopted first.
 - **Reaper loop**: scans `ai:queue:inflight:times` for stale jobs and requeues
-  them up to `NOCA_AI_MAX_REQUEUE_COUNT`.
-- **Reconciler loop**: finds submissions that are flagged for AI review in
-  PostgreSQL but no longer have Valkey queue state, then re-enqueues them after
+  them while the request's durable attempt budget (`1 + NOCA_AI_MAX_REQUEUE_COUNT`,
+  four with the default) allows; a spent budget fails the request with a refund.
+- **Reconciler loop**: finds pending review requests (and legacy flagged
+  submissions, which it adopts) that no longer have Valkey queue state, then re-enqueues them after
   `NOCA_AI_RECONCILER_GRACE_SECONDS`. It is the **only** recovery path for a
   job lost after the request route's commit: the Arena route deliberately
   never re-enqueues a flagged submission (that would push duplicate, free jobs),
@@ -84,7 +93,11 @@ the whole worker.
   output, expires stale local batches, and refreshes turnaround statistics.
 - **Batch flusher loop**: collects `staged` batch rows every
   `5 × NOCA_AI_BATCH_POLL_INTERVAL_SECONDS` (or immediately on the `flush-now`
-  command) and submits them as one windowed multi-item OpenAI batch.
+  command) and submits them as one windowed multi-item OpenAI batch. A missing or
+  rejected platform key, or a spent send budget (`batch_send_attempts`, same
+  `1 + NOCA_AI_MAX_REQUEUE_COUNT` bound), fails the staged requests with a refund.
+  Recoverable preparation and send failures retry while budget remains; failure
+  on the last attempt refunds and notifies in the same cycle.
 - **Presence and command loops**: publish worker status and apply signed
   pause/resume, flush-now, and poll-now commands.
 

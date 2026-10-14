@@ -111,6 +111,8 @@
                             <th>Date / Time</th>
                             <th>User</th>
                             <th>Submission</th>
+                            <th>Mode</th>
+                            <th class="text-end">Credits</th>
                             <th>Status</th>
                             <th class="text-end">Cost</th>
                             <th class="text-end">Turnaround</th>
@@ -120,7 +122,12 @@
                     <tbody>
                         {% for tx in transactions.items %}
                             {% set batch_status = batch_job_statuses.get(tx.submission_id) if tx.submission_id else none %}
-                            {% set is_refunded = tx.submission_id in refunded_submission_ids %}
+                            {% set req = request_info.get(tx.request_id) if tx.request_id else none %}
+                            {% if tx.request_id %}
+                                {% set is_refunded = tx.request_id in refunded_request_ids %}
+                            {% else %}
+                                {% set is_refunded = tx.submission_id in refunded_submission_ids %}
+                            {% endif %}
                             <tr>
                                 <td class="text-nowrap">{{ arena_format_datetime(tx.created_at, current_user) }}</td>
                                 <td>
@@ -142,7 +149,28 @@
                                     {% endif %}
                                 </td>
                                 <td class="text-nowrap">
-                                    {% if tx.submission and tx.submission.ai_review %}
+                                    {# A request without a record is old history: always a batch review. #}
+                                    {% if req and req.mode == "online" %}
+                                        <span class="badge bg-info text-dark">Immediate</span>
+                                    {% else %}
+                                        <span class="badge bg-secondary">Batch</span>
+                                    {% endif %}
+                                </td>
+                                <td class="text-nowrap text-end">{{ -tx.amount }}</td>
+                                <td class="text-nowrap">
+                                    {% if req %}
+                                        {% if req.status == "completed" %}
+                                            <span class="badge bg-success">Completed</span>
+                                        {% elif req.status == "pending" %}
+                                            <span class="badge bg-secondary">Pending</span>
+                                        {% elif req.status == "expired" %}
+                                            <span class="badge bg-warning text-dark"
+                                                  {% if req.failure_reason %}title="{{ req.failure_reason }}"{% endif %}>Expired</span>
+                                        {% else %}
+                                            <span class="badge bg-danger"
+                                                  {% if req.failure_reason %}title="{{ req.failure_reason }}"{% endif %}>Failed</span>
+                                        {% endif %}
+                                    {% elif tx.submission and tx.submission.ai_review %}
                                         <span class="badge bg-success">Completed</span>
                                     {% elif tx.submission and tx.submission.submit_to_ai %}
                                         {# Checked before the batch status: a requeued review keeps its spent
@@ -177,14 +205,14 @@
                                     {% endif %}
                                 </td>
                                 <td class="arena-col-actions text-end">
-                                    {% if batch_status in ("failed", "expired")
+                                    {% if tx.submission_id in requeueable_statuses
                                         and tx.submission
                                         and not tx.submission.ai_review
                                         and not tx.submission.submit_to_ai %}
                                         <form method="post"
                                               action="{{ request.url_for('arena_admin_dashboard_ai_review_requeue', submission_id=tx.submission_id) }}"
                                               class="d-inline"
-                                              data-confirm="Requeue this AI review? One credit will be granted to the user and immediately consumed."
+                                              data-confirm="Requeue this AI review as a batch review? One credit will be granted to the user and immediately consumed."
                                               data-submit-once="Requeuing…">
                                             <button type="submit"
                                                     class="btn btn-outline-warning btn-sm arena-icon-button"
@@ -201,7 +229,7 @@
                             </tr>
                         {% else %}
                             <tr>
-                                <td colspan="7" class="text-center text-muted py-3">No AI usage records found.</td>
+                                <td colspan="9" class="text-center text-muted py-3">No AI usage records found.</td>
                             </tr>
                         {% endfor %}
                     </tbody>

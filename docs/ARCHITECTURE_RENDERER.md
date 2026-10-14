@@ -106,8 +106,13 @@ browser disconnects. For each job, the worker:
 1. Loads the job and builds the page from the named template in
    `renderer/templates/` (`document` for flowing Markdown, `cover` for a title
    page, `problem` for one contest problem, `contest_report` for contest
-   analytics, and `contest_records` for administrative clarification and
-   submission lists). Jinja escapes every field, every
+   analytics, `contest_records` for administrative clarification and
+   submission lists, `submission_evolution` for Arena's attempt-by-attempt
+   view of one student's solution, and `problem_set_report` for a teacher's
+   problem set matrix, each with its own stylesheet and no Markdown). A
+   template may choose its own paper through a named `@page`; `problem_set_report`
+   prints portrait or landscape according to the `orientation` its producer sets.
+   Jinja escapes every field, every
    data value, and the Markdown body. Arena also uses `problem` for individual
    PDFs, with its public author, affiliation, source, last-update, collection,
    and category metadata. The loader also searches

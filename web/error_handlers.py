@@ -9,13 +9,14 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import cast
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi_flash import FlashCategory, FlashService
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -26,6 +27,7 @@ from shared.error_handlers import (
     create_backend_error_handlers,
     create_validation_exception_handler,
     generic_error_response,
+    is_ajax_request,
     is_generic_http_exception,
     register_backend_error_handlers,
     render_error_response,
@@ -73,6 +75,16 @@ async def http_exception_response(request: Request, exc: Exception) -> Response:
         forbidden_response = await _logged_in_forbidden_response(request)
         if forbidden_response is not None:
             return forbidden_response
+
+    if (
+        isinstance(http_exception, MultipartFileTooLargeError)
+        and is_ajax_request(request)
+        and re.fullmatch(r"/c/[^/]+/admin/problems/import", request.url.path)
+    ):
+        return JSONResponse(
+            {"ok": False, "errors": [str(http_exception.detail)]},
+            status_code=413,
+        )
 
     if (
         isinstance(http_exception, MultipartFileTooLargeError)

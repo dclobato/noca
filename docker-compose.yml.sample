@@ -297,6 +297,46 @@ services:
       - noca-network
     restart: unless-stopped
 
+  similarity:
+    # Single replica, like rating and mailer. Not required by any other service:
+    # without it a closed list simply stays "awaiting analysis".
+    image: noca/similarity
+    build:
+      context: .
+      dockerfile: containers/similarity/Dockerfile
+    env_file:
+      - .env.common.full
+      - .env.database.full
+      - .env.workers.full
+      - .env.similarity.full
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-100}
+      NOCA_DB_SERVER: postgres
+      NOCA_VALKEY_SERVER: valkey
+      NOCA_WAIT_FOR_MIGRATIONS_TIMEOUT: ${NOCA_WAIT_FOR_MIGRATIONS_TIMEOUT:-300}
+    # The worker's shutdown budget is 21 s worst case (similarity.worker
+    # ShutdownBudget); Docker's default 10 s grace would kill it mid-cleanup.
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "/app/.venv/bin/python -m similarity.healthcheck",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+      - noca-network
+    restart: unless-stopped
+
   aiassistant:
     image: noca/aiassistant
     build:

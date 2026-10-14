@@ -41,7 +41,7 @@ from shared.services.worker_pause_state import bump_worker_pause_state, read_wor
 
 # Worker classes that expose pause/resume controls (rating and renderer are always-on;
 # the renderer holds no database credentials, so it has no pause state).
-PAUSABLE_CLASSES = (WorkerClass.AUTOJUDGE, WorkerClass.AIASSISTANT, WorkerClass.MAILER)
+PAUSABLE_CLASSES = (WorkerClass.AUTOJUDGE, WorkerClass.AIASSISTANT, WorkerClass.MAILER, WorkerClass.SIMILARITY)
 
 # Worker classes that expose one-shot trigger controls (flush/poll now).
 TRIGGER_CLASSES = (WorkerClass.AIASSISTANT,)
@@ -55,6 +55,7 @@ _CARD_METADATA = {
     WorkerClass.AIASSISTANT: ("AI assistant workers", "smart_toy"),
     WorkerClass.MAILER: ("Mailer workers", "outgoing_mail"),
     WorkerClass.RENDERER: ("Renderer workers", "picture_as_pdf"),
+    WorkerClass.SIMILARITY: ("Similarity workers", "difference"),
 }
 
 # Worker classes shown on the admin dashboard (card display order). The
@@ -65,6 +66,7 @@ DASHBOARD_CLASSES = (
     WorkerClass.AIASSISTANT,
     WorkerClass.MAILER,
     WorkerClass.RENDERER,
+    WorkerClass.SIMILARITY,
     WorkerClass.RATING,
 )
 
@@ -136,6 +138,7 @@ async def list_worker_cards(
         WorkerClass.MAILER: mail_queue_size,
         WorkerClass.RENDERER: render_queue_size_value,
         WorkerClass.RATING: None,
+        WorkerClass.SIMILARITY: None,
     }
 
     ai_pending_batch_jobs = await _count_pending_batch_jobs(session)

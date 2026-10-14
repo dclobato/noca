@@ -8,6 +8,7 @@
 
 from .arena_ai_batch_jobs import arena_ai_batch_jobs
 from .arena_ai_credit_transactions import arena_ai_credit_transactions
+from .arena_ai_review_requests import arena_ai_review_requests
 from .arena_badge_cycle_state import arena_badge_cycle_state
 from .arena_badges import arena_user_badges
 from .arena_class_announcement_email_outbox import arena_class_announcement_email_outbox
@@ -47,6 +48,7 @@ from .arena_rating_history import (
     arena_user_rating_history,
 )
 from .arena_search_indexes import arena_search_indexes
+from .arena_similarity import arena_similarity_pairs, arena_similarity_runs
 from .arena_statistics import arena_problem_statistics
 from .arena_submissions import (
     arena_problem_solvers,
@@ -79,6 +81,7 @@ __all__ = [
     "arena_affiliation_rating_history",
     "arena_ai_batch_jobs",
     "arena_ai_credit_transactions",
+    "arena_ai_review_requests",
     "arena_affiliations",
     "arena_badge_cycle_state",
     "arena_class_announcement_email_outbox",
@@ -117,6 +120,8 @@ __all__ = [
     "arena_submission_test_results",
     "arena_sample_interactions",
     "arena_search_indexes",
+    "arena_similarity_pairs",
+    "arena_similarity_runs",
     "arena_submissions",
     "arena_test_cases",
     "arena_user_badges",

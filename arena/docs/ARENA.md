@@ -298,7 +298,7 @@ profile.
 | Profile pages | `/user/profile`, `/user/{user_id}/avatar`, `/user/{user_id}/photo` |
 | Profile JSON APIs | `/user/profile/subdivisions`, `/user/profile/location`, `/user/profile/location/detect`, `/user/profile/affiliations/search`, `/user/profile/affiliation`, `/user/profile/rating-history` |
 | User security | `/user/profile/2fa/setup`, `/user/profile/2fa/confirm`, `/user/profile/2fa/disable`, `/user/profile/backup-codes`, `/user/profile/backup-codes/regenerate` |
-| Help | `/help/rating`, `/help/languages` |
+| Help | `/help/rating`, `/help/languages`; teacher/admin only: `/help/similarity` |
 | Legal | `/legal/terms`, `/legal/privacy` |
 | Submissions | `/submissions/{submission_id}`, `/submissions/{submission_id}/request-ai-review` |
 | Notifications (JSON) | `/arena/notifications`, `/arena/notifications/{notification_id}/read` |
@@ -360,6 +360,11 @@ The profile page is already rich and practical. It includes:
 
 - `/help/rating` documents the current Arena rating formula and configured interval/factor metadata
 - `/help/languages` reads active languages from the shared `languages` table, shows stdout flush hints for custom-validator problems, and explains verdicts
+- `/help/similarity` explains structural scores, witness selection, groups,
+  the force graph of clusters, relative color, line differences, and limitations with fictional examples.
+  Only teachers and administrators can access it or see its Help menu entry;
+  the report and pair screen link to the guide. Other authenticated roles are
+  redirected to the dashboard with a permission warning; guests go to login.
 - legal pages render markdown documents from `arena/template/legal/`
 
 ### Admin UI

@@ -178,14 +178,14 @@ def _build_app(
 
 @pytest.mark.asyncio
 async def test_worker_fragment_groups_status_and_polls_with_htmx(session) -> None:
-    """Render five cards with online/offline rows and ten-second polling."""
+    """Render six cards with online/offline rows and ten-second polling."""
     app = _build_app(session)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get("/admin/dashboard/workers")
 
     assert response.status_code == 200
-    assert response.text.count('class="arena-card h-100"') == 5
-    assert response.text.count('class="col-12"') == 5
+    assert response.text.count('class="arena-card h-100"') == 6
+    assert response.text.count('class="col-12"') == 6
     assert "col-xl-4" not in response.text
     assert 'hx-trigger="every 10s"' in response.text
     assert "judge-online" in response.text
@@ -196,7 +196,7 @@ async def test_worker_fragment_groups_status_and_polls_with_htmx(session) -> Non
     assert "Last start" in response.text
     assert "Last seen" in response.text
     assert 'class="d-block text-muted"' in response.text
-    assert response.text.count("No workers seen.") == 4
+    assert response.text.count("No workers seen.") == 5
 
 
 @pytest.mark.asyncio
@@ -286,7 +286,7 @@ async def test_service_status_page_renders_worker_cards(session) -> None:
 
     assert response.status_code == 200
     assert rendered["name"] == "admin/dashboard_service_status.html"
-    assert len(rendered["context"]["worker_cards"]) == 5  # type: ignore[arg-type]
+    assert len(rendered["context"]["worker_cards"]) == 6  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
@@ -503,3 +503,18 @@ async def test_list_worker_cards_passes_last_job_at_through(session) -> None:
     assert online_row.last_job_at is not None
     assert online_row.last_job_at.isoformat() == last_job_iso
     assert offline_row.last_job_at is None
+
+
+@pytest.mark.asyncio
+async def test_similarity_card_is_listed_and_pausable(session) -> None:
+    """The similarity worker has a card with pause controls and no queue length."""
+    from arena.services.admin_worker_service import PAUSABLE_CLASSES, list_worker_cards
+    from shared.services.valkey_service import WorkerClass
+
+    cards = await list_worker_cards(session, _FakeValkeyRuntime(), secret=_SECRET)
+
+    card = next(card for card in cards if card.worker_class is WorkerClass.SIMILARITY)
+    assert card.title == "Similarity workers"
+    assert card.supports_pause is True
+    assert card.pending_tasks is None
+    assert WorkerClass.SIMILARITY in PAUSABLE_CLASSES

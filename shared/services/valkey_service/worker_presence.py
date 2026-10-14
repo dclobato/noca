@@ -61,9 +61,10 @@ return removed
 class WorkerClass(StrEnum):
     """Process classes that publish Valkey presence.
 
-    The worker classes (autojudge, aiassistant, rating, mailer, renderer) are
-    displayed by the Arena administration dashboard and, except for the
-    always-on rating and renderer workers, participate in the pause machinery.
+    The worker classes (autojudge, aiassistant, rating, mailer, renderer,
+    similarity) are displayed by the Arena administration dashboard and, except
+    for the always-on rating and renderer workers, participate in the pause
+    machinery.
     The renderer holds no database credentials, so it has no pause state to
     reconcile. The HTTP server classes (web,
     arena, animator) are presence-only: they are monitored by the healthmonitor
@@ -75,6 +76,7 @@ class WorkerClass(StrEnum):
     RATING = "rating"
     MAILER = "mailer"
     RENDERER = "renderer"
+    SIMILARITY = "similarity"
     WEB = "web"
     ARENA = "arena"
     ANIMATOR = "animator"

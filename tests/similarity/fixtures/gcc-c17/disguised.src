@@ -1,0 +1,46 @@
+#include <stdio.h>
+
+#define CAPACITY 2048
+
+/* my own streak finder */
+static int biggest_streak(const int *numbers, int howmany, int *top_begin) {
+    int top_size = 0;
+    int begin = 0;
+
+    for (int position = 1; position <= howmany; position++) {
+        // streak is over when the next one is not bigger
+        if (position == howmany || numbers[position] <= numbers[position - 1]) {
+            int size = position - begin;
+            if (size > top_size) {
+                top_size = size;
+                *top_begin = begin;
+            }
+            begin = position;
+        }
+    }
+    return top_size;
+}
+
+static long checksum(const int *numbers, int begin, int size) {
+    long accumulator = 0;
+    for (int shift = 0; shift < size; shift++) {
+        accumulator += (long) numbers[begin + shift] * (shift + 7);
+    }
+    return accumulator % 999983;
+}
+
+int main(void) {
+    int numbers[CAPACITY];
+    int howmany = 0;
+    if (scanf("%d", &howmany) != 1 || howmany > CAPACITY) {
+        return 2;
+    }
+    for (int position = 0; position < howmany; position++) {
+        scanf("%d", &numbers[position]);
+    }
+    int begin = 0;
+    int size = biggest_streak(numbers, howmany, &begin);
+    printf("%d\n", size);
+    printf("%ld\n", checksum(numbers, begin, size));
+    return 0;
+}

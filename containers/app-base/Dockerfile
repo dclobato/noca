@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -8,7 +8,7 @@
 #
 # Internal build artifact — NOT a runtime contract image.
 # Shared base for webapp, arena, autojudge, rating, aiassistant, mailer, healthmonitor,
-# animator, and renderer service images.
+# animator, renderer, and similarity service images.
 # Holds only package-independent layers; the per-service uv sync
 # and source COPY steps remain in each service Dockerfile.
 #
@@ -41,7 +41,8 @@ WORKDIR /app
 COPY pyproject.toml uv.lock alembic.ini /app/
 
 RUN mkdir -p /tmp/uv-cache /app/shared /app/web /app/arena /app/autojudge \
-    /app/rating /app/aiassistant /app/mailer /app/healthmonitor /app/animator /app/renderer /app/scripts
+    /app/rating /app/aiassistant /app/mailer /app/healthmonitor /app/animator /app/renderer /app/similarity \
+    /app/scripts
 
 COPY shared/pyproject.toml /app/shared/pyproject.toml
 COPY web/pyproject.toml /app/web/pyproject.toml
@@ -53,3 +54,4 @@ COPY mailer/pyproject.toml /app/mailer/pyproject.toml
 COPY healthmonitor/pyproject.toml /app/healthmonitor/pyproject.toml
 COPY animator/pyproject.toml /app/animator/pyproject.toml
 COPY renderer/pyproject.toml /app/renderer/pyproject.toml
+COPY similarity/pyproject.toml /app/similarity/pyproject.toml

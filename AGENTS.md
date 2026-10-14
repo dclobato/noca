@@ -8,15 +8,17 @@ All paths below are relative to the repository root.
 ## Development and commands
 
 This Python 3.14+ uv workspace contains `shared`, `web`, `arena`, `autojudge`,
-`rating`, `aiassistant`, `healthmonitor`, `animator`, `mailer`, and `renderer`. Runtime
-dependencies belong in the owning module's `pyproject.toml`.
+`rating`, `aiassistant`, `healthmonitor`, `animator`, `mailer`, `renderer`, and
+`similarity`. Runtime dependencies belong in the owning module's `pyproject.toml`.
 
 - Install the developer environment: `uv sync --all-packages`.
 - Install a deployment slice: `uv sync --package noca-<module> --frozen --no-dev`.
 - Fetch shared web/arena assets after a fresh install:
   `uv run python scripts/fetch_assets.py`.
 - Run an application: `uv run noca-<module>` for any workspace member except
-  `shared`. Run only one replica each of `rating` and `mailer`.
+  `shared`. Run only one replica each of `rating`, `mailer` and `similarity`.
+  `noca-similarity` needs the pinned Dolos CLI (Node), which only its image
+  carries; see `containers/BUILD.md`.
 
 Editable installs load source and templates directly from the workspace.
 Run web, arena, and autojudge locally during development. PostgreSQL and Valkey
@@ -47,7 +49,7 @@ Allow generous timeouts. Parallel tests use one Valkey logical database per
 worker and support at most 14 workers; use `-n 14` if auto-detection exceeds that.
 Mypy excludes `tests/`, `scripts/`, `sample_question/`, and `migrations/` in
 `pyproject.toml`; `uv run mypy .` covers the same application surface as listing
-all ten members explicitly.
+all eleven members explicitly.
 
 ## Code conventions
 

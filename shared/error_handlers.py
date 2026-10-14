@@ -64,6 +64,15 @@ def request_accepts_html(request: Request) -> bool:
     return "text/html" in request.headers.get("accept", "").lower()
 
 
+def is_ajax_request(request: Request) -> bool:
+    """Return whether the request was issued through ``XMLHttpRequest``.
+
+    AJAX form posts carry the ``X-Requested-With`` header and expect a JSON
+    envelope (``{"ok": ..., ...}``) instead of redirects or error pages.
+    """
+    return request.headers.get("x-requested-with", "").lower() == "xmlhttprequest"
+
+
 def render_error_response(
     request: Request,
     config: BackendErrorConfig,
@@ -268,11 +277,17 @@ def create_validation_exception_handler(config: BackendErrorConfig) -> Exception
     """Create a handler that answers request-validation failures neutrally.
 
     The exception is never inspected: reporting which field failed and why is
-    exactly the disclosure being removed.
+    exactly the disclosure being removed.  AJAX callers get the same generic
+    message in the JSON envelope their form-submit code renders.
     """
 
     async def validation_exception_handler(request: Request, _exc: Exception) -> Response:
         """Return a neutral 422 response."""
+        if is_ajax_request(request):
+            return JSONResponse(
+                {"ok": False, "errors": [_GENERIC_ERROR_PRESENTATION[422][1]]},
+                status_code=422,
+            )
         return generic_error_response(request, config, status_code=422)
 
     return validation_exception_handler

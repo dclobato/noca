@@ -22,6 +22,7 @@ from ipaddress import ip_address, ip_network
 from pydantic import Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from shared.connection_urls import build_valkey_url
 from shared.enumerations import Environment
 
 
@@ -263,13 +264,10 @@ class Settings(BaseSettings):
 
     @property
     def valkey_url(self) -> str:
-        """Redis-protocol URL for Valkey connections."""
-        auth = ""
-        if self.VALKEY_USER and self.VALKEY_PASSWORD:
-            auth = f"{self.VALKEY_USER}:{self.VALKEY_PASSWORD}@"
-        elif self.VALKEY_PASSWORD:
-            auth = f":{self.VALKEY_PASSWORD}@"
-        return f"redis://{auth}{self.VALKEY_SERVER}:{self.VALKEY_PORT}/{self.VALKEY_DB}"
+        """Redis-protocol URL for Valkey connections, with percent-encoded credentials."""
+        return build_valkey_url(
+            self.VALKEY_SERVER, self.VALKEY_PORT, self.VALKEY_DB, self.VALKEY_USER, self.VALKEY_PASSWORD
+        )
 
 
 settings = Settings()

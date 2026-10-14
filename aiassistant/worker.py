@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -24,7 +24,6 @@ from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
-from openai import AuthenticationError, PermissionDeniedError
 from secrets_manager import SecretsConfig, SecretsManager
 
 from aiassistant.batch_flusher import run_batch_flusher_loop
@@ -39,24 +38,26 @@ from aiassistant.db.batch_queries import (
 from aiassistant.db.interactive_queries import InteractiveContext, get_interactive_context
 from aiassistant.db.queries import (
     ProblemData,
-    clear_submit_to_ai_flag,
     get_problem_data,
     get_submission_for_review,
     get_user_api_key,
     get_user_prefered_language,
-    store_ai_review_completed_notification,
-    store_ai_review_failed_notification,
-    store_ai_review_result,
 )
+from aiassistant.db.request_queries import ReviewRequestRow, begin_processing_attempt, get_request, resolve_request
 from aiassistant.interactive_context import build_interactive_note
 from aiassistant.reaper import run_reaper_loop
 from aiassistant.reconciler import run_reconciler_loop
+from aiassistant.request_lifecycle import (
+    TERMINAL_OPENAI_ERRORS,
+    FailureNotice,
+    complete_request,
+    fail_request,
+)
 from aiassistant.reviewer import ReviewResult, call_ai_review
 from shared.app_logging import configure_logging, log_settings
 from shared.db_schema.custom_types import init_encrypted_string
 from shared.enumerations import ARENA_AI_BATCH_JOB_TERMINAL_STATUSES, Environment
 from shared.services.arena_account_lifecycle import lock_arena_submission
-from shared.services.security_events import record_security_event
 from shared.services.startup_wait import wait_for_db, wait_for_valkey
 from shared.services.valkey_service import (
     LivePauseFlag,
@@ -95,40 +96,67 @@ def _prefered_language_instruction(prefered_language: str) -> str:
     return f"Respond in the user's preferred language: {display_name} ({prefered_language})."
 
 
+# Classification of OpenAI failures: see docs/AIREVIEW_FLOW.md (4.1) and
+# aiassistant.request_lifecycle.TERMINAL_OPENAI_ERRORS.
+_TERMINAL_OPENAI_ERRORS = TERMINAL_OPENAI_ERRORS
+
+
+def _max_attempts() -> int:
+    """Total attempts a request may take: the first one plus the configured retries."""
+    return 1 + settings.AI_MAX_REQUEUE_COUNT
+
+
 async def _process_job(
     submission_id: str,
     engine: object,
     valkey_runtime: ValkeyRuntime,
     use_platform_key: bool | None = None,
+    request_id: str | None = None,
 ) -> None:
     """Fetch job data, call OpenAI, store result, and clean up Valkey state.
 
-    Includes an idempotency guard: if a row already exists in
-    ``arena_submission_ai_reviews`` for this submission (e.g. the reaper
-    re-enqueued after a crash), the job is skipped and cleaned up without a
-    second API call.
+    The request row in ``arena_ai_review_requests`` decides the delivery mode and
+    the key origin; the job hash only locates it. A job without ``request_id`` is
+    a legacy one and is adopted into a request under the submission lock.
+
+    Includes idempotency guards: a submission that already has a review, or a
+    request already terminal, is cleaned up without a second API call.
 
     Args:
         submission_id: UUID of the arena_submissions record to review.
         engine: Async SQLAlchemy engine for database access.
         valkey_runtime: Connected Valkey runtime for terminal job cleanup.
-        use_platform_key: Decision frozen at request time — ``True`` uses the
-            platform key (batch path); ``False`` uses the user's own key
-            (online path); ``None`` means the field was absent from the job
-            hash (legacy job enqueued before this flag existed) and the
-            decision is re-derived dynamically from the user's current state.
+        use_platform_key: Legacy hint frozen in a pre-request job hash; ``None``
+            when absent. Only used to adopt a legacy job.
+        request_id: UUID of the review request this job belongs to, or ``None``
+            for a legacy job.
     """
     from sqlalchemy.ext.asyncio import AsyncEngine
 
     db_engine: AsyncEngine = engine  # type: ignore[assignment]
+    queue_id = request_id or submission_id
 
     # ---- 1. Fetch submission (idempotency checks) ----
     async with db_engine.begin() as conn:
         sub = await get_submission_for_review(conn, submission_id)
 
+    if sub is None and request_id is None:
+        # The item may be a request id whose job hash was lost.
+        async with db_engine.connect() as conn:
+            lost_hash_request = await get_request(conn, submission_id)
+        if lost_hash_request is not None:
+            await _process_job(
+                lost_hash_request.submission_id,
+                engine,
+                valkey_runtime,
+                use_platform_key=use_platform_key,
+                request_id=lost_hash_request.id,
+            )
+            return
+
     if sub is None:
         logger.warning("Submission %s not found in DB; cleaning up Valkey job", submission_id)
-        await complete_arena_ai_review_job(valkey_runtime, submission_id)
+        await complete_arena_ai_review_job(valkey_runtime, queue_id)
         return
 
     if sub.already_reviewed:
@@ -136,8 +164,26 @@ async def _process_job(
             "Submission %s already has an AI review row; cleaning up Valkey job",
             submission_id,
         )
-        await complete_arena_ai_review_job(valkey_runtime, submission_id)
+        await complete_arena_ai_review_job(valkey_runtime, queue_id)
         return
+
+    # ---- 2. Resolve the request (adopting a legacy job) and count the attempt ----
+    async with db_engine.begin() as conn:
+        if not await lock_arena_submission(conn, submission_id):
+            await complete_arena_ai_review_job(valkey_runtime, queue_id)
+            return
+        request = await resolve_request(conn, submission_id, request_id=request_id, use_platform_key=use_platform_key)
+
+    if request is None or not request.is_pending:
+        logger.info(
+            "Submission %s has no pending review request for job %s; discarding",
+            submission_id,
+            queue_id,
+        )
+        await complete_arena_ai_review_job(valkey_runtime, queue_id)
+        return
+    # A legacy job keeps its submission-id queue item and hash until it ends; the
+    # adopted request only ever has that one Valkey presence.
 
     # Batch idempotency guard. A *non-terminal* batch row (including 'staged')
     # means a previous dispatch is genuinely still pending or in flight: skip
@@ -156,7 +202,7 @@ async def _process_job(
                 existing_batch.openai_batch_id,
                 existing_batch.local_status,
             )
-            await complete_arena_ai_review_job(valkey_runtime, submission_id)
+            await complete_arena_ai_review_job(valkey_runtime, queue_id)
             return
         logger.info(
             "Submission %s has a spent terminal batch job %s (status=%s); deleting it to allow re-review",
@@ -167,53 +213,66 @@ async def _process_job(
         async with db_engine.begin() as conn:
             await delete_batch_job(conn, submission_id)
 
-    # ---- 2. Resolve API key ----
-    # use_platform_key=None means a legacy job hash without the field: fall back
-    # to dynamic derivation so pre-deployment inflight jobs are not silently dropped.
+    # ---- 3. Resolve API key from the frozen key origin ----
+    api_key: str | None
     async with db_engine.begin() as conn:
-        user_api_key = await get_user_api_key(conn, sub.user_id) if use_platform_key is not True else None
+        api_key = settings.OPENAI_API_KEY if request.uses_platform_key else await get_user_api_key(conn, sub.user_id)
         prefered_language = await get_user_prefered_language(conn, sub.user_id)
         problem: ProblemData = await get_problem_data(conn, sub.problem_id)
 
-    if use_platform_key is None:
-        # Legacy job: re-derive the same way the old code did
-        api_key = user_api_key or settings.OPENAI_API_KEY
-        is_platform_key = (user_api_key is None) and (settings.OPENAI_API_KEY is not None)
-    elif use_platform_key:
-        is_platform_key = True
-        api_key = settings.OPENAI_API_KEY
-    else:
-        is_platform_key = False
-        api_key = user_api_key
-
     if api_key is None:
-        if is_platform_key or use_platform_key is None:
+        if request.uses_platform_key:
             logger.error(
                 "Platform API key not configured for submission %s (user=%s); "
-                "set NOCA_AI_OPENAI_API_KEY — cleaning up Valkey job",
+                "set NOCA_AI_OPENAI_API_KEY — failing request %s with refund",
                 submission_id,
                 sub.user_id,
+                request.id,
+            )
+            await _fail_request_terminal(
+                db_engine, valkey_runtime, request, "platform key not configured", FailureNotice.PLATFORM, queue_id
             )
         else:
             logger.error(
-                "User API key was removed after job was enqueued for submission %s (user=%s); "
-                "cleaning up Valkey job without retry",
+                "User API key was removed after request %s was created for submission %s (user=%s); "
+                "failing without retry",
+                request.id,
                 submission_id,
                 sub.user_id,
             )
-        await complete_arena_ai_review_job(valkey_runtime, submission_id)
+            await _fail_request_terminal(
+                db_engine, valkey_runtime, request, "personal key removed", FailureNotice.USER_KEY, queue_id
+            )
         return
 
-    # ---- 3. Dispatch: user key → online (immediate), platform key → staged (windowed) ----
-    if is_platform_key:
+    # ---- 4. Durable attempt budget ----
+    async with db_engine.begin() as conn:
+        attempt = await begin_processing_attempt(conn, request.id, _max_attempts())
+    if attempt is None:
+        logger.error(
+            "Request %s exhausted its %d processing attempt(s); failing with refund",
+            request.id,
+            _max_attempts(),
+        )
+        await _fail_request_terminal(
+            db_engine, valkey_runtime, request, "processing attempts exhausted", _notice_for(request), queue_id
+        )
+        return
+
+    # ---- 5. Dispatch: platform + batch → staged (windowed); everything else → synchronous ----
+    if request.uses_platform_key and not request.is_online:
         await _process_job_batch(
             submission_id,
             db_engine,
             valkey_runtime,
+            request_id=request.id,
+            queue_id=queue_id,
         )
-    else:
-        async with db_engine.connect() as conn:
-            interactive_ctx = await get_interactive_context(conn, submission_id)
+        return
+
+    async with db_engine.connect() as conn:
+        interactive_ctx = await get_interactive_context(conn, submission_id)
+    try:
         await _process_job_online(
             submission_id,
             api_key,
@@ -223,7 +282,56 @@ async def _process_job(
             valkey_runtime,
             prefered_language,
             interactive_ctx,
+            request=request,
+            queue_id=queue_id,
         )
+    except _TERMINAL_OPENAI_ERRORS as exc:
+        logger.error(
+            "OpenAI rejected request %s for submission %s (%s): %s — failing without retry",
+            request.id,
+            submission_id,
+            "platform key" if request.uses_platform_key else "user key",
+            exc,
+        )
+        await _fail_request_terminal(
+            db_engine, valkey_runtime, request, f"openai: {type(exc).__name__}", _notice_for(request), queue_id
+        )
+    except Exception as exc:
+        if attempt >= _max_attempts():
+            logger.exception("Request %s failed on its last attempt (%d)", request.id, attempt)
+            await _fail_request_terminal(
+                db_engine, valkey_runtime, request, f"openai: {type(exc).__name__}", _notice_for(request), queue_id
+            )
+            return
+        raise
+
+
+def _notice_for(request: ReviewRequestRow) -> FailureNotice:
+    """Pick the failure notification matching the request's key origin."""
+    return FailureNotice.PLATFORM if request.uses_platform_key else FailureNotice.USER_KEY
+
+
+async def _fail_request_terminal(
+    db_engine: object,
+    valkey_runtime: ValkeyRuntime,
+    request: ReviewRequestRow,
+    reason: str,
+    notice: FailureNotice,
+    queue_id: str,
+) -> None:
+    """End ``request`` in failure through the single terminal transition and drop its Valkey state."""
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+    db: AsyncEngine = db_engine  # type: ignore[assignment]
+    async with db.begin() as conn:
+        await fail_request(
+            conn,
+            request.submission_id,
+            request_id=request.id,
+            reason=reason,
+            notice=notice,
+        )
+    await complete_arena_ai_review_job(valkey_runtime, queue_id)
 
 
 async def _process_job_online(
@@ -235,21 +343,27 @@ async def _process_job_online(
     valkey_runtime: ValkeyRuntime,
     prefered_language: str,
     interactive_ctx: InteractiveContext | None,
+    *,
+    request: ReviewRequestRow,
+    queue_id: str,
 ) -> None:
-    """Handle an AI review job using the synchronous (online) Responses API path.
+    """Handle an AI review request using the synchronous (online) Responses API path.
 
-    Called when the user has their own OpenAI API key. Results are stored
-    immediately and all Valkey state for the job is removed.
+    Used for personal-key requests and for immediate platform-key requests. The
+    result is stored through the request's terminal transition; a result that
+    arrives after the request already ended is discarded.
 
     Args:
         submission_id: UUID of the ``arena_submissions`` row.
-        api_key: User's OpenAI API key.
+        api_key: The key resolved from the request's frozen key origin.
         sub: ``SubmissionForReview`` dataclass with submission metadata.
         problem: ``ProblemData`` with problem statement and image fields.
         db_engine: Async SQLAlchemy engine for database access.
         valkey_runtime: Connected Valkey runtime for terminal job cleanup.
         prefered_language: User locale for AI review responses.
         interactive_ctx: Interactive-problem context, or None for batch problems.
+        request: The pending request being served.
+        queue_id: Valkey queue/hash identifier of this job.
     """
     from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -260,70 +374,42 @@ async def _process_job_online(
 
     interactive_note = build_interactive_note(interactive_ctx) if interactive_ctx is not None else None
 
-    try:
-        result: ReviewResult = await call_ai_review(
-            source_code=submission.source_code,
-            problem_statement=problem.problem_statement or "",
-            language_id=submission.language_id,
-            api_key=api_key,
-            model=settings.OPENAI_MODEL,
-            max_output_tokens=settings.OPENAI_MAX_OUTPUT_TOKENS,
-            input_price=settings.OPENAI_INPUT_TOKEN_PRICE,
-            output_price=settings.OPENAI_OUTPUT_TOKEN_PRICE,
-            is_platform_key=False,
-            reasoning_effort=settings.OPENAI_REASONING_EFFORT,
-            extra_task_instructions=_prefered_language_instruction(prefered_language),
-            image_base64=problem.image_base64,
-            image_mime=problem.image_mime,
-            image_caption=problem.image_caption,
-            interactive_note=interactive_note or None,
-        )
-    except (AuthenticationError, PermissionDeniedError) as exc:
-        logger.error(
-            "Invalid user API key for submission %s (user=%s): %s — removing without retry",
-            submission_id,
-            submission.user_id,
-            exc,
-        )
-        async with db.begin() as conn:
-            if not await lock_arena_submission(conn, submission_id):
-                await complete_arena_ai_review_job(valkey_runtime, submission_id)
-                return
-            await clear_submit_to_ai_flag(conn, submission_id)
-            await store_ai_review_failed_notification(conn, submission, is_user_key=True)
-        await complete_arena_ai_review_job(valkey_runtime, submission_id)
-        return
+    result: ReviewResult = await call_ai_review(
+        source_code=submission.source_code,
+        problem_statement=problem.problem_statement or "",
+        language_id=submission.language_id,
+        api_key=api_key,
+        model=settings.OPENAI_MODEL,
+        max_output_tokens=settings.OPENAI_MAX_OUTPUT_TOKENS,
+        input_price=settings.OPENAI_INPUT_TOKEN_PRICE,
+        output_price=settings.OPENAI_OUTPUT_TOKEN_PRICE,
+        is_platform_key=request.uses_platform_key,
+        reasoning_effort=settings.OPENAI_REASONING_EFFORT,
+        extra_task_instructions=_prefered_language_instruction(prefered_language),
+        image_base64=problem.image_base64,
+        image_mime=problem.image_mime,
+        image_caption=problem.image_caption,
+        interactive_note=interactive_note or None,
+    )
 
     cost_micros = round(result.total_cost * 1_000_000) if result.total_cost is not None else None
     async with db.begin() as conn:
-        if not await lock_arena_submission(conn, submission_id):
-            await complete_arena_ai_review_job(valkey_runtime, submission_id)
-            return
-        await store_ai_review_result(
+        stored = await complete_request(
             conn,
-            submission_id=submission_id,
+            submission_id,
+            request_id=request.id,
             response_text=result.response_text,
-            response_at=datetime.now(UTC),
             cost_micros=cost_micros,
-            used_platform_key=False,
+            used_platform_key=request.uses_platform_key,
+            redaction_path="online",
+            redacted=result.redacted,
+            redaction_reason=result.redaction_reason,
         )
-        if result.redacted:
-            await record_security_event(
-                conn,
-                module="aiassistant",
-                event_type="ai_response_redacted",
-                severity="warning",
-                actor_user_id=submission.user_id,
-                actor_label=submission.user_email,
-                metadata={
-                    "submission_id": submission_id,
-                    "path": "online",
-                    "reason": result.redaction_reason,
-                },
-            )
-        await store_ai_review_completed_notification(conn, submission)
 
-    await complete_arena_ai_review_job(valkey_runtime, submission_id)
+    await complete_arena_ai_review_job(valkey_runtime, queue_id)
+    if not stored:
+        logger.info("Online review for request %s discarded: request already ended", request.id)
+        return
     logger.info(
         "Online AI review stored for submission %s (tokens=%d, cost=%s)",
         submission_id,
@@ -336,6 +422,9 @@ async def _process_job_batch(
     submission_id: str,
     db_engine: object,
     valkey_runtime: ValkeyRuntime,
+    *,
+    request_id: str | None = None,
+    queue_id: str | None = None,
 ) -> None:
     """Stage a platform-key job for windowed batch accumulation.
 
@@ -351,6 +440,8 @@ async def _process_job_batch(
         submission_id: UUID of the ``arena_submissions`` row.
         db_engine: Async SQLAlchemy engine for database access.
         valkey_runtime: Connected Valkey runtime for terminal job cleanup.
+        request_id: The request the staged row is created for.
+        queue_id: Valkey identifier of the job to clear; defaults to the submission id.
     """
     from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -358,13 +449,13 @@ async def _process_job_batch(
 
     # (a) Insert staged row — DB is the durable source of truth.
     async with db.begin() as conn:
-        await insert_staged_batch_job(conn, submission_id=submission_id)
+        await insert_staged_batch_job(conn, submission_id=submission_id, request_id=request_id)
 
     logger.info("Submission %s staged for windowed batch flush", submission_id)
 
     # (b) Remove all Valkey job state — safe even if this crashes: reaper will
     # re-enqueue, and the idempotency guard will detect the staged row and clean up.
-    await complete_arena_ai_review_job(valkey_runtime, submission_id)
+    await complete_arena_ai_review_job(valkey_runtime, queue_id or request_id or submission_id)
 
 
 async def _dequeue_loop(
@@ -413,11 +504,23 @@ async def _dequeue_loop(
 
         try:
             job_hash = await get_ai_review_job_hash(valkey_runtime, submission_id)
+            # A request job's hash names both ids; a legacy (or hash-less) item is the
+            # submission id itself and _process_job resolves a lost hash from the database.
+            job_request_id = job_hash.get("request_id") if job_hash else None
+            job_submission_id = (
+                job_hash.get("submission_id", submission_id) if job_hash and job_request_id else submission_id
+            )
             if job_hash is None or "use_platform_key" not in job_hash:
-                resolved_use_platform_key: bool | None = None  # legacy job — derive dynamically
+                resolved_use_platform_key: bool | None = None  # no frozen hint
             else:
                 resolved_use_platform_key = job_hash["use_platform_key"].lower() == "true"
-            await _process_job(submission_id, engine, valkey_runtime, use_platform_key=resolved_use_platform_key)
+            await _process_job(
+                job_submission_id,
+                engine,
+                valkey_runtime,
+                use_platform_key=resolved_use_platform_key,
+                request_id=job_request_id,
+            )
         except Exception:
             logger.exception("Failed to process AI review job %s", submission_id)
             # Job remains in inflight — reaper will recover it
@@ -583,6 +686,7 @@ async def run_ai_worker() -> None:
                 stale_threshold_s=settings.AI_STALE_THRESHOLD_SECONDS,
                 reaper_interval_s=settings.AI_REAPER_INTERVAL_SECONDS,
                 max_requeue_count=settings.AI_MAX_REQUEUE_COUNT,
+                engine=engine,
             ),
             run_batch_flusher_loop(
                 engine=engine,

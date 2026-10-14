@@ -1,0 +1,367 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{#
+  Integration page of the similarity report: availability, analysis facts,
+  effective parameters and the groups. The heat maps and the parameter controls
+  belong to the interface issue. Expects `report` (SimilarityReport), `payload`
+  (serialized report), `names`, `avatar_revisions`, `problem_meta`, `nav_params`
+  and `back_url`. Every name and title is rendered as escaped text.
+#}
+{% extends "_base.html" %}
+{% from "_macros.html" import render_icon, render_avatar with context %}
+{# A student as an avatar: the full name is the tooltip and the accessible name,
+   and the link opens that student's report for this problem set. #}
+{% macro person(user_id) %}
+    <a class="arena-sim-person"
+       href="{{ request.url_for('arena_class_problem_set_report_student', class_id=class_id, set_id=set_id, user_id=user_id) }}{% if nav_params %}?{{ nav_params | urlencode }}{% endif %}"
+       title="{{ names[user_id] }}"
+       aria-label="{{ names[user_id] }}">
+        {{ render_avatar(user_id, request.url_for('arena_user_avatar_by_id', user_id=user_id) ~ '?v=' ~ avatar_revisions.get(user_id, 0), alt="", img_class="rounded-circle object-fit-cover") }}
+    </a>
+{% endmacro %}
+{# One problem where a pair reached the threshold: number and score, in text, as
+   one link to the pair screen. Order of registration is never a claim about who
+   copied, so it is worded as a registration time. #}
+{% macro score_chip(item, first_name) %}
+    {# Strings are built in expressions so reformatting cannot swallow their spaces. #}
+    {% set meta = problem_meta[item.problem_id] %}
+    {% set label = "#" ~ meta.arena_number %}
+    {% set full_label = label ~ ": " ~ meta.title %}
+    {% set order = (first_name ~ " registered first") if first_name else "same registration time" %}
+    <a class="arena-sim-score"
+       href="{{ item.url }}"
+       title="{{ full_label ~ ' · ' ~ order }}">
+        <span class="arena-sim-score-problem">{{ label }}</span>
+        <span class="arena-sim-score-value">{{ "%.2f" | format(item.score) }}</span>
+        <span class="visually-hidden">{{ ", " ~ meta.title ~ ", score " ~ ("%.2f" | format(item.score) ) ~ ", " ~ order }}</span>
+    </a>
+{% endmacro %}
+{% block title_suffix %}— Similarity report{% endblock %}
+{% block nav_classes %}active{% endblock %}
+{% block nav_classes_registered %}active{% endblock %}
+{% block extra_head %}
+    <script src="{{ request.url_for('static_vendor', path='echarts.min.js') }}"
+            defer></script>
+    <script src="{{ request.url_for('static_shared_js', path='noca-echarts-theme.js') }}?v={{ app_version }}"
+            defer></script>
+    <script src="{{ request.url_for('static_shared_js', path='noca-similarity-matrix.js') }}?v={{ app_version }}"
+            defer></script>
+    <script src="{{ request.url_for('arena_static_js', path='arena-similarity-graph.js') }}?v={{ app_version }}"
+            defer></script>
+    <script src="{{ request.url_for('arena_static_js', path='arena-similarity-report.js') }}?v={{ app_version }}"
+            defer></script>
+{% endblock %}
+{% block content %}
+    {% set scope = report.scope %}
+    {% set reading = payload.reading %}
+    <div class="container-fluid px-0 px-md-3 py-3"
+         data-similarity-report
+         data-data-url="{{ data_url }}"
+         data-page-path="{{ request.url_for('arena_class_problem_set_similarity', class_id=class_id, set_id=set_id).path }}"
+         data-nav-query="{{ nav_params | urlencode }}"
+         data-avatar-url="{{ request.url_for('arena_user_avatar_by_id', user_id='__USER__') ~ '?v=__avatar_revision__' }}"
+         data-avatar-revisions='{{ avatar_revisions | tojson }}'
+         data-student-url="{{ request.url_for('arena_class_problem_set_report_student', class_id=class_id, set_id=set_id, user_id='__USER__') }}{% if nav_params %}?{{ nav_params | urlencode }}{% endif %}">
+        <div class="arena-card mb-3">
+            <header class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
+                <div>
+                    <h1 class="arena-card-title mb-1">
+                        {{ render_icon(icon="compare_arrows") }}
+                        Similarity report
+                    </h1>
+                    <p class="text-body-secondary mb-0">{{ scope.set_name }} · {{ class_detail.name }}</p>
+                </div>
+                <a href="{{ back_url }}" class="btn btn-secondary btn-sm">
+                    {{ render_icon(icon="arrow_back") }}
+                    Return to the problem set report
+                </a>
+            </header>
+            <p>
+                <a href="{{ request.url_for("arena_help_similarity") }}">How to read this report</a>
+            </p>
+            {% if scope.state.value == "awaiting_analysis" %}
+                <div class="alert alert-secondary d-flex gap-2 align-items-start mb-0"
+                     role="status"
+                     data-similarity-state="awaiting_analysis">
+                    {{ render_icon(icon="hourglass_empty") }}
+                    <span>The analysis of this list has not been published yet. It will appear here once it completes.</span>
+                </div>
+            {% elif scope.state.value == "unavailable" %}
+                <div class="alert alert-warning d-flex gap-2 align-items-start mb-0"
+                     role="status"
+                     data-similarity-state="unavailable">
+                    {{ render_icon(icon="error") }}
+                    <span>The report is unavailable: the analysis of this list failed.</span>
+                </div>
+            {% elif scope.state.value == "empty" %}
+                <div class="alert alert-secondary d-flex gap-2 align-items-start mb-0"
+                     role="status"
+                     data-similarity-state="empty">
+                    {{ render_icon(icon="inbox") }}
+                    <span>The analysis completed and found no pair of submissions to compare.</span>
+                </div>
+            {% else %}
+                <div class="mb-4" data-similarity-state="available">
+                    <p class="mb-1">
+                        A pair counts on a problem when its score is at least
+                        <strong class="arena-sim-number">{{ "%.2f" | format(reading.parameters.threshold) }}</strong>.
+                        {% if reading.parameters.groups_applicable %}
+                            Two students are linked when their pair counts on at least
+                            <strong class="arena-sim-number">{{ reading.parameters.n }}</strong>
+                            problem{{ "" if reading.parameters.n == 1 else "s" }}
+                            ({{ "chosen automatically" if reading.parameters.n_mode == "auto" else "set manually" }}).
+                        {% else %}
+                            Fewer than two problems are selected, so no group is formed.
+                        {% endif %}
+                    </p>
+                    <p class="small text-body-secondary mb-0">
+                        This report is an indication for review. It does not say who copied from whom,
+                        nor whether students worked together.
+                    </p>
+                </div>
+                <form class="arena-sim-controls mb-4" data-similarity-controls novalidate>
+                    <fieldset class="mb-3">
+                        <legend class="h6">Problems considered</legend>
+                        <div class="d-flex flex-wrap gap-3">
+                            {% for problem in payload.problems if problem.available %}
+                                <div class="form-check">
+                                    <input class="form-check-input"
+                                           type="checkbox"
+                                           id="sim-sel-{{ problem.problem_id }}"
+                                           value="{{ problem.problem_id }}"
+                                           data-similarity-problem-check
+                                           {% if problem.problem_id in reading.parameters.problems %}checked{% endif %}>
+                                    <label class="form-check-label" for="sim-sel-{{ problem.problem_id }}">
+                                        #{{ problem.arena_number }} {{ problem.title }}
+                                    </label>
+                                </div>
+                            {% endfor %}
+                        </div>
+                    </fieldset>
+                    <div class="d-flex flex-wrap gap-3 align-items-end">
+                        <div>
+                            <label class="form-label" for="sim-threshold">Score threshold</label>
+                            <input class="form-control form-control-sm"
+                                   type="number"
+                                   id="sim-threshold"
+                                   min="0"
+                                   max="1"
+                                   step="0.01"
+                                   value="{{ reading.parameters.threshold }}"
+                                   data-similarity-threshold>
+                        </div>
+                        <div>
+                            <label class="form-label" for="sim-n">Minimum problems (N)</label>
+                            <input class="form-control form-control-sm"
+                                   type="number"
+                                   id="sim-n"
+                                   min="2"
+                                   step="1"
+                                   value="{{ reading.parameters.n if reading.parameters.n is not none else '' }}"
+                                   aria-describedby="sim-n-help"
+                                   data-similarity-n
+                                   {% if not reading.parameters.groups_applicable or reading.parameters.n_mode == "auto" %}disabled{% endif %}>
+                        </div>
+                        <div class="form-check mb-1">
+                            <input class="form-check-input"
+                                   type="checkbox"
+                                   id="sim-n-auto"
+                                   data-similarity-n-auto
+                                   {% if reading.parameters.n_mode == "auto" %}checked{% endif %}
+                                   {% if not reading.parameters.groups_applicable %}disabled{% endif %}>
+                            <label class="form-check-label" for="sim-n-auto">Automatic N</label>
+                        </div>
+                    </div>
+                    <p class="small text-body-secondary mt-2 mb-0"
+                       id="sim-n-help"
+                       data-similarity-n-help>
+                        {% if reading.parameters.groups_applicable %}
+                            Minimum number of problems in which a pair must reach the threshold.
+                        {% else %}
+                            Fewer than two problems are selected: no group is formed.
+                        {% endif %}
+                    </p>
+                    <div class="alert alert-warning mt-3 mb-0"
+                         role="alert"
+                         data-similarity-error
+                         hidden>
+                        <div class="d-flex flex-wrap gap-2 align-items-center">
+                            <span data-similarity-error-text></span>
+                            <button type="button" class="btn btn-secondary btn-sm" data-similarity-retry>Try again</button>
+                        </div>
+                    </div>
+                </form>
+                <script id="similarity-initial" type="application/json">{{ payload | tojson }}</script>
+                <div data-similarity-views data-stale="false">
+                    <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-2">
+                        <h2 class="h5 mb-0">Graph</h2>
+                        <button type="button"
+                                class="btn btn-secondary btn-sm"
+                                data-bs-toggle="modal"
+                                data-bs-target="#sim-graph-modal"
+                                data-similarity-graph-open
+                                disabled>
+                            {{ render_icon(icon="hub") }}
+                            Open the graph
+                        </button>
+                    </div>
+                    <p class="small text-body-secondary">
+                        Shows each student as a point and each linked pair of the groups below as a line. Pairs that
+                        reach the threshold on more problems are drawn thicker and pulled closer, but distances
+                        are only a visual aid, not an exact scale.
+                    </p>
+                    <p class="text-body-secondary" data-similarity-graph-empty hidden></p>
+                    <h2 class="h5 mt-4">
+                        Groups
+                        <span class="text-body-secondary fw-normal">({{ reading.groups | length }})</span>
+                    </h2>
+                    <div data-similarity-groups>
+                        {% if reading.groups %}
+                            {% for group in reading.groups %}
+                                <section class="arena-sim-group" data-similarity-group>
+                                    <h3 class="h6 mb-2">
+                                        Group {{ loop.index }}: {{ group.members | length }} students
+                                        <span class="text-body-secondary fw-normal">
+                                            · {{ group.edges | length }} linked pair{{ "" if group.edges | length == 1 else "s" }}
+                                        </span>
+                                    </h3>
+                                    <div class="arena-sim-people{% if group.members | length > 15 %} arena-sim-people--overlap{% endif %}"
+                                         data-similarity-members>
+                                        {% for member in group.members %}{{ person(member) }}{% endfor %}
+                                    </div>
+                                    {% if group.members | length > 2 %}
+                                        <p class="small text-body-secondary mt-2 mb-0">
+                                            Members can be linked through others: not every two students in this group are similar to each other.
+                                        </p>
+                                    {% endif %}
+                                    <details class="arena-sim-pairs mt-3" data-similarity-pairs>
+                                        <summary>Linked pairs ({{ group.edges | length }})</summary>
+                                        <div class="table-responsive mt-2">
+                                            <table class="arena-table arena-sim-edges" data-similarity-edges>
+                                                <caption class="visually-hidden">
+                                                    Linked pairs of this group and the problems where each reached the threshold
+                                                </caption>
+                                                <colgroup>
+                                                    <col class="arena-sim-col-pair">
+                                                    <col class="arena-sim-col-problems">
+                                                    <col>
+                                                </colgroup>
+                                                <thead>
+                                                    <tr>
+                                                        <th scope="col">Pair</th>
+                                                        <th scope="col">Problems</th>
+                                                        <th scope="col">Score on each problem</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    {% for edge in group.edges %}
+                                                        {% set low_first = group.members.index(edge.low) <= group.members.index(edge.high) %}
+                                                        <tr>
+                                                            <td>
+                                                                <div class="arena-sim-people">
+                                                                    {{ person(edge.low if low_first else edge.high) }}
+                                                                    {{ person(edge.high if low_first else edge.low) }}
+                                                                </div>
+                                                            </td>
+                                                            <td class="arena-sim-number">{{ edge.count }}</td>
+                                                            <td>
+                                                                <ul class="arena-sim-scores list-unstyled mb-0">
+                                                                    {% for item in edge.evidence %}
+                                                                        {% set first_name = names[edge.low] if item.earlier == "low" else (names[edge.high] if item.earlier == "high" else None) %}
+                                                                        <li>{{ score_chip(item, first_name) }}</li>
+                                                                    {% endfor %}
+                                                                </ul>
+                                                            </td>
+                                                        </tr>
+                                                    {% endfor %}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </details>
+                                </section>
+                            {% endfor %}
+                        {% else %}
+                            <p class="mb-3">No two students reach the threshold on enough problems.</p>
+                        {% endif %}
+                    </div>
+                    <h2 class="h5 mt-4">Pairs across the selected problems</h2>
+                    <p class="small text-body-secondary">
+                        Each cell counts the selected problems on which the pair reached the threshold, out of
+                        the problems where both have comparable code. "n/c" means no comparison was possible,
+                        which is not the same as a score of zero. Students are ordered by group.
+                    </p>
+                    <div class="noca-sim-scroll" data-similarity-aggregate></div>
+                    <h2 class="h5 mt-4">Problems</h2>
+                    <p class="small text-body-secondary">
+                        Every problem keeps its matrix, selected or not. Open a score to see the two submissions.
+                    </p>
+                    <div data-similarity-problems></div>
+                </div>
+                <p class="text-body-secondary mb-0">
+                    {{ reading.participants | length }} active student{{ "" if reading.participants | length == 1 else "s" }} in the class roster.
+                </p>
+            {% endif %}
+            {% if payload.analysis %}
+                {# Whole sentences are built in expressions so that no reformatting can leave stray spaces before a full stop. #}
+                {% set analysed_set = payload.analysis.analyzed_set %}
+                {% set engine = (" with Dolos " ~ payload.analysis.engine_version) if payload.analysis.engine_version else "" %}
+                {% set languages = [] %}
+                {% for item in analysed_set.unsupported_languages %}
+                    {% set _ = languages.append(item.name ~ ": " ~ item.submissions) %}
+                {% endfor %}
+                {% set which = (" (" ~ (languages | join(", ")) ~ ")") if languages else "" %}
+                <hr>
+                <p class="text-body-secondary small mb-0" data-similarity-analysis>
+                    <span class="d-block">{{ "Analysed " ~ report.scope.analysis.finished_at.strftime("%Y-%m-%d %H:%M UTC") ~ engine ~ "." }}</span>
+                    <span class="d-block">{{ "Of the " ~ analysed_set.submissions ~ " submissions analysed, " ~ analysed_set.ignored_unsupported_language ~ " were ignored for an unsupported language" ~ which ~ "." }}</span>
+                    <span class="d-block">These counts refer to the analysed set and are not filtered by current enrolment.</span>
+                </p>
+            {% endif %}
+        </div>
+        {% if scope.state.value == "available" %}
+            <div class="modal fade"
+                 id="sim-graph-modal"
+                 tabindex="-1"
+                 aria-labelledby="sim-graph-title"
+                 aria-hidden="true"
+                 data-similarity-graph-modal>
+                <div class="modal-dialog modal-fullscreen">
+                    <div class="modal-content">
+                        <div class="modal-header">
+                            <h2 class="modal-title h5" id="sim-graph-title">Similarity graph</h2>
+                            <button type="button"
+                                    class="btn-close"
+                                    data-bs-dismiss="modal"
+                                    aria-label="Close"></button>
+                        </div>
+                        <div class="modal-body d-flex flex-column gap-2">
+                            <p class="small text-body-secondary mb-0">
+                                Colour and the group number inside each point identify a group; hover a student to see
+                                the name, or a group in the legend to isolate it. A line does not mean the two students copied, and members of a group
+                                may be linked only through others. Stronger pairs (more matching problems) are
+                                thicker and pulled closer, but distances are approximate. Ctrl + scroll to zoom, drag the
+                                background to pan, and select a line to see each score and open the pair.
+                            </p>
+                            <div class="arena-sim-graph-stage">
+                                <div class="arena-sim-graph"
+                                     data-similarity-graph
+                                     role="img"
+                                     aria-label="Graph of the similarity groups"
+                                     hidden></div>
+                                <div class="arena-sim-graph-detail"
+                                     data-similarity-graph-detail
+                                     aria-live="polite"
+                                     hidden></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        {% endif %}
+    </div>
+{% endblock %}

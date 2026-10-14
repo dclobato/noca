@@ -45,6 +45,8 @@
 @import url('./arena/_problem-set-manage.css');
 @import url('./arena/_problem-set-report.css');
 @import url('./arena/_problem-set-student-report.css');
+@import url('./arena/_problem-set-student-evolution.css');
+@import url('./arena/_problem-set-similarity.css');
 @import url('./arena/_student-problem-set.css');
 @import url('./arena/_class-full-report.css');
 @import url('./arena/_batch-feedback.css');

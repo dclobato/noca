@@ -1,0 +1,81 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  One student's attempts at one problem, oldest first, for paper. Every attempt
+  prints its whole source as plain text; lines added since the previous
+  evaluated attempt carry a "+", and the lines that attempt lost are printed
+  where they used to be with a "−" and no number. The marks, not the tints,
+  carry the meaning, so a greyscale printout reads the same.
+#}
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <title>{{ fields.title }}</title>
+        <link rel="stylesheet" href="/static/vendor/noca-fonts.css">
+        <link rel="stylesheet" href="/renderer/print.css">
+        <link rel="stylesheet" href="/renderer/submission-evolution.css">
+        <script src="/renderer/print.js" defer></script>
+    </head>
+    <body class="noca-print noca-evolution">
+        {% set attempts = data.attempts %}
+        <main>
+            <header class="noca-evolution-header">
+                <h1>{{ data.student }}</h1>
+                <p class="noca-evolution-problem">{{ data.heading }}</p>
+                <p>{{ data.problem_set }} - {{ data.class }}</p>
+                <p>
+                    {{ attempts | length }} attempt{{ "" if attempts | length == 1 else "s" }}, oldest first · Generated {{ generated_at }}
+                </p>
+            </header>
+            {% if attempts %}
+                <p class="noca-evolution-legend">
+                    Each attempt shows its full source code. An evaluated attempt is compared with the previous evaluated one:
+                    <span class="noca-evolution-legend-added">+ added or changed line</span>,
+                    <span class="noca-evolution-legend-removed">− line removed from the previous attempt</span>.
+                    Removed lines are not part of the attempt and carry no line number.
+                </p>
+                {% for attempt in attempts %}
+                    <section class="noca-evolution-attempt">
+                        <header>
+                            <h2>
+                                Attempt {{ attempt.number }}
+                                <span class="noca-evolution-verdict">{{ attempt.verdict if attempt.verdict else "Not evaluated" }}</span>
+                            </h2>
+                            <p>
+                                Submitted {{ attempt.submitted }} · Language {{ attempt.language }}
+                                {% if attempt.feedback == "given" %}
+                                    · Feedback given
+                                {% elif attempt.feedback == "none" %}
+                                    · No feedback yet
+                                {% endif %}
+                            </p>
+                            {% for note in attempt.notes %}<p class="noca-evolution-note">{{ note }}</p>{% endfor %}
+                        </header>
+                        {% if attempt.rows %}
+                            <table class="noca-evolution-code">
+                                <tbody>
+                                    {% for row in attempt.rows %}
+                                        <tr class="noca-evolution-{{ row.kind }}">
+                                            <td class="noca-evolution-no">{{ row.number if row.number is not none else "" }}</td>
+                                            <td class="noca-evolution-mark">{{ "+" if row.kind == "added" else ("−" if row.kind == "removed" else "") }}</td>
+                                            <td class="noca-evolution-text">{{ row.text }}</td>
+                                        </tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        {% else %}
+                            <p class="noca-evolution-empty">This attempt's source code is empty.</p>
+                        {% endif %}
+                    </section>
+                {% endfor %}
+            {% else %}
+                <p>This student has not submitted a solution to this problem through the problem set.</p>
+            {% endif %}
+        </main>
+    </body>
+</html>

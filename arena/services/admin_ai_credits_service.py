@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import ColumnElement, func, or_, select
@@ -18,7 +19,7 @@ from arena.models.arena_ai_credit_transactions import ArenaAiCreditTransaction
 from arena.models.arena_submissions import ArenaSubmission, ArenaSubmissionAIReview
 from arena.models.arena_users import ArenaUser
 from arena.services.pagination_service import Pagination, PaginationParams, clamp_page
-from shared.db_schema.arena import arena_ai_batch_jobs, arena_submission_ai_reviews
+from shared.db_schema.arena import arena_ai_batch_jobs, arena_ai_review_requests, arena_submission_ai_reviews
 
 
 async def get_batch_job_statuses(
@@ -74,18 +75,67 @@ async def get_batch_job_errors(
     return {str(submission_id): str(last_error) for submission_id, last_error in rows}
 
 
+@dataclass(frozen=True, slots=True)
+class RequestInfo:
+    """Mode and outcome of one review request, as shown on the usage page."""
+
+    mode: str
+    status: str
+    failure_reason: str | None
+
+
+async def get_request_info(session: AsyncSession, request_ids: set[str]) -> dict[str, RequestInfo]:
+    """Return the stored mode, status and failure reason of each request.
+
+    The mode comes from the request record and is never deduced from the amount
+    debited: the configuration allows an immediate review to cost one credit.
+
+    Args:
+        session: Active async database session.
+        request_ids: Request identifiers referenced by the page's transactions.
+
+    Returns:
+        Mapping request id to :class:`RequestInfo`.
+    """
+    if not request_ids:
+        return {}
+    cols = arena_ai_review_requests.c
+    rows = (
+        await session.execute(
+            select(cols.id, cols.mode, cols.status, cols.failure_reason).where(cols.id.in_(request_ids))
+        )
+    ).all()
+    return {str(rid): RequestInfo(str(mode), str(status), reason) for rid, mode, status, reason in rows}
+
+
+async def get_refunded_request_ids(session: AsyncSession, request_ids: set[str]) -> set[str]:
+    """Return the requests on the page that have their own refund transaction."""
+    if not request_ids:
+        return set()
+    query = select(ArenaAiCreditTransaction.request_id).where(
+        ArenaAiCreditTransaction.request_id.in_(request_ids),
+        ArenaAiCreditTransaction.transaction_type == "refund",
+    )
+    return {str(rid) for rid in (await session.execute(query)).scalars().all()}
+
+
 async def get_refunded_submission_ids(
     session: AsyncSession,
     submission_ids: set[str],
 ) -> set[str]:
-    """Return submission IDs on the page that have a matching refund transaction.
+    """Return submission IDs on the page with a refund transaction of the legacy kind.
+
+    Only refunds with no request reference match here: they predate request
+    records. A refund tied to a request is matched through
+    :func:`get_refunded_request_ids`, never by submission, so one request's refund
+    cannot be shown on another request of the same submission.
 
     Args:
         session: Active async database session.
         submission_ids: Submission identifiers on the current transaction page.
 
     Returns:
-        Subset of ``submission_ids`` where a ``refund`` credit transaction exists.
+        Subset of ``submission_ids`` where a legacy ``refund`` credit transaction exists.
     """
     if not submission_ids:
         return set()
@@ -93,6 +143,7 @@ async def get_refunded_submission_ids(
     query = select(ArenaAiCreditTransaction.submission_id).where(
         ArenaAiCreditTransaction.submission_id.in_(submission_ids),
         ArenaAiCreditTransaction.transaction_type == "refund",
+        ArenaAiCreditTransaction.request_id.is_(None),
     )
     rows = (await session.execute(query)).scalars().all()
     return {str(sid) for sid in rows}

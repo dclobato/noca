@@ -955,3 +955,66 @@ async def test_ai_credits_route_nav_blocks_active(session: AsyncSession) -> None
     assert response.status_code == 200
     assert "AI Usage" in response.text
     assert "Service Status" in response.text
+
+
+@pytest.mark.asyncio
+async def test_usage_page_data_is_per_request_not_per_submission(session: AsyncSession) -> None:
+    """RF-07: an immediate request that failed and was refunded, then a batch request that completed.
+
+    The first consumption reads as immediate + refunded, the second as batch + not refunded, even
+    though both belong to one submission and the immediate cost could equally be 1 credit.
+    """
+    from arena.services.admin_ai_requeue_service import get_requeueable_statuses
+    from shared.db_schema.arena import arena_ai_review_requests
+
+    user = await _make_user(session)
+    sub_id = await _insert_submission(session, user.id)
+    first_tx, second_tx = str(uuid.uuid4()), str(uuid.uuid4())
+    now = datetime.now(UTC)
+    for rid, mode, status, credits in (("req-1", "online", "failed", 1), ("req-2", "batch", "completed", 1)):
+        await session.execute(
+            insert(arena_ai_review_requests).values(
+                id=rid,
+                submission_id=sub_id,
+                user_id=user.id,
+                mode=mode,
+                key_source="platform",
+                credits_charged=credits,
+                status=status,
+                created_at=now - timedelta(minutes=5 if rid == "req-1" else 1),
+            )
+        )
+    for tx_id, rid in ((first_tx, "req-1"), (second_tx, "req-2")):
+        await session.execute(
+            insert(arena_ai_credit_transactions).values(
+                id=tx_id,
+                user_id=user.id,
+                amount=-1,
+                balance_after=0,
+                transaction_type="consumption",
+                submission_id=sub_id,
+                request_id=rid,
+            )
+        )
+    await session.execute(
+        insert(arena_ai_credit_transactions).values(
+            id=str(uuid.uuid4()),
+            user_id=user.id,
+            amount=1,
+            balance_after=1,
+            transaction_type="refund",
+            submission_id=sub_id,
+            request_id="req-1",
+        )
+    )
+    await session.flush()
+
+    info = await admin_ai_credits_service.get_request_info(session, {"req-1", "req-2"})
+    refunded = await admin_ai_credits_service.get_refunded_request_ids(session, {"req-1", "req-2"})
+    legacy_refunded = await admin_ai_credits_service.get_refunded_submission_ids(session, {sub_id})
+
+    assert (info["req-1"].mode, info["req-1"].status) == ("online", "failed")
+    assert (info["req-2"].mode, info["req-2"].status) == ("batch", "completed")
+    assert refunded == {"req-1"}
+    assert legacy_refunded == set()  # a request-linked refund never decorates the submission
+    assert await get_requeueable_statuses(session, {sub_id}) == {}  # newest request completed

@@ -443,6 +443,24 @@ loop when `NOCA_WORKER_COMMAND_SECRET` is set.
 
 Single replica by design: the pace is per process.
 
+### `similarity/`
+
+The similarity module is a standalone async worker that finds due Arena problem
+sets by polling PostgreSQL (there is no queue), analyses one at a time with the
+pinned Dolos CLI and publishes the result atomically. It runs the polling loop
+and the heartbeat, worker-presence and durable pause-reconcile loops, plus the
+signed command loop when `NOCA_WORKER_COMMAND_SECRET` is set.
+
+- `worker.py`: `main` / `run_similarity_worker` entrypoint for
+  `noca-similarity`, the bounded shutdown and the pause tasks
+- `loop.py` / `cooldown.py`: the neutral polling loop and its in-memory holds
+- `registry.py`: where data sources are registered
+- `config.py` / `database.py` / `healthcheck.py`: the `NOCA_SIMILARITY_*`
+  settings, the small pool (no statement echo), and the container probe
+
+Single replica by design. See
+[ARCHITECTURE_SIMILARITY.md](ARCHITECTURE_SIMILARITY.md#the-worker).
+
 ### `renderer/`
 
 The renderer module is a standalone async worker that renders spooled Markdown
@@ -985,6 +1003,7 @@ In short, NOCA is a nine-process contest platform:
 - `rating` manages the single-replica Arena rating recomputation cycles
 - `aiassistant` manages Arena AI code review execution and OpenAI batch polling
 - `mailer` manages outbound email delivery from the Valkey mail queue
+- `similarity` manages source-code similarity analysis of closed Arena problem sets, found by polling PostgreSQL
 - `healthmonitor` manages the public availability dashboards (default port 8002)
 - `animator` manages the public live scoreboard and reveal presentation (default port 8003)
 - `landingpage` serves the environment entry point and public module links

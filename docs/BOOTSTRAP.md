@@ -50,7 +50,7 @@ cat .env.common.full .env.database.full .env.http.full .env.webarena.full \
     .env.email.full .env.storage.full .env.profiling.full .env.workers.full \
     .env.aireview.full .env.render.full .env.web.full .env.arena.full \
     .env.autojudge.full .env.rating.full .env.aiassistant.full .env.mailer.full \
-    .env.renderer.full .env.healthmonitor.full .env.animator.full \
+    .env.renderer.full .env.similarity.full .env.healthmonitor.full .env.animator.full \
     .env.compose.full .env.devtools.full > .env
 ```
 
@@ -672,6 +672,44 @@ reach the latest migration via `scripts/wait_for_migrations.py`, then exec the
 worker command (`noca-mailer`). The worker never migrates: it reads PostgreSQL
 only to reconcile its pause state.
 
+### Similarity bootstrap
+
+The worker needs the pinned Dolos CLI, which is Node-based and only the
+`noca/similarity` image carries, so it normally runs as a container. On a host
+with a matching Dolos installed, `uv run noca-similarity` runs it directly.
+
+What it requires before startup: reachable PostgreSQL with the schema at head,
+reachable Valkey, and Dolos at the validated version
+(`NOCA_SIMILARITY_DOLOS_EXECUTABLE`). It refuses to start, with a clear
+message, when Dolos is missing or is another version, and when it cannot read
+its durable pause state.
+
+What happens during startup:
+
+1. `similarity.worker:main()` configures logging and starts the async worker.
+2. It waits for PostgreSQL and Valkey, opens a small database pool and probes
+   Dolos once.
+3. It reads its committed pause state from PostgreSQL (`arena_worker_pause_state`),
+   then starts four tasks: the polling loop, the heartbeat file, worker
+   presence, and the durable pause reconcile. When `NOCA_WORKER_COMMAND_SECRET`
+   is set it also starts the signed command loop.
+
+Run **one** replica. The worker is not required by Web, Arena or any other
+service: without it a closed list stays awaiting analysis and is processed when
+it runs, including lists closed before it was ever deployed. A list becomes due
+only after the rating worker's snapshot pass, so run rating too.
+
+### Similarity container bootstrap
+
+`containers/similarity/entrypoint.sh` performs the same sequence as the
+rating one: drop to the runtime user, wait for PostgreSQL, wait for Valkey,
+wait for the schema to reach the latest migration via
+`scripts/wait_for_migrations.py`, then exec the worker command
+(`noca-similarity`). The worker never migrates. The sample stack sets
+`stop_grace_period: 30s`: a stop cancels an analysis in progress (nothing is
+published and the list stays due) and the shutdown steps are bounded to 21 s
+in total, so Docker's default 10 s grace would cut it short.
+
 ### Renderer container bootstrap
 
 `containers/renderer/entrypoint.sh` drops to the runtime user and execs the
@@ -768,6 +806,7 @@ The current bootstrap behavior is defined in:
 - `rating/worker.py` for host-run rating worker startup
 - `aiassistant/worker.py` for host-run AI assistant startup
 - `mailer/worker.py` for host-run mailer startup
+- `similarity/worker.py` for host-run similarity worker startup
 - `healthmonitor/main.py` for host-run health monitor startup
 - `landingpage/Caddyfile` and `containers/landingpage/entrypoint.sh` for the
   standalone landing-page runtime
@@ -778,6 +817,7 @@ The current bootstrap behavior is defined in:
 - `containers/rating/entrypoint.sh` for containerized rating worker bootstrap
 - `containers/aiassistant/entrypoint.sh` for containerized AI assistant bootstrap
 - `containers/mailer/entrypoint.sh` for containerized mailer bootstrap
+- `containers/similarity/entrypoint.sh` for containerized similarity bootstrap
 - `containers/autojudge/entrypoint.sh` for containerized autojudge worker bootstrap
 - `containers/healthmonitor/entrypoint.sh` for containerized health monitor
   bootstrap (Valkey-only: it never touches PostgreSQL or migrations)

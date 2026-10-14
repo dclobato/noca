@@ -22,6 +22,9 @@
 /* Dark-mode overrides for shared third-party components (highlight.js, EasyMDE). */
 @import url("/static/shared-css/components-dark.css");
 
+/* Participant matrices of the similarity report (shared by web + arena). */
+@import url("/static/shared-css/similarity-matrix.css");
+
 /* ── Literal text and stable figures ────────────────────────────────────────
    IBM Plex Mono is the shared face for code, machine data, credentials, and
    identifiers. Preserve the literal characters authors must type, distinguish

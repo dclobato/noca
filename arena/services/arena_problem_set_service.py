@@ -278,7 +278,13 @@ async def create_problem_set(
 
 
 async def delete_problem_set(session: AsyncSession, *, actor_id: str, actor_role: ArenaRole, set_id: str) -> None:
-    """Delete a problem set; related submissions become private (assigned teacher/admin)."""
+    """Delete a problem set; related submissions become private (assigned teacher/admin).
+
+    Takes the derived-data lock first, like every other writer of a set's
+    derived data, so the deletion never interleaves with the publication of the
+    set's similarity analysis. The run and its pairs go with the set by cascade.
+    """
+    await lock_arena_derived_data(session)
     problem_set, arena_class = await _load_set_and_class(session, set_id)
     _assert_teacher(arena_class, actor_id=actor_id, actor_role=actor_role)
     await session.execute(

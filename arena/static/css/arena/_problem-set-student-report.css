@@ -165,6 +165,39 @@
 .arena-problem-set-student-report-attempt-count {
     white-space: nowrap;
 }
+/*
+ * The header is a grid shared with the toggle button (a subgrid spanning it),
+ * so the evolution link, which cannot be nested in the button, sits in a
+ * column of its own between the problem title and the attempt count.
+ */
+.arena-problem-set-student-report-accordion .accordion-header {
+    display: grid;
+    grid-template-columns: minmax(10rem, 1fr) auto auto auto;
+    column-gap: var(--arena-space-md);
+}
+.arena-problem-set-student-report-accordion .accordion-button {
+    display: grid;
+    grid-row: 1;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+}
+.arena-problem-set-student-report-accordion .accordion-button::after {
+    grid-column: 4;
+}
+.arena-problem-set-student-report-accordion .arena-problem-set-student-report-problem-main {
+    grid-column: 1;
+}
+.arena-problem-set-student-report-accordion .arena-problem-set-student-report-problem-meta {
+    grid-column: 3;
+    max-width: none;
+}
+.arena-problem-set-student-report-evolution {
+    /* Above the toggle button, which Bootstrap raises to z-index 3 on focus. */
+    z-index: 4;
+    grid-row: 1;
+    grid-column: 2;
+    align-self: center;
+}
 .arena-problem-set-student-report-accordion-body {
     border-top: 1px solid var(--arena-outline-variant);
     background-color: var(--arena-surface-container-lowest);
@@ -228,8 +261,32 @@
     .arena-problem-set-student-report-problem-meta {
         justify-content: flex-start;
     }
+    /* Narrow: the title keeps the first row; the link joins the meta row. */
+    .arena-problem-set-student-report-accordion .accordion-header {
+        grid-template-columns: minmax(0, 1fr) auto auto;
+    }
     .arena-problem-set-student-report-accordion .accordion-button {
-        flex-wrap: wrap;
+        grid-row: 1 / span 2;
+        grid-template-rows: subgrid;
+        row-gap: var(--arena-space-sm);
+    }
+    .arena-problem-set-student-report-accordion .accordion-button::after {
+        grid-row: 1;
+        grid-column: 3;
+    }
+    .arena-problem-set-student-report-accordion .arena-problem-set-student-report-problem-main {
+        grid-column: 1 / span 2;
+    }
+    .arena-problem-set-student-report-accordion .arena-problem-set-student-report-problem-meta {
+        grid-row: 2;
+        grid-column: 1;
+        align-self: center;
+    }
+    .arena-problem-set-student-report-evolution {
+        grid-row: 2;
+        grid-column: 2 / -1;
+        min-height: 2.75rem;
+        margin: 0 var(--arena-space-md) var(--arena-space-sm) 0;
     }
     .arena-problem-set-student-report-table-wrapper {
         overflow: visible;

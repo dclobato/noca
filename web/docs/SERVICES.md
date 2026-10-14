@@ -1485,7 +1485,7 @@ Main entrypoints:
   `session_epoch`, `locked_ip` and `locked_at`, each problem's `validator_type`,
   `artifact_generation`, `public_export_generation`, and optional `editorial`,
   plus each clarification's `is_announcement`, in the payload rows and
-  embedding version-2 problem packages. It builds those packages with
+  embedding version-4 problem packages. It builds those packages with
   `require_importable=False`, so a
   contest holding an interactive problem whose validator source was removed stays
   backupable; restore never parses the embedded `problem.json`, and the validator
@@ -1535,7 +1535,7 @@ archive layout and fidelity notes.
 
 Purpose:
 - build the public post-contest problem-set archive: one ZIP bundling every
-  problem of a contest as its full version-2 package (statement, all test
+  problem of a contest as its full version-4 package (statement, all test
   cases — including secret ones, validator source, and `editorial.md` when
   set) plus a top-level `index.json` manifest, for anonymous download once the
   contest is over and its scoreboard has been released
@@ -2157,7 +2157,7 @@ Additional entrypoints (ZIP):
   logical members, invalid ordinals, incomplete pairs, and invalid UTF-8
   explanations.
 - `problem_to_package(problem, testcase_dir, statement_dir, language_limits) -> ProblemPackage` — projects a contest problem onto the shared package contract, carrying its stored `validator_type` and attaching validator source **only** when that strategy is interactive, so a standard problem holding a stale validator row cannot produce a self-contradictory version-2 package; raises `PackageError` when no statement file is stored
-- `build_problem_export(problem, testcase_dir, statement_dir, destination, *, profile, language_limits=None, require_importable=True) -> Path` — writes through the shared version-2 package writer. A full package includes optional `editorial.md` with an independent nested digest, all test cases, the legacy `sha256` manifest, and validator source; a public package omits the editorial, private data, and `problem.json`. Full interactive exports still require validator source unless the Contest backup exporter passes `require_importable=False`.
+- `build_problem_export(problem, testcase_dir, statement_dir, destination, *, profile, language_limits=None, require_importable=True) -> Path` — writes through the shared version-4 package writer. A full package includes optional `editorial.md` with an independent nested digest, all test cases, the legacy `sha256` manifest, and validator source; a public package omits the editorial, private data, and `problem.json`. Full interactive exports still require validator source unless the Contest backup exporter passes `require_importable=False`.
 
 Reuse this module when:
 - adding contest-problem management features

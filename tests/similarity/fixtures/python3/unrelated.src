@@ -1,0 +1,39 @@
+from collections import deque
+
+
+class Maze:
+    def __init__(self, rows):
+        self.rows = rows
+        self.height = len(rows)
+        self.width = len(rows[0]) if rows else 0
+
+    def neighbours(self, row, column):
+        for delta_row, delta_column in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            next_row = row + delta_row
+            next_column = column + delta_column
+            inside = 0 <= next_row < self.height and 0 <= next_column < self.width
+            if inside and self.rows[next_row][next_column] != "#":
+                yield next_row, next_column
+
+    def shortest(self, origin, target):
+        distance = {origin: 0}
+        pending = deque([origin])
+        while pending:
+            current = pending.popleft()
+            if current == target:
+                return distance[current]
+            for candidate in self.neighbours(*current):
+                if candidate not in distance:
+                    distance[candidate] = distance[current] + 1
+                    pending.append(candidate)
+        return -1
+
+
+lines = []
+while True:
+    try:
+        lines.append(input())
+    except EOFError:
+        break
+maze = Maze(lines)
+print(maze.shortest((0, 0), (maze.height - 1, maze.width - 1)))

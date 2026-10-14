@@ -29,6 +29,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
     Table,
     Text,
@@ -209,6 +210,17 @@ arena_problem_sets = Table(
         comment=(
             "When the per-verdict submission counts of this set were frozen; NULL means "
             "the set has no frozen counts, so the class report shows no such data for it."
+        ),
+    ),
+    Column(
+        "closure_generation",
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+        comment=(
+            "Incremented each time the set is reopened, so two closures of one set never "
+            "share an identity even when they freeze at the same instant."
         ),
     ),
     _created_at_column(),

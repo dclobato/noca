@@ -1,0 +1,154 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{#
+  The two witness sources of a similar pair, side by side, as plain text.
+  Expects `evidence` (PairEvidence), `pair`, `diff` (PairDiff) and
+  `detail_links` (submission id -> detail URL). Sources and metadata are escaped
+  by the template engine; no source is truncated or executed. The raw score is
+  always shown; the earlier submission is identified by registration time only.
+#}
+{% extends "_base.html" %}
+{% from "_macros.html" import render_icon with context %}
+{% block title_suffix %}— Similar pair{% endblock %}
+{% block nav_classes %}active{% endblock %}
+{% block nav_classes_registered %}active{% endblock %}
+{% macro side_header(witness, side) %}
+    <div class="mb-2" data-similarity-side="{{ side }}">
+        <strong>{{ witness.user_name }}</strong>
+        <span class="text-body-secondary">· {{ witness.language_name }}</span>
+        <div class="small text-body-secondary">
+            {{ witness.submitted_at.strftime("%Y-%m-%d %H:%M:%S") }}
+            {% if evidence.earlier == side %}· sent first{% endif %}
+            ·
+            {% if witness.verdict %}
+                <span class="badge {{ verdict_badge_classes.get(witness.verdict, 'text-bg-secondary') }}">{{ witness.verdict }}</span>
+            {% else %}
+                <span class="badge text-bg-secondary">no verdict</span>
+            {% endif %}
+            · <a href="{{ detail_links[witness.submission_id] }}">Submission detail</a>
+        </div>
+    </div>
+{% endmacro %}
+{# Text marker of a row, so a difference never relies on color alone. #}
+{% macro line_mark(kind, side) %}
+    {%- if kind == "replaced" -%}
+        <span class="arena-pair-mark" title="Line differs in place"><span aria-hidden="true">~</span><span class="visually-hidden">changed line</span></span>
+    {%- elif kind == "left_only" or kind == "right_only" -%}
+        <span class="arena-pair-mark" title="Line only in this source"><span aria-hidden="true">{{ "−" if side == "left" else "+" }}</span><span class="visually-hidden">line only in this source</span></span>
+    {%- else -%}
+        <span class="arena-pair-mark"></span>
+    {%- endif -%}
+{% endmacro %}
+{% block content %}
+    <div class="container-fluid px-0 px-md-3 py-3">
+        <div class="arena-card mb-3">
+            <header class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
+                <h1 class="arena-card-title mb-0">
+                    {{ render_icon(icon="compare_arrows") }}
+                    {{ evidence.arena_number }} {{ evidence.problem_title }}
+                </h1>
+                <a href="{{ back_url }}" class="btn btn-secondary btn-sm">
+                    {{ render_icon(icon="arrow_back") }}
+                    Return to the similarity report
+                </a>
+            </header>
+            <p>
+                <a href="{{ request.url_for("arena_help_similarity") }}">How to read this report</a>
+            </p>
+            <p class="mb-2" data-similarity-score>
+                Similarity {{ "%.4f" | format(pair.score) }}
+                {% if evidence.median_score is not none %}
+                    · problem median {{ "%.4f" | format(evidence.median_score) }}
+                {% endif %}
+                {% if evidence.scale_state.value == "no_contrast" %}
+                    · every score of this problem is at the median, so the color scale has no contrast
+                {% endif %}
+            </p>
+            {% if evidence.earlier == "simultaneous" %}
+                <p class="small text-body-secondary">
+                    Both submissions were registered at the same instant; their order is not known.
+                </p>
+            {% endif %}
+            {% if diff.status == "too_large" %}
+                <p class="alert alert-secondary" data-similarity-diff="too_large">
+                    A source is larger than the highlight limit, so differences are not marked. Both sources are shown in full.
+                </p>
+            {% elif diff.status == "too_repetitive" %}
+                <p class="alert alert-secondary" data-similarity-diff="too_repetitive">
+                    The sources repeat too many lines to highlight their differences. Both sources are shown in full.
+                </p>
+            {% elif diff.status == "identical" %}
+                <p class="small text-body-secondary" data-similarity-diff="identical">The two sources are identical.</p>
+            {% elif diff.terminators_differ %}
+                <p class="small text-body-secondary" data-similarity-diff="terminators">
+                    The sources differ only in line terminators or the final line break.
+                </p>
+            {% endif %}
+            {% if diff.status == "compared" %}
+                <ul class="list-inline small mb-3"
+                    data-similarity-legend
+                    aria-label="Legend of the line marks">
+                    <li class="list-inline-item">
+                        <span class="arena-pair-key arena-pair-replaced">~</span>
+                        line differs in place (different text, same position)
+                    </li>
+                    <li class="list-inline-item">
+                        <span class="arena-pair-key arena-pair-left_only">−</span>
+                        only in the left source
+                    </li>
+                    <li class="list-inline-item">
+                        <span class="arena-pair-key arena-pair-right_only">+</span>
+                        only in the right source
+                    </li>
+                    <li class="list-inline-item">
+                        <span class="arena-pair-key arena-pair-blank">&nbsp;</span>
+                        empty row that keeps the other side aligned
+                    </li>
+                </ul>
+                <p class="small text-body-secondary" data-similarity-note>
+                    The line comparison looks at the text. The score also ignores renamed identifiers and comments,
+                    so renamed variables are marked here even when the score is high.
+                </p>
+            {% endif %}
+            <div class="row g-3">
+                {% for side, witness in (("left", pair.left), ("right", pair.right)) %}
+                    <div class="col-12 col-lg-6">
+                        {{ side_header(witness, side) }}
+                        <div class="arena-pair-panel font-monospace"
+                             data-similarity-panel="{{ side }}">
+                            {% if diff.compared %}
+                                {% for row in diff.rows %}
+                                    {% set line = row.left if side == "left" else row.right %}
+                                    {% if line %}
+                                        <div class="arena-pair-row arena-pair-{{ row.kind }}">
+                                            <span class="arena-pair-number">{{ line.number }}</span>{{ line_mark(row.kind, side) }}<span class="arena-pair-text">{{ line.text }}</span>
+                                        </div>
+                                    {% else %}
+                                        <div class="arena-pair-row arena-pair-blank" aria-hidden="true">
+                                            <span class="arena-pair-number"></span><span class="arena-pair-mark"></span><span class="arena-pair-text"></span>
+                                        </div>
+                                    {% endif %}
+                                {% endfor %}
+                            {% else %}
+                                {% for line in (diff.left_lines if side == "left" else diff.right_lines) %}
+                                    <div class="arena-pair-row">
+                                        <span class="arena-pair-number">{{ line.number }}</span><span class="arena-pair-mark"></span><span class="arena-pair-text">{{ line.text }}</span>
+                                    </div>
+                                {% endfor %}
+                            {% endif %}
+                        </div>
+                        <details class="mt-2">
+                            <summary class="small">Copy the whole source</summary>
+                            <pre class="mb-0" data-similarity-raw="{{ side }}">{{ witness.source_code }}</pre>
+                        </details>
+                    </div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+{% endblock %}

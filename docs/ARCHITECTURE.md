@@ -44,6 +44,17 @@ NOCA is split into ten main runtime modules:
   PDFs in headless Chromium, running the shared `noca-markdown.js` pipeline;
   its consumers are Web contest problem booklets and report PDFs, and Arena
   problem printing
+- `similarity/`: the domain-neutral similarity engine that compares submitted
+  sources with a pinned Dolos CLI and returns the best score per participant
+  pair and problem, plus the Arena source that finds closed problem sets in
+  PostgreSQL, loads their submissions and publishes the results atomically.
+  Reading those results (recurrence across problems, groups, reading
+  parameters) is not here but in `shared/services/similarity_reading/`, pure
+  functions for Arena and later Web to call. `similarity/` also runs as the
+  single-replica `noca-similarity` worker: it polls PostgreSQL for closed,
+  snapshotted problem sets, analyses one at a time and publishes the result;
+  no queue or Valkey message finds work, and Valkey carries presence and the
+  pause nudge only
 - `healthmonitor/`: the public health-monitoring FastAPI server that probes the
   other modules through their Valkey worker-presence keys and renders a 30-day
   uptime heatmap dashboard with live per-service statuses
@@ -162,8 +173,8 @@ key per user and reads presence in batch, best-effort with no database writes, s
 a Valkey outage simply shows everyone as offline.
 
 Authenticated worker pause/resume follows the boundary too. The Arena admin can
-pause or resume the queue-consuming workers (autojudge, aiassistant, mailer;
-rating and renderer are always-on) from the dashboard. PostgreSQL is the authoritative, monotonic source
+pause or resume the queue-consuming workers (autojudge, aiassistant, mailer,
+similarity; rating and renderer are always-on) from the dashboard. PostgreSQL is the authoritative, monotonic source
 of truth (`arena_worker_pause_state`); the Arena route commits the pause-state
 bump and an `arena_worker_command_audit` row before publishing a signed
 `HMAC-SHA256` command over Valkey. That command is only an authenticated *nudge*:
@@ -196,11 +207,18 @@ resurrected from missing queue state.
 - **arena**: FastAPI server with async database and Valkey connections, serving the Arena platform (default port 8001)
 - **rating**: Independent single-replica async worker running the Arena rating recomputation loops
 - **aiassistant**: Independent async worker dequeuing AI review jobs from
-  Valkey, calling the OpenAI Responses API for online user-key reviews, and
-  polling OpenAI Batch API jobs for platform-key reviews
+  Valkey, calling the OpenAI Responses API for synchronous reviews (personal
+  key, or immediate platform-key reviews paid with extra credits), and polling
+  OpenAI Batch API jobs for batch platform-key reviews. Each review request is a
+  row in `arena_ai_review_requests` that freezes its mode, key origin and charge
 - **mailer**: Independent single-replica async worker draining the Valkey mail
   queue and delivering through SMTP off any request path; pausable from the
   Arena dashboard like the other queue consumers
+- **similarity**: Independent single-replica async worker that finds due
+  problem sets by polling PostgreSQL (no queue), runs the pinned Dolos CLI in
+  its own image and publishes results atomically; pausable from the Arena
+  dashboard, and not required by any other service: without it a closed list
+  simply stays awaiting analysis
 - **renderer**: Independent async worker with a Valkey connection and the render
   spool only (no database, no HTTP surface), keeping one headless Chromium for
   its lifetime; several replicas may share one queue
@@ -229,8 +247,11 @@ It provides shared development tooling and resolves these workspace packages:
 - `noca-animator` from `animator/`
 - `noca-mailer` from `mailer/`
 - `noca-renderer` from `renderer/`
+- `noca-similarity` from `similarity/`
 
-Each runtime module has its own `pyproject.toml`, build metadata, dependency list, and console script. The runtime entrypoints are:
+Each runtime module has its own `pyproject.toml`, build metadata, dependency list, and console script.
+`noca-similarity` depends on `noca-shared` for the Arena schema; its engine and loop import nothing
+outside the standard library. The runtime entrypoints are:
 
 - `uv run noca-web`
 - `uv run noca-arena`
@@ -241,11 +262,12 @@ Each runtime module has its own `pyproject.toml`, build metadata, dependency lis
 - `uv run noca-animator`
 - `uv run noca-mailer`
 - `uv run noca-renderer`
+- `uv run noca-similarity` (needs the Dolos CLI that only the image carries)
 
 The module packages use Hatchling `dev-mode-dirs = [".."]` and `packages = ["."]`
 so workspace installs are true live editable installs. Console scripts resolve
 `web`, `arena`, `shared`, `autojudge`, `rating`, `aiassistant`,
-`healthmonitor`, `animator`, `mailer`, and `renderer` from the repository workspace rather than copied
+`healthmonitor`, `animator`, `mailer`, `renderer`, and `similarity` from the repository workspace rather than copied
 package directories in the virtual environment.
 
 The runtime packages depend on `noca-shared` through the uv workspace source
@@ -279,7 +301,7 @@ and `arena` container entrypoints run `scripts/run_migrations.py` (`alembic upgr
 head` under a PostgreSQL advisory lock that serializes concurrent attempts), so a
 Web-only or Arena-only install can still bring the schema to head on its own. The
 worker and presentation containers (`autojudge`, `rating`, `aiassistant`,
-`mailer`, `animator`) are pure schema consumers:
+`mailer`, `similarity`, `animator`) are pure schema consumers:
 their entrypoints instead run `scripts/wait_for_migrations.py`, which blocks until
 `alembic_version` is at or ahead of the head revision the worker image expects (a
 revision the image does not recognize counts as "ahead", i.e. newer than the
@@ -361,6 +383,8 @@ updates this one.
   and the mail queue it drains
 - [ARCHITECTURE_RENDERER.md](ARCHITECTURE_RENDERER.md) -- the PDF renderer
   worker, its render spool and queue, and its network isolation
+- [ARCHITECTURE_SIMILARITY.md](ARCHITECTURE_SIMILARITY.md) -- the similarity
+  engine: its neutral contract, the validated Dolos behaviour, and its failures
 - [ARCHITECTURE_HEALTHMONITOR.md](ARCHITECTURE_HEALTHMONITOR.md) -- the public
   uptime dashboard, its prober, and its amplification guards
 - [ARCHITECTURE_ANIMATOR.md](ARCHITECTURE_ANIMATOR.md) -- the live scoreboard

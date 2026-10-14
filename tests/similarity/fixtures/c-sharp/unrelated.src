@@ -1,0 +1,56 @@
+using System;
+using System.Collections.Generic;
+
+public sealed class Inventory
+{
+    private readonly Dictionary<string, int> stock = new Dictionary<string, int>();
+
+    public void Receive(string item, int quantity)
+    {
+        stock.TryGetValue(item, out int current);
+        stock[item] = current + quantity;
+    }
+
+    public bool Ship(string item, int quantity)
+    {
+        if (!stock.TryGetValue(item, out int current) || current < quantity)
+        {
+            return false;
+        }
+        stock[item] = current - quantity;
+        return true;
+    }
+
+    public IEnumerable<string> Shortages(int threshold)
+    {
+        foreach (KeyValuePair<string, int> entry in stock)
+        {
+            if (entry.Value < threshold)
+            {
+                yield return entry.Key;
+            }
+        }
+    }
+}
+
+public static class Warehouse
+{
+    public static void Main()
+    {
+        var inventory = new Inventory();
+        string line;
+        while ((line = Console.ReadLine()) != null)
+        {
+            string[] parts = line.Split(' ');
+            if (parts[0] == "in")
+            {
+                inventory.Receive(parts[1], int.Parse(parts[2]));
+            }
+            else if (!inventory.Ship(parts[1], int.Parse(parts[2])))
+            {
+                Console.WriteLine("short " + parts[1]);
+            }
+        }
+        Console.WriteLine(string.Join(",", inventory.Shortages(5)));
+    }
+}

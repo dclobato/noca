@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -275,7 +275,7 @@ async def test_process_job_prefers_user_key_and_records_cost(engine: object, mon
         patch.object(worker, "call_ai_review", call_ai_review),
         patch.object(worker, "complete_arena_ai_review_job", AsyncMock()),
     ):
-        await worker._process_job(submission_id, engine, object())  # type: ignore[arg-type]
+        await worker._process_job(submission_id, engine, object(), use_platform_key=False)  # type: ignore[arg-type]
 
     row = await _fetch_ai_review(engine, submission_id)
     assert row is not None
@@ -314,7 +314,7 @@ async def test_process_job_user_key_passes_prefered_language_instruction(
         patch.object(worker, "call_ai_review", call_ai_review),
         patch.object(worker, "complete_arena_ai_review_job", AsyncMock()),
     ):
-        await worker._process_job(submission_id, engine, object())  # type: ignore[arg-type]
+        await worker._process_job(submission_id, engine, object(), use_platform_key=False)  # type: ignore[arg-type]
 
     call_ai_review.assert_awaited_once()
     assert call_ai_review.await_args.kwargs["extra_task_instructions"] == (
@@ -475,7 +475,7 @@ async def test_process_job_invalid_user_api_key_resets_flag_and_notifies(
         patch.object(worker, "call_ai_review", call_ai_review),
         patch.object(worker, "complete_arena_ai_review_job", complete_job),
     ):
-        await worker._process_job(submission_id, engine, object())  # type: ignore[arg-type]
+        await worker._process_job(submission_id, engine, object(), use_platform_key=False)  # type: ignore[arg-type]
 
     # Flag must be cleared so UI no longer shows "pending" and user can retry
     assert await _fetch_submit_to_ai_flag(engine, submission_id) is False

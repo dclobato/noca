@@ -188,12 +188,14 @@ files directly from the appropriate domain subdirectory.
 Problem **packages** — the import/export ZIP both domains speak — are owned end to end by
 `shared/services/problem_package/`, which is the single place every format decision is made:
 integer coercion, null semantics, string widths, UTF-8, image resolution, archive safety, and the
-export field set. The format is at **version 2**, which carries the stored `validator_type`
-explicitly rather than leaving it to be inferred from validator presence; version 1 (and a package
-with no version key at all) is still read, with the strategy derived from `custom_validator`
-presence, which is the only thing such a package says. A `checker` package is refused centrally in
-the shared parser rather than by each importer, and only version 2 is written — so a `full` export
-refuses an interactive problem with no validator source, which version 2 cannot express.
+export field set. The format is at **version 4**. Since version 2 a package carries the stored
+`validator_type` explicitly rather than leaving it to be inferred from validator presence; version 3
+made `language_limits[].time_limit_ms` a per-run limit, and version 4 added the optional
+`collection` key. Versions 2 and 3 are still read, and so is version 1 (and a package with no
+version key at all), with the strategy derived from `custom_validator` presence, which is the only
+thing such a package says. A `checker` package is refused centrally in the shared parser rather
+than by each importer, and only version 4 is written — so a `full` export refuses an interactive
+problem with no validator source, which version 4 cannot express.
 
 Editorials extend version 2 additively. `problem.json.editorial` names
 `editorial.md` and carries that member's SHA-256 digest. The editorial stays out

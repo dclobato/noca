@@ -82,6 +82,20 @@ populated; older sets that cannot be backfilled faithfully have empty verdict
 blocks. Reopening discards the counts with the other snapshots and clears the
 marker. See the [v24.0.0 runbook](../MIGRATE_BEFORE_v24.0.0.md).
 
+A closure is also what the similarity worker analyses, and the report that reads
+its results (`arena/services/similarity_report/`) is a read-only projection onto
+the current roster; see [ARCHITECTURE_SIMILARITY.md](ARCHITECTURE_SIMILARITY.md#authorized-queries-and-evidence-arena).
+A closure is also what the similarity worker analyses. Its results
+(`arena_similarity_runs`, `arena_similarity_pairs`) are derived data of one
+closure, so reopening deletes them in the same transaction and increments
+`arena_problem_sets.closure_generation`, which keeps a result still being
+computed for the old closure from ever being stored for the next one. Deleting
+a set takes `arena:derived-data` first and removes them by cascade. A tied
+submission is accepted only after the set row lock is held, with the set not
+frozen and the deadline judged by a clock read after the wait, so nothing can
+join a closure once it is recorded. See
+[ARCHITECTURE_SIMILARITY.md](ARCHITECTURE_SIMILARITY.md#life-cycle).
+
 Disabled and retired problems use one access predicate across detail, print,
 editorial, statistics, exports, samples, favourites, and submission routes.
 Administrators, the editor-owner, prior submitters, managers of referencing
@@ -94,7 +108,9 @@ problem, set, user, submission, and judgment row locks. It intentionally leaves
 derived ratings, rankings, statistics, heatmaps, and histories for their next
 successful worker cycles rather than rebuilding them inside the request. It
 forces the next badge pass to be a full reconciliation. Public Arena numbers are
-sequence-backed and never reused.
+sequence-backed and never reused. The purged problem's similarity pairs go with
+its submissions by cascade; the membership snapshot keeps it marked unavailable,
+which a similarity reader must not present as a score of zero.
 
 Arena judgments distinguish contestant outcomes, broken problem assets, and
 worker infrastructure failures. Infrastructure failures keep the judgment
@@ -929,7 +945,9 @@ lock also serializes deletion against rating, statistics, and heatmap rebuilds.
 
 Deletion removes class memberships and the deleted student's problem-set
 snapshots and received feedback, so other teachers lose that roster and graded
-history. Problems and classes survive under their selected replacements;
+history. It also removes every similarity pair the student took part in, with
+the submissions that were its evidence; the run row of each set stays, since it
+holds only counts. Problems and classes survive under their selected replacements;
 owner-backed problem credit becomes a text author before transfer. Feedback the
 user wrote for another student survives with its teacher reference cleared.
 Problem-statistics snapshots touched by the account are deleted immediately.

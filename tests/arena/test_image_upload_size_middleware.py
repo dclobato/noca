@@ -39,7 +39,7 @@ def _build_app() -> tuple[FastAPI, dict[str, bool]]:
     app.add_exception_handler(HTTPException, arena_http_exception_handler)
     app.add_middleware(SessionMiddleware, secret_key="test-secret-key")
     app.add_middleware(MultipartFileSizeLimitMiddleware, rules=_small_arena_rules())
-    route_called = {"signup": False, "profile": False, "logo": False, "problem": False}
+    route_called = {"signup": False, "profile": False, "logo": False, "problem": False, "import": False}
 
     @app.get("/", name="arena_dashboard")
     async def dashboard(request: Request) -> dict[str, object]:
@@ -88,6 +88,13 @@ def _build_app() -> tuple[FastAPI, dict[str, bool]]:
         await request.form()
         route_called["problem"] = True
         return {"ok": True, "problem_id": problem_id}
+
+    @app.post("/admin/problems/import")
+    async def problem_import(request: Request) -> dict[str, bool]:
+        """Parse a protected problem-package import form."""
+        await request.form()
+        route_called["import"] = True
+        return {"ok": True}
 
     return app, route_called
 
@@ -200,3 +207,54 @@ async def test_problem_create_and_edit_reject_oversized_image() -> None:
     assert create_response.status_code == 413
     assert edit_response.status_code == 413
     assert route_called["problem"] is False
+
+
+async def test_problem_import_ajax_returns_413_envelope() -> None:
+    """An oversized package answers the import form's AJAX error contract."""
+    app, route_called = _build_app()
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        response = await client.post(
+            "/admin/problems/import",
+            files={"package": ("problem.zip", b"x" * 17, "application/zip")},
+            headers={"X-Requested-With": "XMLHttpRequest", "Accept": "application/json"},
+        )
+
+    assert response.status_code == 413
+    assert response.json() == {
+        "ok": False,
+        "errors": ["Problem package file too large. Maximum allowed: 0.0 MB."],
+    }
+    assert route_called["import"] is False
+
+
+async def test_problem_import_redirects_browser_with_warning() -> None:
+    """Without AJAX an oversized package keeps the flash-and-redirect flow."""
+    app, route_called = _build_app()
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        response = await client.post(
+            "/admin/problems/import",
+            files={"package": ("problem.zip", b"x" * 17, "application/zip")},
+            headers={
+                "accept": "text/html",
+                "referer": "http://testserver/",
+            },
+        )
+        dashboard_response = await client.get(response.headers["location"])
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+    assert dashboard_response.json()["messages"] == [
+        {
+            "category": "warning",
+            "message": "Problem package file too large. Maximum allowed: 0.0 MB.",
+        }
+    ]
+    assert route_called["import"] is False

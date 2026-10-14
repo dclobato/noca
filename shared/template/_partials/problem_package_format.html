@@ -25,9 +25,9 @@
 {% set table_class = package_table_class | default("table table-sm small mb-0") %}
 {% set pre_class = package_pre_class | default("small mb-3") %}
 {# Field rows: (name, type, required, domains). `domains` is "all", "arena" or "contest".
-   Every version-2 key is parsed and exported by both domains; "arena"/"contest" marks
+   Every key is parsed and exported by both domains; "arena"/"contest" marks
    which side actually *stores* it. Adding a package field means adding one row here. #}
-{% set package_fields = [("format_version", "integer (1 or 2; exports write 2)", false, "all"), ("validator_type", "\"standard\" or \"interactive\" (required in version 2)", false, "all"), ("title", "string (maximum 256 characters)", true, "all"), ("author", "string (maximum 256 characters) or null", false, "all"), ("notes", "string (maximum 512 characters) or null", false, "all"), ("editorial", "object or null — see below", false, "all"), ("time_limit_ms", "integer ≥ 1 (default 1000)", false, "all"), ("memory_limit_kb", "integer ≥ 1 (default 262144)", false, "all"), ("pids_limit", "integer ≥ 1 (default 64)", false, "all"), ("output_limit_in_bytes", "integer ≥ 1 (default 65536, never null)", false, "all"), ("categories", "array of strings", false, "all"), ("sample_testcases", "array of ascending ordinals", false, "all"), ("image", "filename string or null", false, "all"), ("image_caption", "string (maximum 512 characters) or null", false, "all"), ("custom_validator", "object — see below", false, "all"), ("sha256", "object — see below", false, "all"), ("source", "string (maximum 256 characters) or null", false, "arena"), ("hide_author_show_source", "boolean", false, "arena"), ("license", "string (maximum 256 characters) or null", false, "arena"), ("statement_language", "\"pt\", \"en\" or \"es\"", false, "arena"), ("expected_difficulty", "integer 1–100 or null", false, "arena"), ("color", "hex string e.g. #ff0000", false, "contest"), ("language_limits", "object — see below", false, "contest")] %}
+{% set package_fields = [("format_version", "integer (1, 2, 3 or 4; exports write 4)", false, "all"), ("validator_type", "\"standard\" or \"interactive\" (required in versions 2–4)", false, "all"), ("title", "string (maximum 256 characters)", true, "all"), ("author", "string (maximum 256 characters) or null", false, "all"), ("notes", "string (maximum 512 characters) or null", false, "all"), ("editorial", "object or null — see below", false, "all"), ("time_limit_ms", "integer ≥ 1 (default 1000)", false, "all"), ("memory_limit_kb", "integer ≥ 1 (default 262144)", false, "all"), ("pids_limit", "integer ≥ 1 (default 64)", false, "all"), ("output_limit_in_bytes", "integer ≥ 1 (default 65536, never null)", false, "all"), ("categories", "array of strings", false, "all"), ("sample_testcases", "array of ascending ordinals", false, "all"), ("image", "filename string or null", false, "all"), ("image_caption", "string (maximum 512 characters) or null", false, "all"), ("custom_validator", "object or null — see below", false, "all"), ("sha256", "object — see below", false, "all"), ("source", "string (maximum 256 characters) or null", false, "arena"), ("hide_author_show_source", "boolean", false, "arena"), ("license", "string (maximum 256 characters) or null", false, "arena"), ("statement_language", "\"pt\", \"en\", \"es\" or null", false, "arena"), ("expected_difficulty", "integer 1–100 or null", false, "arena"), ("collection", "collection slug string or null (added in version 4)", false, "arena"), ("color", "hex string e.g. #ff0000, or null", false, "contest"), ("language_limits", "object — see below", false, "contest")] %}
 {% if package_sample_url %}
 <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
 <a href="{{ package_sample_url }}" class="btn btn-outline-primary btn-sm">Download sample package</a>
@@ -40,7 +40,7 @@
 ├── problem.json         ← required
 ├── statement.md         ← required
 ├── editorial.md         (optional — full packages only)
-├── image.png            (optional)
+├── image.&lt;ext&gt;          (optional — gif, png, jpg, jpeg or webp)
 ├── validator/           (optional — interactive problems)
 │   └── validator.py
 ├── interaction/         (optional — interactive problems)
@@ -60,7 +60,7 @@
 ├── problem.json                    ← required
 ├── statement.pdf or statement.md   ← one required
 ├── editorial.md                    (optional — full packages only)
-├── image.png                       (optional)
+├── image.&lt;ext&gt;                     (optional — gif, png, jpg, jpeg or webp)
 ├── validator/                      (optional — interactive problems)
 │   └── validator.py
 ├── interaction/                    (optional — interactive problems)
@@ -192,7 +192,9 @@ empty for an interactive problem.
         Keyed by language id; each value overrides the problem-level limits for that language.
         The three limits are required; <code>output_limit_in_bytes</code> may be omitted or
         <code>null</code>, meaning the language inherits the problem's own limit, and an omitted
-        <code>repetitions</code> takes the language's default.
+        <code>repetitions</code> takes the language's default. <code>time_limit_ms</code> is the
+        limit for <strong>one run</strong> of a test case, so the case's budget is that value times
+        <code>repetitions</code>.
     </p>
     <pre class="{{ pre_class }}">"language_limits": {
   "python3": {
@@ -206,11 +208,26 @@ empty for an interactive problem.
 {% endif %}
 <h3 class="h6 text-uppercase text-muted mb-2">Format version and validation strategy</h3>
 <p class="text-muted small mb-2">
-    Exports write <code>format_version: 2</code>, which states the problem's validation strategy
-    explicitly in <code>validator_type</code> instead of leaving it to be guessed from whether a
-    validator happens to be declared.
+    Exports write <code>format_version: 4</code>. Versions 1, 2 and 3 still import; any other value
+    is refused before the rest of the package is read.
 </p>
 <ul class="small mb-3">
+    <li>
+        <strong>Version 4 adds <code>collection</code>.</strong> The slug of the single Arena
+        collection the problem is filed under. Earlier versions do not carry the key, which reads as
+        unfiled.
+    </li>
+    <li>
+        <strong>Version 3 makes per-language time limits per run.</strong>
+        <code>language_limits[].time_limit_ms</code> is the limit for one run of a test case; in
+        versions 1 and 2 it was the budget shared by all of the case's repetitions, so those values
+        are divided by the repetition count (rounding up) on import.
+    </li>
+    <li>
+        <strong>Version 2 adds <code>validator_type</code>.</strong> It states the problem's
+        validation strategy explicitly instead of leaving it to be guessed from whether a validator
+        happens to be declared.
+    </li>
     <li>
         <strong>Version 1 packages still import.</strong> A missing <code>format_version</code> also
         means version 1. Such a package carries no strategy, so it is read the only way it can be:
@@ -218,14 +235,14 @@ empty for an interactive problem.
         <code>validator_type</code> key in a version-1 package is ignored.
     </li>
     <li>
-        <strong>Version 2 must be self-consistent.</strong> <code>"standard"</code> requires
+        <strong>Versions 2 to 4 must be self-consistent.</strong> <code>"standard"</code> requires
         <code>"custom_validator": null</code> and no <code>validator/</code> members;
         <code>"interactive"</code> requires a <code>custom_validator</code>. A package that
         contradicts itself is refused before anything is stored.
     </li>
     <li>
-        <strong>Editorial is an additive version-2 field.</strong> Older readers ignore the unknown
-        property and safe member; no new format version is required.
+        <strong>Editorial is an additive field.</strong> Older readers ignore the unknown property
+        and safe member, so it needed no format version of its own.
     </li>
     <li>
         <strong><code>"checker"</code> is reserved and rejected.</strong> Output checker validation is
@@ -304,6 +321,10 @@ empty for an interactive problem.
             Categories are linked only when they already exist (matched by name or slug); unknown categories are dropped with a warning.
         </li>
         <li>
+            <code>collection</code> files the problem under one existing collection (matched by slug or
+            name). An unknown collection is dropped with a warning and the problem is left unfiled.
+        </li>
+        <li>
             A non-empty <code>author</code> is preserved. If omitted, you are recorded as both owner and author.
         </li>
         <li>
@@ -313,8 +334,8 @@ empty for an interactive problem.
             statement too short to detect is left unset for you to pick.
         </li>
         <li>
-            Contest-only fields (<code>color</code>, <code>language_limits</code>) are read and re-exported,
-            but Arena has nowhere to store them.
+            Contest-only fields (<code>color</code>, <code>language_limits</code>) are read, but Arena
+            has nowhere to store them and exports them empty.
         </li>
     {% else %}
         <li>Categories are matched by name and created on the fly when they do not exist yet.</li>
@@ -324,8 +345,9 @@ empty for an interactive problem.
         </li>
         <li>
             Arena-only fields (<code>source</code>, <code>license</code>, <code>statement_language</code>,
-            <code>hide_author_show_source</code>) are read and re-exported, but Contest has nowhere to
-            store them.
+            <code>hide_author_show_source</code>, <code>expected_difficulty</code>,
+            <code>collection</code>) are read, but Contest has nowhere to store them and exports them
+            empty.
         </li>
     {% endif %}
 </ul>

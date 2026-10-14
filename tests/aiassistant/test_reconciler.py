@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -15,7 +15,7 @@ import pytest
 import valkey.asyncio as aivalkey
 
 from aiassistant.reconciler import _reconcile_once
-from shared.db_schema import arena_ai_batch_jobs
+from shared.db_schema import arena_ai_batch_jobs, arena_ai_review_requests
 from shared.queue_schema import ArenaAIReviewJob
 from shared.services.valkey_service import ValkeyRuntime
 from shared.services.valkey_service.constants import QUEUE_AI_REVIEW_PENDING_KEY
@@ -56,13 +56,30 @@ async def _seed_stuck(engine: object, suffix: str) -> str:
     )
 
 
+async def _requests_for(engine: object, submission_id: str) -> list[dict]:  # type: ignore[type-arg]
+    """Return every review request row of a submission."""
+    import sqlalchemy as sa
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+    db_engine: AsyncEngine = engine  # type: ignore[assignment]
+    async with db_engine.connect() as conn:
+        rows = (
+            (
+                await conn.execute(
+                    sa.select(arena_ai_review_requests).where(arena_ai_review_requests.c.submission_id == submission_id)
+                )
+            )
+            .mappings()
+            .all()
+        )
+    return [dict(r) for r in rows]
+
+
 @pytest.mark.asyncio
-async def test_reconciler_reenqueues_lost_job(engine: object, valkey_client: aivalkey.Valkey) -> None:
-    """A flagged submission with no queue presence is re-enqueued with the platform key."""
+async def test_reconciler_adopts_and_reenqueues_lost_legacy_job(engine: object, valkey_client: aivalkey.Valkey) -> None:
+    """A legacy flagged submission is adopted once and re-enqueued by request id, platform key."""
     submission_id = await _seed_stuck(engine, "lost")
     runtime = _runtime_from_client(valkey_client)
-
-    assert submission_id not in await _pending(valkey_client)
 
     await _reconcile_once(
         engine=engine,  # type: ignore[arg-type]
@@ -72,11 +89,75 @@ async def test_reconciler_reenqueues_lost_job(engine: object, valkey_client: aiv
         batch_size=100,
     )
 
-    assert submission_id in await _pending(valkey_client)
-    job_hash = await get_ai_review_job_hash(runtime, submission_id)
+    requests = await _requests_for(engine, submission_id)
+    assert len(requests) == 1
+    request = requests[0]
+    assert request["adopted_legacy"] is True
+    assert request["key_source"] == "platform"
+    assert request["mode"] == "batch"
+    assert request["credits_charged"] == 0  # no consumption row seeded: nothing is invented
+
+    pending = await _pending(valkey_client)
+    assert pending == [request["id"]]
+    job_hash = await get_ai_review_job_hash(runtime, request["id"])
     assert job_hash is not None
-    # The seeded user has no personal API key, so the platform (batch) path is chosen.
+    assert job_hash["submission_id"] == submission_id
+    assert job_hash["request_id"] == request["id"]
     assert job_hash["use_platform_key"] == "true"
+
+    # A second sweep neither adopts again nor enqueues a duplicate.
+    await _reconcile_once(
+        engine=engine,  # type: ignore[arg-type]
+        valkey_runtime=runtime,
+        logger=_LOGGER,
+        grace_s=_NO_GRACE,
+        batch_size=100,
+    )
+    assert len(await _requests_for(engine, submission_id)) == 1
+    assert await _pending(valkey_client) == [request["id"]]
+
+
+@pytest.mark.asyncio
+async def test_reconciler_keeps_frozen_key_origin_after_profile_change(
+    engine: object, valkey_client: aivalkey.Valkey
+) -> None:
+    """A credit-paid request keeps the platform key even if the owner added a personal key."""
+    import sqlalchemy as sa
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+    submission_id = await _seed_stuck(engine, "frozen")
+    db_engine: AsyncEngine = engine  # type: ignore[assignment]
+    request_id = str(uuid.uuid4())
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            arena_ai_review_requests.insert().values(
+                id=request_id,
+                submission_id=submission_id,
+                user_id="user-recon-frozen",
+                mode="online",
+                key_source="platform",
+                credits_charged=2,
+            )
+        )
+        # The owner registers a personal key after paying with credits.
+        await conn.execute(
+            sa.text("UPDATE arena_users SET _ai_api_key = 'raw-ciphertext' WHERE id = 'user-recon-frozen'")
+        )
+    runtime = _runtime_from_client(valkey_client)
+
+    await _reconcile_once(
+        engine=engine,  # type: ignore[arg-type]
+        valkey_runtime=runtime,
+        logger=_LOGGER,
+        grace_s=_NO_GRACE,
+        batch_size=100,
+    )
+
+    assert await _pending(valkey_client) == [request_id]
+    job_hash = await get_ai_review_job_hash(runtime, request_id)
+    assert job_hash is not None
+    assert job_hash["use_platform_key"] == "true"
+    assert job_hash["request_id"] == request_id
 
 
 @pytest.mark.asyncio

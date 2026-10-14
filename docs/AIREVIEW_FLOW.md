@@ -46,14 +46,17 @@ Arena user
     ▼
 arena (FastAPI)
     │
-    ├── credit gate:
-    │     user.ai_api_key set?  → use_platform_key=False  (no credit consumed)
-    │     ai_backend_credits≥1? → use_platform_key=True   (consume one credit atomically, in arena_user_ai_credits)
-    │     else                  → 303 redirect with flash error (no enqueue)
+    ├── credit gate (form field `mode`: `batch` default, or `online`):
+    │     user.ai_api_key set?  → key_source=user, online, 0 credits (`mode` ignored)
+    │     mode=batch, credits≥1 → key_source=platform, batch, 1 credit
+    │     mode=online, credits≥NOCA_ARENA_AI_ONLINE_REVIEW_CREDIT_COST
+    │                           → key_source=platform, online, that many credits
+    │     else                  → 303 redirect with flash error (nothing written)
     │
-    ├── sets submit_to_ai=True in arena_submissions
-    ├── writes job hash (including use_platform_key) to ai:job:{submission_id}
-    └── LPUSH submission_id → ai:queue:pending
+    ├── one transaction: INSERT arena_ai_review_requests (mode, key_source, credits_charged),
+    │   debit credits + `consumption` row linked to the request, submit_to_ai=True
+    ├── writes job hash (including request_id) to ai:job:{request_id}
+    └── LPUSH request_id → ai:queue:pending
                 │
                 ▼
            Valkey: ai:queue:pending (LIST)
@@ -63,10 +66,11 @@ arena (FastAPI)
     ▼
 aiassistant worker (dequeue loop)
     │
-    ├── reads use_platform_key from ai:job:{submission_id} hash (decision frozen at request time)
-    │       use_platform_key=False → Online path (Responses API, sync) ──► result stored immediately
-    │       use_platform_key=True  → Batch path: stage row, then windowed ──► poller stores result later
-    │                                  batch flush + poll (async)
+    ├── reads mode and key_source from the arena_ai_review_requests row (never from the job hash
+    │   or the user's current profile)
+    │       user key, or platform + online → Online path (Responses API, sync) ──► stored immediately
+    │       platform + batch               → Batch path: stage row, then windowed ──► poller stores
+    │                                          result later (flush + poll, async)
     │
     ▼
 arena_submission_ai_reviews (PostgreSQL)
@@ -82,14 +86,14 @@ arena (FastAPI) displays review on submission detail page
 
 | Component | Location | Responsibility |
 |-----------|----------|---------------|
-| Arena HTTP layer | `arena/routes/submissions.py` → `arena/services/ai_review_request_service.py` | Accepts the review request, counts it against the per-user window (`NOCA_ARENA_AI_REVIEW_RATE_LIMIT_*`) before any lookup, locks the submission row (`SELECT … FOR UPDATE`), enforces the credit gate, consumes one `ai_backend_credits` when using the platform key, sets `submit_to_ai`, commits, then enqueues **one** job with frozen `use_platform_key`. A request on an already-flagged submission answers the pending state and enqueues nothing |
-| Arena admin requeue | `arena/routes/admin_dashboard_ai_usage.py` → `arena/services/admin_ai_requeue_service.py` | Second entry point into the pipeline. An admin requeues a `failed`/`expired` batch job from `/admin/dashboard/ai-usage`: re-checks eligibility under a submission row lock, grants the owner one admin-attributed credit and consumes it, sets `submit_to_ai`, commits, then enqueues one job with `use_platform_key` frozen `True` on the published job (the reconciler's recovery path still re-derives it). Works because the dequeue loop deletes a spent terminal batch row |
-| Valkey queue | `ai:queue:pending` LIST | Holds pending `submission_id` strings |
+| Arena HTTP layer | `arena/routes/submissions.py` → `arena/services/ai_review_request_service.py` | Accepts the review request, counts it against the per-user window (`NOCA_ARENA_AI_REVIEW_RATE_LIMIT_*`) before any lookup, locks the submission row (`SELECT … FOR UPDATE`), enforces the credit gate, creates the `arena_ai_review_requests` row (mode, key origin, credits charged), debits the credits of the chosen mode (1 for batch, `NOCA_ARENA_AI_ONLINE_REVIEW_CREDIT_COST` for immediate) when using the platform key, sets `submit_to_ai`, commits, then enqueues **one** job keyed by the request id. A request on an already-flagged submission answers the pending state and enqueues nothing |
+| Arena admin requeue | `arena/routes/admin_dashboard_ai_usage.py` → `arena/services/admin_ai_requeue_service.py` | Second entry point into the pipeline. An admin requeues a submission whose newest request is `failed`/`expired` (any mode; old history without a request falls back to a `failed`/`expired` batch row) from `/admin/dashboard/ai-usage`: re-checks eligibility under a submission row lock, creates a **new `batch` request** (origin `admin_requeue`, platform key, 1 credit), grants the owner one admin-attributed credit and consumes it (both linked to the new request), sets `submit_to_ai`, commits, then enqueues one job keyed by the request id. Recovery rebuilds the job from the request, so the frozen key origin survives. Works because the dequeue loop deletes a spent terminal batch row |
+| Valkey queue | `ai:queue:pending` LIST | Holds pending queue ids: the request id, or the submission id for jobs queued before request records existed |
 | Valkey inflight | `ai:queue:inflight` LIST + `ai:queue:inflight:times` ZSET | Tracks jobs being processed; used by the reaper |
-| Valkey job hash | `ai:job:{submission_id}` HASH | Stores recovery metadata while the Valkey job is active; terminal cleanup deletes it |
+| Valkey job hash | `ai:job:{queue id}` HASH | Stores recovery metadata while the Valkey job is active; terminal cleanup deletes it |
 | `aiassistant` worker — dequeue loop | `aiassistant/worker.py` | Dequeues jobs, dispatches to online or batch path |
 | `aiassistant` worker — reaper loop | `aiassistant/reaper.py` | Recovers stale inflight jobs |
-| `aiassistant` worker — reconciler loop | `aiassistant/reconciler.py` | The **only** recovery path for jobs lost between the request route's DB commit and Valkey enqueue; re-enqueues them after the grace window with `use_platform_key` frozen from the user's key state in the database |
+| `aiassistant` worker — reconciler loop | `aiassistant/reconciler.py` | The **only** recovery path for jobs lost between the request route's DB commit and Valkey enqueue; re-enqueues them after the grace window from the pending **requests** (key origin and mode read from the request row); it also adopts legacy flagged submissions that have no request |
 | `aiassistant` worker — batch flusher loop | `aiassistant/batch_flusher.py` | Collects `staged` rows and submits them as one windowed multi-item OpenAI batch |
 | `aiassistant` worker — batch poller | `aiassistant/batch_poller.py` | Polls OpenAI for completed batches, stores results |
 | Online reviewer | `aiassistant/reviewer.py` | Synchronous OpenAI Responses API call |
@@ -104,10 +108,10 @@ arena (FastAPI) displays review on submission detail page
 
 | Key | Type | Purpose |
 |-----|------|---------|
-| `ai:queue:pending` | LIST (LPUSH enqueue; Lua RPOP → LPUSH dequeue) | FIFO queue of `submission_id` strings awaiting processing |
-| `ai:queue:inflight` | LIST | `submission_id` strings currently being processed by the worker |
+| `ai:queue:pending` | LIST (LPUSH enqueue; Lua RPOP → LPUSH dequeue) | FIFO queue of request ids (submission ids for legacy jobs) awaiting processing |
+| `ai:queue:inflight` | LIST | Queue ids currently being processed by the worker |
 | `ai:queue:inflight:times` | ZSET (score = epoch seconds) | Dispatch timestamps; used by the reaper to detect stale jobs |
-| `ai:job:{submission_id}` | HASH | `submission_id`, `user_id`, `problem_id`, `language_id`, `use_platform_key`, `requeue_count`, `job_kind` |
+| `ai:job:{queue id}` | HASH | `submission_id`, `request_id`, `user_id`, `problem_id`, `language_id`, `use_platform_key` (hint only), `requeue_count`, `job_kind` |
 | `ai:batch:turnaround:stats` | STRING (JSON) | Statistics for the 100 most recent successful platform-key reviews |
 
 The atomic dequeue uses a Lua script that `RPOP`s the item from
@@ -122,12 +126,77 @@ command.
 
 | Table | Relevant columns | Purpose |
 |-------|-----------------|---------|
-| `arena_submissions` | `submit_to_ai` (bool) | Set to `True` when a review is requested; cleared on failure so the user can retry |
+| `arena_ai_review_requests` | `submission_id`, `user_id`, `mode`, `key_source`, `origin`, `credits_charged`, `status`, `failure_reason`, `processing_attempts`, `batch_send_attempts`, `adopted_legacy` | One row per request; freezes mode, key origin and charge. At most one `pending` per submission (partial unique index) |
+| `arena_submissions` | `submit_to_ai` (bool) | Derived indicator: set when a request is created, cleared in the transaction that ends it |
 | `arena_submission_ai_reviews` | `submission_id`, `ai_response`, `ai_response_at`, `_ai_review_cost`, `used_platform_key` | Stores the completed review result |
-| `arena_ai_batch_jobs` | `submission_id`, `openai_batch_id`, `local_status`, `openai_status`, `input_file_id`, `code_file_id`, `statement_file_id`, `error_file_id`, `last_error`, `request_counts_*`, `last_polled_at`, `submitted_at`, `completed_at` | Durable state machine for batch-path jobs (`submitted_at` drives stale detection) |
+| `arena_ai_batch_jobs` | `submission_id`, `request_id`, `openai_batch_id`, `local_status`, `openai_status`, `input_file_id`, `code_file_id`, `statement_file_id`, `error_file_id`, `last_error`, `request_counts_*`, `last_polled_at`, `submitted_at`, `completed_at` | Durable state machine for batch-path jobs (`submitted_at` drives stale detection) |
 | `arena_notifications` | `notification_kind`, `source_ref`, `message` | `AI_REVIEW_COMPLETED` or `AI_REVIEW_FAILED` notification row |
-| `arena_ai_credit_transactions` | `amount`, `transaction_type`, `submission_id`, `admin_id` | One `consumption` per platform-key request and one `refund` on failure. An admin requeue additionally writes an admin-attributed `topup` immediately before its `consumption`, so the owner's balance is unchanged at requeue time |
+| `arena_ai_credit_transactions` | `amount`, `transaction_type`, `submission_id`, `request_id`, `admin_id` | One `consumption` per platform-key request (1 credit in batch, the configured cost online) and at most one `refund` per request (unique index) of the credits it charged. An admin requeue additionally writes an admin-attributed `topup` immediately before its `consumption`, so the owner's balance is unchanged at requeue time |
 | `security_events` | `event_type`, `actor_user_id`, `metadata` | Stores `ai_response_redacted` audit rows when output guardrails suppress code-like content |
+
+### 4.1 Review requests (issue #298)
+
+Every request has a record in `arena_ai_review_requests`. It freezes, at request
+time, the delivery `mode` (`batch`/`online`), the `key_source` (`platform`/`user`)
+and `credits_charged`; recovery, refunds, the admin history and the requeue read
+it instead of the user profile, so a personal key added later is never used for a
+credit-paid request and the reverse.
+
+**Single terminal transition.** `aiassistant/request_lifecycle.py` is the only
+code that ends a request. `complete_request` / `fail_request` run a conditional
+`pending → completed|failed|expired` update first and perform their effects
+(review row, refund of `credits_charged` linked to the request, notification,
+`submit_to_ai` clear, closing a still-`staged` batch row) only in the transaction
+where that update took effect. Duplicated or concurrent events — a failure
+delivered twice, success racing failure, a late event of an old request — find
+the request terminal and do nothing.
+
+**Queue isolation.** The queue item and hash key are the request id, so two
+requests of one submission never share Valkey state; cleanup, inflight removal
+and requeue of one cannot touch the other. Legacy jobs keep the submission id and
+no `request_id`.
+
+**Adoption of legacy state.** A job without `request_id`, a flagged submission
+without a pending request, or a staged/submitted/polling batch row with a NULL
+`request_id` is adopted once, under the user then submission locks, into a
+request with `adopted_legacy=true`. Adoption never debits: an unrefunded, unlinked
+`consumption` is linked to the request and defines `credits_charged`; without one
+the request records 0 credits (logged) and no refund can be invented. Mode is
+`batch` for platform, `online` for user key; the key origin comes from the job
+hint, then from evidence (active batch row, unrefunded consumption), and only
+then from the profile. A legacy event never binds a request that is not itself
+adopted.
+
+**Batch event identity.** An OpenAI result or failure names a batch, and only the
+`arena_ai_batch_jobs` row submitted in *that* batch may receive it (looked up by
+`submission_id` + `openai_batch_id`; the stale-expiry claim is filtered the same
+way). Once a re-request has replaced the row, a delayed event of the old batch
+finds no row and is dropped, so it can neither complete nor fail the newer
+request. Legacy rows are adopted *before* the poller changes their status, and
+the handlers link the original row to the request, so `request_id` is never left
+NULL on a row that went terminal. The reconciler treats a job carried under the
+submission id as the presence of an adopted legacy request.
+
+**Durable attempt budget.** `processing_attempts` is incremented atomically before
+each processing attempt, bounded by `1 + NOCA_AI_MAX_REQUEUE_COUNT` (four with
+the default). The fourth attempt may still succeed; if it fails recoverably — or
+crashes and the reaper finds the budget spent — the request fails with a refund.
+`batch_send_attempts` is a separate counter for batch preparation/send while
+`staged` with the same bound; losing Valkey or restarting the worker resets
+neither. Recoverable failures while preparing submission data, uploading files,
+or creating the batch keep requests staged only while attempts remain. Failure
+on the last attempt ends the affected requests with a refund and notification
+in the same cycle.
+
+**OpenAI error classification** (online path and batch send):
+
+| Error | Outcome |
+|-------|---------|
+| `AuthenticationError`, `PermissionDeniedError` | Terminal at once. Platform key: failure + refund, logged as an operational error. Personal key: failure, no refund, key-invalid notification |
+| `BadRequestError`, `NotFoundError`, `UnprocessableEntityError` | Terminal at once (a retry cannot succeed); failure + refund |
+| Rate limit, timeout, connection, 5xx, anything else | Recoverable: retried (reaper / next flush window) until the attempt budget is spent, then failure + refund |
+| Platform key not configured | Terminal failure + refund, both modes (also for `staged` rows in the flusher) |
+| Personal key removed after the request | Terminal failure, 0 credits, key notification |
 
 ---
 

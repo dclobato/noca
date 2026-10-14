@@ -263,7 +263,7 @@ Import / export / serve routes (`contest_admin_problem_io.py`):
 |---|---|---|---|
 | `GET /c/{slug}/admin/problems/import` | `import_problem_form` | `slug=` | `contest_admin_problem_io.py` |
 | `GET /c/{slug}/admin/problems/import/sample` | `download_sample_problem_package` | `slug=` | `contest_admin_problem_io.py` |
-| `POST /c/{slug}/admin/problems/import` | `import_problem_submit` | `slug=` | `contest_admin_problem_io.py` |
+| `POST /c/{slug}/admin/problems/import` | `import_problem_submit` | `slug=`; Form: `zip_file` (file); with `X-Requested-With: XMLHttpRequest` + `Accept: application/json` answers JSON `200`/`422`/`413` instead of 303 + flash | `contest_admin_problem_io.py` |
 | `GET /c/{slug}/admin/problems/{problem_id}/statement` | `problem_statement` | `slug=`, `problem_id=` | `contest_admin_problem_io.py` |
 | `GET /c/{slug}/admin/problems/{problem_id}/export` | `export_problem` | `slug=`, `problem_id=` | `contest_admin_problem_io.py` |
 

@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -7,8 +7,9 @@
 """ORM model for Arena AI credit transaction history.
 
 Each row records one credit event: a top-up by an admin, a single-credit
-consumption triggered by an AI review request, or a refund when a
-platform-funded batch review is locally expired without ever completing.
+consumption triggered by an AI review request (one credit for a batch review,
+the configured online cost for an immediate one), or a refund of the credits
+charged by a request that ended in failure.
 """
 
 from __future__ import annotations
@@ -34,10 +35,11 @@ class ArenaAiCreditTransaction(ArenaBase):
     Attributes:
         id: UUID string primary key.
         user_id: FK to arena_users — the user whose balance changed.
-        amount: Credit delta (positive for top-up and refund, -1 for consumption).
+        amount: Credit delta (positive for top-up and refund, negative for consumption).
         balance_after: Snapshot of ai_backend_credits after this transaction.
         transaction_type: 'topup', 'consumption', or 'refund'.
         submission_id: FK to arena_submissions; set for consumption and refund rows.
+        request_id: FK to arena_ai_review_requests; the request that originated the row.
         admin_id: FK to arena_users (admin); set only for top-up rows.
         created_at: UTC timestamp of the event.
         user: Relationship to the target ArenaUser.
@@ -53,6 +55,7 @@ class ArenaAiCreditTransaction(ArenaBase):
     balance_after: Mapped[int]
     transaction_type: Mapped[str]
     submission_id: Mapped[str | None]
+    request_id: Mapped[str | None]
     admin_id: Mapped[str | None]
     created_at: Mapped[datetime]
 

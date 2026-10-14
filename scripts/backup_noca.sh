@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -261,7 +261,7 @@ trap cleanup EXIT INT TERM HUP
 
 ensure_restic_repository
 
-for service in web arena autojudge rating aiassistant mailer renderer healthmonitor; do
+for service in web arena autojudge rating aiassistant mailer renderer similarity healthmonitor; do
     for running_service in "${RUNNING_SERVICES[@]}"; do
         if [[ "$running_service" == "$service" ]]; then
             STOPPED_SERVICES+=("$service")

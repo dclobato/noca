@@ -152,7 +152,7 @@ async def create_arena_submission(
     ):
         raise ArenaSubmissionServiceError("This problem only accepts submissions through an existing assignment.")
     if problem_set_id is not None:
-        await _validate_problem_set_tie(session, user_id, problem_id, problem_set_id, now)
+        await _validate_problem_set_tie(session, user_id, problem_id, problem_set_id)
     await _validate_problem_language_and_cases(session, problem_id, language_id)
     first_attempt = await _is_first_attempt(session, user_id, problem_id)
     is_rating_participant = await _counts_as_rating_attempt(session, user_id, problem_id)
@@ -253,22 +253,33 @@ async def _validate_problem_set_tie(
     user_id: str,
     problem_id: str,
     problem_set_id: str,
-    now: datetime,
 ) -> None:
     """Validate that the user may tie this submission to the given problem set.
 
     The set must currently accept submissions (``starts_on <= now <= deadline``),
     contain the problem, and the user must be an active member of the set's class.
 
+    The set row lock is the closure barrier. The snapshot writer freezes a set
+    under that same lock, so acceptance is decided only after it is held: the
+    row is re-read, a frozen set is refused whatever its dates say, and the
+    clock is read again rather than trusted from before the wait. A tied
+    submission therefore either commits before the freeze, and is part of the
+    snapshot and of the similarity analysis, or is refused. Without this a
+    request that began before the deadline and waited on a lock could add a
+    submission to a closure that was already recorded.
+
     Raises:
         ArenaSubmissionServiceError: When any of those conditions does not hold.
     """
     problem_set = await session.scalar(
-        select(ArenaProblemSet).where(ArenaProblemSet.id == problem_set_id).with_for_update()
+        select(ArenaProblemSet)
+        .where(ArenaProblemSet.id == problem_set_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if problem_set is None:
         raise ArenaSubmissionServiceError("Problem set not found.")
-    if not _is_accepting(problem_set, now):
+    if problem_set.membership_frozen_at is not None or not _is_accepting(problem_set, datetime.now(UTC)):
         raise ArenaSubmissionServiceError("This problem set is not accepting submissions.")
     in_set = await session.scalar(
         select(_arena_problem_set_problems.c.problem_id).where(

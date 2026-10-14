@@ -7,6 +7,7 @@ Este documento descreve padrões de UI e boilerplates reutilizáveis usados no p
 - [Admin List Page](#admin-list-page)
 - [Paginação](#paginação)
 - [Linhas de tabela clicáveis](#linhas-de-tabela-clicáveis)
+- [Formulário de importação com progresso (`data-import-progress`)](#formulário-de-importação-com-progresso-data-import-progress)
 - [Página de gerenciamento em abas (`tab=`)](#página-de-gerenciamento-em-abas-tab)
 - [Card de ação no dashboard (POST)](#card-de-ação-no-dashboard-post)
 - [Coluna de Tabela Ordenável (sort_by)](#coluna-de-tabela-ordenável-sort_by)
@@ -334,6 +335,155 @@ Siga estas regras para manter a navegação previsível e acessível:
 - `arena/template/problems/problem_list.html`
 - `arena/template/classes/registered.html`
 - `arena/template/ranking/users.html`
+
+---
+
+## Formulário de importação com progresso (`data-import-progress`)
+
+Use este padrão quando um formulário envia um arquivo grande cujo
+processamento leva tempo — hoje a importação de pacote de problema (ZIP) nas
+duas portas. O envio acontece via `XMLHttpRequest`, a única API do navegador
+com progresso real de upload: uma barra mostra a porcentagem durante o upload
+e um spinner marca o processamento no servidor; um erro volta como alerta
+inline com o formulário pronto para nova tentativa, e um botão **Cancel
+upload** interrompe o envio enquanto ele está em andamento. Sem JavaScript, o mesmo
+formulário posta nativamente e o servidor responde com o redirect 303 + flash
+de sempre — a marcação nunca pode quebrar esse fluxo.
+
+### Uso
+
+Marque o `<form>` com `data-import-progress`, aponte a região de status pelo
+id em `data-import-progress-region` e declare os rótulos `data-label-*` (o
+script tem defaults em inglês para todos eles):
+
+```jinja2
+<form method="post"
+      action="{{ request.url_for("arena_admin_problem_import_submit") }}"
+      enctype="multipart/form-data"
+      data-import-progress
+      data-import-progress-region="import-progress-region"
+      data-label-uploading="Uploading… {percent}%"
+      data-label-processing="Processing and validating the package…"
+      data-label-network-error="The upload could not reach the server. Check your connection and try again."
+      data-label-generic-error="The import could not be completed. Reload the page and try again."
+      data-label-too-large="The package is too large for this upload path. The application accepts up to 256 MiB, but a proxy between you and the server may enforce a smaller limit."
+      data-label-cancel="Cancel upload"
+      data-label-cancelled="Upload cancelled.">
+```
+
+A região de status fica **fora do form**, imediatamente após ele e dentro do
+mesmo card, oculta com `hidden` até a primeira tentativa. Ela não pode ficar
+dentro do form: o form inteiro recebe `aria-busy="true"` durante o envio e,
+pela spec WAI-ARIA, tecnologias assistivas podem adiar os anúncios de uma
+live region dentro de um ancestral ocupado até o fim do busy — exatamente
+quando eles já não importam. O form a referencia pelo id:
+
+```jinja2
+<div class="mt-3"
+     id="import-progress-region"
+     data-import-progress-status
+     hidden>
+    <div class="d-flex align-items-center gap-2 mb-1">
+        <div class="progress flex-grow-1" data-import-progress-bar-wrap>
+            <div class="progress-bar progress-bar-striped progress-bar-animated"
+                 role="progressbar"
+                 aria-label="Package upload progress"
+                 aria-valuemin="0"
+                 aria-valuemax="100"
+                 aria-valuenow="0"
+                 data-import-progress-bar></div>
+        </div>
+        <div class="spinner-border spinner-border-sm d-none"
+             aria-hidden="true"
+             data-import-progress-spinner></div>
+        <button type="button"
+                class="btn btn-secondary btn-sm"
+                data-import-progress-cancel
+                hidden>Cancel upload</button>
+    </div>
+    <p class="small text-muted mb-0"
+       role="status"
+       aria-live="polite"
+       data-import-progress-status-text></p>
+    <div class="mt-2" data-import-progress-alert hidden></div>
+</div>
+```
+
+Carregue o script compartilhado `shared/static/js/problem-import-progress.js`
+no bloco `extra_script`:
+
+```jinja2
+{% block extra_script %}
+    <script src="{{ request.url_for('static_shared_js', path='problem-import-progress.js') }}?v={{ app_version }}"
+            defer></script>
+{% endblock %}
+```
+
+### Contrato com o servidor
+
+O pedido sai como `POST` multipart (`new FormData(form)`) para o `action` do
+form, com os headers `X-Requested-With: XMLHttpRequest` e
+`Accept: application/json`. As respostas possíveis:
+
+| Resposta | Efeito no cliente |
+|---|---|
+| `200 {"ok": true, "redirect_to": "<url>"}` | Navega para `redirect_to`. |
+| `422 {"ok": false, "errors": [...]}` | Alerta `alert alert-danger` inline, form reativado, foco no alerta. |
+| `413 {"ok": false, "errors": [...]}` | Idem; um 413 **não-JSON** (página HTML de proxy de borda, cujo teto não é o da aplicação) mostra `data-label-too-large`, que cita os 256 MiB da aplicação e avisa que um proxy no caminho pode impor limite menor. |
+| Falha de rede ou abort não solicitado | `data-label-network-error`. |
+| Qualquer outra resposta não-JSON (login, erro HTML) | `data-label-generic-error`. |
+
+### Cancelamento
+
+O botão `data-import-progress-cancel` (`type="button"`, rótulo de
+`data-label-cancel`) só aparece durante o upload. Ao terminar o envio
+(`upload.onload`), o botão é ocultado e seu listener é removido. O formulário
+continua bloqueado até a resposta do servidor: abortar o XHR nessa etapa não
+interromperia a importação e permitir outra tentativa poderia criar problemas
+duplicados. Se o botão estava com foco, o foco passa para o texto de
+processamento.
+
+Durante o envio, o clique chama `xhr.abort()` com uma marca de cancelamento:
+em vez do alerta de erro de rede, o form é restaurado reutilizável e a
+região mostra o estado `data-label-cancelled` ("Upload cancelled.") como
+texto de status — um cancelamento pedido pelo usuário não é um erro a
+reportar. O foco volta ao campo de arquivo, de onde a próxima tentativa
+começa.
+
+Durante a tentativa, o formulário fica oculto: o campo de arquivo e o botão
+**Import** dão lugar ao progresso e ao botão **Cancel upload**. O arquivo
+selecionado é preservado. Em caso de erro ou cancelamento, ou ao voltar pelo
+bfcache, o formulário reaparece. Se o foco estava no formulário ao iniciar o
+envio, ele passa para **Cancel upload**.
+
+### Regras
+
+- O listener fica no evento `submit` — nunca no clique do botão — para que a
+  validação nativa do `required` rode antes de qualquer envio.
+- O script é agnóstico ao nome do campo de arquivo (`package` na Arena,
+  `zip_file` no Web): ele usa o `input[type=file]` do próprio form via
+  `FormData`.
+- A porcentagem nunca é inventada: ela só aparece quando
+  `progress.lengthComputable`; durante o processamento no servidor mostra-se
+  apenas o spinner indeterminado, sem número.
+- Não carregue o script duas vezes nem registre outro listener `submit` para
+  o mesmo form. O estado busy é responsabilidade deste script; ele chama
+  `preventDefault()` e coexiste com `submit-once.js`, que respeita
+  `event.defaultPrevented`.
+- Ao desabilitar os submits no envio, o script marca cada um com
+  `data-import-progress-disabled` e só reabilita os marcados — nem o erro nem
+  o `pageshow` (bfcache) tocam em controles que já vinham `disabled` do
+  servidor (contest não editável).
+- Um form cujos controles já vêm `disabled` não é tocado: sem evento de
+  submit, o script não faz nada.
+- A região de status usa apenas classes Bootstrap existentes; a largura da
+  barra é escrita pelo script, nunca como estilo inline na marcação.
+
+**Referências reais:**
+
+- `shared/static/js/problem-import-progress.js`
+- `arena/template/admin/problem_import.html`
+- `web/template/admin/problems/import.html`
 
 ---
 
@@ -2205,6 +2355,25 @@ Regras:
   link, porque a página é fechada para eles.
 
 ---
+
+## Matriz participante × participante (relatório de similaridade)
+
+Use `shared/static/js/noca-similarity-matrix.js` e `shared/static/css/similarity-matrix.css`.
+
+- A matriz é uma `<table>` real: cada célula comparável é um `<a>` com a nota em texto e
+  `aria-label` com os dois nomes, a nota e a mediana. A cor é só reforço.
+- Só o triângulo inferior (diagonal incluída) é desenhado: a matriz é simétrica, então cada
+  par tem uma única célula e um único link; as células acima da diagonal ficam vazias.
+- Os scores da matriz são links sem sublinhado: cor de texto normal e, em `hover`/`focus-visible`,
+  Dark Arena Green (`--arena-primary-container`), nunca sublinhados (exceção deliberada ao contrato de
+  links da Arena, porque uma grade densa de números sublinhados é ruído).
+- Sem comparação é `n/c` (tracejado), diferente de `0.00`; a diagonal é hachurada e
+  identificada como não comparável. Notas até a mediana ficam neutras.
+- A ordem das linhas/colunas é a devolvida pelo servidor; nomes completos ficam em
+  `title`/`aria-label` dos cabeçalhos numerados, de modo que 35+ participantes cabem.
+- A rolagem fica confinada a `.noca-sim-scroll` e é só horizontal (a matriz nunca tem rolagem vertical);
+  a coluna de nomes fica fixa à esquerda.
+- Nunca insira nomes ou títulos com `innerHTML`; use `textContent`.
 
 ## Identidade visual compartilhada (tokens e tema)
 

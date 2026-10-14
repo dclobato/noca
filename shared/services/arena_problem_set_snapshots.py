@@ -22,6 +22,7 @@ from shared.db_schema.arena import (
     arena_problem_set_user_snapshots,
     arena_problem_sets,
     arena_problems,
+    arena_similarity_runs,
     arena_submission_judgments,
     arena_submissions,
 )
@@ -100,6 +101,9 @@ async def snapshot_problem_set(session: AsyncSession, *, set_id: str, now: datet
     await session.execute(
         arena_problem_sets.update().where(arena_problem_sets.c.id == set_id).values(membership_frozen_at=now)
     )
+    # A similarity run describes the history about to be replaced; its pairs
+    # cascade with it and the set becomes due for a new analysis.
+    await session.execute(delete(arena_similarity_runs).where(arena_similarity_runs.c.problem_set_id == set_id))
     await session.execute(
         delete(arena_problem_set_user_snapshots).where(arena_problem_set_user_snapshots.c.problem_set_id == set_id)
     )

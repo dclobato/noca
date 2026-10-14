@@ -1,6 +1,6 @@
 [project]
 name = "noca-workspace"
-version = "24.0.0"
+version = "24.1.0"
 description = "We took the core principles of BOCA -- the backbone of Brazilian programming marathons -- and rebuilt it for the modern era. NOCA (Next Online Contest Administrator) introduces a streamlined developer experience using Python and FastAPI, providing a modular, Docker-based infrastructure that makes running a contest easier than ever."
 authors = [
     { name = "Daniel Correa Lobato", email = "daniel@lobato.org" }
@@ -12,7 +12,7 @@ requires-python = ">=3.14"
 package = false
 
 [tool.uv.workspace]
-members = ["shared", "web", "arena", "autojudge", "rating", "aiassistant", "healthmonitor", "animator", "mailer", "renderer"]
+members = ["shared", "web", "arena", "autojudge", "rating", "aiassistant", "healthmonitor", "animator", "mailer", "renderer", "similarity"]
 
 [tool.uv.sources]
 noca-shared = { workspace = true }
@@ -25,6 +25,7 @@ noca-healthmonitor = { workspace = true }
 noca-animator = { workspace = true }
 noca-mailer = { workspace = true }
 noca-renderer = { workspace = true }
+noca-similarity = { workspace = true }
 
 [tool.assets]
 vendor_dir = "shared/static/vendor"
@@ -110,7 +111,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["web", "shared", "autojudge", "arena", "rating", "aiassistant", "healthmonitor", "animator", "mailer"]
+known-first-party = ["web", "shared", "autojudge", "arena", "rating", "aiassistant", "healthmonitor", "animator", "mailer", "similarity"]
 
 [tool.mypy]
 python_version = "3.14"

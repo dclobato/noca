@@ -130,6 +130,8 @@
                                     <span class="avatar-wrapper avatar-wrapper--sm"
                                           data-user-id="{{ current_user.id }}">
                                         <img src="{{ request.url_for('arena_user_avatar_by_id', user_id=current_user.id) }}?v={{ current_user.avatar_revision }}"
+                                             width="32"
+                                             height="32"
                                              alt="{{ current_user.nome }}"
                                              class="arena-avatar"
                                              title="{{ current_user.nome }}">
@@ -255,6 +257,12 @@
                                    class="nav-link nav-link-sub {% block nav_help_languages %}{% endblock %}">
                                     <span>Languages &amp; Verdicts</span>
                                 </a>
+                                {% if current_user and current_user.role.value in ('ARENA_ADMIN', 'ARENA_JUDGE') %}
+                                    <a href="{{ request.url_for("arena_help_similarity") }}"
+                                       class="nav-link nav-link-sub {% block nav_help_similarity %}{% endblock %}">
+                                        <span>Similarity reports</span>
+                                    </a>
+                                {% endif %}
                             </div>
                         {% endif %}
                         <a href="{{ request.url_for("arena_announcement_list") }}"

@@ -863,7 +863,11 @@ async def test_submission_detail_ai_review_modal_shows_projected_credit_balance(
 
     assert resp.status_code == 200
     assert "3 AI review credits" in resp.text
-    assert "2 AI review credits" in resp.text
+    assert "Batch review" in resp.text
+    assert "Balance after review: 2" in " ".join(resp.text.split())
+    assert "Immediate review" in resp.text
+    assert "Balance after review: 1" in " ".join(resp.text.split())
+    assert 'value="batch"' in resp.text
     assert "Confirm review" in resp.text
     assert "disabled" not in _ai_review_confirm_button_tag(resp.text)
 
@@ -905,10 +909,9 @@ async def test_submission_detail_ai_review_modal_shows_turnaround_statistics(
         resp = await client.get(f"/submissions/{sub_id}", follow_redirects=False)
 
     assert resp.status_code == 200
-    assert "Average turnaround for the last 42 reviews:" in resp.text
-    assert "4m08s" in resp.text
-    assert "Median turnaround for the last 42 reviews:" in resp.text
-    assert "3m00s" in resp.text
+    flat = " ".join(resp.text.split())
+    assert "Average turnaround for the last 42 reviews: 4m08s" in flat
+    assert "median: 3m00s" in flat
     assert "Results can take up to 24 hours to appear." in resp.text
 
 

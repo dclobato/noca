@@ -35,6 +35,7 @@ from arena.dependencies.user_read_rate_limit import USER_READ_BUCKET
 from arena.routes import (
     admin_dashboard_security,
     admin_problem_io,
+    problem_sets_evolution,
     problem_sets_full_report,
     problem_sets_report,
     problem_sets_student_feedback,
@@ -49,7 +50,18 @@ _EXPECTED: tuple[tuple[Any, str, Guard], ...] = (
     (problem_sets_full_report.router, "arena_class_full_report", arena_teacher_report_rate_limit),
     (problem_sets_full_report.router, "arena_class_full_report_csv", arena_teacher_report_rate_limit),
     (problem_sets_report.router, "arena_class_problem_set_report", arena_teacher_report_rate_limit),
+    (problem_sets_report.router, "arena_class_problem_set_report_print", arena_teacher_report_rate_limit),
     (problem_sets_report.router, "arena_class_problem_set_report_student", arena_teacher_report_rate_limit),
+    (
+        problem_sets_evolution.router,
+        "arena_class_problem_set_report_student_evolution",
+        arena_teacher_report_rate_limit,
+    ),
+    (
+        problem_sets_evolution.router,
+        "arena_class_problem_set_report_student_evolution_print",
+        arena_teacher_report_rate_limit,
+    ),
     (
         problem_sets_student_feedback.router,
         "arena_class_problem_set_student_feedback_save",

@@ -24,8 +24,8 @@ Purpose:
 Provides:
 
 - `MonitoredService` — frozen dataclass: `worker_class`, `title`, `icon`
-- `MONITORED_SERVICES` — display-ordered tuple covering all eight monitored
-  runtime modules (web, arena, autojudge, rating, aiassistant, animator, mailer, renderer)
+- `MONITORED_SERVICES` — display-ordered tuple covering all nine monitored
+  runtime modules (web, arena, autojudge, rating, aiassistant, animator, mailer, renderer, similarity)
 
 ---
 

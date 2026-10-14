@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -22,7 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import sqlalchemy as sa
 
-from aiassistant import batch_poller, batch_results
+from aiassistant import batch_poller, batch_results, request_lifecycle
 from aiassistant.db.batch_queries import get_pending_batch_jobs, update_batch_job_poll
 from shared.db_schema import (
     arena_ai_batch_jobs,
@@ -119,6 +119,18 @@ async def _seed_submission(
                 source_hash="a" * 64,
                 source_size_bytes=14,
                 submit_to_ai=True,
+            )
+        )
+        # The credit the platform review consumed when it was requested (production
+        # always has this row); adoption links it and refunds exactly what it charged.
+        await conn.execute(
+            arena_ai_credit_transactions.insert().values(
+                id=str(uuid.uuid4()),
+                user_id=user_id,
+                amount=-1,
+                balance_after=0,
+                transaction_type="consumption",
+                submission_id=submission_id,
             )
         )
 
@@ -474,7 +486,7 @@ async def test_rollback_on_refund_failure(engine: object) -> None:
     db_engine: AsyncEngine = engine  # type: ignore[assignment]
     with (
         patch.object(
-            batch_results,
+            request_lifecycle,
             "refund_ai_credit_for_submission",
             AsyncMock(side_effect=RuntimeError("boom")),
         ),

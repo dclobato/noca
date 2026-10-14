@@ -185,8 +185,13 @@ submissions and new assignments are rejected. Removing a problem from an open
 set preserves the submission and clears only its `problem_set_id`. Closing a set
 freezes self-contained membership and result snapshots, allowing a later purge
 to delete live submissions without changing closed assignment history. A
-set-tied submission locks the problem-set row while validating the active window
-and membership, so it cannot commit behind a concurrent closure snapshot.
+set-tied submission locks the problem-set row and only then decides whether the
+set accepts it: the row is re-read, a set whose membership is frozen is refused
+whatever its dates say, and the deadline is judged by a clock read after the
+wait. The closure snapshot freezes the set under the same lock, so a tied
+submission either commits before the freeze, and is part of the snapshot and of
+the similarity analysis, or is refused. A request that began before the deadline
+and waited past the closure is refused.
 Explicit closure snapshots immediately; the rating worker snapshots naturally
 elapsed sets before its next problem-rating recomputation.
 

@@ -21,19 +21,14 @@ from typing import TYPE_CHECKING
 
 from aiassistant.batch_status import extract_output_text
 from aiassistant.config import settings
-from aiassistant.db.batch_queries import claim_batch_job_for_expiry, finalize_expired_batch_job
-from aiassistant.db.credit_queries import refund_ai_credit_for_submission
-from aiassistant.db.queries import (
-    clear_submit_to_ai_flag,
-    get_submission_for_review,
-    store_ai_review_completed_notification,
-    store_ai_review_failed_notification,
-    store_ai_review_result,
-    store_ai_review_stale_notification,
+from aiassistant.db.batch_queries import (
+    claim_batch_job_for_expiry,
+    finalize_expired_batch_job,
+    get_batch_row_for_event,
 )
 from aiassistant.guardrails import sanitize_ai_review_response
-from shared.services.arena_account_lifecycle import lock_arena_submission
-from shared.services.security_events import record_security_event
+from aiassistant.request_lifecycle import FailureNotice, complete_request, fail_request
+from shared.enumerations import ArenaAIRequestStatus
 
 if TYPE_CHECKING:
     from openai import AsyncOpenAI
@@ -179,7 +174,7 @@ async def _process_error_file(
                 job.openai_batch_id,
                 last_error,
             )
-            await _fail_submission(engine, submission_id)
+            await _fail_submission(engine, submission_id, reason=last_error, openai_batch_id=job.openai_batch_id)
         except Exception:
             log.exception("Failed to process error line for batch %s", job.openai_batch_id)
     return last_error
@@ -211,7 +206,7 @@ async def _store_output_line(
             job.openai_batch_id,
             msg,
         )
-        await _fail_submission(engine, submission_id)
+        await _fail_submission(engine, submission_id, reason=msg, openai_batch_id=job.openai_batch_id)
         return
 
     body = response_obj.get("body") or {}
@@ -228,36 +223,37 @@ async def _store_output_line(
     input_tokens, output_tokens, cost_micros = _compute_cost(body)
 
     async with engine.begin() as conn:
-        if not await lock_arena_submission(conn, submission_id):
-            log.warning("Submission %s was deleted during batch processing", submission_id)
+        # The result belongs to the row submitted in *this* OpenAI batch. If that row
+        # is gone (a re-request replaced it) the event is stale and must not touch
+        # the submission's newer request.
+        batch_row = (
+            await get_batch_row_for_event(conn, submission_id, job.openai_batch_id)
+            if job.openai_batch_id is not None
+            else None
+        )
+        if batch_row is None:
+            log.warning(
+                "Result for submission %s in batch %s has no matching batch row; discarded",
+                submission_id,
+                job.openai_batch_id,
+            )
             return
-        sub = await get_submission_for_review(conn, submission_id)
-        if sub is None:
-            log.warning("Submission %s not found in DB during batch processing", submission_id)
-            return
-        await store_ai_review_result(
+        stored = await complete_request(
             conn,
-            submission_id=submission_id,
+            submission_id,
+            request_id=batch_row.request_id,
+            batch_row_id=batch_row.id,
             response_text=sanitized.text,
-            response_at=datetime.now(UTC),
             cost_micros=cost_micros,
             used_platform_key=True,
+            redaction_path="batch",
+            redacted=sanitized.redacted,
+            redaction_reason=sanitized.reason,
+            use_platform_key_hint=True,
         )
-        if sanitized.redacted:
-            await record_security_event(
-                conn,
-                module="aiassistant",
-                event_type="ai_response_redacted",
-                severity="warning",
-                actor_user_id=sub.user_id,
-                actor_label=sub.user_email,
-                metadata={
-                    "submission_id": submission_id,
-                    "path": "batch",
-                    "reason": sanitized.reason,
-                },
-            )
-        await store_ai_review_completed_notification(conn, sub)
+    if not stored:
+        log.warning("No pending review request for submission %s; batch result discarded", submission_id)
+        return
 
     cost = None if cost_micros is None else cost_micros / 1_000_000
     log.info(
@@ -312,26 +308,44 @@ async def handle_failed_batch(
         last_error,
     )
     for sid in submission_ids:
-        await _fail_submission(engine, sid)
+        await _fail_submission(engine, sid, reason=last_error or "batch failed", openai_batch_id=openai_batch_id)
 
 
-async def _fail_submission(engine: AsyncEngine, submission_id: str) -> None:
-    """Clear ``submit_to_ai``, refund the platform credit, and notify the user.
+async def _fail_submission(
+    engine: AsyncEngine,
+    submission_id: str,
+    *,
+    reason: str = "batch failure",
+    openai_batch_id: str | None = None,
+) -> None:
+    """End the submission's pending request in failure (flag cleared, credits refunded, user notified).
 
-    No-op when the submission no longer exists.
+    Goes through the request's single terminal transition, so a failure delivered
+    twice refunds once. No-op when the submission or its request no longer exists.
 
     Args:
         engine: Async SQLAlchemy engine for database access.
         submission_id: Arena submission identifier.
+        reason: Short failure description stored on the request.
+        openai_batch_id: The OpenAI batch the failure was reported for. Only the row
+            submitted in that batch is eligible; a replaced row means the event is
+            stale and the submission's newer request is left alone.
     """
     async with engine.begin() as conn:
-        if not await lock_arena_submission(conn, submission_id):
+        batch_row = (
+            await get_batch_row_for_event(conn, submission_id, openai_batch_id) if openai_batch_id is not None else None
+        )
+        if openai_batch_id is not None and batch_row is None:
             return
-        sub = await get_submission_for_review(conn, submission_id)
-        if sub is not None:
-            await clear_submit_to_ai_flag(conn, submission_id)
-            await refund_ai_credit_for_submission(conn, sub.user_id, submission_id)
-            await store_ai_review_failed_notification(conn, sub, is_user_key=False)
+        await fail_request(
+            conn,
+            submission_id,
+            request_id=batch_row.request_id if batch_row is not None else None,
+            batch_row_id=batch_row.id if batch_row is not None else None,
+            reason=reason,
+            notice=FailureNotice.PLATFORM,
+            use_platform_key_hint=True,
+        )
 
 
 async def handle_stale_batch(
@@ -342,8 +356,8 @@ async def handle_stale_batch(
     """Locally expire stale batch jobs, refunding credit and notifying each user.
 
     Each submission is processed in its own ``engine.begin()`` transaction so the
-    claim, flag-clear, refund, notification, and finalization either all commit or
-    all roll back together. If the transaction rolls back (crash mid-step) the row
+    claim, the request's terminal transition (flag-clear, refund, notification),
+    and finalization either all commit or all roll back together. If the transaction rolls back (crash mid-step) the row
     reverts to its pre-claim status and is retried on the next cycle. Because the
     row is only ``expired`` after a successful commit, a credit can never be
     refunded without the row being finalized.
@@ -362,30 +376,30 @@ async def handle_stale_batch(
     now = datetime.now(UTC)
     claimed_jobs: list[BatchJobRow] = []
     for job in jobs:
-        sub = None
         async with engine.begin() as conn:
-            claimed = await claim_batch_job_for_expiry(conn, job.submission_id)
+            claimed = await claim_batch_job_for_expiry(conn, job.submission_id, job.openai_batch_id)
             if not claimed:
                 log.debug(
                     "Submission %s already terminal/claimed; skipping stale expiry",
                     job.submission_id,
                 )
                 continue
-            if not await lock_arena_submission(conn, job.submission_id):
-                await finalize_expired_batch_job(conn, job.submission_id, now)
-                claimed_jobs.append(job)
-                continue
-            sub = await get_submission_for_review(conn, job.submission_id)
-            await clear_submit_to_ai_flag(conn, job.submission_id)
-            if sub is not None:
-                await refund_ai_credit_for_submission(conn, sub.user_id, job.submission_id)
-                await store_ai_review_stale_notification(conn, sub)
+            ended = await fail_request(
+                conn,
+                job.submission_id,
+                request_id=job.request_id,
+                batch_row_id=job.id,
+                reason="batch window expired",
+                notice=FailureNotice.STALE,
+                status=ArenaAIRequestStatus.EXPIRED,
+                use_platform_key_hint=True,
+            )
             await finalize_expired_batch_job(conn, job.submission_id, now)
         claimed_jobs.append(job)
         log.info(
             "Stale submission %s expired; credit_refunded=%s",
             job.submission_id,
-            sub is not None,
+            ended is not None and ended.credits_charged > 0,
         )
     return claimed_jobs
 

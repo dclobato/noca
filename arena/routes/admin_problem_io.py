@@ -17,7 +17,7 @@ from typing import Any, cast
 
 import anyio
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi_flash import FlashCategory, FlashDep
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
@@ -29,6 +29,7 @@ from arena.dependencies.export_rate_limit import arena_admin_export_rate_limit
 from arena.models.arena_users import ArenaUser
 from arena.services import admin_problem_io_service, admin_problem_service
 from shared.enumerations import ArenaRole
+from shared.error_handlers import is_ajax_request
 from shared.services.custom_validator import build_validation_job
 from shared.services.imageprocessing_service import ImageProcessingError, ImageProcessingService
 from shared.services.problem_package import PackageError, open_problem_package
@@ -90,9 +91,20 @@ async def admin_problem_import_submit(
     current_user: ArenaUser = Depends(require_arena_problem_editor),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Import a problem package and redirect to the edit page on success."""
+    """Import a problem package and redirect to the edit page on success.
+
+    AJAX posts (``X-Requested-With: XMLHttpRequest``) receive a JSON envelope
+    instead of redirects: validation failures answer ``422`` with no flash,
+    while success keeps the flashes -- the edit page shows them after the
+    client navigates to ``redirect_to``.
+    """
     form_url = str(request.url_for("arena_admin_problem_import_form"))
     if not package or not package.filename:
+        if is_ajax_request(request):
+            return JSONResponse(
+                {"ok": False, "errors": ["Please choose a ZIP file to import."]},
+                status_code=422,
+            )
         flash("Please choose a ZIP file to import.", FlashCategory.DANGER)
         return RedirectResponse(url=form_url, status_code=303)
 
@@ -117,6 +129,8 @@ async def admin_problem_import_submit(
                 await anyio.to_thread.run_sync(staged.staging.close)
     except (ValueError, ImageProcessingError) as exc:
         await session.rollback()
+        if is_ajax_request(request):
+            return JSONResponse({"ok": False, "errors": [str(exc)]}, status_code=422)
         flash(str(exc), FlashCategory.DANGER)
         return RedirectResponse(url=form_url, status_code=303)
 
@@ -161,10 +175,10 @@ async def admin_problem_import_submit(
             "shows no examples. Add them on the edit page below.",
             FlashCategory.WARNING,
         )
-    return RedirectResponse(
-        url=str(request.url_for("arena_admin_problem_edit", problem_id=problem.id)),
-        status_code=303,
-    )
+    edit_url = str(request.url_for("arena_admin_problem_edit", problem_id=problem.id))
+    if is_ajax_request(request):
+        return JSONResponse({"ok": True, "redirect_to": edit_url})
+    return RedirectResponse(url=edit_url, status_code=303)
 
 
 @router.get(

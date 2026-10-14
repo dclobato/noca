@@ -254,8 +254,8 @@ Async functions for account lifecycle management.
 | `invalidate_sessions(usuario, session)` | Atomically bump `session_version` (in `arena_user_auth_state`) to invalidate JWTs; a user without a state row has no valid session, so it is a no-op that still returns `True` |
 | `marcar_para_trocar_senha(usuario, session)` | Set forced password-change flag |
 | `aceitar_termos_privacidade(usuario, session)` | Set `aceitou_termos_privacidade=True` and record acceptance timestamp |
-| `top_up_ai_credits(usuario, quantity, session, *, admin_id=None)` | Add `quantity` credits with an atomic upsert on `arena_user_ai_credits` and log the transaction; returns `False` for non-positive quantities |
-| `consume_ai_credit(usuario, session, *, submission_id=None)` | Atomically decrement one credit (`UPDATE ... WHERE balance > 0 RETURNING`) and log the transaction; returns `True` on success, `False` when balance ≤ 0 |
+| `top_up_ai_credits(usuario, quantity, session, *, admin_id=None, request_id=None)` | Add `quantity` credits with an atomic upsert on `arena_user_ai_credits` and log the transaction (linked to `request_id` for an admin requeue grant); returns `False` for non-positive quantities |
+| `consume_ai_credit(usuario, session, *, submission_id=None, quantity=1, request_id=None)` | Atomically decrement `quantity` credits (`UPDATE ... WHERE balance >= quantity RETURNING`) and log one `consumption` transaction linked to the request; returns `True` on success, `False` when the balance is below `quantity` |
 | `conta_ativa(usuario)` | Predicate: account is active and email confirmed (sync) |
 | `verificar_idade_senha(usuario)` | Password age in days, or `None` (sync) |
 
@@ -455,8 +455,8 @@ over `ai_credit_state`.
 
 | Function | Description |
 |----------|-------------|
-| `top_up_ai_credits(usuario, quantity, session, *, admin_id=None)` | Add `quantity` credits with an atomic upsert (`INSERT ... ON CONFLICT DO UPDATE ... RETURNING`; a missing balance row starts from zero) and log the transaction with that statement's `balance_after`; returns `False` for non-positive quantities. |
-| `consume_ai_credit(usuario, session, *, submission_id=None)` | Atomically decrement one credit with `UPDATE ... WHERE ai_backend_credits > 0 RETURNING` (the row lock prevents double-spending the last credit) and log the transaction in the same transaction; returns `True` on success, `False` when the balance is 0 or the user has no balance row. |
+| `top_up_ai_credits(usuario, quantity, session, *, admin_id=None, request_id=None)` | Add `quantity` credits with an atomic upsert (`INSERT ... ON CONFLICT DO UPDATE ... RETURNING`; a missing balance row starts from zero) and log the transaction with that statement's `balance_after`, linked to `request_id` when given; returns `False` for non-positive quantities. |
+| `consume_ai_credit(usuario, session, *, submission_id=None, quantity=1, request_id=None)` | Atomically decrement `quantity` credits with `UPDATE ... WHERE ai_backend_credits >= quantity RETURNING` (the row lock prevents double-spending the last credits) and log one `consumption` row (`amount=-quantity`, linked to the request) in the same transaction; returns `True` on success, `False` when the balance is below `quantity` or the user has no balance row. |
 
 ---
 
@@ -785,13 +785,16 @@ the user-facing path.
 Re-checks every eligibility predicate under a `SELECT … FOR UPDATE` on the
 submission — the rendered button is not authorization — and rejects with
 `NOT_FOUND`, `COMPLETED`, `PENDING`, `NOT_FAILED`, `OWNER_MISSING` or
-`CREDIT_FAILED`. Only `failed` and `expired` batch statuses are requeueable:
-`completed` means the review landed and `cancelled` was an operator's decision,
-so `_REQUEUEABLE_BATCH_STATUSES` is deliberately narrower than
-`ARENA_AI_BATCH_JOB_TERMINAL_STATUSES`.
+`CREDIT_FAILED`. Eligibility comes from `get_requeueable_statuses()`: the newest
+`arena_ai_review_requests` row of the submission must be `failed` or `expired`
+(any mode); a submission without request rows falls back to its batch job, where
+only `failed`/`expired` count — `completed` means the review landed and
+`cancelled` was an operator's decision, so `_REQUEUEABLE_BATCH_STATUSES` is
+deliberately narrower than `ARENA_AI_BATCH_JOB_TERMINAL_STATUSES`.
 
-On success it grants the owner one `topup` credit attributed to the acting
-admin, immediately consumes it (net balance change zero), sets `submit_to_ai`,
+On success it creates a new `batch`/`platform`/`admin_requeue` request (1 credit),
+grants the owner one `topup` credit attributed to the acting admin, immediately
+consumes it (both linked to the request; net balance change zero), sets `submit_to_ai`,
 and returns the job for the caller to publish. The caller owns the transaction:
 it must commit and only then push, so a crash between the two leaves a
 recoverable flagged row rather than losing the charge.
@@ -1715,7 +1718,8 @@ Uses the following services:
 ### `arena/routes/admin_users_delete.py` (POST route)
 
 `POST /admin/users/{id}/delete` verifies the acting admin's password, then calls
-`admin_user_deletion_service.delete_account()` and records the admin audit row
+`admin_user_deletion_service.delete_account()` (which also removes, by cascade, every
+similarity pair the account took part in) and records the admin audit row
 in the same transaction. The service independently refuses self-deletion and
 admin targets, locks the target and recipients, deactivates the target and bumps
 its session version, transfers owned problems and classes, reserves the old
@@ -1777,7 +1781,9 @@ cards:
   worker's durable and live presence records until its next heartbeat.
 - **`admin_worker_service.pause_worker()` / `resume_worker()`** — Implement the
   strict issue ordering: validate (reject unknown classes and `rating` as
-  `rejected_bad_request`; `autojudge`, `aiassistant` and `mailer` are pausable,
+  `rejected_bad_request`; `autojudge`, `aiassistant`, `mailer` and `similarity`
+  are pausable (the similarity card shows no queue length: the worker polls
+  PostgreSQL),
   and the mailer card shows the mail queue size from `get_mail_queue_size()`), and an empty secret as `rejected_disabled`), commit
   `bump_worker_pause_state` + an `arena_worker_command_audit` row in one
   transaction, then sign and publish the Valkey nudge and record
@@ -1942,7 +1948,7 @@ route so the handler is auth → cap → outcome → flash/redirect.
 | Symbol | Description |
 |--------|-------------|
 | `AIReviewRequestOutcome` | `NOT_FOUND` (missing or not owned), `COMPLETED` (review row exists), `PENDING` (already flagged — **nothing enqueued**), `INSUFFICIENT_CREDIT` (nothing written), `ENQUEUED` (flag set, credit consumed when on the platform key, committed, one job pushed). |
-| `request_ai_review(session, valkey_runtime, user, submission_id)` | Reads the submission row `SELECT … FOR UPDATE` (`submission_lookup()`) before judging its state or consuming a credit, so two overlapping first requests cannot both pass the `submit_to_ai=False` check — the second blocks, then sees the flag. A PostgreSQL row lock, global across replicas; a no-op on SQLite. Commit-then-enqueue is preserved: a crash between the two leaves a flagged row the reconciler recovers. |
+| `request_ai_review(session, valkey_runtime, user, submission_id, mode=None)` | Creates the `arena_ai_review_requests` row (frozen mode, key origin, credits charged) and debits the mode's credits (1 batch, `AI_ONLINE_REVIEW_CREDIT_COST` online) in the same transaction as `submit_to_ai`; `mode` only selects `batch`/`online` and is ignored with a personal key. Also exposes `ai_review_modal_context()` (server-rendered modal balances) and `create_review_request()` (shared with the admin requeue).  Reads the submission row `SELECT … FOR UPDATE` (`submission_lookup()`) before judging its state or consuming a credit, so two overlapping first requests cannot both pass the `submit_to_ai=False` check — the second blocks, then sees the flag. A PostgreSQL row lock, global across replicas; a no-op on SQLite. Commit-then-enqueue is preserved: a crash between the two leaves a flagged row the reconciler recovers. |
 | `ai_review_request_verdict(request, user_id)` | `(allowed, retry_after)` from the shared keyed fixed window (`shared.services.request_rate_limit.check_rate_limit`, bucket `arena:ai-review`, key = user id, `NOCA_ARENA_AI_REVIEW_RATE_LIMIT_*`); `AI_REVIEW_RATE_LIMITER` is the in-memory fallback the arena conftest resets. |
 
 Why it is shaped this way:
@@ -1974,7 +1980,7 @@ Service-only entry point for Arena source submissions. Called from the Arena HTT
 
 | Function | Description |
 |----------|-------------|
-| `create_arena_submission(session, user_id, problem_id, language_id, source_code, problem_set_id=None, bypass_rate_limit, rate_limit_window_minutes, rate_limit_max_submissions)` | Enforces the per-user rate limit, validates the problem/language/test cases, creates `ArenaSubmission` + `ArenaSubmissionJudgment`, updates tried/progress counters, and returns an `ArenaSubmissionCreationResult`. Aggregate rating counters count `ARENA_USER` attempts only; staff submissions still create submissions, judgments, and tried rows. The rate-limit window count is always computed. When the limit is reached and `bypass_rate_limit=False` it raises `ArenaSubmissionRateLimitError`; when `bypass_rate_limit=True` (staff) the submission is still created and the result carries `rate_limit_exceeded=True` / `rate_limit_next_allowed_at` so the route can flash a warning. When `problem_set_id` is given, validates the set is currently accepting, contains the problem, and the user is an active member of its class, then ties the submission to the set (teacher-visible); otherwise the submission stays private. Raises `ArenaSubmissionServiceError` for validation failures. |
+| `create_arena_submission(session, user_id, problem_id, language_id, source_code, problem_set_id=None, bypass_rate_limit, rate_limit_window_minutes, rate_limit_max_submissions)` | Enforces the per-user rate limit, validates the problem/language/test cases, creates `ArenaSubmission` + `ArenaSubmissionJudgment`, updates tried/progress counters, and returns an `ArenaSubmissionCreationResult`. Aggregate rating counters count `ARENA_USER` attempts only; staff submissions still create submissions, judgments, and tried rows. The rate-limit window count is always computed. When the limit is reached and `bypass_rate_limit=False` it raises `ArenaSubmissionRateLimitError`; when `bypass_rate_limit=True` (staff) the submission is still created and the result carries `rate_limit_exceeded=True` / `rate_limit_next_allowed_at` so the route can flash a warning. When `problem_set_id` is given, validates the set is currently accepting, contains the problem, and the user is an active member of its class, then ties the submission to the set (teacher-visible); otherwise the submission stays private. Raises `ArenaSubmissionServiceError` for validation failures. A problem-set tie is the closure barrier: `_validate_problem_set_tie` locks the set row, re-reads it, refuses a set whose `membership_frozen_at` is set, and judges the window by a clock read after the lock rather than the one read when the request started. The snapshot writer freezes under the same lock, so a tied submission either commits before the freeze or is refused. |
 
 ---
 
@@ -3034,7 +3040,7 @@ banner/checkbox.
 | Function | Description |
 |----------|-------------|
 | `create_problem_set(session, *, actor_id, actor_role, class_id, name, description=None)` | Teacher/admin only. Validates non-empty name and trims optional teacher-facing notes/description to `None` when blank. |
-| `delete_problem_set(session, *, actor_id, actor_role, set_id)` | Teacher/admin only. Resets related submissions to private, then deletes the set. |
+| `delete_problem_set(session, *, actor_id, actor_role, set_id)` | Teacher/admin only. Resets related submissions to private, then deletes the set. Takes the derived-data advisory lock first, so it never interleaves with the publication of the set's similarity analysis; the run and pairs are removed by cascade. |
 | `set_problem_set_schedule(session, *, actor_id, actor_role, set_id, starts_on, deadline, now)` | Teacher/admin only. Used at creation time; rejects any date in the past; validates `deadline > starts_on` when both present. |
 | `update_problem_set_schedule(session, *, actor_id, actor_role, set_id, starts_on, deadline, now)` | Teacher/admin only. Locks and refreshes the set before validation. Changed dates must not be in the past, including deadlines when the start is already past. Past dates may be resubmitted unchanged at minute precision. An old form cannot replace a reopened set's future deadline with its expired deadline. Once the deadline passes or membership is frozen, the stored schedule may be resubmitted unchanged but cannot be changed to reopen the set. |
 | `update_problem_set_details(session, *, actor_id, actor_role, set_id, description, starts_on, deadline, now)` | Teacher/admin only. Updates trimmed notes/description and the validated schedule together. Blank notes become `None`. |
@@ -3065,6 +3071,105 @@ Teacher-facing reporting over set-tied submissions (`problem_set_id`).
 | `get_student_problem_submissions_for_set(session, *, actor_id, actor_role, set_id, user_id)` | Teacher/admin only. All submissions by one student for the problems in a set, grouped by problem (tuple of `StudentProblemGroup`), submissions ordered newest-first. Each `StudentSubmissionEntry` carries `has_feedback` (teacher feedback present); each `StudentProblemGroup` carries `needs_feedback` (`True` when the student has no Accepted submission for that problem yet **and** their most recent non-AC attempt has no teacher feedback, via the shared `_needs_feedback` predicate — feedback on an older attempt does not clear it, because the student submitted again and is still not passing). |
 | `can_teacher_view_submission(session, *, teacher_id, set_id)` | Returns True if the teacher manages the class that owns the given problem set. Used by the submission detail route to authorize ARENA_JUDGE access. |
 
+### `arena_submission_evolution_service.py`
+
+One student's attempts at one problem of a problem set, oldest first, for the
+teacher's evolution page. Read-only; never commits.
+
+**Dataclasses:** `EvolutionAttempt` (position, submission id, timestamp,
+language, `previous_language_name` when the language differs from the attempt
+right before, `verdict`, `evaluated`, `has_feedback`, the untouched
+`source_code`, the rendered `blocks`, the `diff` and the attempt it was
+`compared_to`) and `SubmissionEvolution` (set name, problem identification and
+the attempts).
+
+| Function | Description |
+|----------|-------------|
+| `get_student_problem_evolution(session, *, actor_id, actor_role, class_id, set_id, user_id, problem_id)` | Teacher/admin only. Raises `ArenaProblemSetNotFoundError` when the set does not exist, **does not belong to `class_id`** (checked for admins too), or does not contain the problem; `ArenaProblemSetPermissionError` when the actor is neither the class's teacher nor an admin. Reads only submissions matching the student, the problem **and** the set, so a private submission to the same problem never appears. Ordered by `created_at`, then submission id. |
+| `build_attempts(rows)` | Pure. Numbers the rows, keeps one attempt per submission id, and compares each evaluated attempt with the previous evaluated one. |
+
+Rules worth knowing before changing it:
+
+- **One active judgment per submission, chosen before it is inspected.** The
+  query uses `shared.services.arena_query_helpers.single_active_arena_judgment_subquery()`,
+  which ranks non-superseded judgments by `created_at` then id and keeps the
+  first, so two judgments sharing a timestamp cannot duplicate an attempt.
+  Only then is the judgment tested for `DONE` with a verdict; filtering for
+  finished judgments first would resurrect a stale verdict during a rejudge.
+- **Unevaluated attempts are shown, never compared, and never a predecessor.**
+- **An evaluated attempt too large to diff is still the next one's
+  predecessor**; that comparison is reported as unavailable instead of reaching
+  back to an older attempt.
+- Identical resubmissions are distinct attempts: nothing is deduplicated by
+  source hash.
+
+### `source_evolution_diff.py`
+
+Full-source line diff between two attempts, rendered by
+`classes/problem_set_student_evolution.html`. Pure: no I/O, no ORM, no settings.
+It is deliberately separate from `output_diff.py`, whose purpose is to *hide*
+all but a few lines; here nothing is cut, folded or clipped.
+
+**Constants:** `MAX_DIFF_SOURCE_BYTES` (32768; per source, UTF-8, measured
+before any normalization; bounds the diff only, never what is stored or shown)
+and `MAX_MATCH_WORK` (2,000,000 candidate line pairs per comparison).
+
+**Dataclasses:** `SourceLine` (`number`, `text`, `added`), `SourceBlock` (a run
+of lines either of the attempt being shown or, when `removed`, of the previous
+attempt, numbered in that attempt) and `SourceDiff` (`status` in `changed` /
+`unchanged` / `unchanged_line_endings` / `too_large` / `too_repetitive`, the
+blocks, the added and removed line counts, and `final_newline` in `added` /
+`removed` / `None`).
+
+| Function | Description |
+|----------|-------------|
+| `build_source_diff(previous_source, current_source)` | The current source in full, with added lines flagged and removed lines interleaved where they used to be; a replacement is the removed lines followed by the added ones. |
+| `plain_blocks(source)` | The source as numbered lines with nothing flagged, for attempts shown without a comparison. |
+| `split_source_lines(source)` | Lines split on CRLF, CR and LF only, plus whether the source ends in a terminator. |
+| `exceeds_diff_limit(source)` | Whether a source is above `MAX_DIFF_SOURCE_BYTES`. |
+
+Only line terminators are normalized, and only for comparing: indentation,
+inner spacing and the final line break all count. A pair equal after
+normalization is `unchanged_line_endings`; a raw-identical pair is `unchanged`.
+
+The byte cap does not bound `difflib.SequenceMatcher` by itself: a source
+rewritten around a heavily repeated line triggers one quadratic search per
+repetition (a 2,000-line case took 36 s when measured). The module therefore
+drives the matcher's recursion itself, charging each search's known cost
+against `MAX_MATCH_WORK` before running it, and gives up with `too_repetitive`
+at about a quarter of a second. Lines shared at the start and end of both
+sources are set aside first and never reach the matcher.
+
+### `similarity_report/` (package)
+
+Arena side of the similarity report: the third layer of #300. It authorizes the
+viewer, projects what the worker stored onto the class's **current** roster,
+calls `shared.services.similarity_reading.read_similarity`, and resolves the
+evidence of a pair. It never runs the engine, never writes, never commits and
+persists nothing: no filter, group, median or copy of a source.
+
+| Module | Description |
+|--------|-------------|
+| `availability.py` | `load_report_scope(session, *, actor_id, actor_role, class_id, set_id, now)`: loads the set, requires `set.class_id == class_id` (also for an admin), the class teacher or an admin, and an elapsed deadline (`ArenaProblemSetNotFoundError` / `ArenaProblemSetPermissionError`). Readiness is separate from authorization: no `membership_frozen_at`, no run, or a run published for another freeze is `AWAITING_ANALYSIS`; a `failed` run is `UNAVAILABLE`; a `completed` run with no stored pair is `EMPTY`; otherwise `AVAILABLE`. Also returns the frozen composition (purged problems have `problem_id` `None`) and the run facts |
+| `reading.py` | `read_roster(session, class_id)`: one statement over `active_class_members_subquery()`. `build_report(session, scope, requested, *, roster=None)`: the roster result is the universe of the whole response; stored pairs and the `source_size_bytes` of every eligible attempt (supported language, set-tied, available problem, any verdict) are loaded without an enrolment filter and narrowed in Python to that universe, so participants, scores, medians, sizes and groups of one response always agree even if enrolment changes between statements |
+| `parameters.py` | `parse_reading_parameters(...)` maps `problems` (absent → `None`, present → tuple, `problems=` → empty), `threshold` and `n=auto\|<integer>` to `RequestedParameters`; every rule stays in the shared library. `reading_query_params(effective)` is the inverse |
+| `pair.py` | `resolve_stored_pair(...)` and `load_pair_evidence(...)`: the pair row plus both witnesses, each required to belong to the set, the pair's problem and the participant it is stored for, and both in the same supported language; any failure is `SimilarityPairNotFoundError`. The active judgment of each witness is chosen with `single_active_arena_judgment_subquery`, and an unjudged attempt is still a witness. `earlier` is decided by `created_at` only (`simultaneous` when equal, never by UUID) |
+| `pair_diff.py` | `build_pair_diff(left, right)`: two aligned panels (`equal`, `replaced`, `left_only`, `right_only`). Reuses `source_evolution_diff.common_line_runs`, `exceeds_diff_limit` and its limits; no predecessor rule. `too_large` / `too_repetitive` keep both sources whole and numbered |
+| `people.py` | `load_avatar_revisions(session, user_ids)`: avatar revisions of the students a page shows as avatars (cache busting only; the JSON contract does not carry it) |
+| `serialization.py` | `serialize_report(report, pair_url)`: the JSON contract; no source, no submission id. Each group-edge evidence carries `earlier` (`low` / `high` / `simultaneous`) from the witnesses' `created_at`, which `build_report` loads only for the witnesses of group edges; equal or unknown times are `simultaneous`, never inferred from ids |
+
+`source_evolution_diff.common_line_runs(previous, current)` is the matching step
+of `build_source_diff` exposed on its own under the same work budget; the
+evolution page's behaviour is unchanged. It stays in Arena for now: the
+two-panel module is presentational and Arena-specific, and a primitive moves to
+`shared/` when the Web report (#301) is a second consumer.
+
+Back-context plumbing lives in `arena/routes/submission_report_context.py`
+(`SimilarityReturn`, `SIMILARITY_PAIR_BACK_CONTEXT`, `feedback_redirect_url`) and
+`arena/routes/similarity_report_context.py`
+(`authorize_similarity_context`, used by the detail, download and feedback
+routes).
+
 ### `arena_batch_feedback_service.py`
 
 Teacher-facing batch feedback over one problem in a problem set — the per-problem
@@ -3093,7 +3198,7 @@ snapshot naturally elapsed sets without importing Arena.
 
 | Function | Description |
 |----------|-------------|
-| `snapshot_problem_set(session, *, set_id, now)` | Takes the derived-data advisory lock before the set-row lock, then freezes membership number/title and every submitting user's best verdict and accepted rating, plus the legacy user totals and AC rows. Also writes per-verdict submission counts from the same active-judgment read as best verdicts and fills `verdict_counts_frozen_at`, even for zero submissions. Null verdicts are excluded; AC counts are stored for the denominator. Once historical membership exists, later calls are read-only, including migrated frozen sets without a deadline. New snapshots require a deadline. Older sets require the [v24.0.0 backfill](../../MIGRATE_BEFORE_v24.0.0.md) to populate counts. |
+| `snapshot_problem_set(session, *, set_id, now)` | Takes the derived-data advisory lock before the set-row lock, then freezes membership number/title and every submitting user's best verdict and accepted rating, plus the legacy user totals and AC rows. Also writes per-verdict submission counts from the same active-judgment read as best verdicts and fills `verdict_counts_frozen_at`, even for zero submissions. Null verdicts are excluded; AC counts are stored for the denominator. Once historical membership exists, later calls are read-only, including migrated frozen sets without a deadline. New snapshots require a deadline. Older sets require the [v24.0.0 backfill](../../MIGRATE_BEFORE_v24.0.0.md) to populate counts. When it writes history it first deletes the set's `arena_similarity_runs` row (pairs cascade); an already-snapshotted set returns early and keeps its run. |
 | `list_snapshot_user_totals(session, *, actor_id, actor_role, set_id)` | Teacher/admin only. Per-user frozen totals. |
 | `list_snapshot_ratings(session, *, actor_id, actor_role, set_id)` | Teacher/admin only. Per (user, problem) frozen AC ratings. |
 
@@ -3107,7 +3212,7 @@ Administrator-only reopening of a closed problem set. Counterpart of
 
 | Function | Description |
 |----------|-------------|
-| `reopen_problem_set(session, *, actor_id, actor_role, set_id, new_deadline, now)` | Requires `ARENA_ADMIN` (`ArenaProblemSetPermissionError` otherwise). Takes the derived-data advisory lock before the set-row `FOR UPDATE`, the order used by the snapshot writer and the problem purge, so a concurrent snapshot cannot re-freeze the set. Accepts a set that is frozen or whose deadline has elapsed, even with no snapshot rows yet. Requires `new_deadline > now`, after `starts_on`, and inside the class period. Refuses with `ArenaProblemSetValidationError` when a snapshotted problem has no live membership row (it was purged and its submissions deleted, so the next closure could not rebuild it). Deletes the verdict-count, result, problem, user, and membership snapshots, clears `membership_frozen_at` and `verdict_counts_frozen_at`, stores the deadline and `updated_at`, and resets `arena_badge_cycle_state.last_reconciled_at` so `ALMOST_LATE` is fully reconciled. Never commits; the route writes the `admin_action` audit row on the same session. Clearing the freeze also lets the teacher add/remove problems again. |
+| `reopen_problem_set(session, *, actor_id, actor_role, set_id, new_deadline, now)` | Requires `ARENA_ADMIN` (`ArenaProblemSetPermissionError` otherwise). Takes the derived-data advisory lock before the set-row `FOR UPDATE`, the order used by the snapshot writer and the problem purge, so a concurrent snapshot cannot re-freeze the set. Accepts a set that is frozen or whose deadline has elapsed, even with no snapshot rows yet. Requires `new_deadline > now`, after `starts_on`, and inside the class period. Refuses with `ArenaProblemSetValidationError` when a snapshotted problem has no live membership row (it was purged and its submissions deleted, so the next closure could not rebuild it). Deletes the verdict-count, result, problem, user, and membership snapshots, clears `membership_frozen_at` and `verdict_counts_frozen_at`, stores the deadline and `updated_at`, and resets `arena_badge_cycle_state.last_reconciled_at` so `ALMOST_LATE` is fully reconciled. Never commits; the route writes the `admin_action` audit row on the same session. Clearing the freeze also lets the teacher add/remove problems again. Also deletes the set's similarity pairs and run (reported as `similarity_pairs` and `similarity_run` in `ReopenResult.discarded`) and increments `closure_generation`, so a similarity result still being computed for the old closure is never stored for the next one. |
 
 ### `arena_problem_assignment_service.py`
 
@@ -3341,6 +3446,58 @@ test-case files, so such a problem may legitimately ship zero test cases. The
 validator must still be `VALID` before any submission is accepted.
 
 
+## `submission_evolution_print_service.py`
+
+Arena uses the isolated renderer worker for the printable solution evolution
+(`.../evolution/print`). The service decides nothing about access: the route
+loads the evolution through `get_student_problem_evolution`, which admits only
+the class's teacher or an admin, before any PDF is read or generated.
+
+`build_evolution_print_spec(evolution, *, student_name, class_name, brand_name,
+format_time)` turns a `SubmissionEvolution` into a plain-data
+`submission_evolution` renderer job: per attempt its number, submission time,
+language, verdict, feedback state (`given`, `none`, or `None` when feedback
+does not apply), the comparison notes as sentences, and the source flattened
+into rows of kind `same`, `added`, `removed` or `label` (the "Removed from
+attempt N" caption). Removed rows carry no line number. `format_time` formats
+times for the viewer, so the viewer's time zone is part of the cache key.
+The notes mirror the wording of `classes/problem_set_student_evolution.html`;
+change both together. Every page's footer carries `Powered by <brand>
+v<version>`, with page numbers past one page.
+
+`ensure_evolution_pdf(runtime, spool, spec, *, ttl_seconds)` delegates to the
+shared `render_pdf.ensure_render_pdf` helper, exactly like
+`ensure_problem_pdf` below; queue outages, worker failures, and timeouts
+produce `EvolutionPrintError`.
+
+The cached PDF holds a student's source code. It lives in the render spool
+under its content hash, is served only through the authorized route, and is
+pruned by the renderer like any other cached PDF.
+
+## `problem_set_report_print_service.py`
+
+Arena uses the isolated renderer worker for the printable problem set report
+(`.../report/print`). The service decides nothing about access: the route loads
+the report through `build_teacher_problem_set_report` after
+`require_problem_set_manager` admits only the class's teacher or an admin.
+
+`build_report_print_spec(report, *, class_name, brand_name, format_time)` turns
+a `TeacherProblemSetReport` into a plain-data `problem_set_report` renderer job:
+the set's name, class, description, start and deadline (formatted for the
+viewer, so the viewer's time zone is part of the cache key), the four progress
+figures (`summary`), the problem numbers, one row per student (name, snapshot
+rating when available, AC and Sub rate, best verdicts) and the AC count per
+problem. The follow-up groups are not part of the job.
+
+`report_orientation(problem_count)` picks the paper: portrait up to
+`PORTRAIT_MAX_PROBLEMS` (7) problems, landscape beyond. The result travels in
+the job as `orientation`, and the renderer template maps it to a named `@page`,
+so it is part of the cache key too. Change the limit here only.
+
+`ensure_report_pdf(runtime, spool, spec, *, ttl_seconds)` delegates to the
+shared `render_pdf.ensure_render_pdf` helper; queue outages, worker failures,
+and timeouts produce `ProblemSetReportPrintError`.
+
 ## `problem_print_service.py`
 
 Arena uses the isolated renderer worker for `/problems/{arena_number}/print`.
@@ -3383,3 +3540,15 @@ increasing it does not increase Arena's HTTP wait.
 Configure `NOCA_SPOOL_DIR` with the same spool mounted by the renderer. Changes
 to printed content, metadata, brand, or the Arena version create a new
 render hash, so each release prints every problem once more. The old browser-print HTML template is no longer used.
+
+## `similarity_help_examples.py`
+
+`build_help_examples()` supplies the restricted `/help/similarity` guide with
+fictional Python source pairs and invented stored scores. Source examples use
+`similarity_report.pair_diff.build_pair_diff`; group, median, and color examples
+use `shared.services.similarity_reading.read_similarity`. The guide displays
+the returned results, and tests verify those exact inputs and outputs.
+
+Source-example scores are explicitly illustrative, not Dolos measurements.
+This pure presentation helper reads no student data, runs no engine, imports
+no worker module, and writes nothing. It is not a new scoring pipeline.

@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -47,6 +47,7 @@ async def top_up_ai_credits(
     session: AsyncSession,
     *,
     admin_id: str | None = None,
+    request_id: str | None = None,
 ) -> bool:
     """Add AI backend credits to a user's balance and record the transaction.
 
@@ -60,6 +61,8 @@ async def top_up_ai_credits(
         quantity: Number of credits to add (must be positive).
         session: Active async database session.
         admin_id: Id of the admin performing the top-up; recorded in the transaction log.
+        request_id: AI review request the grant belongs to (an admin requeue's credit);
+            recorded in the transaction log.
 
     Returns:
         bool: ``True`` on success, ``False`` when ``quantity`` is not positive.
@@ -91,6 +94,7 @@ async def top_up_ai_credits(
             balance_after=balance,
             transaction_type="topup",
             admin_id=admin_id,
+            request_id=request_id,
         )
     )
     await session.flush()
@@ -103,12 +107,14 @@ async def consume_ai_credit(
     session: AsyncSession,
     *,
     submission_id: str | None = None,
+    quantity: int = 1,
+    request_id: str | None = None,
 ) -> bool:
-    """Atomically decrement one AI backend credit from the user's balance.
+    """Atomically decrement ``quantity`` AI backend credits from the user's balance.
 
     The account row is locked first, as in ``top_up_ai_credits``. A single
     ``UPDATE ... WHERE ai_backend_credits > 0 RETURNING`` then takes the balance row
-    lock and spends the credit, so two requests racing for the last credit cannot
+    lock and spends the credits, so two requests racing for the last credits cannot
     both succeed and the balance never goes negative. The transaction row is
     written in the same transaction.
 
@@ -117,17 +123,21 @@ async def consume_ai_credit(
         session: Active async database session.
         submission_id: Id of the submission triggering the consumption; recorded in the
             transaction log.
+        quantity: Credits to spend (positive); the balance must cover all of them.
+        request_id: AI review request the consumption pays for; recorded in the log.
 
     Returns:
-        bool: ``True`` when a credit was consumed, ``False`` when the balance is
-            zero or the user has no balance row.
+        bool: ``True`` when the credits were consumed, ``False`` when the balance is
+            below ``quantity`` or the user has no balance row.
     """
+    if quantity <= 0:
+        return False
     await lock_arena_user(session, usuario.id)
     balance = (
         await session.execute(
             update(_credits_table)
-            .where(_credits_table.c.user_id == usuario.id, _credits_table.c.ai_backend_credits > 0)
-            .values(ai_backend_credits=_credits_table.c.ai_backend_credits - 1)
+            .where(_credits_table.c.user_id == usuario.id, _credits_table.c.ai_backend_credits >= quantity)
+            .values(ai_backend_credits=_credits_table.c.ai_backend_credits - quantity)
             .returning(_credits_table.c.ai_backend_credits)
         )
     ).scalar_one_or_none()
@@ -138,12 +148,13 @@ async def consume_ai_credit(
         insert(_credit_tx_table).values(
             id=str(uuid.uuid4()),
             user_id=usuario.id,
-            amount=-1,
+            amount=-quantity,
             balance_after=balance,
             transaction_type="consumption",
             submission_id=submission_id,
+            request_id=request_id,
         )
     )
     await session.flush()
-    logger.info("Consumed AI credit for %s (remaining=%d)", usuario.email, balance)
+    logger.info("Consumed %d AI credit(s) for %s (remaining=%d)", quantity, usuario.email, balance)
     return True

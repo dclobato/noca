@@ -110,6 +110,10 @@ async def admin_dashboard_ai_usage(
         session,
         submission_ids,
     )
+    request_ids = {tx.request_id for tx in transactions.items if tx.request_id is not None}
+    request_info = await admin_ai_credits_service.get_request_info(session, request_ids)
+    refunded_request_ids = await admin_ai_credits_service.get_refunded_request_ids(session, request_ids)
+    requeueable_statuses = await admin_ai_requeue_service.get_requeueable_statuses(session, submission_ids)
     ai_turnaround_stats = await ai_turnaround_stats_service.get_batch_turnaround_stats(request.app.state.valkey_runtime)
     templates = request.app.state.arena_templates
     return _html(
@@ -123,6 +127,9 @@ async def admin_dashboard_ai_usage(
                 "batch_job_statuses": batch_job_statuses,
                 "batch_job_errors": batch_job_errors,
                 "refunded_submission_ids": refunded_submission_ids,
+                "request_info": request_info,
+                "refunded_request_ids": refunded_request_ids,
+                "requeueable_statuses": requeueable_statuses,
                 "ai_turnaround_stats": ai_turnaround_stats,
                 "search": search,
                 "sort_dir": sort_dir,
@@ -195,6 +202,9 @@ async def admin_dashboard_ai_review_requeue(
             submission_id,
             result.previous_batch_status,
         )
-        flash("AI review requeued. One credit was granted to the user and consumed.", FlashCategory.SUCCESS)
+        flash(
+            "AI review requeued as a batch review. One credit was granted to the user and consumed.",
+            FlashCategory.SUCCESS,
+        )
 
     return RedirectResponse(url=redirect_url, status_code=303)

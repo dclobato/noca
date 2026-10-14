@@ -28,7 +28,7 @@
             <h1 class="arena-help-masthead-title">Help</h1>
             <p class="arena-help-masthead-lede">
                 How {{ brand_name }} judges a submission, and how it turns the results into difficulties
-                and ratings. Both pages are written from the code that actually runs.
+                and ratings. These guides are written from the code that actually runs.
             </p>
         </header>
         <div class="arena-topic-board">
@@ -67,6 +67,25 @@
                 </div>
                 <span class="arena-topic-chevron">{{ render_icon(icon="chevron_right") }}</span>
             </a>
+            {% if current_user and current_user.role.value in ('ARENA_ADMIN', 'ARENA_JUDGE') %}
+                <a class="arena-topic-row"
+                   href="{{ request.url_for("arena_help_similarity") }}">
+                    <div>
+                        <span class="arena-topic-name">How to read the similarity report</span>
+                        <p class="arena-topic-text">
+                            What structural scores and recurring pairs can tell you, why a group can be
+                            a chain, and how to examine the two witness submissions.
+                        </p>
+                        <div class="arena-topic-covers">
+                            <span class="arena-topic-cover">scores &amp; witnesses</span>
+                            <span class="arena-topic-cover">recurrence &amp; groups</span>
+                            <span class="arena-topic-cover">median &amp; color</span>
+                            <span class="arena-topic-cover">reading the code</span>
+                        </div>
+                    </div>
+                    <span class="arena-topic-chevron">{{ render_icon(icon="chevron_right") }}</span>
+                </a>
+            {% endif %}
         </div>
     </div>
 {% endblock %}

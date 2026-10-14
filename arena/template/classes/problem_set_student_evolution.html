@@ -1,0 +1,295 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{#
+  Every attempt of one student at one problem of a problem set, oldest first.
+  Each attempt shows its whole source as plain text -- no syntax highlighting,
+  no folding. From the second evaluated attempt on, lines added or rewritten
+  since the previous evaluated attempt are marked, and the lines that attempt
+  lost are shown where they used to be, outside the current numbering.
+  Expects `evolution` (arena_submission_evolution_service.SubmissionEvolution).
+#}
+{% extends "_base.html" %}
+{% from "_macros.html" import render_icon with context %}
+{% block title_suffix %}— {{ student_name }}'s Solution Evolution{% endblock %}
+{% block nav_classes %}active{% endblock %}
+{% block nav_classes_registered %}active{% endblock %}
+{% block content %}
+    {% set attempts = evolution.attempts %}
+    <div class="container-fluid px-0 px-md-3 py-3 arena-evolution-page">
+        <div class="arena-card arena-evolution-card mb-3">
+            <header class="d-flex flex-wrap align-items-center justify-content-between arena-evolution-header">
+                <h1 class="arena-card-title mb-0">
+                    {{ render_icon(icon="timeline") }}
+                    Solution evolution
+                </h1>
+                <div class="arena-evolution-header-actions">
+                    {% if attempts %}
+                        <a href="{{ request.url_for('arena_class_problem_set_report_student_evolution_print', class_id=class_id, set_id=set_id, user_id=user_id, problem_id=evolution.problem_id) }}"
+                           class="btn btn-outline-secondary btn-sm"
+                           target="_blank"
+                           aria-label="Open a printable view of this solution evolution"
+                           title="Open a printable view of this solution evolution">{{ render_icon(icon="print") }}</a>
+                    {% endif %}
+                    <a href="{{ back_url }}" class="btn btn-secondary btn-sm">
+                        {{ render_icon(icon="arrow_back") }}
+                        Return to {{ student_name }}'s submissions
+                    </a>
+                </div>
+            </header>
+            <div class="arena-evolution-context">
+                <div>
+                    <p class="arena-evolution-problem">
+                        <span class="arena-evolution-problem-number">{{ evolution.arena_number }}</span>
+                        {{ evolution.problem_title }}
+                    </p>
+                    <p class="arena-evolution-origin mb-0">
+                        {{ student_name }} · {{ evolution.problem_set_name }} · {{ class_detail.name }}
+                    </p>
+                </div>
+                <p class="arena-evolution-count mb-0">
+                    {{ render_icon(icon="history") }}
+                    {{ attempts | length }} attempt{{ "" if attempts | length == 1 else "s" }}, oldest first
+                </p>
+            </div>
+            {% if attempts %}
+                {% if attempts | length > 1 %}
+                    <nav class="arena-evolution-nav" aria-label="Attempts">
+                        <ol class="arena-evolution-nav-list">
+                            {% for attempt in attempts %}
+                                <li>
+                                    <a href="#{{ attempt_anchor(attempt.submission_id) }}"
+                                       class="arena-evolution-nav-link">
+                                        <span>Attempt {{ attempt.number }}</span>
+                                        {% if attempt.verdict %}
+                                            <span class="badge {{ verdict_badge_classes.get(attempt.verdict, 'bg-secondary') }} font-monospace">{{ attempt.verdict }}</span>
+                                        {% else %}
+                                            <span class="badge bg-secondary font-monospace">
+                                                <span aria-hidden="true">—</span>
+                                                <span class="visually-hidden">Not evaluated</span>
+                                            </span>
+                                        {% endif %}
+                                    </a>
+                                </li>
+                            {% endfor %}
+                        </ol>
+                    </nav>
+                {% endif %}
+                <div class="arena-evolution-legend">
+                    <p class="mb-0">
+                        Each attempt shows its full source code. An evaluated attempt is compared with the previous evaluated one:
+                        <span class="arena-evolution-legend-added"><span aria-hidden="true">+</span> added or changed line</span>,
+                        <span class="arena-evolution-legend-removed"><span aria-hidden="true">−</span> line removed from the previous attempt</span>.
+                        Removed lines are not part of the attempt and are left out when copying.
+                    </p>
+                </div>
+                {% for attempt in attempts %}
+                    {% set anchor = attempt_anchor(attempt.submission_id) %}
+                    {% set diff = attempt.diff %}
+                    <section class="arena-evolution-attempt"
+                             id="{{ anchor }}"
+                             tabindex="-1"
+                             aria-labelledby="{{ anchor }}-title">
+                        <header class="arena-evolution-attempt-header">
+                            <div class="arena-evolution-attempt-heading">
+                                <h2 class="arena-evolution-attempt-title" id="{{ anchor }}-title">Attempt {{ attempt.number }}</h2>
+                                {% if attempt.number == 1 %}<span class="badge bg-secondary">Initial version</span>{% endif %}
+                                {% if attempt.verdict %}
+                                    <span class="badge {{ verdict_badge_classes.get(attempt.verdict, 'bg-secondary') }} font-monospace">
+                                        <span class="visually-hidden">Verdict:</span>{{ attempt.verdict }}
+                                    </span>
+                                {% else %}
+                                    <span class="badge bg-secondary">Not evaluated</span>
+                                {% endif %}
+                            </div>
+                            <dl class="arena-evolution-meta">
+                                <div>
+                                    <dt>Submitted</dt>
+                                    <dd>
+                                        <time datetime="{{ attempt.submitted_at.isoformat() }}">
+                                            {{ arena_format_datetime(attempt.submitted_at, current_user, "%Y-%m-%d %H:%M:%S %Z") }}
+                                        </time>
+                                    </dd>
+                                </div>
+                                <div>
+                                    <dt>Language</dt>
+                                    <dd>
+                                        {{ attempt.language_name }}
+                                    </dd>
+                                </div>
+                                <div>
+                                    <dt>Feedback</dt>
+                                    <dd>
+                                        {% if attempt.verdict and attempt.verdict != "AC" %}
+                                            {% if attempt.has_feedback %}
+                                                <span class="text-success d-inline-flex align-items-center gap-1"
+                                                      title="Feedback given">
+                                                    {{ render_icon(icon="check_circle") }}
+                                                    Given
+                                                </span>
+                                            {% else %}
+                                                <span class="text-warning d-inline-flex align-items-center gap-1"
+                                                      title="No feedback yet">
+                                                    {{ render_icon(icon="rate_review") }}
+                                                    None
+                                                </span>
+                                            {% endif %}
+                                        {% else %}
+                                            <span class="text-muted">—</span>
+                                        {% endif %}
+                                    </dd>
+                                </div>
+                            </dl>
+                            <div class="arena-evolution-actions">
+                                <button type="button"
+                                        class="btn btn-outline-secondary btn-sm arena-icon-button"
+                                        data-evolution-copy="{{ anchor }}-source"
+                                        data-evolution-copy-status="{{ anchor }}-copy-status">
+                                    {{ render_icon(icon="content_copy") }}
+                                    <span data-evolution-copy-label>Copy code</span>
+                                </button>
+                                <a href="{{ request.url_for('arena_submission_detail', submission_id=attempt.submission_id) }}?{{ detail_back_params | urlencode }}"
+                                   class="btn btn-outline-secondary btn-sm arena-icon-button">
+                                    {{ render_icon(icon="open_in_new") }}
+                                    <span>View submission <span class="visually-hidden">of attempt {{ attempt.number }}</span></span>
+                                </a>
+                                <span class="visually-hidden"
+                                      role="status"
+                                      aria-live="polite"
+                                      id="{{ anchor }}-copy-status"></span>
+                            </div>
+                        </header>
+                        <ul class="arena-evolution-notes">
+                            {% if attempt.previous_language_name %}
+                                <li class="arena-evolution-note arena-evolution-note--language">
+                                    {{ render_icon(icon="translate") }}
+                                    Language changed from {{ attempt.previous_language_name }} (attempt {{ attempt.number - 1 }}) to {{ attempt.language_name }}.
+                                    {% if diff and diff.compared %}The comparison below is textual only.{% endif %}
+                                </li>
+                            {% endif %}
+                            {% if not attempt.evaluated %}
+                                <li class="arena-evolution-note">
+                                    {{ render_icon(icon="hourglass_empty") }}
+                                    This attempt has no completed evaluation, so it is shown without a comparison. Open the submission for its current state.
+                                </li>
+                            {% elif not diff %}
+                                <li class="arena-evolution-note">
+                                    {{ render_icon(icon="flag") }}
+                                    {% if attempt.number == 1 %}
+                                        Initial version: there is no earlier attempt to compare with.
+                                    {% else %}
+                                        First evaluated attempt: there is no earlier evaluated attempt to compare with.
+                                    {% endif %}
+                                </li>
+                            {% elif diff.status == "too_large" %}
+                                <li class="arena-evolution-note arena-evolution-note--unavailable">
+                                    {{ render_icon(icon="warning") }}
+                                    No comparison with attempt {{ attempt.compared_to.number }}: one of the two source codes is larger than {{ max_diff_source_kib }} KiB. The full code is shown below.
+                                </li>
+                            {% elif diff.status == "too_repetitive" %}
+                                <li class="arena-evolution-note arena-evolution-note--unavailable">
+                                    {{ render_icon(icon="warning") }}
+                                    No comparison with attempt {{ attempt.compared_to.number }}: the two source codes repeat the same lines too often to be compared reliably. The full code is shown below.
+                                </li>
+                            {% elif diff.status == "unchanged" %}
+                                <li class="arena-evolution-note">
+                                    {{ render_icon(icon="drag_handle") }}
+                                    No changes in the code since attempt {{ attempt.compared_to.number }}.
+                                </li>
+                            {% elif diff.status == "unchanged_line_endings" %}
+                                <li class="arena-evolution-note">
+                                    {{ render_icon(icon="drag_handle") }}
+                                    No changes since attempt {{ attempt.compared_to.number }} after normalizing line endings.
+                                </li>
+                            {% else %}
+                                <li class="arena-evolution-note">
+                                    {{ render_icon(icon="difference") }}
+                                    Compared with attempt {{ attempt.compared_to.number }}:
+                                    {{ diff.added_lines }} line{{ "" if diff.added_lines == 1 else "s" }} added or changed,
+                                    {{ diff.removed_lines }} line{{ "" if diff.removed_lines == 1 else "s" }} removed.
+                                </li>
+                            {% endif %}
+                            {% if diff and diff.final_newline %}
+                                <li class="arena-evolution-note">
+                                    {{ render_icon(icon="keyboard_return") }}
+                                    The line break at the end of the file was {{ diff.final_newline }} since attempt {{ attempt.compared_to.number }}.
+                                </li>
+                            {% endif %}
+                        </ul>
+                        {% if attempt.blocks %}
+                            <div class="arena-evolution-code"
+                                 role="region"
+                                 tabindex="0"
+                                 aria-label="Source code of attempt {{ attempt.number }}">
+                                <table class="arena-evolution-code-table">
+                                    <tbody>
+                                        {% for block in attempt.blocks %}
+                                            {% if block.removed %}
+                                                <tr class="arena-evolution-line arena-evolution-line--removed-label">
+                                                    <td class="arena-evolution-no"></td>
+                                                    <td class="arena-evolution-mark"></td>
+                                                    <td class="arena-evolution-removed-label">
+                                                        Removed from attempt {{ attempt.compared_to.number }}
+                                                        {% if block.lines | length == 1 %}
+                                                            (its line {{ block.lines[0].number }})
+                                                        {% else %}
+                                                            (its lines {{ block.lines[0].number }}–{{ block.lines[-1].number }})
+                                                        {% endif %}
+                                                    </td>
+                                                </tr>
+                                            {% endif %}
+                                            {% for line in block.lines %}
+                                                {% if block.removed %}
+                                                    <tr class="arena-evolution-line arena-evolution-line--removed">
+                                                        <td class="arena-evolution-no"></td>
+                                                        <td class="arena-evolution-mark">
+                                                            <span aria-hidden="true">−</span><span class="visually-hidden">Removed:</span>
+                                                        </td>
+                                                        <td class="arena-evolution-text">{{ line.text | e }}</td>
+                                                    </tr>
+                                                {% elif line.added %}
+                                                    <tr class="arena-evolution-line arena-evolution-line--added">
+                                                        <td class="arena-evolution-no">{{ line.number }}</td>
+                                                        <td class="arena-evolution-mark">
+                                                            <span aria-hidden="true">+</span><span class="visually-hidden">Added or changed:</span>
+                                                        </td>
+                                                        <td class="arena-evolution-text">{{ line.text | e }}</td>
+                                                    </tr>
+                                                {% else %}
+                                                    <tr class="arena-evolution-line">
+                                                        <td class="arena-evolution-no">{{ line.number }}</td>
+                                                        <td class="arena-evolution-mark"></td>
+                                                        <td class="arena-evolution-text">{{ line.text | e }}</td>
+                                                    </tr>
+                                                {% endif %}
+                                            {% endfor %}
+                                        {% endfor %}
+                                    </tbody>
+                                </table>
+                            </div>
+                        {% else %}
+                            <p class="arena-evolution-empty-source mb-0">This attempt's source code is empty.</p>
+                        {% endif %}
+                        {# The stored source, byte for byte, for the copy action: a JSON string keeps its line terminators. #}
+                        <script id="{{ anchor }}-source" type="application/json">{{ attempt.source_code | tojson }}</script>
+                    </section>
+                {% endfor %}
+            {% else %}
+                <section class="arena-evolution-empty"
+                         aria-labelledby="evolution-empty-heading">
+                    {{ render_icon(icon="history") }}
+                    <h2 id="evolution-empty-heading">No submissions for this problem</h2>
+                    <p class="mb-0">This student has not submitted a solution to this problem through the problem set.</p>
+                </section>
+            {% endif %}
+        </div>
+    </div>
+{% endblock %}
+{% block extra_script %}
+    <script src="{{ request.url_for('static_shared_js', path='clipboard.js') }}?v={{ app_version }}"></script>
+    <script src="{{ request.url_for('arena_static_js', path='arena-submission-evolution.js') }}?v={{ app_version }}"></script>
+{% endblock %}

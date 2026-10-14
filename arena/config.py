@@ -21,6 +21,7 @@ from pathlib import Path
 from pydantic import DirectoryPath, Field, field_validator, model_validator
 from pydantic_settings import SettingsConfigDict
 
+from shared.connection_urls import build_database_url, build_valkey_url
 from shared.enumerations import Environment
 from shared.render_settings import RenderProducerSettings
 from shared.services.imageprocessing_service import MAX_IMAGE_FILE_SIZE
@@ -582,6 +583,13 @@ class Settings(RenderProducerSettings):
         validation_alias="NOCA_ARENA_AI_REVIEW_RATE_LIMIT_MAX_REQUESTS",
         description="AI review requests accepted per user in each fixed window, whatever the outcome.",
     )
+    AI_ONLINE_REVIEW_CREDIT_COST: int = Field(
+        default=2,
+        ge=1,
+        le=100,
+        validation_alias="NOCA_ARENA_AI_ONLINE_REVIEW_CREDIT_COST",
+        description="Credits debited for an immediate (online) AI review paid with the platform key.",
+    )
     AI_REVIEW_RATE_LIMIT_WINDOW_SECONDS: int = Field(
         default=600,
         ge=1,
@@ -1094,18 +1102,15 @@ class Settings(RenderProducerSettings):
 
     @property
     def db_url(self) -> str:
-        """Async-compatible PostgreSQL URL for SQLAlchemy."""
-        return f"postgresql+asyncpg://{self.DB_USER}:{self.DB_PASSWORD}@{self.DB_SERVER}:{self.DB_PORT}/{self.DB_NAME}"
+        """Async-compatible PostgreSQL URL for SQLAlchemy, with percent-encoded credentials."""
+        return build_database_url(self.DB_USER, self.DB_PASSWORD, self.DB_SERVER, self.DB_PORT, self.DB_NAME)
 
     @property
     def valkey_url(self) -> str:
-        """Redis-protocol URL for Valkey connections."""
-        auth = ""
-        if self.VALKEY_USER and self.VALKEY_PASSWORD:
-            auth = f"{self.VALKEY_USER}:{self.VALKEY_PASSWORD}@"
-        elif self.VALKEY_PASSWORD:
-            auth = f":{self.VALKEY_PASSWORD}@"
-        return f"redis://{auth}{self.VALKEY_SERVER}:{self.VALKEY_PORT}/{self.VALKEY_DB}"
+        """Redis-protocol URL for Valkey connections, with percent-encoded credentials."""
+        return build_valkey_url(
+            self.VALKEY_SERVER, self.VALKEY_PORT, self.VALKEY_DB, self.VALKEY_USER, self.VALKEY_PASSWORD
+        )
 
 
 settings = Settings()  # type: ignore[call-arg]

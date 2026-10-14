@@ -97,9 +97,9 @@ def build_valkey_url() -> str:
 
     auth = ""
     if user and password:
-        auth = f"{quote(user)}:{quote(password)}@"
+        auth = f"{quote(user, safe='')}:{quote(password, safe='')}@"
     elif password:
-        auth = f":{quote(password)}@"
+        auth = f":{quote(password, safe='')}@"
 
     return f"redis://{auth}{server}:{port}/{db}"
 

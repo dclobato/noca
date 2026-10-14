@@ -58,6 +58,7 @@ from arena.routes.problem_sets import class_problem_set_problem_add
 from arena.routes.problem_sets import router as arena_problem_sets_router
 from arena.routes.problem_sets_autocomplete import router as arena_problem_sets_autocomplete_router
 from arena.routes.problem_sets_batch_feedback import router as arena_problem_sets_batch_feedback_router
+from arena.routes.problem_sets_evolution import router as arena_problem_sets_evolution_router
 from arena.routes.problem_sets_full_report import router as arena_problem_sets_full_report_router
 from arena.routes.problem_sets_reopen import router as arena_problem_sets_reopen_router
 from arena.routes.problem_sets_report import router as arena_problem_sets_report_router
@@ -215,6 +216,7 @@ def _build_app(session: AsyncSession, *, dependencies: list[Any] | None = None) 
     app.include_router(arena_problem_sets_full_report_router)
     app.include_router(arena_problem_sets_router)
     app.include_router(arena_problem_sets_report_router)
+    app.include_router(arena_problem_sets_evolution_router)
     app.include_router(arena_problem_sets_student_feedback_router)
     app.include_router(arena_problem_sets_batch_feedback_router)
     app.include_router(arena_problem_sets_reopen_router)

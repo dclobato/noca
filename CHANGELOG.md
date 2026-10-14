@@ -4,6 +4,56 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [24.1.0] - 2026-10-14
+
+### Features
+
+- **arena:** Offer immediate AI review paid with platform credits
+- **arena:** Show a student's solution evolution per problem with diffs
+- **arena:** Refine the solution evolution entry point and page layout
+- **arena:** Print a student's solution evolution as a PDF
+- **skills:** Track findings across issue review rounds
+- **arena:** Print the problem set report as a PDF
+- **arena,web:** Show real upload progress on problem package import
+- **similarity:** Add the neutral Dolos engine and its result contract (#302)
+- **landingpage:** Present similarity reports and darken two greens
+- **similarity:** Add the Arena source and persist results with lifecycle protection (#303)
+- **shared:** Read similarity scores as recurrence, groups and context (#304)
+- **similarity:** Run the engine as the noca-similarity worker (#305)
+- **arena:** Authorized similarity report queries and pair evidence (#306)
+- **arena:** Tell which side of a group edge was registered first (#306)
+- **similarity:** Print a banner when the worker starts
+- **arena:** Polish the similarity report group page and pair screen (#306)
+- **arena:** Add restricted similarity report guide
+- **arena:** Complete the similarity report interface (#307)
+- **arena:** Add a force-directed graph of similarity clusters (#313)
+- **landingpage:** List the languages the similarity analysis covers
+- **arena:** Explain the similarity graph in the guide with a rendered sample
+
+### Bug Fixes
+
+- **shared:** Describe package format version 4 on the import pages
+- **shared:** Recommend only 25% output limit headroom
+- **shared:** Percent-encode credentials in database and Valkey URLs
+- **deps:** Declare shared flash dependency and sync typecheck packages
+- **arena:** Version the avatar URLs the similarity report builds on refresh
+- Remove self-referencing .docker symlink committed by mistake
+
+### Refactoring
+
+- **similarity:** Reuse shared connection URL builders
+
+### Documentation
+
+- Align problem package format references with version 4
+
+### Build & CI
+
+- Fix similarity image build on Gitea runners
+- **similarity:** Compile only enabled Dolos parsers
+
+
+
 ## [24.0.0] - 2026-10-12
 
 ### Features

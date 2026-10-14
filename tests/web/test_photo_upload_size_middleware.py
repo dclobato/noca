@@ -42,9 +42,15 @@ def _build_app(
                 max_file_size=audio_max_file_size,
                 label="Audio",
             ),
+            MultipartFileSizeRule(
+                path_pattern=r"^/c/[^/]+/admin/problems/import$",
+                max_file_size=max_file_size,
+                label="Problem package",
+                field_names=frozenset({"zip_file"}),
+            ),
         ),
     )
-    route_called = {"photo": False, "audio": False}
+    route_called = {"photo": False, "audio": False, "import": False}
 
     @app.get("/profile")
     async def profile(request: Request) -> dict[str, list[tuple[str, str]]]:
@@ -71,6 +77,13 @@ def _build_app(
         route_called["audio"] = True
         content = await audio_clip.read()
         return {"user_id": user_id, "size": len(content)}
+
+    @app.post("/c/{slug}/admin/problems/import")
+    async def problem_import(slug: str, request: Request) -> dict[str, bool | str]:
+        """Parse a protected problem-package import form."""
+        await request.form()
+        route_called["import"] = True
+        return {"ok": True, "slug": slug}
 
     return app, route_called
 
@@ -236,3 +249,50 @@ async def test_browser_upload_rejects_external_return_url() -> None:
 
     assert response.status_code == 303
     assert response.headers["location"] == "/profile"
+
+
+async def test_problem_import_ajax_returns_413_envelope() -> None:
+    """An oversized package answers the import form's AJAX error contract."""
+    app, route_called = _build_app(max_file_size=16)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        response = await client.post(
+            "/c/some-contest/admin/problems/import",
+            files={"zip_file": ("problem.zip", b"x" * 17, "application/zip")},
+            headers={"X-Requested-With": "XMLHttpRequest", "Accept": "application/json"},
+        )
+
+    assert response.status_code == 413
+    assert response.json() == {
+        "ok": False,
+        "errors": ["Problem package file too large. Maximum allowed: 0.0 MB."],
+    }
+    assert route_called["import"] is False
+
+
+async def test_problem_import_redirects_browser_with_warning() -> None:
+    """Without AJAX an oversized package keeps the flash-and-redirect flow."""
+    app, route_called = _build_app(max_file_size=16)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        response = await client.post(
+            "/c/some-contest/admin/problems/import",
+            files={"zip_file": ("problem.zip", b"x" * 17, "application/zip")},
+            headers={
+                "accept": "text/html",
+                "referer": "http://testserver/profile?tab=problems",
+            },
+        )
+        profile_response = await client.get(response.headers["location"])
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/profile?tab=problems"
+    messages = profile_response.json()["messages"]
+    assert messages == [["warning", "Problem package file too large. Maximum allowed: 0.0 MB."]]
+    assert route_called["import"] is False

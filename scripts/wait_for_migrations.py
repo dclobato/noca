@@ -1,12 +1,13 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
 """Block until the database schema is migrated to the latest Alembic head.
 
-Worker processes (``autojudge``, ``rating``, ``aiassistant``, ``mailer``) consume the shared
+Worker processes (``autojudge``, ``rating``, ``aiassistant``, ``mailer``,
+``similarity``) consume the shared
 schema but do not own it. Rather than running ``alembic upgrade head`` from a
 worker -- which would let a mismatched worker image drive the schema during a
 rolling deploy -- each worker calls this helper to wait until an HTTP steward

@@ -28,7 +28,7 @@ not runtime contract images** — nothing in the application references them at 
 ### `noca/app-base`
 
 Shared base for `webapp`, `arena`, `autojudge`, `rating`, `aiassistant`,
-`mailer`, `renderer`, `healthmonitor`, and `animator`. Holds the Python + uv
+`mailer`, `renderer`, `healthmonitor`, `animator`, and `similarity`. Holds the Python + uv
 install, the common ENV block, and the workspace `pyproject.toml` copies that drive
 `uv sync`. Each service image inherits this base and adds only its own
 `uv sync --package` and source COPY steps.
@@ -85,7 +85,8 @@ In the serial path, `build.sh` automatically detects which base
 images are needed and builds them as prerequisites **before** the target loop:
 
 1. `app-base` — when any of `webapp`, `arena`, `autojudge`, `rating`,
-   `aiassistant`, `mailer`, `renderer`, `healthmonitor`, or `animator` is selected
+   `aiassistant`, `mailer`, `renderer`, `healthmonitor`, `animator`, or
+   `similarity` is selected
 2. `assets-base` — when `webapp`, `arena`, `renderer`, `healthmonitor`,
    `animator`, or `landingpage` is selected
 3. `isolate-base` — when any language with a `run/` directory is selected
@@ -182,7 +183,7 @@ The standalone landing-page image is tagged as:
 ## Runtime UID/GID
 
 The `webapp`, `arena`, `autojudge`, `rating`, `aiassistant`, `mailer`,
-`renderer`, `healthmonitor`, and `animator` images honor these runtime environment
+`renderer`, `similarity`, `healthmonitor`, and `animator` images honor these runtime environment
 variables:
 - `PUID` (default: `1000`)
 - `PGID` (default: `100`)
@@ -203,6 +204,7 @@ The script supports the following targets:
 - `aiassistant`
 - `mailer`
 - `renderer`
+- `similarity`
 - `healthmonitor`
 - `animator`
 - `landingpage`
@@ -230,6 +232,9 @@ The script supports the following targets:
 
 If no targets are provided, the script builds all app images plus all judge language images.
 
+The `similarity` target is part of the default set and of the Bake `release`
+group like any other app image: see [The similarity image](#the-similarity-image).
+
 The script also accepts the following flags:
 
 | Flag | Description |
@@ -245,6 +250,60 @@ The script also accepts the following flags:
 | `--no-cache` | Force a full rebuild with no layer cache |
 | `--all-languages` | Add all known judge language targets |
 | `--version <tag>` | Apply a version tag to every built image (see [Version Tagging](#version-tagging)) |
+
+## The similarity image
+
+`containers/similarity/Dockerfile` builds `<prefix>/similarity`: the similarity
+engine (`similarity/`) and the one Dolos installation it drives.
+
+- **Two stages.** A `node:24.19.0-trixie-slim` stage, digest-pinned, installs
+  the Dolos CLI with `npm ci` and compiles its tree-sitter parsers with
+  `g++`/`make`/`python3`. The final stage is `app-base` plus the Node binary and
+  `/opt/dolos` copied from the first, so no compiler reaches the runtime image
+  and nothing is installed when an analysis starts. Both stages are Debian
+  trixie, which is what makes the copied native modules loadable.
+- **The pin.** `containers/similarity/dolos/package.json` names
+  `@dodona/dolos` `2.9.3` exactly, and the committed `package-lock.json` fixes
+  everything below it, including `tree-sitter` and the parser grammars: a
+  different grammar can change a score. npm does not run dependency install
+  scripts unless they are approved, so the Dockerfile runs `npm ci
+  --ignore-scripts` and then rebuilds `tree-sitter`, `tree-sitter-compat` and
+  `@dodona/dolos-parsers` by name. A new native dependency must be added to
+  that list.
+- **Selected parsers.** Before rebuilding the native modules,
+  `containers/similarity/dolos/select_parsers.py` filters the parser package's
+  `binding.gyp` and eager imports in `index.js` using the engine map in
+  `similarity/engine/languages.py`. Only Python, C, C++, C#, and Java are
+  compiled and exported. Dependency versions and grammar sources stay pinned;
+  the selector fails if an enabled parser has an unfamiliar package layout.
+  Adding a bundled parser to the engine map includes it in the next build.
+- **Build-time checks.** `dolos --version` and `python -m similarity.probe
+  --selfcheck` run as `RUN` steps. The second analyzes a pair of sources with
+  each of the five supported parsers, so a parser that failed to compile or
+  load fails the build.
+- **CI build.** The validation workflow sets up a `docker-container` Buildx
+  builder with `network=host`, then runs
+  `./containers/build.sh --parallel similarity`. Bake loads the host-platform
+  image into the local Docker daemon for the real-Docker tests without
+  publishing it. This avoids the embedded builder's dependency on the default
+  Docker `bridge` network, which can be absent on the Gitea runner.
+- **Upgrading Dolos.** Change the version in `package.json`, regenerate the
+  lockfile (`npm install --package-lock-only --prefix
+  containers/similarity/dolos`), change `VALIDATED_DOLOS_VERSION` in
+  `similarity/engine/dolos_runner.py` to match, rebuild, and run the contract
+  tests (`NOCA_RUN_REAL_DOCKER_TESTS=1 uv run pytest -n 0 tests/similarity -m
+  real_docker`). The engine refuses any other version at run time. See
+  [docs/ARCHITECTURE_SIMILARITY.md](../docs/ARCHITECTURE_SIMILARITY.md).
+- **A service.** The image's `ENTRYPOINT` is `containers/similarity/entrypoint.sh`
+  and its default command is `noca-similarity`, the single-replica worker. The
+  entrypoint drops to `PUID`/`PGID`, waits for PostgreSQL, Valkey and the
+  schema (it never migrates) and then execs the worker; the Compose service
+  sets `stop_grace_period: 30s` and a `python -m similarity.healthcheck`
+  healthcheck. Node is in this image only; the HTTP images do not carry it.
+  The probe and the contract tests bypass the entrypoint with
+  `--entrypoint python`.
+- **Run one replica.** A second worker would analyse the same list twice. See
+  [the worker](../docs/ARCHITECTURE_SIMILARITY.md#the-worker).
 
 ## Version Tagging
 

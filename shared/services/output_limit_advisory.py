@@ -43,7 +43,7 @@ def output_limit_advisories(
 
     Equality warns because the judge reports OLE when emitted output reaches
     the effective limit. The suggested limit adds deterministic 25 percent
-    headroom and rounds upward to a power of two; it is an authoring heuristic,
+    headroom and rounds upward to a whole byte; it is an authoring heuristic,
     not a guarantee against every possible newline conversion.
 
     Args:
@@ -115,7 +115,7 @@ def _scope(languages: list[str], includes_fallback: bool) -> str:
 def _mismatch_message(*, scope: str, largest: int, configured: int, ceiling: int) -> str:
     """Build one deterministic mismatch message."""
     minimum = largest + 1
-    preferred = _next_power_of_two((minimum * 5 + 3) // 4)
+    preferred = (minimum * 5 + 3) // 4
     prefix = (
         f"The largest expected output is {_format_bytes(largest)}, which reaches the effective "
         f"output limit of {_format_bytes(min(configured, ceiling))} for {scope}. A correct solution "
@@ -131,12 +131,7 @@ def _mismatch_message(*, scope: str, largest: int, configured: int, ceiling: int
             f"{prefix} Set at least {_format_bytes(minimum)}. The preferred 25% headroom would be "
             f"{_format_bytes(preferred)}, above the global ceiling of {_format_bytes(ceiling)}."
         )
-    return f"{prefix} Consider at least {_format_bytes(preferred)} (25% headroom, rounded up)."
-
-
-def _next_power_of_two(value: int) -> int:
-    """Return the smallest power of two greater than or equal to ``value``."""
-    return 1 << (value - 1).bit_length()
+    return f"{prefix} Consider at least {_format_bytes(preferred)} (25% headroom, rounded up to a whole byte)."
 
 
 def _format_bytes(value: int) -> str:

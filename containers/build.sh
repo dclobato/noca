@@ -17,6 +17,7 @@
 #   ./containers/build.sh rating       # build only rating worker
 #   ./containers/build.sh aiassistant  # build only aiassistant worker
 #   ./containers/build.sh renderer     # build only the PDF renderer worker
+#   ./containers/build.sh similarity   # build only the similarity worker image
 #   ./containers/build.sh healthmonitor
 #                                  # build only healthmonitor server
 #   ./containers/build.sh animator # build only animator server
@@ -82,7 +83,7 @@ BUILDX_BUILDER="${NOCA_BUILDX_BUILDER:-noca-builder}"
 BAKE_BUILDER_ARGS=()
 
 # The application images, as opposed to the per-language judge images.
-APP_TARGETS=(webapp arena autojudge rating aiassistant mailer renderer healthmonitor animator landingpage)
+APP_TARGETS=(webapp arena autojudge rating aiassistant mailer renderer healthmonitor animator landingpage similarity)
 
 # Languages whose compile image is built FROM noca/judge-compile-base. Single source
 # of truth for both the prerequisite detection and the per-language build loop below;
@@ -491,7 +492,7 @@ build_with_bake() {
 
     for target in "${TARGETS[@]}"; do
         case "$target" in
-            webapp|arena|autojudge|rating|aiassistant|mailer|renderer|healthmonitor|animator|landingpage)
+            webapp|arena|autojudge|rating|aiassistant|mailer|renderer|healthmonitor|animator|landingpage|similarity)
                 bake_targets+=("$target")
                 ;;
             *)
@@ -612,7 +613,8 @@ for target in "${TARGETS[@]}"; do
     if [[ "$target" == "webapp" || "$target" == "arena" \
        || "$target" == "autojudge" || "$target" == "rating" \
        || "$target" == "aiassistant" || "$target" == "mailer" || "$target" == "healthmonitor" \
-       || "$target" == "animator" || "$target" == "renderer" ]]; then
+       || "$target" == "animator" || "$target" == "renderer" \
+       || "$target" == "similarity" ]]; then
         NEED_APP_BASE=1
     fi
     if [[ "$target" == "webapp" || "$target" == "arena" \
@@ -726,6 +728,12 @@ for target in "${TARGETS[@]}"; do
             "APP_BASE_REF=${APP_BASE_REF}" \
             "ASSETS_BASE_REF=${ASSETS_BASE_REF}" \
             "ASSETS_PLATFORM=${ASSETS_PLATFORM}"
+        continue
+    fi
+
+    if [[ "$target" == "similarity" ]]; then
+        build_image "$(image_name similarity)" "$SCRIPT_DIR/.." "$SCRIPT_DIR/similarity/Dockerfile" \
+            "APP_BASE_REF=${APP_BASE_REF}"
         continue
     fi
 

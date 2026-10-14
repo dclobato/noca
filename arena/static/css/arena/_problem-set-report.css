@@ -237,6 +237,32 @@
 .arena-problem-set-report-student-cell {
     overflow-wrap: anywhere;
 }
+/* Problem columns only carry a preferred width in .arena-table, so a wide set
+   would squeeze them to the verdict badge before the wrapper starts to scroll. */
+.arena-problem-set-report-table .arena-problem-number {
+    min-width: 4.5rem;
+}
+@media (min-width: 768px) {
+    /* Keep the student in view while scrolling across problem columns. On a
+       phone the 20rem column is the whole viewport, so it scrolls away there. */
+    .arena-problem-set-report-student-column,
+    .arena-problem-set-report-student-cell {
+        position: sticky;
+        z-index: 1;
+        inset-inline-start: 0;
+        /* Sticky cells paint over the row underneath them, so their background
+           has to be opaque in its own right rather than inherited from the row. */
+        background-color: var(--arena-surface-container-lowest);
+        /* A collapsed-table border stays behind when the cell sticks. */
+        box-shadow: inset -1px 0 0 var(--arena-outline-variant);
+    }
+    .arena-problem-set-report-table thead .arena-problem-set-report-student-column {
+        background-color: var(--arena-surface-container);
+    }
+    .arena-problem-set-report-table tbody tr:hover .arena-problem-set-report-student-cell {
+        background-color: var(--arena-surface-container-low);
+    }
+}
 .arena-problem-set-report-student-cell .arena-report-student-link {
     font-weight: 600;
 }
@@ -284,8 +310,11 @@
     .arena-problem-set-report-matrix {
         padding-inline: var(--arena-space-md);
     }
-    .arena-problem-set-report-header > .btn {
+    .arena-problem-set-report-header-actions {
         width: 100%;
+    }
+    .arena-problem-set-report-header-actions .btn {
+        flex: 1 1 auto;
     }
     .arena-problem-set-report-student-list li {
         align-items: start;

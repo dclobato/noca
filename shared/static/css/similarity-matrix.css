@@ -1,0 +1,147 @@
+/*
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+*/
+
+/*
+  Participant x participant matrices (similarity report). Cells carry their
+  score as text, so colour is a redundant cue. The tint is a mix of the
+  theme's danger colour over the card background, which keeps the body text
+  legible in both themes. Horizontal scrolling is confined to .noca-sim-scroll;
+  the matrix is never scrolled vertically.
+*/
+.noca-sim-scroll {
+  /* Positioned so the visually-hidden labels inside cells are clipped here and
+     cannot widen the page. */
+  position: relative;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border: 1px solid var(--bs-border-color);
+  border-radius: var(--bs-border-radius);
+}
+
+.noca-sim-matrix {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.75rem;
+  font-variant-numeric: var(--noca-font-variant-numeric-tabular);
+}
+
+.noca-sim-matrix th,
+.noca-sim-matrix td {
+  min-width: 2.25rem;
+  padding: 0.2rem 0.3rem;
+  text-align: center;
+  border-right: 1px solid var(--bs-border-color);
+  border-bottom: 1px solid var(--bs-border-color);
+  background-clip: padding-box;
+}
+
+.noca-sim-head,
+.noca-sim-corner {
+  background: var(--bs-body-bg);
+  font-weight: 600;
+}
+
+.noca-sim-matrix .noca-sim-rowhead {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 10rem;
+  max-width: 14rem;
+  background: var(--bs-body-bg);
+  text-align: right;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.noca-sim-corner {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+}
+
+.noca-sim-rownum {
+  display: inline-block;
+  min-width: 1.5rem;
+  margin-right: 0.35rem;
+  color: var(--bs-secondary-color);
+}
+
+.noca-sim-cell--diagonal {
+  background: repeating-linear-gradient(
+    45deg,
+    var(--bs-tertiary-bg),
+    var(--bs-tertiary-bg) 4px,
+    var(--bs-body-bg) 4px,
+    var(--bs-body-bg) 8px
+  );
+  color: var(--bs-secondary-color);
+}
+
+/* No comparison is a different thing from a zero score: dashed, italic text. */
+.noca-sim-cell--none {
+  color: var(--bs-secondary-color);
+  font-style: italic;
+  background: var(--bs-body-bg);
+  outline: 1px dashed var(--bs-border-color);
+  outline-offset: -3px;
+}
+
+.noca-sim-cell--i0 { background: var(--bs-body-bg); }
+.noca-sim-cell--i1 { background: color-mix(in srgb, var(--bs-danger) 14%, var(--bs-body-bg)); }
+.noca-sim-cell--i2 { background: color-mix(in srgb, var(--bs-danger) 28%, var(--bs-body-bg)); }
+.noca-sim-cell--i3 { background: color-mix(in srgb, var(--bs-danger) 44%, var(--bs-body-bg)); }
+.noca-sim-cell--i4 { background: color-mix(in srgb, var(--bs-danger) 60%, var(--bs-body-bg)); }
+.noca-sim-cell--i5 { background: color-mix(in srgb, var(--bs-danger) 78%, var(--bs-body-bg)); }
+
+/* Plain scores; green only on hover/focus, never underlined (a dense matrix of
+   underlined numbers is noise). Specificity beats the shared link contract. */
+.noca-sim-matrix a.noca-sim-cell-link,
+.noca-sim-matrix a.noca-sim-cell-link:visited {
+  display: block;
+  color: var(--bs-body-color);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.noca-sim-matrix a.noca-sim-cell-link:hover,
+.noca-sim-matrix a.noca-sim-cell-link:focus-visible {
+  color: var(--arena-primary-container, var(--bs-link-hover-color));
+  text-decoration: none;
+}
+
+.noca-sim-matrix a.noca-sim-cell-link:focus-visible {
+  outline: 3px solid var(--bs-primary);
+  outline-offset: 1px;
+}
+
+.noca-sim-cell--i4,
+.noca-sim-cell--i5 {
+  color: var(--bs-emphasis-color);
+}
+
+/* Above the diagonal the matrix repeats itself, so those cells stay empty. */
+.noca-sim-cell--empty {
+  background: var(--bs-tertiary-bg);
+  opacity: 0.5;
+}
+
+.noca-sim-matrix tbody tr:hover .noca-sim-rowhead,
+.noca-sim-matrix tbody tr:focus-within .noca-sim-rowhead {
+  background: var(--bs-secondary-bg);
+}
+
+/* Narrow screens: leave room for the cells next to the (sticky) name column. */
+@media (max-width: 575.98px) {
+  .noca-sim-matrix .noca-sim-rowhead {
+    min-width: 6.5rem;
+    max-width: 8rem;
+  }
+}

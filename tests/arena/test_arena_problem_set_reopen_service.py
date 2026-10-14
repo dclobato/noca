@@ -40,6 +40,8 @@ from shared.db_schema.arena import (
     arena_problem_set_user_snapshots,
     arena_problem_set_verdict_count_snapshots,
     arena_problem_sets,
+    arena_similarity_pairs,
+    arena_similarity_runs,
 )
 from shared.db_schema.arena.arena_badge_cycle_state import BADGE_CYCLE_STATE_ID
 from shared.enumerations import ArenaRole, Verdict
@@ -93,6 +95,8 @@ async def test_reopen_discards_snapshots_and_sets_deadline(session: AsyncSession
     )
 
     assert result.discarded == {
+        "similarity_pairs": 0,
+        "similarity_run": 0,
         "verdict_counts": 1,
         "result": 1,
         "problem": 1,
@@ -110,6 +114,7 @@ async def test_reopen_discards_snapshots_and_sets_deadline(session: AsyncSession
     row = (await session.execute(select(arena_problem_sets).where(arena_problem_sets.c.id == set_id))).one()
     assert row.membership_frozen_at is None
     assert row.verdict_counts_frozen_at is None
+    assert row.closure_generation == 1
     assert row.deadline == LATER.replace(tzinfo=None) or row.deadline == LATER
     assert (
         await session.scalar(
@@ -347,3 +352,65 @@ async def test_stale_notes_form_cannot_close_reopened_set(
             arena_problem_set_result_snapshots,
         ):
             assert await _count(check, table, set_id) == 0
+
+
+@pytest.mark.asyncio
+async def test_reopen_discards_the_similarity_run_and_pairs_and_advances_the_generation(
+    session: AsyncSession,
+) -> None:
+    """The analysis of a closure does not survive it, and each closure has its own identity (#303)."""
+    _teacher, admin, set_id, student = await _closed_set(session)
+    membership = (
+        await session.execute(
+            select(arena_problem_set_membership_snapshots).where(
+                arena_problem_set_membership_snapshots.c.problem_set_id == set_id
+            )
+        )
+    ).one()
+    other = await _make_user(session)
+    await session.execute(
+        arena_similarity_runs.insert().values(
+            problem_set_id=set_id,
+            status="completed",
+            generation="0:previous",
+            membership_frozen_at=NOW,
+            started_at=NOW,
+            finished_at=NOW,
+            dolos_version="2.9.3",
+            engine_adapter_version=1,
+            engine_parameters={},
+            analyzed_submission_count=2,
+            unsupported_submission_count=0,
+            uncomparable_submission_count=0,
+        )
+    )
+    low, high = sorted((student.id, other.id))
+    await session.execute(
+        arena_similarity_pairs.insert().values(
+            problem_set_id=set_id,
+            problem_id=membership.snapshot_problem_key,
+            user_low_id=low,
+            user_high_id=high,
+            score=1.0,
+            submission_low_id="submission-low",
+            submission_high_id="submission-high",
+        )
+    )
+
+    result = await reopen_problem_set(
+        session, actor_id=admin.id, actor_role=admin.role, set_id=set_id, new_deadline=LATER, now=NOW
+    )
+
+    assert (result.discarded["similarity_pairs"], result.discarded["similarity_run"]) == (1, 1)
+    assert await _count(session, arena_similarity_pairs, set_id) == 0
+    assert await _count(session, arena_similarity_runs, set_id) == 0
+    generation = arena_problem_sets.c.closure_generation
+    assert await session.scalar(select(generation).where(arena_problem_sets.c.id == set_id)) == 1
+
+    # Closing and reopening again keeps counting: no two closures share a generation.
+    await session.execute(arena_problem_sets.update().where(arena_problem_sets.c.id == set_id).values(deadline=NOW))
+    await snap.snapshot_problem_set(session, set_id=set_id, now=NOW)
+    await reopen_problem_set(
+        session, actor_id=admin.id, actor_role=admin.role, set_id=set_id, new_deadline=LATER, now=NOW
+    )
+    assert await session.scalar(select(generation).where(arena_problem_sets.c.id == set_id)) == 2

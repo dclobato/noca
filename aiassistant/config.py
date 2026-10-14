@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -15,6 +15,7 @@ import logging
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from shared.connection_urls import build_database_url, build_valkey_url
 from shared.enumerations import Environment
 
 
@@ -217,7 +218,10 @@ class Settings(BaseSettings):
         default=3,
         ge=1,
         le=20,
-        description="Maximum number of times a stale job can be re-enqueued before being discarded.",
+        description=(
+            "Retries after the first attempt. A review request gets 1 + this many attempts (four by default), "
+            "counted durably in PostgreSQL; exhausting them fails the request with a refund."
+        ),
     )
     AI_BATCH_POLL_INTERVAL_SECONDS: float = Field(
         default=300.0,
@@ -351,18 +355,15 @@ class Settings(BaseSettings):
 
     @property
     def db_url(self) -> str:
-        """Async-compatible PostgreSQL URL for SQLAlchemy."""
-        return f"postgresql+asyncpg://{self.DB_USER}:{self.DB_PASSWORD}@{self.DB_SERVER}:{self.DB_PORT}/{self.DB_NAME}"
+        """Async-compatible PostgreSQL URL for SQLAlchemy, with percent-encoded credentials."""
+        return build_database_url(self.DB_USER, self.DB_PASSWORD, self.DB_SERVER, self.DB_PORT, self.DB_NAME)
 
     @property
     def valkey_url(self) -> str:
-        """Redis-protocol URL for Valkey connections."""
-        auth = ""
-        if self.VALKEY_USER and self.VALKEY_PASSWORD:
-            auth = f"{self.VALKEY_USER}:{self.VALKEY_PASSWORD}@"
-        elif self.VALKEY_PASSWORD:
-            auth = f":{self.VALKEY_PASSWORD}@"
-        return f"redis://{auth}{self.VALKEY_SERVER}:{self.VALKEY_PORT}/{self.VALKEY_DB}"
+        """Redis-protocol URL for Valkey connections, with percent-encoded credentials."""
+        return build_valkey_url(
+            self.VALKEY_SERVER, self.VALKEY_PORT, self.VALKEY_DB, self.VALKEY_USER, self.VALKEY_PASSWORD
+        )
 
     @property
     def effective_batch_input_price(self) -> float:

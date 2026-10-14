@@ -38,6 +38,7 @@ from typing import Literal, Self
 from pydantic import DirectoryPath, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from shared.connection_urls import build_database_url, build_valkey_url
 from shared.enumerations import Environment
 from shared.services.testcase_files import ARENA_TC_SUBDIR, CONTEST_TC_SUBDIR
 
@@ -136,16 +137,15 @@ class NocaSettings(BaseSettings):
 
     @property
     def db_url(self) -> str:
-        return f"postgresql+asyncpg://{self.DB_USER}:{self.DB_PASSWORD}@{self.DB_SERVER}:{self.DB_PORT}/{self.DB_NAME}"
+        """Async-compatible PostgreSQL URL for SQLAlchemy, with percent-encoded credentials."""
+        return build_database_url(self.DB_USER, self.DB_PASSWORD, self.DB_SERVER, self.DB_PORT, self.DB_NAME)
 
     @property
     def valkey_url(self) -> str:
-        auth = ""
-        if self.VALKEY_USER and self.VALKEY_PASSWORD:
-            auth = f"{self.VALKEY_USER}:{self.VALKEY_PASSWORD}@"
-        elif self.VALKEY_PASSWORD:
-            auth = f":{self.VALKEY_PASSWORD}@"
-        return f"redis://{auth}{self.VALKEY_SERVER}:{self.VALKEY_PORT}/{self.VALKEY_DB}"
+        """Redis-protocol URL for Valkey connections, with percent-encoded credentials."""
+        return build_valkey_url(
+            self.VALKEY_SERVER, self.VALKEY_PORT, self.VALKEY_DB, self.VALKEY_USER, self.VALKEY_PASSWORD
+        )
 
     @property
     def is_production(self) -> bool:

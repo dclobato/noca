@@ -268,4 +268,4 @@ async def test_ai_usage_table_has_an_actions_column(session: AsyncSession) -> No
         response = await client.get("/admin/dashboard/ai-usage")
 
     assert "Actions" in response.text
-    assert 'colspan="7"' in response.text
+    assert 'colspan="9"' in response.text

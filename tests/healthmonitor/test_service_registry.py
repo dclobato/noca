@@ -57,4 +57,13 @@ def test_display_order_is_stable() -> None:
         WorkerClass.ANIMATOR,
         WorkerClass.MAILER,
         WorkerClass.RENDERER,
+        WorkerClass.SIMILARITY,
     ]
+
+
+def test_similarity_is_registered_with_presentation_metadata() -> None:
+    """The similarity worker is monitored and carries a usable title and icon."""
+    by_class = {service.worker_class: service for service in MONITORED_SERVICES}
+    similarity = by_class[WorkerClass.SIMILARITY]
+    assert similarity.title == "Similarity"
+    assert similarity.icon

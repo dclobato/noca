@@ -258,14 +258,30 @@ class ArenaAIReviewJob(BaseModel):
     user_id: str = Field(description="UUID of the Arena user that owns the submission")
     problem_id: str = Field(description="UUID of the Arena problem being reviewed")
     language_id: str = Field(description="Language key used in the submission (e.g. 'gcc-c17')")
+    request_id: str | None = Field(
+        default=None,
+        description=(
+            "UUID of the arena_ai_review_requests row. The queue item and hash key are the request id, so "
+            "work for two requests of one submission never shares Valkey state. None for legacy jobs."
+        ),
+    )
     use_platform_key: bool = Field(
         default=False,
-        description="Frozen at request time: True when the platform API key should be used",
+        description="Hint only; the worker reads the key origin from the request row when one exists",
     )
     requeue_count: int = Field(default=0, description="Times this job has been requeued by the reaper")
     job_kind: str = Field(default=JobKind.ARENA_AI_REVIEW, description="Worker dispatch discriminator")
 
     model_config = {"frozen": True}
+
+    @property
+    def queue_id(self) -> str:
+        """Identifier used as the queue item and the job hash suffix.
+
+        The request id isolates one request from another; legacy jobs fall back to
+        the submission id.
+        """
+        return self.request_id or self.submission_id
 
 
 class AIBatchTurnaroundStats(BaseModel):

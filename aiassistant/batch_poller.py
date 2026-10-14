@@ -48,6 +48,7 @@ from aiassistant.db.batch_queries import (
     record_batch_cleanup_error,
     update_batch_job_poll,
 )
+from aiassistant.request_lifecycle import adopt_batch_rows
 from aiassistant.turnaround_stats import refresh_batch_turnaround_stats
 from shared.enumerations import ArenaAIBatchJobStatus
 
@@ -185,6 +186,9 @@ async def _process_batch(
         ``True`` when a completed OpenAI batch was fully handled and turnaround
         statistics must be refreshed; otherwise ``False``.
     """
+    # Adopt pre-request rows *before* any status change: once a row turns terminal a
+    # late adoption could no longer find it, and its request link would stay NULL.
+    jobs = await adopt_batch_rows(engine, jobs, log) or jobs
     representative = jobs[0]
     now = datetime.now(UTC)
     batch = await client.batches.retrieve(openai_batch_id)

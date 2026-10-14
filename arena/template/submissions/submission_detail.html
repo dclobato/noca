@@ -24,7 +24,7 @@
             <div class="arena-submission-back-link">
                 <a href="{{ teacher_view_back_url }}" class="btn btn-secondary btn-sm">
                     {{ render_icon(icon="arrow_back") }}
-                    Return to {{ teacher_view_user_name }}'s submissions
+                    Return to {{ teacher_view_user_name }}'s {{ "solution evolution" if teacher_view_from_evolution else "submissions" }}
                 </a>
             </div>
         {% else %}
@@ -234,43 +234,96 @@
                                         </div>
                                         <div class="modal-body">
                                             <p>Request an AI review for this submission?</p>
-                                            <dl class="arena-profile-details mb-0">
-                                                <dt>Current balance</dt>
-                                                <dd>
-                                                    {{ ai_review_current_balance }} AI review credit{{ "s" if ai_review_current_balance != 1 else "" }}
-                                                </dd>
-                                                <dt>Balance after review</dt>
-                                                <dd>
-                                                    {{ ai_review_projected_balance }} AI review credit{{ "s" if ai_review_projected_balance != 1 else "" }}
-                                                </dd>
-                                            </dl>
                                             {% if not ai_review_uses_platform_credit %}
+                                                <dl class="arena-profile-details mb-0">
+                                                    <dt>Current balance</dt>
+                                                    <dd>
+                                                        {{ ai_review_current_balance }} AI review credit{{ "s" if ai_review_current_balance != 1 else "" }}
+                                                    </dd>
+                                                    <dt>Balance after review</dt>
+                                                    <dd>
+                                                        {{ ai_review_projected_balance }} AI review credit{{ "s" if ai_review_projected_balance != 1 else "" }}
+                                                    </dd>
+                                                </dl>
                                                 <div class="alert alert-info small mb-0 mt-2" role="status">
                                                     Your personal API key will be used. Your Arena credit balance will not change.
                                                     Results are usually available within minutes.
                                                 </div>
                                             {% elif not ai_review_request_allowed %}
+                                                <dl class="arena-profile-details mb-0">
+                                                    <dt>Current balance</dt>
+                                                    <dd>
+                                                        {{ ai_review_current_balance }} AI review credit{{ "s" if ai_review_current_balance != 1 else "" }}
+                                                    </dd>
+                                                    <dt>Balance after review</dt>
+                                                    <dd>
+                                                        {{ ai_review_projected_balance }} AI review credit{{ "s" if ai_review_projected_balance != 1 else "" }}
+                                                    </dd>
+                                                </dl>
                                                 <div class="alert alert-warning small mb-0 mt-2" role="alert">
                                                     You need at least one AI review credit or a personal API key to request a review.
                                                 </div>
                                             {% else %}
-                                                <div class="alert alert-info small mb-0 mt-2" role="status">
-                                                    {% if ai_turnaround_stats %}
-                                                        <p class="mb-1">
-                                                            Average turnaround for the last {{ ai_turnaround_stats.sample_count }} reviews:
-                                                            {{ format_compact_duration(ai_turnaround_stats.average_seconds | round | int) }}.
-                                                        </p>
-                                                        <p class="mb-1">
-                                                            Median turnaround for the last {{ ai_turnaround_stats.sample_count }} reviews:
-                                                            {{ format_compact_duration(ai_turnaround_stats.median_seconds | round | int) }}.
-                                                        </p>
-                                                    {% else %}
-                                                        <p class="mb-1">Turnaround statistics are not available.</p>
-                                                    {% endif %}
-                                                    Reviews using Arena credits are collected and submitted every
-                                                    {{ ai_batch_window_minutes }} minutes. Results can take up to 24 hours to appear.
-                                                    For faster results, add a personal API key in your profile settings.
-                                                </div>
+                                                <p class="small text-body-secondary mb-2">
+                                                    Current balance:
+                                                    {{ ai_review_current_balance }} AI review credit{{ "s" if ai_review_current_balance != 1 else "" }}
+                                                </p>
+                                                <fieldset>
+                                                    <legend class="visually-hidden">Review delivery</legend>
+                                                    <div class="form-check mb-3">
+                                                        <input class="form-check-input"
+                                                               type="radio"
+                                                               name="mode"
+                                                               id="ai-review-mode-batch"
+                                                               value="batch"
+                                                               checked>
+                                                        <label class="form-check-label" for="ai-review-mode-batch">
+                                                            <strong>Batch review</strong> &mdash; 1 credit
+                                                            <span class="d-block small text-body-secondary">
+                                                                Balance after review: {{ ai_review_projected_balance }}
+                                                                credit{{ "s" if ai_review_projected_balance != 1 else "" }}.
+                                                            </span>
+                                                            <span class="d-block small text-body-secondary">
+                                                                {% if ai_turnaround_stats %}
+                                                                    Average turnaround for the last {{ ai_turnaround_stats.sample_count }} reviews:
+                                                                    {{ format_compact_duration(ai_turnaround_stats.average_seconds | round | int) }};
+                                                                    median:
+                                                                    {{ format_compact_duration(ai_turnaround_stats.median_seconds | round | int) }}.
+                                                                {% else %}
+                                                                    Turnaround statistics are not available.
+                                                                {% endif %}
+                                                                Batch reviews are collected and submitted every
+                                                                {{ ai_batch_window_minutes }} minutes. Results can take up to 24 hours to appear.
+                                                            </span>
+                                                        </label>
+                                                    </div>
+                                                    <div class="form-check">
+                                                        <input class="form-check-input"
+                                                               type="radio"
+                                                               name="mode"
+                                                               id="ai-review-mode-online"
+                                                               value="online"
+                                                               {% if not ai_review_online_allowed %}disabled{% endif %}>
+                                                        <label class="form-check-label" for="ai-review-mode-online">
+                                                            <strong>Immediate review</strong> &mdash; {{ ai_review_online_cost }}
+                                                            credit{{ "s" if ai_review_online_cost != 1 else "" }}
+                                                            <span class="d-block small text-body-secondary">The result is usually ready within minutes.</span>
+                                                            {% if ai_review_online_allowed %}
+                                                                <span class="d-block small text-body-secondary">
+                                                                    Balance after review: {{ ai_review_online_projected_balance }}
+                                                                    credit{{ "s" if ai_review_online_projected_balance != 1 else "" }}.
+                                                                </span>
+                                                            {% else %}
+                                                                <span class="d-block small text-warning-emphasis">
+                                                                    You need {{ ai_review_online_cost }} credits for an immediate review.
+                                                                </span>
+                                                            {% endif %}
+                                                        </label>
+                                                    </div>
+                                                </fieldset>
+                                                <p class="small text-body-secondary mt-3 mb-0">
+                                                    For free immediate reviews, add a personal API key in your profile settings.
+                                                </p>
                                             {% endif %}
                                         </div>
                                         <div class="modal-footer">
@@ -452,7 +505,7 @@
                 {{ render_icon(icon="code") }}
                 Source Code
                 <a class="btn btn-outline-secondary btn-sm arena-icon-button ms-auto"
-                   href="{{ request.url_for('arena_submission_source_download', submission_id=submission_id) }}{% if is_teacher_view %}?back_class_id={{ back_class_id }}&back_set_id={{ back_set_id }}&back_user_id={{ back_user_id }}&back_context={{ back_context }}{% endif %}">
+                   href="{{ request.url_for('arena_submission_source_download', submission_id=submission_id) }}{% if is_teacher_view %}?back_class_id={{ back_class_id }}&back_set_id={{ back_set_id }}&back_user_id={{ back_user_id }}&back_context={{ back_context }}{% if similarity_params %}&{{ similarity_params | urlencode }}{% endif %}{% endif %}">
                     {{ render_icon(icon="download") }}
                     Download source code
                 </a>
@@ -484,6 +537,9 @@
                             <input type="hidden" name="back_set_id" value="{{ back_set_id or '' }}">
                             <input type="hidden" name="back_user_id" value="{{ back_user_id or '' }}">
                             <input type="hidden" name="back_context" value="{{ back_context or '' }}">
+                            {% with fields=report_nav_params %}
+                                {% include "classes/_nav_context_fields.html" %}
+                            {% endwith %}
                             <div class="mb-3">
                                 <label class="form-label" for="teacher-feedback-text">Feedback for the student</label>
                                 <textarea class="form-control"
@@ -526,6 +582,9 @@
                             <input type="hidden" name="back_set_id" value="{{ back_set_id or '' }}">
                             <input type="hidden" name="back_user_id" value="{{ back_user_id or '' }}">
                             <input type="hidden" name="back_context" value="{{ back_context or '' }}">
+                            {% with fields=report_nav_params %}
+                                {% include "classes/_nav_context_fields.html" %}
+                            {% endwith %}
                             <p class="mb-0">Remove the feedback given to this student on this submission?</p>
                         </div>
                         <div class="modal-footer">

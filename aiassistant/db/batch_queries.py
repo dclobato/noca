@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -40,6 +40,8 @@ class BatchJobRow:
         error_file_id: OpenAI error output file ID, or ``None``.
         submitted_at: Timestamp the row was submitted to OpenAI, or ``None`` while
             ``local_status='staged'``. Drives stale-batch detection.
+        request_id: The ``arena_ai_review_requests`` row this row was created for,
+            or ``None`` for a legacy row not yet adopted.
     """
 
     id: str
@@ -51,6 +53,7 @@ class BatchJobRow:
     statement_file_id: str | None
     error_file_id: str | None
     submitted_at: datetime | None = None
+    request_id: str | None = None
 
 
 async def insert_batch_job(
@@ -87,6 +90,7 @@ async def insert_batch_job(
 async def insert_staged_batch_job(
     conn: AsyncConnection,
     submission_id: str,
+    request_id: str | None = None,
 ) -> None:
     """Insert a new ``arena_ai_batch_jobs`` row with ``local_status='staged'``.
 
@@ -97,10 +101,12 @@ async def insert_staged_batch_job(
     Args:
         conn: Active async database connection (within a transaction).
         submission_id: UUID of the related ``arena_submissions`` row.
+        request_id: The review request the row is created for.
     """
     stmt = pg_insert(arena_ai_batch_jobs).values(
         id=str(uuid.uuid4()),
         submission_id=submission_id,
+        request_id=request_id,
         local_status=ArenaAIBatchJobStatus.STAGED.value,
     )
     await conn.execute(stmt)
@@ -129,6 +135,7 @@ async def get_staged_batch_jobs(conn: AsyncConnection) -> list[BatchJobRow]:
             arena_ai_batch_jobs.c.statement_file_id,
             arena_ai_batch_jobs.c.error_file_id,
             arena_ai_batch_jobs.c.submitted_at,
+            arena_ai_batch_jobs.c.request_id,
         )
         .where(arena_ai_batch_jobs.c.local_status == ArenaAIBatchJobStatus.STAGED.value)
         .order_by(arena_ai_batch_jobs.c.created_at.asc())
@@ -177,6 +184,61 @@ async def mark_staged_jobs_submitted(
         await conn.execute(stmt)
 
 
+async def get_batch_row_for_event(
+    conn: AsyncConnection,
+    submission_id: str,
+    openai_batch_id: str,
+) -> BatchJobRow | None:
+    """Return the batch row an OpenAI result/failure event belongs to, or ``None``.
+
+    The event names an OpenAI batch. Only the row that was submitted in *that*
+    batch may receive it: once the original row is gone (a re-request replaced it)
+    the submission's current row belongs to a newer request and must not be touched.
+    """
+    stmt = sa.select(
+        arena_ai_batch_jobs.c.id,
+        arena_ai_batch_jobs.c.submission_id,
+        arena_ai_batch_jobs.c.openai_batch_id,
+        arena_ai_batch_jobs.c.local_status,
+        arena_ai_batch_jobs.c.input_file_id,
+        arena_ai_batch_jobs.c.code_file_id,
+        arena_ai_batch_jobs.c.statement_file_id,
+        arena_ai_batch_jobs.c.error_file_id,
+        arena_ai_batch_jobs.c.submitted_at,
+        arena_ai_batch_jobs.c.request_id,
+    ).where(
+        arena_ai_batch_jobs.c.submission_id == submission_id,
+        arena_ai_batch_jobs.c.openai_batch_id == openai_batch_id,
+    )
+    row = (await conn.execute(stmt)).mappings().first()
+    return _row_to_dataclass(row) if row is not None else None
+
+
+async def link_staged_job_to_request(conn: AsyncConnection, job_id: str, request_id: str) -> None:
+    """Attach a still-unlinked batch row to the request it was staged for."""
+    await conn.execute(
+        sa.update(arena_ai_batch_jobs)
+        .where(arena_ai_batch_jobs.c.id == job_id, arena_ai_batch_jobs.c.request_id.is_(None))
+        .values(request_id=request_id)
+    )
+
+
+async def close_orphan_staged_job(conn: AsyncConnection, job_id: str, reason: str) -> None:
+    """Make a staged row terminal when no pending request can ever deliver it."""
+    await conn.execute(
+        sa.update(arena_ai_batch_jobs)
+        .where(
+            arena_ai_batch_jobs.c.id == job_id,
+            arena_ai_batch_jobs.c.local_status == ArenaAIBatchJobStatus.STAGED.value,
+        )
+        .values(
+            local_status=ArenaAIBatchJobStatus.FAILED.value,
+            completed_at=datetime.now(UTC),
+            last_error=reason,
+        )
+    )
+
+
 async def get_batch_job_for_submission(
     conn: AsyncConnection,
     submission_id: str,
@@ -208,6 +270,7 @@ async def get_batch_job_for_submission(
         arena_ai_batch_jobs.c.statement_file_id,
         arena_ai_batch_jobs.c.error_file_id,
         arena_ai_batch_jobs.c.submitted_at,
+        arena_ai_batch_jobs.c.request_id,
     ).where(arena_ai_batch_jobs.c.submission_id == submission_id)
     row = (await conn.execute(stmt)).mappings().first()
     if row is None:
@@ -260,6 +323,7 @@ async def get_pending_batch_jobs(conn: AsyncConnection) -> list[BatchJobRow]:
             arena_ai_batch_jobs.c.statement_file_id,
             arena_ai_batch_jobs.c.error_file_id,
             arena_ai_batch_jobs.c.submitted_at,
+            arena_ai_batch_jobs.c.request_id,
         )
         .where(arena_ai_batch_jobs.c.local_status.not_in(excluded))
         .order_by(arena_ai_batch_jobs.c.created_at.asc())
@@ -434,6 +498,7 @@ async def get_stale_batch_jobs(conn: AsyncConnection, before_dt: datetime) -> li
             arena_ai_batch_jobs.c.statement_file_id,
             arena_ai_batch_jobs.c.error_file_id,
             arena_ai_batch_jobs.c.submitted_at,
+            arena_ai_batch_jobs.c.request_id,
         )
         .where(
             arena_ai_batch_jobs.c.openai_batch_id.in_(stale_batch_ids),
@@ -446,7 +511,11 @@ async def get_stale_batch_jobs(conn: AsyncConnection, before_dt: datetime) -> li
     return [_row_to_dataclass(r) for r in rows]
 
 
-async def claim_batch_job_for_expiry(conn: AsyncConnection, submission_id: str) -> bool:
+async def claim_batch_job_for_expiry(
+    conn: AsyncConnection,
+    submission_id: str,
+    openai_batch_id: str | None = None,
+) -> bool:
     """Atomically claim a stale batch job by transitioning it to ``expiring``.
 
     The conditional UPDATE ... RETURNING only matches rows that are not already
@@ -458,18 +527,24 @@ async def claim_batch_job_for_expiry(conn: AsyncConnection, submission_id: str) 
     Args:
         conn: Active async database connection (within a transaction).
         submission_id: UUID of the ``arena_submissions`` row.
+        openai_batch_id: When given, only a row submitted in this OpenAI batch is
+            claimed, so a stale event of a replaced request cannot claim the row
+            of the submission's newer request.
 
     Returns:
         ``True`` when this call claimed the row, ``False`` when it was already
         terminal or claimed by another process.
     """
     blocked = ARENA_AI_BATCH_JOB_TERMINAL_STATUSES
+    conditions = [
+        arena_ai_batch_jobs.c.submission_id == submission_id,
+        arena_ai_batch_jobs.c.local_status.not_in(blocked),
+    ]
+    if openai_batch_id is not None:
+        conditions.append(arena_ai_batch_jobs.c.openai_batch_id == openai_batch_id)
     stmt = (
         sa.update(arena_ai_batch_jobs)
-        .where(
-            arena_ai_batch_jobs.c.submission_id == submission_id,
-            arena_ai_batch_jobs.c.local_status.not_in(blocked),
-        )
+        .where(*conditions)
         .values(local_status=ArenaAIBatchJobStatus.EXPIRING.value)
         .returning(arena_ai_batch_jobs.c.id)
     )
@@ -525,4 +600,5 @@ def _row_to_dataclass(row: sa.RowMapping) -> BatchJobRow:
         statement_file_id=str(row["statement_file_id"]) if row["statement_file_id"] else None,
         error_file_id=str(row["error_file_id"]) if row["error_file_id"] else None,
         submitted_at=row.get("submitted_at"),
+        request_id=str(row["request_id"]) if row.get("request_id") else None,
     )

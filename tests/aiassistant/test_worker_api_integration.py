@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -94,7 +94,7 @@ async def test_process_job_online_calls_responses_api_with_user_key(
         patch.object(worker, "get_user_api_key", AsyncMock(return_value="sk-user")),
         patch.object(worker, "complete_arena_ai_review_job", complete_job),
     ):
-        await worker._process_job(submission_id, engine, object())  # type: ignore[arg-type]
+        await worker._process_job(submission_id, engine, object(), use_platform_key=False)  # type: ignore[arg-type]
 
     openai_cls.assert_called_once_with(api_key="sk-user")
     client.responses.create.assert_awaited_once()

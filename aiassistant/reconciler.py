@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -21,8 +21,14 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from aiassistant.db.queries import StuckAIReviewSubmission, get_stuck_ai_review_submissions
+from aiassistant.db.queries import (
+    StuckAIReviewSubmission,
+    get_stuck_ai_review_submissions,
+    get_stuck_pending_requests,
+)
+from aiassistant.db.request_queries import adopt_legacy_request
 from shared.queue_schema import ArenaAIReviewJob
+from shared.services.arena_account_lifecycle import lock_arena_submission
 from shared.services.valkey_service import ValkeyRuntime
 from shared.services.valkey_service.queue_ops import (
     enqueue_arena_ai_review_job,
@@ -105,24 +111,75 @@ async def _reconcile_once(
     """
     older_than = datetime.now(UTC) - timedelta(seconds=grace_s)
     async with engine.begin() as conn:
-        candidates = await get_stuck_ai_review_submissions(conn, older_than, batch_size)
+        pending_requests = await get_stuck_pending_requests(conn, older_than, batch_size)
+        legacy_budget = max(0, batch_size - len(pending_requests))
+        legacy = await get_stuck_ai_review_submissions(conn, older_than, legacy_budget) if legacy_budget else []
 
-    if not candidates:
+    if not pending_requests and not legacy:
         return
 
     queued_ids = await get_ai_review_queued_ids(valkey_runtime)
-    lost = [c for c in candidates if c.submission_id not in queued_ids]
+    # An adopted legacy request is still carried by its job under the submission id.
+    lost_requests = [
+        c
+        for c in pending_requests
+        if c.request_id not in queued_ids and not (c.adopted_legacy and c.submission_id in queued_ids)
+    ]
+    # A legacy item still queued under the submission id will be adopted by the worker.
+    lost_legacy = [c for c in legacy if c.submission_id not in queued_ids]
 
-    if not lost:
-        logger.debug("Reconciler: %d flagged submission(s) all have live queue presence", len(candidates))
+    if not lost_requests and not lost_legacy:
+        logger.debug(
+            "Reconciler: %d flagged submission(s) all have live queue presence",
+            len(pending_requests) + len(legacy),
+        )
         return
 
-    logger.warning("Reconciler found %d AI review job(s) lost after commit; re-enqueuing", len(lost))
-    for submission in lost:
+    logger.warning(
+        "Reconciler found %d AI review job(s) lost after commit; re-enqueuing",
+        len(lost_requests) + len(lost_legacy),
+    )
+    for submission in lost_requests:
         try:
             await _reenqueue(valkey_runtime, submission, logger)
         except Exception:
             logger.exception("Reconciler failed to re-enqueue submission %s", submission.submission_id)
+    for submission in lost_legacy:
+        try:
+            await _adopt_and_reenqueue(engine, valkey_runtime, submission, logger)
+        except Exception:
+            logger.exception("Reconciler failed to adopt submission %s", submission.submission_id)
+
+
+async def _adopt_and_reenqueue(
+    engine: AsyncEngine,
+    valkey_runtime: ValkeyRuntime,
+    submission: StuckAIReviewSubmission,
+    logger: logging.Logger,
+) -> None:
+    """Adopt a legacy flagged submission into a request, then enqueue it by request id.
+
+    Adoption is single and never debits (see ``adopt_legacy_request``); a sweep
+    racing the worker or another replica reuses the same request.
+    """
+    async with engine.begin() as conn:
+        if not await lock_arena_submission(conn, submission.submission_id):
+            return
+        request = await adopt_legacy_request(conn, submission.submission_id)
+    if request is None:
+        return
+    await _reenqueue(
+        valkey_runtime,
+        StuckAIReviewSubmission(
+            submission_id=submission.submission_id,
+            user_id=submission.user_id,
+            problem_id=submission.problem_id,
+            language_id=submission.language_id,
+            use_platform_key=request.uses_platform_key,
+            request_id=request.id,
+        ),
+        logger,
+    )
 
 
 async def _reenqueue(
@@ -130,11 +187,12 @@ async def _reenqueue(
     submission: StuckAIReviewSubmission,
     logger: logging.Logger,
 ) -> None:
-    """Rebuild and enqueue an AI review job for a lost submission.
+    """Rebuild and enqueue an AI review job for a lost request.
 
     Args:
         valkey_runtime: Connected Valkey runtime.
-        submission: Stuck submission metadata from the database.
+        submission: Stuck request metadata from the database; the key origin is the
+            one frozen on the request.
         logger: Module-level logger.
     """
     job = ArenaAIReviewJob(
@@ -143,10 +201,12 @@ async def _reenqueue(
         problem_id=submission.problem_id,
         language_id=submission.language_id,
         use_platform_key=submission.use_platform_key,
+        request_id=submission.request_id,
     )
     await enqueue_arena_ai_review_job(valkey_runtime, job)
     logger.info(
-        "Reconciler re-enqueued lost AI review job %s (use_platform_key=%s)",
+        "Reconciler re-enqueued lost AI review job %s (request=%s, use_platform_key=%s)",
         submission.submission_id,
+        submission.request_id,
         submission.use_platform_key,
     )

@@ -31,6 +31,7 @@ from shared.error_handlers import (
     create_backend_error_handlers,
     create_validation_exception_handler,
     generic_error_response,
+    is_ajax_request,
     is_generic_http_exception,
     register_backend_error_handlers,
     request_accepts_html,
@@ -126,6 +127,11 @@ async def arena_http_exception_handler(request: Request, exc: Exception) -> Resp
     is_htmx_request = request.headers.get("HX-Request", "").lower() == "true"
     accepts_html = request_accepts_html(request)
     if isinstance(http_exception, MultipartFileTooLargeError):
+        if is_ajax_request(request) and request.url.path == "/admin/problems/import":
+            return JSONResponse(
+                {"ok": False, "errors": [str(http_exception.detail)]},
+                status_code=413,
+            )
         if request.url.path.endswith("/logo"):
             return JSONResponse(
                 {"ok": False, "error": str(http_exception.detail)},

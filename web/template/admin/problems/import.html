@@ -1,3 +1,10 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
 {% extends "_base.html" %}
 {% from "_macros.html" import admin_breadcrumb, render_icon with context %}
 {% block title_suffix %}— Import Problem{% endblock %}
@@ -26,7 +33,16 @@
                         <form method="post"
                               action="{{ request.url_for('import_problem_submit', slug=contest.login_slug) }}"
                               enctype="multipart/form-data"
-                              id="import-form">
+                              id="import-form"
+                              data-import-progress
+                              data-import-progress-region="import-progress-region"
+                              data-label-uploading="Uploading… {percent}%"
+                              data-label-processing="Processing and validating the package…"
+                              data-label-network-error="The upload could not reach the server. Check your connection and try again."
+                              data-label-generic-error="The import could not be completed. Reload the page and try again."
+                              data-label-too-large="The package is too large for this upload path. The application accepts up to 256 MiB, but a proxy between you and the server may enforce a smaller limit."
+                              data-label-cancel="Cancel upload"
+                              data-label-cancelled="Upload cancelled.">
                             <div class="mb-3">
                                 <input class="form-control"
                                        type="file"
@@ -43,6 +59,34 @@
                             <a href="{{ request.url_for('manage_problems', slug=contest.login_slug) }}"
                                class="btn btn-outline-secondary btn-sm ms-1">Cancel</a>
                         </form>
+                        <div class="mt-3"
+                             id="import-progress-region"
+                             data-import-progress-status
+                             hidden>
+                            <div class="d-flex align-items-center gap-2 mb-1">
+                                <div class="progress flex-grow-1" data-import-progress-bar-wrap>
+                                    <div class="progress-bar progress-bar-striped progress-bar-animated"
+                                         role="progressbar"
+                                         aria-label="Package upload progress"
+                                         aria-valuemin="0"
+                                         aria-valuemax="100"
+                                         aria-valuenow="0"
+                                         data-import-progress-bar></div>
+                                </div>
+                                <div class="spinner-border spinner-border-sm d-none"
+                                     aria-hidden="true"
+                                     data-import-progress-spinner></div>
+                                <button type="button"
+                                        class="btn btn-secondary btn-sm"
+                                        data-import-progress-cancel
+                                        hidden>Cancel upload</button>
+                            </div>
+                            <p class="small text-muted mb-0"
+                               role="status"
+                               aria-live="polite"
+                               data-import-progress-status-text></p>
+                            <div class="mt-2" data-import-progress-alert hidden></div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -58,4 +102,8 @@
             </div>
         </div>
     </div>
+{% endblock %}
+{% block extra_script %}
+    <script src="{{ request.url_for('static_shared_js', path='problem-import-progress.js') }}?v={{ app_version }}"
+            defer></script>
 {% endblock %}

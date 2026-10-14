@@ -35,6 +35,7 @@ noca/
 |-- aiassistant/            # Arena AI review worker
 |-- mailer/                 # Outbound-email worker (the only mail sender)
 |-- renderer/               # Markdown-to-A4-PDF worker (headless Chromium)
+|-- similarity/             # Source-code similarity engine (pinned Dolos CLI)
 |-- healthmonitor/          # Public health-monitoring server
 |-- animator/               # Contest live scoreboard and reveal runtime
 |   |-- routes/             # HTTP endpoints
@@ -61,15 +62,19 @@ noca/
 
 ## Modules
 
-The runtime is composed of five user-facing applications, five workers, and
+The runtime is composed of five user-facing applications, six workers, and
 one shared library. Arrows in the following figure show logical dependencies and
 workflows, not direct imports between runtime applications. Mailer, Health
 Monitor, and Landing Page are omitted from the figure to keep the submission
-flow legible.
+flow legible; Similarity is drawn apart because it reads PostgreSQL and
+exchanges no job messages with the other workers.
 The Health Monitor observes runtime presence without joining a business
 workflow. Animator reads Contest data from PostgreSQL, consumes live Valkey
 events, and imports only shared contracts and services. The Landing Page has no
 data-plane dependency; it links browsers to the configured public applications.
+Similarity is a single-replica worker that drives an engine with a pinned
+Dolos CLI: it polls PostgreSQL for closed problem sets through an Arena source
+and stores the results there. Nothing else depends on it.
 
 ```text
 
@@ -92,6 +97,11 @@ data-plane dependency; it links browsers to the configured public applications.
          │                                       │                    │  OpenAI  │
          └──────────── submission jobs ──────────┘                    │    API   │
                                                                       └──────────┘
+
+    ┌───────────────────┐
+    │    Similarity     │
+    │ polls PostgreSQL  │
+    └───────────────────┘
 ```
 
 The modules and their entry points are:
@@ -107,6 +117,7 @@ The modules and their entry points are:
 | `renderer/` | `noca-renderer` | `uv run noca-renderer` | PDF renderer worker: prints spooled Markdown jobs to A4 in headless Chromium, for Contest booklets and reports and Arena problem printing |
 | `healthmonitor/` | `noca-healthmonitor` | `uv run noca-healthmonitor` | Public health-monitoring server |
 | `animator/` | `noca-animator` | `uv run noca-animator` | Live scoreboard and reveal presentation runtime |
+| `similarity/` | `noca-similarity` | `uv run noca-similarity` | Code-similarity worker: polls PostgreSQL for closed problem sets, runs the pinned Dolos CLI through a domain-neutral engine and publishes the best score per participant pair and problem atomically; run one replica, and note that Dolos (Node) is in its container image only |
 | `landingpage/` | Container only | `./containers/build.sh landingpage` | Standalone environment landing page |
 | `shared/` | `noca-shared` | Library only | Shared contracts and services |
 
@@ -241,6 +252,19 @@ Its main features include:
 - Regular user and teacher roles. Teachers can create classes and assign
   scheduled problem sets.
 - Optional class self-registration and teacher-reviewed registration requests.
+- A similarity report for the responsible teacher and administrators of a
+  closed problem set, opened from the problem set report: an aggregate matrix,
+  groups of recurring pairs, filters (problems, threshold, minimum problems)
+  kept in the URL and refreshed without reloading, a matrix per problem with
+  keyboard-reachable cells, and the two compared submissions side by side.
+  Scores come from stored results projected onto the current class roster; the
+  report is an indication for review, not a verdict. See
+  [Similarity](#similarity).
+- A teacher/admin reading guide at `/help/similarity`, linked from the
+  similarity report and pair screen: fictional examples explain structural
+  scores, witness selection, recurring pairs, chained groups, relative color,
+  and the limits of the evidence. Students cannot access the guide or its menu
+  entries.
 - AutoJudge-only submissions using every active language in the shared NOCA
   language registry.
 - Public problem browsing, samples, statistics, and rating history.
@@ -374,6 +398,109 @@ scrape_configs:
 See the `NOCA_JUDGE_METRICS_*` entries in the
 [configuration reference](docs/CONFIG.md) for the complete settings.
 
+## Similarity
+
+Similarity is the `similarity` workspace. It measures how structurally alike
+two submissions are, to support a human review of possible copying. It is an
+engine, an Arena data source, a worker that runs them continuously, a shared
+library that reads the stored scores, and the Arena report that presents them:
+an entry beside the problem set report's student matrix, an aggregate matrix
+and groups, filters kept in the URL, a matrix per problem and a side-by-side
+comparison of the two stored submissions of a pair.
+
+The engine takes neutral records (grouper, participant, problem, language,
+submission, and source code) and returns, for each pair of participants and
+each problem, the highest score among all their attempts, together with the two
+submissions that produced it. It imports no application module and needs
+neither PostgreSQL nor Valkey.
+
+The Arena source connects the engine to closed problem sets. It finds the sets
+that are due, loads their submissions, and stores each result in PostgreSQL.
+
+One high score says little, because short problems make most solutions look
+alike. The shared aggregation (`shared/services/similarity_reading/`) therefore
+looks for recurrence: for each pair of participants it counts the problems on
+which their score reaches a threshold. It is a set of pure functions with no
+database access, so the same stored scores can be read again with other
+parameters without a new analysis.
+
+The Arena queries are read-only and available only to the responsible teacher
+and to administrators, for a problem set whose deadline has passed. They project
+the stored results onto the class's current roster at each request, so removing
+or reinstating a student changes the next read without a new analysis. A pair
+opens exactly the two submissions that produced its score, side by side with a
+line comparison, and only while both students are still in the roster.
+
+Its main characteristics include:
+
+- **Dolos as the comparison tool:** Similarity runs a pinned
+  [Dolos](https://dolos.ugent.be/) CLI as a local subprocess. Dolos only parses
+  the sources; no submitted program is compiled or executed.
+- **Five languages:** Python, C, C++, C#, and Java. Submissions in other
+  languages are listed as unsupported and aren't compared.
+- **Structural scores:** Comments, whitespace, identifier names, and literal
+  values don't change a score. A score between two submissions doesn't depend on
+  which other submissions were analyzed with them.
+- **No invented scores:** A zero is a real comparison. Sources too short to
+  fingerprint are reported as uncomparable and form no pair, and any Dolos
+  failure, timeout, or malformed report aborts the analysis with a typed error.
+- **Containment:** Sources are written under internal names in a private
+  temporary directory that is removed afterwards. Dolos output is never logged
+  or attached to an error.
+- **Pending work lives in PostgreSQL:** A problem set is due once it is closed
+  and snapshotted and has no stored analysis. Nothing is queued, so a set that
+  closed while no worker was running, or before the feature existed, is still
+  found by the next poll.
+- **One list at a time, one replica:** The worker polls on an interval
+  (`NOCA_SIMILARITY_POLL_INTERVAL_SECONDS`), analyses a single list at a time
+  and must run as a single replica. A failed analysis is recorded once and not
+  retried; an infrastructure error such as a database outage waits and tries
+  again without losing the list.
+- **Pause from the dashboard:** The Arena administration dashboard pauses and
+  resumes it like the other queue consumers. A pause keeps the next list from
+  starting; an analysis already running finishes and publishes. The durable
+  state lives in PostgreSQL and is re-read periodically, so a lost Valkey
+  signal never hides a pause. Presence and the container heartbeat keep running
+  during an analysis.
+- **Atomic publication:** A completed analysis and all its pairs are stored in
+  one transaction, after checking that the set is still in the closure that was
+  analyzed and still holds the same submissions. A failed analysis is stored as
+  failed, with no pairs. A crash leaves nothing behind and the set stays due.
+- **Reopening and deletions:** Reopening a set discards its analysis, and the
+  next closure is analyzed again; a result computed for the earlier closure is
+  never accepted. Deleting an account, purging a problem, or deleting a set
+  removes the pairs that depend on it. Changing enrollment changes nothing
+  stored.
+- **Three reading parameters:** Which problems count (all by default), the
+  score threshold (0.9), and the minimum number of problems N (half of the
+  selected problems, rounded up, and at least 2). A manually chosen N is capped
+  at the number of selected problems and stays manual. With fewer than two
+  problems selected there are no groups.
+- **Groups with their evidence:** Participants are linked when their count
+  reaches N, and a group is a chain of such links. Members of a group needn't
+  all resemble each other, so each group lists the pairs that hold it together
+  and the problems and submissions behind each one. A group gives no direction
+  of copying.
+- **Read against the current participants:** The caller passes who is enrolled
+  now. Scores of anyone else are left out, and a pair that was never compared
+  stays distinct from a pair that scored zero.
+- **Context per problem:** The median score and the typical solution size show
+  where similarity is expected. Colors start at the problem's median, so a
+  problem where everyone writes the same code doesn't light up.
+
+The `noca/similarity` image carries the pinned Dolos (Node and its native
+parsers are installed at build time, never when an analysis starts), and its
+build fails unless all five parsers load. Its entrypoint waits for PostgreSQL,
+Valkey and the schema without running migrations. Build it with
+`./containers/build.sh similarity`; Contest and Arena start, close lists and
+snapshot without it, and a closed list simply stays awaiting analysis.
+
+See the [Similarity architecture](docs/ARCHITECTURE_SIMILARITY.md) for the
+contract, the validated Dolos behavior, the Arena source and its result tables,
+and what isn't delivered yet, and the
+[shared service reference](docs/SHARED_SERVICES.md#similarity_reading) for the
+aggregation rules.
+
 ## Communication model
 
 A submission follows the same durable queue pattern in Contest and Arena. The
@@ -444,6 +571,7 @@ Variables use prefixes that identify their owners:
 | `NOCA_RATING_` | Rating worker |
 | `NOCA_AI_` | AI Assistant worker |
 | `NOCA_MAILER_` | Mailer worker |
+| `NOCA_SIMILARITY_` | Similarity worker |
 
 A container deployment copies the templates its services need and lists each
 service's stack in `env_file:`, as `docker-compose.yml.sample` does. A
@@ -493,7 +621,10 @@ are:
   `noca-renderer` to a Contest or Arena combination, with `NOCA_SPOOL_DIR` set
   for both (see [BOOTSTRAP.md](docs/BOOTSTRAP.md)).
 - Public status dashboards: add `noca-healthmonitor` to any combination.
-- Full ecosystem: all ten runtime modules. Run the nine Python entry points
+- Similarity analysis (Arena closed lists): add `noca-similarity` and
+  `noca-rating`, whose snapshot pass makes a list due. Dolos is only in the
+  container image, so run it with Compose rather than with `uv run`.
+- Full ecosystem: all eleven runtime modules. Run the ten Python entry points
   below and the `landingpage` container.
 
 For example, start the complete ecosystem with:
@@ -508,6 +639,7 @@ uv run noca-mailer
 uv run noca-renderer
 uv run noca-healthmonitor
 uv run noca-animator
+uv run noca-similarity  # needs the Dolos CLI; normally run from its image
 ```
 
 Start the non-Python landing page through the sample Compose service after
@@ -518,8 +650,8 @@ setting its four required public URL variables and its release tag
 docker compose -f docker-compose.yml.sample up --build landingpage
 ```
 
-Run **only one** Rating replica and **only one** Mailer replica. Contest
-doesn't depend on Arena, Rating, or AI Assistant. Animator is optional and
+Run **only one** Rating replica, **only one** Mailer replica and **only one**
+Similarity replica. Contest doesn't depend on Arena, Rating, or AI Assistant. Animator is optional and
 serves only contests enabled by a Contest administrator. Arena doesn't depend
 on Contest, and its Rating and AI Assistant workers are optional.
 
@@ -530,7 +662,8 @@ language images, and production preparation.
 
 The repository includes [a Docker Compose sample](docker-compose.yml.sample)
 with Caddy, Contest, Arena, AutoJudge, Rating, AI Assistant, Mailer, Renderer,
-Health Monitor, Animator, Landing Page, PostgreSQL, and Valkey services. Use it
+Similarity, Health Monitor, Animator, Landing Page, PostgreSQL, and Valkey
+services. Use it
 as a deployment template and remove application or worker services that you
 don't need.
 
@@ -555,7 +688,8 @@ using it in production, especially:
 - A running Mailer worker, without which Contest and Arena refuse to start.
 - Docker socket access and the judge container network mode.
 - OpenAI credentials and AI credit policy.
-- The single-replica requirement for Rating and Mailer.
+- The single-replica requirement for Rating, Mailer, and Similarity, and the
+  Similarity service's `stop_grace_period`.
 
 Build and start the selected Compose services with:
 
@@ -569,7 +703,8 @@ NOCA requires Python 3.14 and uses `uv` for workspace and dependency management.
 PostgreSQL, Valkey, and Docker must be available for integration paths that use
 them. During local application development, run Contest, Arena, AutoJudge,
 Rating, AI Assistant, Mailer, Renderer, Health Monitor, and Animator directly
-instead of placing them in containers.
+instead of placing them in containers. Similarity needs the Dolos CLI, which
+only its image carries, so run that one with Compose.
 
 The repository's implementation conventions are documented in
 [AGENTS.md](AGENTS.md), the architecture is in
@@ -586,7 +721,7 @@ change:
 ```bash
 uv run ruff format .
 uv run ruff check --fix .
-uv run mypy web shared autojudge arena rating aiassistant healthmonitor animator mailer renderer
+uv run mypy web shared autojudge arena rating aiassistant healthmonitor animator mailer renderer similarity
 uv run pytest
 ```
 
@@ -611,6 +746,8 @@ community.
   client-side application framework.
 - SQLAlchemy, Pydantic, Uvicorn, Starlette, PostgreSQL, Valkey, Docker, and
   `isolate` provide core runtime infrastructure.
+- [Dolos](https://dolos.ugent.be/) by Team Dodona at Ghent University provides
+  the source-code similarity analysis behind the Similarity engine.
 - [Country Flags](https://github.com/hampusborgos/country-flags) by Hampus
   Borgos provides the ISO 3166-1 flag assets used in Arena.
 - [Brazil State Flags Icons](https://github.com/pierrelapalu/icones-bandeiras-br-uf)

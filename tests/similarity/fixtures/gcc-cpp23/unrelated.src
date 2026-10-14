@@ -1,0 +1,47 @@
+#include <algorithm>
+#include <iostream>
+#include <map>
+#include <string>
+
+class Ledger {
+  public:
+    void deposit(const std::string &owner, long amount) { balances_[owner] += amount; }
+
+    bool transfer(const std::string &from, const std::string &to, long amount) {
+        auto source = balances_.find(from);
+        if (source == balances_.end() || source->second < amount) {
+            return false;
+        }
+        source->second -= amount;
+        balances_[to] += amount;
+        return true;
+    }
+
+    std::string richest() const {
+        auto best = std::max_element(
+            balances_.begin(), balances_.end(),
+            [](const auto &left, const auto &right) { return left.second < right.second; });
+        return best == balances_.end() ? std::string{} : best->first;
+    }
+
+  private:
+    std::map<std::string, long> balances_;
+};
+
+int main() {
+    Ledger ledger;
+    std::string command;
+    while (std::cin >> command) {
+        std::string first, second;
+        long amount = 0;
+        if (command == "deposit") {
+            std::cin >> first >> amount;
+            ledger.deposit(first, amount);
+        } else if (command == "transfer") {
+            std::cin >> first >> second >> amount;
+            std::cout << (ledger.transfer(first, second, amount) ? "ok" : "refused") << "\n";
+        }
+    }
+    std::cout << ledger.richest() << "\n";
+    return 0;
+}

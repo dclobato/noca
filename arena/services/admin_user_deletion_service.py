@@ -68,9 +68,12 @@ USER_REFERENCE_POLICIES: dict[str, tuple[str, str]] = {
     "arena_problem_set_student_feedback.student_id": ("CASCADE", "delete"),
     "arena_problem_set_user_snapshots.user_id": ("CASCADE", "delete"),
     "arena_problem_set_verdict_count_snapshots.user_id": ("CASCADE", "delete"),
+    "arena_similarity_pairs.user_low_id": ("CASCADE", "delete"),
+    "arena_similarity_pairs.user_high_id": ("CASCADE", "delete"),
     "arena_submissions.user_id": ("RESTRICT", "delete first"),
     "arena_ai_credit_transactions.user_id": ("CASCADE", "delete"),
     "arena_ai_credit_transactions.admin_id": ("SET NULL", "clear attribution"),
+    "arena_ai_review_requests.user_id": ("CASCADE", "delete"),
     "arena_submission_teacher_feedback.teacher_id": ("SET NULL", "clear attribution"),
     "arena_user_badges.user_id": ("CASCADE", "delete"),
 }

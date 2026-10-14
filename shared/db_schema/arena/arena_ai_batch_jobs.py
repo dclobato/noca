@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -115,6 +115,13 @@ arena_ai_batch_jobs = Table(
             "Timestamp when the row was submitted to OpenAI (openai_batch_id assigned). "
             "Drives stale-batch detection; NULL while local_status='staged'."
         ),
+    ),
+    Column(
+        "request_id",
+        String(36),
+        ForeignKey("arena_ai_review_requests.id", ondelete="SET NULL"),
+        nullable=True,
+        comment="FK to arena_ai_review_requests: the request this row was created for. NULL for legacy rows.",
     ),
     _created_at_column(),
     Column(

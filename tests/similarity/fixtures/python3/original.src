@@ -1,0 +1,38 @@
+import sys
+
+
+def read_values():
+    data = sys.stdin.read().split()
+    count = int(data[0])
+    return [int(token) for token in data[1 : count + 1]]
+
+
+def longest_run(values):
+    best_start = 0
+    best_length = 0
+    start = 0
+    for index in range(1, len(values) + 1):
+        if index == len(values) or values[index] <= values[index - 1]:
+            length = index - start
+            if length > best_length:
+                best_length = length
+                best_start = start
+            start = index
+    return best_start, best_length
+
+
+def weighted_sum(values, start, length):
+    total = 0
+    for offset in range(length):
+        total += values[start + offset] * (offset + 1)
+    return total % 1000007
+
+
+def main():
+    values = read_values()
+    start, length = longest_run(values)
+    print(length)
+    print(weighted_sum(values, start, length))
+
+
+main()
