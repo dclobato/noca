@@ -143,3 +143,29 @@ async def ensure_problem_pdf(
         return await ensure_render_pdf(runtime, spool, spec, ttl_seconds=ttl_seconds, label="problem PDF")
     except RenderPdfError as exc:
         raise ProblemPrintError(str(exc)) from exc
+
+
+def build_editorial_print_spec(problem: ArenaProblem, author: AuthorInfo, *, brand_name: str) -> RenderJobSpec:
+    """Snapshot an editorial with plain public attribution and problem metadata."""
+    attribution = None
+    if not problem.hide_author_show_source:
+        attribution = author.name or "—"
+        if author.affiliation_name:
+            attribution += f" ({author.affiliation_name})"
+    return RenderJobSpec(
+        RenderTemplate.DOCUMENT,
+        markdown=problem.editorial or "",
+        data={
+            "heading": f"Problem #{problem.arena_number}: {problem.title}",
+            "content_heading": "Editorial",
+            "markdown_context": "editorial",
+            "metadata": [
+                *([{"label": "Author", "value": attribution}] if attribution else []),
+                {"label": "Collection", "value": problem.collection.name if problem.collection else "—"},
+                {"label": "Categories", "value": ", ".join(sorted(c.name for c in problem.categories)) or "—"},
+            ],
+        },
+        fields={"title": f"{brand_name} - Problem #{problem.arena_number} editorial"},
+        footer_credit=f"Powered by {brand_name} v{APP_VERSION}",
+        number_pages=True,
+    )

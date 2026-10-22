@@ -9,16 +9,27 @@
   Callers must set badge_audience to "public", "owner", or "admin".
 #}
 {% macro earned_badge(user_badge, metadata, audience) %}
+    {# One button carries the image and the name, so each badge is a single stop.
+       It opens the shared holders modal, which fetches the holders on open. #}
+    {% set trigger %}
+        <button type="button"
+                class="arena-badge-trigger"
+                data-bs-toggle="modal"
+                data-bs-target="#arena-badge-holders-modal"
+                data-badge-holders-url="{{ request.url_for('arena_badge_holders', badge_key=user_badge.badge.value) }}">
+            <img src="{{ request.url_for('arena_static_img', path='badges/' ~ metadata.image) }}"
+                 alt=""
+                 class="arena-badge-image"
+                 width="96"
+                 height="96">
+            <span class="arena-badge-trigger-label">{{ metadata.label }}</span>
+        </button>
+    {% endset %}
     <article class="arena-badge-item">
-        <img src="{{ request.url_for('arena_static_img', path='badges/' ~ metadata.image) }}"
-             alt="{{ metadata.label }} badge"
-             class="arena-badge-image"
-             width="96"
-             height="96">
         {% if audience == "public" %}
-            <h3 class="arena-badge-name">{{ metadata.label }}</h3>
+            <h3 class="arena-badge-name">{{ trigger }}</h3>
         {% else %}
-            <h2 class="arena-badge-name">{{ metadata.label }}</h2>
+            <h2 class="arena-badge-name">{{ trigger }}</h2>
         {% endif %}
         <p class="arena-badge-description">{{ metadata.description }}</p>
         {# submission_id is NOT NULL, so an earned badge always has one to link. The only
@@ -67,3 +78,4 @@
         </div>
     </div>
 {% endif %}
+{% include "users/_badge_holders_modal.html" %}

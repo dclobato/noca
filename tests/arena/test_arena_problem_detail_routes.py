@@ -51,6 +51,7 @@ from shared.db_schema.arena import (
 from shared.enumerations import (
     ArenaClassMembershipStatus,
     ArenaEditorialReleasePolicy,
+    ArenaNotificationKind,
     ArenaRole,
     CustomValidatorActiveState,
     ProblemValidatorType,
@@ -58,6 +59,7 @@ from shared.enumerations import (
 )
 from shared.services.sample_interactions import parse_interaction_text
 from tests.arena.conftest import install_arena_templates, mount_arena_base_routes
+from tests.notification_contract import assert_notification_contract, notification_rows
 from web.models.language import Language
 
 TEST_JWT_SECRET = "test-secret-key-for-problem-detail-tests"
@@ -1157,6 +1159,9 @@ async def test_problem_detail_shows_editorial_link_when_always(session: AsyncSes
     assert editorial_response.status_code == 200
     assert "Use a segment tree." in editorial_response.text
     assert "markdown-src" in editorial_response.text
+    assert "Always Editorial Author" in editorial_response.text
+    assert "Collection" in editorial_response.text and "Categories" in editorial_response.text
+    assert f"{editorial_url}/print" in editorial_response.text
 
 
 @pytest.mark.asyncio
@@ -1190,6 +1195,8 @@ async def test_problem_detail_gates_editorial_link_after_ac(session: AsyncSessio
         before_ac_detail = await client.get(f"/problems/{problem.arena_number}")
         # A direct GET must be refused server-side even though no link was ever shown.
         before_ac_direct = await client.get(editorial_url)
+        before_ac_print = await client.get(f"{editorial_url}/print")
+        assert before_ac_print.status_code == 404
 
     assert before_ac_detail.status_code == 200
     assert f'href="http://testserver{editorial_url}"' not in before_ac_detail.text
@@ -1534,3 +1541,28 @@ async def test_disabled_problem_detail_omits_the_administrator_only_sentence(ses
     assert "Only an administrator can restore it." not in response.text
     assert 'id="problem-submission-closed"' in response.text
     assert 'id="submit-form"' not in response.text
+
+
+@pytest.mark.asyncio
+async def test_problem_removal_request_notifies_admins_with_problem_context(session: AsyncSession) -> None:
+    """The removal request records the problem id instead of an admin edit URL."""
+    app = _build_problem_detail_app(session)
+    owner = await _create_user(
+        session, name="Removal Owner", email="removal-owner@test.example", role=ArenaRole.ARENA_JUDGE
+    )
+    admin = await _create_user(
+        session, name="Removal Admin", email="removal-admin@test.example", role=ArenaRole.ARENA_ADMIN
+    )
+    problem = await _create_enabled_problem(session, owner)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+        cookies={"arena_access_token": _login_token(app, owner)},
+    ) as client:
+        response = await client.post(f"/problems/{problem.arena_number}/request-removal", follow_redirects=False)
+
+    assert response.status_code == 303
+    rows = await notification_rows(session, user_id=admin.id, kind=ArenaNotificationKind.PROBLEM_REMOVAL_REQUEST)
+    assert len(rows) == 1
+    assert_notification_contract(rows[0], problem_id=problem.id)

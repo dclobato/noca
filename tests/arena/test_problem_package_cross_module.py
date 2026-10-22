@@ -17,7 +17,9 @@ reaches into ``web`` (see ``tests/arena/_admin_problem_app.py``).
 
 from __future__ import annotations
 
+import io
 import tempfile
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -266,7 +268,7 @@ async def test_a_standard_contest_problem_with_a_stale_validator_exports_as_stan
     assert reimported.problem.validator_type is ProblemValidatorType.STANDARD
 
 
-def _standard_package() -> bytes:
+def _standard_package(editorial: str = "# Editorial\n\nAdd the two values.\n") -> bytes:
     """A minimal standard package, written at version 2."""
     import hashlib
     import io
@@ -274,7 +276,6 @@ def _standard_package() -> bytes:
     import zipfile
 
     buffer = io.BytesIO()
-    editorial = "# Editorial\n\nAdd the two values.\n"
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr(
             "problem.json",
@@ -356,3 +357,57 @@ async def test_both_importers_refuse_a_checker_package_identically(session: Asyn
 
     # Nothing was persisted on either side.
     assert (await session.execute(select(ArenaProblemCustomValidator))).scalars().first() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origin", ["web", "arena"])
+async def test_editorial_links_and_images_round_trip_between_domains(
+    session: AsyncSession, uberadmin, origin: str
+) -> None:
+    """Full packages preserve source bytes; both public profiles exclude every editorial reference."""
+    editorial = (
+        "# Solução\n\n[Guide](https://editorial.example/guide?a=1&b=%20#proof)\n\n"
+        "[![Gráfico][graph]](https://editorial.example/details)\n\n"
+        '[graph]: http://images.example:8080/graph.png "Árvore"\n'
+    )
+    author = await _make_author(session)
+    contest = await _make_contest(session, created_by_uberadmin_id=uberadmin.id)
+    await session.commit()
+    package_bytes = _standard_package(editorial)
+    domains = [origin, "arena" if origin == "web" else "web", origin]
+    for domain in domains:
+        if domain == "arena":
+            result = await _import_zip(
+                session,
+                zip_bytes=package_bytes,
+                caller_id=author.id,
+                image_service=ImageProcessingService(),
+                testcase_dir=arena_settings.PROBLEM_TESTCASE_DIR,
+            )
+            problem = await admin_problem_service.get_problem(
+                session, result.problem.id, caller_id=author.id, is_admin=True
+            )
+            assert problem is not None
+            package_bytes = _export_zip(problem, author.nome, arena_settings.PROBLEM_TESTCASE_DIR)
+            public = _export_zip(problem, author.nome, arena_settings.PROBLEM_TESTCASE_DIR, profile="public")
+        else:
+            result = await import_problem_from_zip(
+                session,
+                contest,
+                package_bytes,
+                web_settings.PROBLEM_TESTCASE_DIR,
+                web_settings.PROBLEM_STATEMENT_DIR,
+                ImageProcessingService(),
+            )
+            problem = await get_problem_in_contest(session, contest, result.problem.id)
+            assert problem is not None
+            limits = await get_language_limits_map(session, problem)
+            package_bytes = export_bytes(problem, limits)
+            public = export_bytes(problem, limits, profile="public")
+        assert problem.editorial == editorial
+        with zipfile.ZipFile(io.BytesIO(package_bytes)) as archive:
+            assert archive.read("editorial.md") == editorial.encode("utf-8")
+        with zipfile.ZipFile(io.BytesIO(public)) as archive:
+            assert "editorial.md" not in archive.namelist()
+            assert all(b"editorial.example" not in archive.read(name) for name in archive.namelist())
+            assert all(b"images.example" not in archive.read(name) for name in archive.namelist())

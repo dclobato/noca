@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -174,7 +174,6 @@ async def class_problem_set_batch_feedback_submit(
             message=(
                 f"Your teacher left feedback on your submission for problem {problem.arena_number} - {problem.title}."
             ),
-            target_url=f"/submissions/{submission_id}",
             source_ref=f"{submission_id}:{int(feedback_at.timestamp() * 1_000_000)}",
             context={"submission_id": submission_id},
         )

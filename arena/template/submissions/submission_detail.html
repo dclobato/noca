@@ -64,13 +64,19 @@
             <h2 class="arena-card-title">
                 {{ render_icon(icon="analytics") }}
                 Result
-                {% if is_owner and judgment and judgment[2] and judgment[2] != "AC" %}
+                {% if is_owner and judgment and judgment[2] %}
                     <a id="retry-btn"
                        href="{{ request.url_for('arena_problem_detail', arena_number=problem_number) }}?continue={{ submission_id }}"
                        class="btn btn-outline-secondary arena-icon-button btn-sm ms-auto"
                        data-problem-number="{{ problem_number }}">
                         {{ render_icon(icon="edit") }}
-                        <span>Edit and try again</span>
+                        <span>
+                            {% if judgment[2] == "AC" %}
+                                Resubmit
+                            {% else %}
+                                Edit and try again
+                            {% endif %}
+                        </span>
                     </a>
                 {% endif %}
             </h2>

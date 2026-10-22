@@ -5,13 +5,13 @@
   but WITHOUT ANY WARRANTY; without even the implied warranty of
   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 #}
-{# Basic-data tab of the class management page: read-only class data and the entry to the edit form. #}
+{# Persistent class details panel: read-only class data and the entry to the edit form. #}
 {% from "_macros.html" import render_icon with context %}
 <section class="arena-class-manage-details"
          aria-labelledby="class-manage-details-heading">
     <div class="arena-class-manage-details-header">
         <h2 class="arena-class-manage-section-title"
-            id="class-manage-details-heading">Basic data</h2>
+            id="class-manage-details-heading">Class details</h2>
         <a href="{{ request.url_for('arena_class_edit', class_id=class_detail.class_id).include_query_params(**back_params) }}"
            class="btn btn-primary btn-sm">
             {{ render_icon(icon="edit") }}
@@ -20,15 +20,9 @@
     </div>
     <dl class="arena-class-manage-details-list">
         <div class="arena-class-manage-details-wide">
-            <dt>Name</dt>
-            <dd>
-                {{ class_detail.name }}
-            </dd>
-        </div>
-        <div class="arena-class-manage-details-wide">
             <dt>Description</dt>
             <dd class="arena-class-manage-description">
-                {{ class_detail.description or "No description." }}
+                {{- class_detail.description or "No description." -}}
             </dd>
         </div>
         <div>

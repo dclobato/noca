@@ -45,6 +45,7 @@ from shared.enumerations import (
     TaskType,
     Verdict,
 )
+from shared.services.testcase_files import get_testcase_path
 from web.config import settings
 from web.models.clarification import Clarification
 from web.models.contest import Contest, Task
@@ -843,7 +844,11 @@ async def test_current_backup_round_trips_editorial(
     contest = await _seed_contest(session, uberadmin)
     problem = await session.scalar(select(Problem).where(Problem.contest_id == contest.id))
     assert problem is not None
-    problem.editorial = "# Official solution\n\nUse a prefix sum."
+    editorial = (
+        "# Official solution\n\n[Guide](https://editorial.example/guide?a=1&b=%20#proof)\n\n"
+        '[![Gráfico](http://images.example:8080/graph.png "Árvore")](https://editorial.example/details)\n'
+    )
+    problem.editorial = editorial
     await session.commit()
 
     zip_path = await _export(session, contest, tmp_path)
@@ -851,7 +856,7 @@ async def test_current_backup_round_trips_editorial(
 
     restored_problem = await session.scalar(select(Problem).where(Problem.contest_id == restored.id))
     assert restored_problem is not None
-    assert restored_problem.editorial == "# Official solution\n\nUse a prefix sum."
+    assert restored_problem.editorial == editorial
 
 
 @pytest.mark.asyncio
@@ -1333,3 +1338,46 @@ async def test_a_current_version_archive_restores_its_time_limits_verbatim(
     )
 
     assert limit["time_limit_ms"] == 1000
+
+
+@pytest.mark.asyncio
+async def test_backup_roundtrip_keeps_three_digit_members_and_ordinal_1000(
+    session: AsyncSession,
+    uberadmin: UberAdmin,
+    tmp_path: Path,
+) -> None:
+    """Backup members preserve legacy padding even when their embedded writer is v5."""
+    contest = await _seed_contest(session, uberadmin)
+    problem = (await session.execute(select(Problem).where(Problem.contest_id == contest.id))).scalar_one()
+    session.add(
+        ProblemTestCase(
+            problem_id=problem.id,
+            ordinal=1000,
+            is_sample=False,
+            input_size_bytes=4,
+            output_size_bytes=None,
+        )
+    )
+    save_testcase_files(problem.id, 1000, b"last", None, settings.PROBLEM_TESTCASE_DIR)
+    await session.commit()
+    session.expire(problem, ["test_cases"])
+    path = await _export(session, contest, tmp_path)
+    with zipfile.ZipFile(path) as archive:
+        assert "problems/001/in/001.in" in archive.namelist()
+        assert archive.read("problems/001/in/1000.in") == b"last"
+        assert "problems/001/in/0001.in" not in archive.namelist()
+    restored = await _restore(session, path, uberadmin)
+    restored_problem = (await session.execute(select(Problem).where(Problem.contest_id == restored.id))).scalar_one()
+    cases = (
+        (
+            await session.execute(
+                select(ProblemTestCase).where(
+                    ProblemTestCase.problem_id == restored_problem.id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert sorted(case.ordinal for case in cases) == [1, 2, 1000]
+    assert get_testcase_path(restored_problem.id, 1000, "in", settings.PROBLEM_TESTCASE_DIR).read_bytes() == b"last"

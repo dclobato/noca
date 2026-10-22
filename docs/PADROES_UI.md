@@ -496,6 +496,9 @@ com lista própria. A referência é a página de gerenciamento da disciplina
 ### Regras
 
 As abas são links comuns e a aba ativa é renderizada no servidor.
+Na gestão da disciplina, o painel de dados e a ação **Edit** ficam sempre
+visíveis acima das abas **Students** (padrão), **Problem sets** e **Notice board**.
+O nome aparece apenas no título da página; `tab=details` abre a aba padrão.
 
 - A aba ativa vem de `tab=` na URL. Valor ausente ou desconhecido abre a aba padrão,
   sem redirect e sem erro. A aba padrão não aparece na URL.

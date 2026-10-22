@@ -654,11 +654,13 @@ Canonical location:
 - `shared/services/arena_query_helpers.py`
 
 Main entrypoints:
-- `active_arena_judgment_subquery() -> Subquery` — most-recent non-`SUPERSEDED`
-  judgment timestamp per submission (`submission_id`, `max_created_at`); join it back
-  against `arena_submission_judgments` on `(submission_id, created_at)` to pick the
-  active row. Two non-superseded judgments sharing a timestamp make that join
-  return two rows for the submission
+- `active_arena_judgment_subquery(submission_ids=None) -> Subquery` — most-recent
+  non-`SUPERSEDED` judgment timestamp per submission (`submission_id`, `max_created_at`);
+  join it back against `arena_submission_judgments` on `(submission_id, created_at)` to
+  pick the active row. Two non-superseded judgments sharing a timestamp make that join
+  return two rows for the submission. Pass a select of submission ids to scope the
+  aggregate; the maximum is per submission, so a scope never changes a kept
+  submission's row, and the batched badge pass scopes it to each page's users (#322)
 - `single_active_arena_judgment_subquery(submission_ids=None) -> Subquery` —
   exactly one active judgment per submission (`submission_id`, `id`, `status`,
   `final_verdict`, `created_at`): the most recent non-`SUPERSEDED` one, with the
@@ -666,7 +668,9 @@ Main entrypoints:
   a select of submission ids to scope the window. It never filters on a
   finished status: the caller inspects the chosen row, so a running rejudge
   does not resurrect the superseded verdict. Used by the solution evolution
-  page (`arena_submission_evolution_service.py`); the older consumers still use
+  page (`arena_submission_evolution_service.py`), the effort-badge history
+  (`arena_badge_attempts.load_user_attempts`), and the per-AC badge history
+  (`arena_badge_data.load_pair_history`, #324); the older consumers still use
   `active_arena_judgment_subquery()`, and moving them changes which row they
   see on a tie
 - `set_tied_submissions_join() -> Join` — submissions joined to current set
@@ -678,7 +682,8 @@ Main entrypoints:
   membership whose latest `arena_class_memberships` row (by `event_date`) is
   `ACTIVE`. Used by the Arena class and problem-set services and by the set
   badge rules (Full Clear, First to Hand In, Almost Late) in
-  `arena_badge_rules.py` and `arena_badge_rules_sets.py`
+  `arena_badge_rules.py` and `arena_badge_rules_sets.py`, and by the full-pass
+  population rules through `arena_badge_population_sources.py`
 - `counts_toward_problem_rating(user_id_col, owner_id) -> ColumnElement[bool]` —
   whether a submission counts toward problem rating; used by
   `shared/services/arena_rating.py`, `shared/services/arena_problem_stats.py`, and
@@ -716,8 +721,12 @@ Reused by:
   `shared/services/arena_badge_rules.py`,
   `shared/services/arena_badge_rules_catalogue.py`,
   `shared/services/arena_badge_rules_sets.py`,
-  `shared/services/arena_badge_rules_sequences.py`, and
-  `shared/services/arena_badge_rules_cleancode.py`, and
+  `shared/services/arena_badge_rules_sequences.py`, the full-pass population rules
+  (`shared/services/arena_badge_population_sources.py`, `_rank.py`, `_sets.py` and
+  `_lists.py`), the effort-badge family
+  (`shared/services/arena_badge_attempts.py` full-history loader,
+  `arena_badge_rules_effort.py` orchestrator, `arena_badge_rules_effort_low.py`,
+  `arena_badge_rules_effort_medium.py` and `arena_badge_rules_lists.py`), and
   `shared/services/arena_badge_rules_rock_cracker.py`
 
 ---
@@ -731,16 +740,68 @@ Purpose:
   (`rating.loops.run_badge_assignment_loop`), on its own `BADGE_INTERVAL` timer
 
 Canonical location:
-- `shared/services/arena_badges.py` — public API and the per-submission evaluator
+- `shared/services/arena_badges.py` — public API: `compute_badge_awards`, which runs the
+  incremental pass itself and hands the full pass to `arena_badge_reconcile.py`
+- `shared/services/arena_badge_reconcile.py` — sibling: the full pass in pages of users
+  (#322). `reconcile_full_pass(session, *, now) -> FullPassResult` builds the population
+  table, then pages the users who have a submission or a badge by id, `USER_BATCH` (1,000)
+  at a time. Each page reads its users' history once and feeds the per-user families from it
+  (`arena_badge_user_pass.page_badges()`), upserts their streak columns, adds its users'
+  population rows and applies the result with `scope_user_ids` set to the page, so each user
+  gets one writer call and at most one notification per pass. It returns the summed write
+  counts and the latest event `finished_at`, from which the watermark advances.
+  `per_user_badges()` runs the same families from the per-family loaders for the
+  incremental pass
+- `shared/services/arena_badge_history.py` — sibling: `stream_history(session, user_ids, *,
+  yield_per=None)` reads one page's submissions with a server-side cursor
+  (`HISTORY_YIELD_PER` rows per fetch) and yields one `SubmissionRecord` per submission,
+  user by user in `(created_at, id)` order. A record carries every non-superseded judgment at
+  the submission's newest `created_at`, in judgment-id order, from which each family takes
+  its own selection: the single active judgment (largest id), the `ac_join` rows (DONE
+  Accepted), the events among them (with a `finished_at`), the non-AC events, and the DONE
+  verdict rows of THIS_IS_THE_WAY. It also carries the submission's set window when the
+  submission is eligible for PHOTO_FINISH and EARLY_BIRD
+- `shared/services/arena_badge_user_pass.py` — sibling: `page_badges(session, user_ids, *,
+  yield_per=None) -> PageBadges` feeds each streamed submission to its user's accumulators —
+  `PerAcAccumulator`, `StreakRule`, `LanguageRule`, `ThisIsTheWayRule`, `LocoCoderRule`, the
+  effort rules and `WindowRule` — and collects a user's awards when the stream moves on, so a
+  page holds its users' results, never their histories. The event gate is the Python
+  pass's: only users with an AC event are evaluated, and the language tiers count only their
+  event problems; Loco Coder reads non-AC events. The per-user state is bounded by distinct
+  problems, days or languages, not by submissions: HAT_TRICK keeps the problems whose
+  latest AC is in the 24-hour window, Loco Coder at most three events per open problem, and
+  MARATHON every local day, since a DST rollback returns to a day already left behind
+- `shared/services/arena_badge_rules_per_ac.py` — sibling: the per-submission badges
+  (`per_ac_awards`, `PerAcAccumulator`)
 - `shared/services/arena_badge_data.py` — sibling: state/cursor access, the Accepted and
-  non-AC batch queries, per-(user, problem) history, the all-AC metrics query, and the first-AC
-  anchor lookup. It writes nothing to `arena_user_badges`.
+  non-AC batch queries of the incremental pass, per-(user, problem) history, and the first-AC
+  anchor (`first_ac_anchor_select()`, one row per pair by a window over `ac_join`, and
+  `load_first_ac_submissions()` on top of it). `LIST_CHUNK` (1,000) bounds every user or
+  problem list these loaders and the language and sequence rules bind: users are read in
+  chunks, and a problem list narrows a query only while it fits one chunk. It writes
+  nothing to `arena_user_badges`.
 - `shared/services/arena_badge_writer.py` — sibling: the only writer. Turns a desired
   `BadgeAwards` mapping into the minimum set of statements that makes the table match it
 - `shared/services/arena_badge_rules.py` — sibling: aggregate rules (streaks, FULL_CLEAR,
   distinct-problem-count tiers)
-- `shared/services/arena_badge_rules_cleancode.py` — sibling: the dynamic CLEAN_CODE rule
-  (top-5% ranking, minimum solver count, and the representative-submission choice)
+- `shared/services/arena_badge_population.py` — sibling: the full pass's population badges
+  (FIRST_SOLVER, FIRST_TO_HAND_IN, ALMOST_LATE, CLEAN_CODE, ROCK_CRACKER, LONE_WOLF,
+  FLAWLESS, FULL_CLEAR, EXPLORER, FULL_HOUSE), each one `INSERT … SELECT` into the
+  per-pass temporary table `badge_pass_population` (#322). `build_pass_population(session,
+  *, now)` drops any leftover table and fills a new one, `read_pass_population(session,
+  user_ids=None)` returns its awards, and `drop_pass_population(session)` removes it. The
+  table's primary key `(user_id, badge)` holds every rule to one row per user; PostgreSQL
+  declares it `ON COMMIT DROP`, and the DDL rolls back with the transaction on both dialects.
+  The statements live in `arena_badge_population_rank.py` (FIRST_SOLVER, ROCK_CRACKER,
+  CLEAN_CODE), `_sets.py` (FIRST_TO_HAND_IN, ALMOST_LATE, LONE_WOLF) and `_lists.py`
+  (FULL_CLEAR, FLAWLESS, EXPLORER, FULL_HOUSE). They read inputs that `_sources.py`
+  stages once per pass into temporary tables with the same lifetime: `badge_pass_ac`
+  (every `ac_join` row with its set, `finished_at` and metrics), `badge_pass_event_users`,
+  `badge_pass_anchor` (first AC per pair), `badge_pass_accepted` (single-active DONE AC
+  submissions) and `badge_pass_members` (ACTIVE memberships). Each is analyzed after it is
+  filled on PostgreSQL: the planner estimates the `max(created_at)` join-back at a few rows
+  whatever the corpus size, and on s100k that misestimate made the unstaged statements nest
+  loops for over 13 minutes, where the staged ones take about 3 seconds
 - `shared/services/arena_badge_rules_rock_cracker.py` — sibling: the dynamic
   ROCK_CRACKER rule (live participant solve rate)
 - `shared/services/arena_badge_rules_catalogue.py` — sibling: catalogue aggregate rules
@@ -757,12 +818,27 @@ Main entrypoints:
   rows newly inserted. When `full_reconcile` is `None` the mode is derived from the persisted
   `arena_badge_cycle_state.last_reconciled_at` so a process restart does not force a
   reconciliation. Does not commit; the caller owns the transaction.
-- `apply_badge_awards(session, desired, *, full_reconcile) -> BadgeWriteCounts` — the only
-  writer. `desired` is a `BadgeAwards` mapping (`(user_id, ArenaBadge) -> submission_id`). A full
-  pass inserts what is missing, re-anchors a surviving row whose submission changed, and deletes
-  every row the mapping does not name; an incremental pass only inserts. Current rows are loaded
-  once and compared in memory, and the re-anchor statement carries an `IS DISTINCT FROM` guard,
-  so a pass over an unchanged database issues no INSERT, UPDATE or DELETE.
+- `apply_badge_awards(session, desired, *, full_reconcile, scope_user_ids=None) ->
+  BadgeWriteCounts` — the only writer. `desired` is a `BadgeAwards` mapping
+  (`(user_id, ArenaBadge) -> submission_id`). A full pass inserts what is missing,
+  re-anchors a surviving row whose submission changed, and deletes every row the mapping
+  does not name; an incremental pass only inserts. `scope_user_ids` lets a full pass be
+  applied in pieces: the ledger is loaded for those users only, re-anchoring and
+  revocation stay inside the scope, a scoped user absent from `desired` loses every badge,
+  and a `desired` key outside the scope raises `ValueError`. Without a scope a full pass
+  covers the whole ledger (#322). Current rows are loaded once and compared in memory;
+  re-anchors go out as one `UPDATE … FROM` per chunk of up to 1,000 rows, driven by a
+  named `VALUES` CTE (SQLite rejects an aliased inline `VALUES`), with an
+  `IS DISTINCT FROM` guard, so a pass over an unchanged database issues no INSERT, UPDATE
+  or DELETE.
+  Actual inserted awards are grouped into one `BADGE_AWARDED` notification
+  per user per cycle through `create_arena_notifications` in the same
+  transaction. Award and notification inserts use bounded batches. The award
+  insert returns its successful rows, so uniqueness conflicts neither notify
+  nor inflate the inserted count. Each group's lexicographically smallest
+  award row id is its `source_ref`; `context.badges` lists the badge keys.
+  Re-earned badges notify again, while existing awards, re-anchors, and
+  revocations remain silent. No notifications are backfilled for held badges.
 
 Model:
 - two passes share one implementation: an **incremental** pass each cycle processes active AC
@@ -801,16 +877,35 @@ Model:
   on an administrative act. The public profile still declines to *link* a disabled problem.
 - because the table is rewritten rather than appended to, it carries per-table autovacuum storage
   parameters and an index on `submission_id` (migration `202609100002`).
-- badge eligibility uses **only** the active-judgment selection
-  (`active_arena_judgment_subquery`); it does **not** apply
-  `counts_toward_problem_rating` by default. Rule-specific filters still apply,
-  such as `FIRST_SOLVER` excluding the problem owner and ROCK_CRACKER applying
+- badge eligibility uses **only** the active-judgment selection; it does **not**
+  apply `counts_toward_problem_rating` by default. The per-AC prior history
+  (`load_pair_history`) and the effort-badge history (`load_user_attempts`) use
+  `single_active_arena_judgment_subquery`, one judgment per submission with the
+  judgment id breaking a `created_at` tie (#324). The other loaders still join
+  `active_arena_judgment_subquery` back on `max(created_at)`. Rule-specific
+  filters still apply, such as `FIRST_SOLVER` excluding the problem owner and ROCK_CRACKER applying
   the exclusion to both attempted and solved populations.
 - event ordering is canonical `(submission.created_at, submission.id)`; per-submission badges use
   the AC's `created_at` in the submitter's timezone (via `user_timezone.py`), while the watermark
   cursor is the judgment `finished_at`.
+- the per-AC badges (`per_ac_awards`) merge the events and the pair history into one
+  `(created_at, id)` stream for a `PerAcAccumulator`, which keeps four scalars per
+  `(user, problem)` — the number of earlier submissions, their WA count, whether one was TLE or
+  MLE, and the last verdict — so the walk is linear in the history (#322). An event is fed before
+  the history row with its own key, since an AC is never its own predecessor.
+- on a full pass the population badges are ranked and joined in SQL
+  (`arena_badge_population.py`) and only their final rows are read back; the incremental
+  pass keeps the Python rules for the subset it looks at. Each statement keeps the Python
+  rule's event scope as an `EXISTS` on the pass's events (`ac_join` rows with a
+  `finished_at`), while the rows it ranks and the anchors it picks carry no `finished_at`
+  filter: FIRST_SOLVER ranks problems with an event, FIRST_TO_HAND_IN the event pairs
+  mapped in their set, FULL_CLEAR the sets holding one of the user's event problems, and
+  FLAWLESS, LONE_WOLF, EXPLORER and FULL_HOUSE evaluate users with an event; ALMOST_LATE
+  takes every mapped pair whose deadline is set and has passed, and ROCK_CRACKER and
+  CLEAN_CODE the whole catalogue. Where the Python rule compared ids in Python, the SQL
+  orders them by code point (`COLLATE "C"` on PostgreSQL)
 - CLEAN_CODE runs on the **full-reconcile pass only**
-  (`arena_badge_rules_cleancode.py`). It records a rank rather than an event, so a holder falls
+  (`arena_badge_population_rank.py`). It records a rank rather than an event, so a holder falls
   out of it as faster solvers arrive. Each pass re-derives the whole holder set from all AC
   history: a problem needs at least 20 distinct solvers to rank
   anyone, a qualifying user's best time and best memory both sit in the top 5% (taken per axis, so
@@ -829,7 +924,9 @@ Model:
   counters.
 - STRIKE badges use the user's **historical maximum**
   consecutive solve-day run (upserted into `arena_user_ratings.current_streak` / `longest_streak` /
-  `last_ac_date`, never touching `dta_rating_update` or `arena_users`). The distinct-problem-count tiers (PROBLEMS_10 / PROBLEMS_25 / PROBLEMS_100 /
+  `last_ac_date`, never touching `dta_rating_update` or `arena_users`). The ACs of all event users
+  are read with one query per chunk of 1,000 users, and the streak columns go back in one
+  multi-row upsert per chunk that never lowers `longest_streak` (#322). The distinct-problem-count tiers (PROBLEMS_10 / PROBLEMS_25 / PROBLEMS_100 /
   PROBLEMS_500) award every threshold a user's distinct solved-problem count (from
   `arena_problem_solvers`) has crossed, and a threshold whose crossing solve resolves to no live
   AC yields no badge.
@@ -839,7 +936,8 @@ Model:
   FIRST_TO_HAND_IN and ALMOST_LATE consider only AC submissions explicitly tied to a problem set
   through `arena_submissions.problem_set_id`, with ALMOST_LATE requiring a non-null elapsed
   deadline. THIS_IS_THE_WAY scans a user's ordered DONE verdict history for a 15-problem
-  distinct AC run, and LOCO_CODER scans
+  distinct AC run, the rows of one submission with tied judgments in judgment-id order
+  (#322), and LOCO_CODER scans
   non-AC DONE verdict bursts independently of the AC batch.
 
 ---
@@ -1153,7 +1251,11 @@ Canonical location:
 | `preflight.py` | archive safety scan and member classification |
 | `extraction.py` | streaming extraction with SHA-256 accounting and manifest verification |
 | `content.py` | statement (Markdown / PDF), explanation, and test-case content validation |
-| `testcase_archive.py` | shared multi-case classification, pairing, and bare-ZIP parsing |
+| `testcase_archive.py` | shared multi-case classification and bare-ZIP parsing; reuses an open, validated archive for single-case replacement |
+| `testcase_index.py` | source identities and member indexes shared by discovery and pairing |
+| `testcase_pairing.py` | pairing, ordering, source metadata resolution, and unmatched-file warnings |
+| `testcase_names.py` | canonical archive member names with explicit minimum padding |
+| `archive_safety.py` | shared safety and size checks for all ZIP readers |
 | `reader.py` | ZIP path → `StagedPackage` |
 | `writer.py` | `ProblemPackage` + profile → ZIP on disk |
 | `staging.py` | `PackageStagingArea`, reversible `ArtifactPromotion`, shared path guards |
@@ -1171,8 +1273,8 @@ Main entrypoints:
 - `read_problem_package(zip_path)` — a context manager yielding a `StagedPackage`: the immutable
   `ProblemPackage` plus the staging area holding its payloads. Leaving the context removes every
   temporary path, which is why the live handle lives *outside* the frozen value object
-- `build_package(package, destination, *, profile, require_importable=True)` — writes `"full"`
-  (importable, every version-4 key and optional editorial) or `"public"`
+- `build_package(package, destination, *, profile, require_importable=True, testcase_width=4)` — writes `"full"`
+  (importable, every version-5 key and optional editorial) or `"public"`
   (contestant statement bundle, no `problem.json` or editorial)
   to a path on disk. `require_importable=False` waives the version-2 completeness rules for a
   caller whose package is not a restore source of record; the contest backup exporter and the
@@ -1238,6 +1340,29 @@ safe member, then verifies the unchanged legacy manifest successfully. Updated
 readers exclude `editorial.md` from that manifest and verify its nested digest
 before either domain persists the text. Full exports include editorials; public
 bundles never do.
+
+Editorial source is validated by `validate_editorial_content()` in
+`shared/problem_statement_markdown.py`, separate from the statement validator: absolute
+HTTP(S) link and image destinations (read from the parsed Markdown, including reference
+definitions) are accepted, raw HTML and every other destination is rejected, and nothing is
+fetched. Bare GFM URLs use the same policy after trailing prose punctuation is
+removed; bare e-mail autolinks are refused. Code, image alt text, existing link
+text, and escaped or entity-encoded literal text remain literal.
+The editor enables its link and image actions for editorials only
+(`NocaStatementEditor.create({allowLinks, allowImages})`); read-only editors
+disable editing toolbar actions and shortcuts while keeping preview available.
+`NocaMarkdown.toHtml(md, {editorial: true})` or
+`data-noca-markdown-context="editorial"` keeps HTTP(S) images with
+`referrerpolicy="no-referrer"`.
+
+HTTP URLs are stored without rewriting their scheme. HTTP images on HTTPS pages
+remain subject to the browser's mixed-content rules; HTTPS is recommended.
+Images load directly from third-party hosts, which can see the reader's network
+address. Browser cookie and privacy policies still apply, and NOCA does not add
+application authorization headers. Failed images keep their alternative text,
+and other editorial content still renders. Remote images can change or become
+unavailable; packages and backups preserve their references, not image bytes.
+Editorial PDFs use clickable source references instead of fetching the images.
 
 An undeclared `editorial.md` is ignored with an `undeclared_editorial` warning,
 so a legacy package that used the safe filename remains readable without having
@@ -1403,8 +1528,8 @@ will import anywhere.
 ### Relationship to `tc_zip.py`
 
 `shared/services/problem_package/testcase_archive.py` owns multi-case member classification,
-logical-duplicate rejection, layout validation, pairing, ordinal remapping, and line-ending
-normalization. The full package reader uses the same index over staged paths, while bare bulk
+logical-duplicate rejection and layout validation. `testcase_pairing.py` owns pairing,
+source-metadata association, and deterministic ordering; normalization stays shared. The full package reader uses the same index over staged paths, while bare bulk
 test-case uploads use its byte-oriented parser. `shared/tc_zip.py` re-exports that public parser
 for compatibility and keeps only the separate single-case ZIP helpers.
 
@@ -1600,10 +1725,14 @@ them via `request.url_for('static_shared_js', path='<file>.js')`.
 - `noca-similarity-matrix.js`: draws participant x participant `<table>` matrices of
   the similarity report (per problem and aggregate) from the server payload. It
   draws only the lower triangle (diagonal included; one cell and one link per
-  pair). It never aggregates, groups or orders: it takes the received participant order, the
-  `intensity` bucket and the `url` of each compared cell, and inserts every name
-  and number with `textContent`. Cells carry their score as text, a pair without
-  comparison is `n/c` (never `0.00`), and aggregate cells are not links. Styles
+  pair). It never aggregates, groups, or orders: it takes the received participant
+  order, compact indices, scores, and intensities, and substitutes IDs in
+  the server's pair URL template using `pairUrl()`. Optional cell overrides
+  preserve original two-decimal score text and colour buckets at rounding
+  boundaries. It also accepts object rows for existing standalone consumers.
+  It inserts every name and number with `textContent`. Cells carry their score
+  as text, a pair without comparison is `n/c` (never `0.00`), and aggregate cells
+  are not links. Styles
   live in `shared/static/css/similarity-matrix.css` (imported by `common.css`).
 - `live-feed-core.js`: shared live-feed engine (see above).
 - `noca-sse.js`: the `NocaSse.open(url, handlers)` wrapper every plain SSE
@@ -1749,6 +1878,20 @@ them via `request.url_for('static_shared_js', path='<file>.js')`.
 - `tc-add-row.js`: shared inline "Add test case" rows appended to `#tc-add-rows`
   and submitted by the test-cases page's own Save (`tc_in_N` / `tc_out_N` /
   `tc_explanation_N` / `tc_is_sample_N`).
+- `testcase-explanation-editor.js`: mounts one independent statement-feature
+  editor per `textarea[data-testcase-explanation]`. The registry is keyed by the
+  original textarea; `init(root)` is idempotent, `sync(form)` includes controls
+  associated by `form=`, and `dispose(root)` releases only that subtree. Typing
+  synchronizes the textarea without a global statement-change event. Removal,
+  accepted upload discard, and DOM replacement destroy instances; layout changes
+  and back/forward refresh them without resetting source or undo history.
+  Previews start closed and use `NocaMarkdown` with `localOnly: true`, which strips
+  resource destinations even from invalid unsaved source. Missing dependencies
+  expose the original labelled textarea, preserving the source and allowing
+  submission. Server validation still rejects forbidden content atomically.
+  Mutation observation inspects changed subtrees, skipping editor-internal DOM
+  updates rather than scanning the registry on every keystroke.
+  Rejected forms remain dirty until successfully saved.
 - `problem-edit-validate.js`: cheap pre-submit checks (required fields, positive
   integers) so the common near-miss never reaches the server with archives
   attached, which a browser cannot re-attach afterwards. Native `invalid` events
@@ -1764,16 +1907,20 @@ them via `request.url_for('static_shared_js', path='<file>.js')`.
   builds the EasyMDE editor on `#stmt-md-editor` (restricted toolbar, KaTeX preview
   rendering, `noca:problem-statement-changed` dispatch) and returns a
   `StatementEditor` with `value`/`setValue`/`setEnabled`/`syncToTextarea`/
-  `notifyChanged` helpers. Each module loads this first, then its own thin script:
+  `notifyChanged`/`refresh`/`destroy` helpers. `destroy()` cancels scheduled
+  preview work, removes listeners, calls EasyMDE cleanup, and restores the textarea.
+  Explanations opt out of global change events and isolate form-submit handling.
+  Each module loads this first, then its own thin script:
   `arena/static/js/problem-statement-editor.js` only syncs on submit, while
   `web/static/js/problem-statement-editor.js` adds the web-only PDF/MD source
   switching (file input, "Replace with empty Markdown" button, `statement_source`).
-  The toolbar never offers images and offers EasyMDE's `link` action only when
+  The toolbar offers images only for editorials and offers EasyMDE's `link`
+  action only when
   `create({ allowLinks: true })` asks for it; the gate lives in the core so the
   toolbar cannot disagree with the server-side validator
   (`validate_md_content(..., allow_links=...)`) about which surface may link out.
 - `announcement-editor.js`: the announcement board's glue over that core (the
-  one `allowLinks: true` caller): mounts it on `#announcement-body-editor` from
+  `allowLinks: true` caller): mounts it on `#announcement-body-editor` from
   `shared/template/_partials/announcement_form.html` and syncs the textarea when
   `#announcement-form` submits. See `announcement_service.py` below.
 - `clipboard.js`: copies plain text through the modern Clipboard API with an
@@ -4229,6 +4376,10 @@ Key types and functions:
   healthmonitor (`healthmonitor/main.py`), and animator (`animator/main.py`)
 - `apply_security_headers(headers, settings=...)` — testable header mutation
   helper
+- `allow_external_images(response)` — marks one HTML response (the Web/Arena problem
+  create/edit documents and the Arena editorial viewer) so its CSP adds `http: https:` to
+  `img-src` only; the internal `X-NOCA-External-Images` marker header is consumed by the
+  middleware and never sent
 
 Notes:
 - the middleware sets `X-Content-Type-Options`, `Referrer-Policy`,
@@ -4626,6 +4777,25 @@ Notes:
 
 ---
 
+## Test-case explanation content
+
+`validate_explanation_content` in `shared/problem_statement_markdown.py`
+accepts local Markdown, math, Mermaid, tables, and NOCA directives. It rejects
+links, images, raw HTML, reference definitions, and bare GFM URL/e-mail autolinks;
+code spans and fences stay literal. It introduces no editor size cap. Existing
+UTF-8, archive, and package member limits still apply. Callers store source,
+with existing whitespace normalization, rather than sanitized output.
+
+Typed-row and individual edit routes, the staged save planner, Arena case
+services, and the single-case, bulk, and full-package readers enforce this
+policy before mutation. Form feedback and the planner reuse cached results on
+immutable `CaseContent`; direct service callers still pass the authoritative
+check, with a field/case identifier in any error. ZIP parsers independently
+validate archive content. Full-package errors include the original member name,
+not the renumbered case position. A refusal rejects the complete action. Unchanged legacy
+explanations are not rewritten during reorder or sample toggles. Sample
+interaction explanations use their existing contract independently.
+
 ## `testcase_pending_ops.py`
 
 - `shared/services/testcase_pending_ops.py`
@@ -4650,7 +4820,11 @@ and `testcase_form_echo.py` went with it.
   author typed and has not saved. Strategy-aware from the **stored** `ProblemValidatorType`, never
   from validator presence, so an interactive problem's rows carry input only and are never samples
 - `SubmittedCaseRow` / `submitted_case_rows(form)` — retain the raw text, sparse row index, sample
-  choice and row-level error after a rejected POST; `first_oversized_submitted_case(...)` points the
+  choice and row-level error after a rejected POST;
+  `parse_inline_case_submission` returns checked immutable case objects and
+  retained rows; `validate_submitted_case_rows` marks explanation policy errors and refuses
+  explanation-only drafts as missing-input errors without dropping their source;
+  `first_oversized_submitted_case(...)` points the
   response at the exact input/output field instead of redirecting to an empty page
 - `case_content_from_single_archive(...)` / `case_contents_from_bulk_archive(...)` — shared
   adapters from the canonical ZIP parsers to `CaseContent`, used by both Web and Arena so strategy
@@ -4900,6 +5074,12 @@ Canonical location:
 
 Main entrypoints:
 - `create_arena_notification(executor, *, user_id, notification_kind, title, message, target_url=None, source_ref=None, context=None) -> str`
+- `ArenaNotificationDraft`: immutable producer content with the same fields
+  as the single-message helper, excluding the executor.
+- `create_arena_notifications(executor, drafts) -> list[str]`: inserts drafts
+  in batches of at most 1,000 rows with the same conflict handling and caller
+  transaction ownership. Returns attempted ids, including ignored duplicates,
+  like the single-message helper. Empty input performs no database writes.
 - `count_unread_arena_notifications(executor, *, user_id) -> int`
 - `list_latest_arena_notifications(executor, *, user_id, limit=20) -> list[RowMapping]`
 - `mark_arena_notification_read(executor, *, notification_id, user_id) -> bool`
@@ -4914,10 +5094,41 @@ Notes:
 - helpers accept an async SQLAlchemy session or connection
 - helpers do not commit or roll back; callers own the transaction boundary
 - `source_ref` is the producer-owned idempotency key
-- `target_url` is nullable until a concrete destination page exists
+- `target_url` is **obsolete for typed producers**: leave it `None`. The Arena
+  derives each kind's destination from `notification_kind` and `context` at
+  display time (`arena/services/notification_links.py`, see
+  `arena/docs/SERVICES.md`), so a renamed route, tab, prefix or domain never
+  leaves a dead link in the table. The column and parameter remain for the
+  generic `OTHER` kind and as the fallback of rows written before this
+  contract; it may be removed by a later issue
+- each kind must record the `context` keys its destination needs (other keys
+  may be added freely):
+
+  | Kind | Destination | Required `context` |
+  |---|---|---|
+  | `SUBMISSION_JUDGED`, `AI_REVIEW_COMPLETED`, `AI_REVIEW_FAILED`, `TEACHER_FEEDBACK_POSTED` | `arena_submission_detail` | `submission_id` |
+  | `BADGE_AWARDED` | `arena_user_profile?tab=badges` | — |
+  | `CLASS_REGISTRATION_REQUEST` | `arena_class_manage?tab=students` | `class_id` |
+  | `CLASS_REGISTRATION_APPROVED`, `CLASS_MEMBERSHIP_ADDED` | `arena_class_detail` | `class_id` |
+  | `CLASS_REGISTRATION_DENIED`, `CLASS_MEMBERSHIP_REMOVED` | `arena_classes_registered` | — |
+  | `PROBLEM_REMOVAL_REQUEST`, `CUSTOM_VALIDATOR_DISABLED` | `arena_admin_problem_edit` | `problem_id` |
+  | `PROBLEM_RETIRED` | `arena_problem_detail` | `arena_number` |
+  | `PROBLEM_SET_FEEDBACK_POSTED` | `arena_student_class_problem_set_detail` | `class_id`, `problem_set_id` |
+  | `PROBLEM_PURGED` | none (the problem no longer exists) | — |
+  | `OTHER` | stored `target_url`, if any | — |
+
+  A new kind needs an entry in that module's registry; a test fails otherwise
 - the v1 list is capped at 20 rows for the topbar dropdown
 - `autojudge` emits `SUBMISSION_JUDGED` notifications when Arena judging
   finishes
+- the rating badge writer emits at most one `BADGE_AWARDED` per user per
+  cycle for newly inserted awards, including retroactive grants and
+  reconquests, in the same transaction as the badges. Its `source_ref` is
+  the lexicographically smallest award row id in the group. A single badge's
+  message contains its name and labeled requirement; multiple badges produce
+  a count and all names. `context.badges` contains the sorted badge keys,
+  and the notification links to the profile's badges tab. Existing awards do not
+  notify, and revocation does not delete historical notifications.
 - `aiassistant` emits `AI_REVIEW_COMPLETED` notifications when an AI review is
   stored and `AI_REVIEW_FAILED` notifications when an online or batch review
   cannot be completed
@@ -4932,6 +5143,7 @@ a [Material Symbols](https://fonts.google.com/icons) icon name:
 | `SUBMISSION_JUDGED` | `bug_report` |
 | `AI_REVIEW_COMPLETED` | `psychology_alt` |
 | `AI_REVIEW_FAILED` | `cognition` |
+| `BADGE_AWARDED` | `military_tech` |
 | `CLASS_REGISTRATION_REQUEST` | `how_to_reg` |
 | `CLASS_REGISTRATION_APPROVED` | `check_circle` |
 | `CLASS_REGISTRATION_DENIED` | `cancel` |
@@ -5349,7 +5561,7 @@ of them public — global limits, and `python3` / `rust` per-language limits) of
 from both import pages. It writes to a caller-owned path, exactly as a real export does.
 
 It is generated from code rather than committed as a binary so it cannot drift from the reader,
-and it goes through the **shared writer**, so it carries every version-4 key and a valid `sha256`
+and it goes through the **shared writer**, so it carries every version-5 key and a valid `sha256`
 manifest — what a real export looks like. Its fields deliberately span both domains (Arena's
 `source` / `license` / `statement_language`, the Contest's `color` / `language_limits`), because
 the format is their union and each importer keeps what its own schema can store. Round-trip tests
@@ -5382,3 +5594,43 @@ PNG, JPEG, GIF, and WebP MIME types, validates base64, and returns the template
 image descriptor plus the corresponding image bytes. Missing or invalid images
 are omitted. Producers embed the same figure through the renderer's shared
 problem template; the renderer infers MIME from the validated file extension.
+
+The renderer's `document` template also accepts optional `data.heading` and
+`data.metadata` label/value rows before its Markdown body. Metadata rows use
+inline labels and values. Optional `data.content_heading` labels the body. Arena uses these
+fields for editorial PDFs without including the viewer's navigation header.
+
+
+### Test-case archive imports (version 5)
+
+Problem packages declaring version 5 and bare test-case ZIPs share discovery,
+pairing, validation, source association, and warnings. Inputs accept `in/` or
+`input/`; outputs accept `out/`, `output/`, `sol/`, or `solution/`. Arbitrary
+matching direct-child names are supported. Flat `.in`/`.out`, `.sol`, or `.ans` pairs
+remain accepted at the root and are also accepted directly in `test/` or
+`tests/`. Mixed flat/separate-directory layouts and competing streams fail.
+
+Numeric keys sort first by value, followed by normalized named keys in
+code-point order. Samples and numeric explanations attach to source identities
+before contiguous renumbering. Missing sample references and ambiguous numeric
+metadata fail the whole import; unmatched files and orphan explanations warn
+through HTML flashes. Single-case uploads require exactly one usable case and
+retain the existing `input.txt`/`output.txt` representation.
+
+V5 exports use four-digit minimum case/explanation padding. Persistent storage
+and contest backups retain three-digit minimum padding; backup restore remains
+manifest-driven. Full packages declaring versions 1–4 keep legacy rules.
+
+
+Public problem and sample ZIP cache sidecars record the package format version
+alongside the digest and problem generation. Whole problem-set cache sidecars
+record the format version and digest as JSON. Older sidecars rebuild in place,
+so a deployment of v5 cannot keep serving the previous export naming policy.
+
+
+All ZIP upload paths enforce 256 MiB compressed, 64 MiB per expanded member,
+and 512 MiB expanded total. Single-case and bulk readers share one safety pass;
+relaxed single-case imports reuse the open archive and validated names. A root
+`explanation.txt` can describe the one relaxed case, but competing numbered and
+legacy explanation representations fail. Routes flash parser warnings after a
+successful mutation. Missing numeric sample references are reported together.

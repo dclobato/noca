@@ -15,6 +15,7 @@ from typing import cast
 from fastapi import Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from shared.services.security_headers import allow_external_images
 from shared.services.testcase_view import TestCaseRowView
 from shared.tc_zip import MAX_INLINE_TESTCASE_BYTES
 from web.models.contest import Contest
@@ -126,6 +127,11 @@ def _read_testcase_full_for(problem_id: str, ordinal: int, testcase_dir: Path) -
 
 def _html(response: object) -> HTMLResponse:
     return cast(HTMLResponse, response)
+
+
+def _editor_html(response: object) -> HTMLResponse:
+    """Cast an editor-page response and let its document load external editorial images."""
+    return allow_external_images(_html(response))
 
 
 def _redirect(url: str, status_code: int = 303) -> RedirectResponse:

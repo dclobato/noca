@@ -112,6 +112,7 @@
                     </div>
                 </form>
             </section>
+            {% include "classes/_problem_set_language_policy.html" %}
             <section class="arena-problem-set-problems"
                      aria-labelledby="problem-set-problems-heading">
                 <div class="arena-problem-set-problems-toolbar">
@@ -362,4 +363,5 @@
     <script src="{{ request.url_for('static_shared_js', path='flatpickr-init.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('static_shared_js', path='highlight-row.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('arena_static_js', path='arena-problem-sets.js') }}?v={{ app_version }}"></script>
+    <script src="{{ request.url_for('arena_static_js', path='arena-problem-set-languages.js') }}?v={{ app_version }}"></script>
 {% endblock %}

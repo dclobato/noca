@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +19,7 @@ from arena.database import get_db
 from arena.dependencies.auth import get_current_arena_user
 from arena.dependencies.user_read_rate_limit import arena_user_read_rate_limit
 from arena.models.arena_users import ArenaUser
+from arena.services.notification_links import notification_row_url
 from arena.services.user_timezone_service import format_user_datetime
 from shared.enumerations import ARENA_NOTIFICATION_ICONS, ArenaNotificationKind
 from shared.services.arena_notification_service import (
@@ -51,7 +52,7 @@ def _isoformat(value: datetime | None) -> str | None:
 _ICON_FALLBACK = "notifications"
 
 
-def _serialize_notification(row: RowMapping, user: ArenaUser) -> dict[str, Any]:
+def _serialize_notification(request: Request, row: RowMapping, user: ArenaUser) -> dict[str, Any]:
     kind = row["notification_kind"]
     try:
         icon = ARENA_NOTIFICATION_ICONS.get(ArenaNotificationKind(kind), _ICON_FALLBACK)
@@ -63,7 +64,7 @@ def _serialize_notification(row: RowMapping, user: ArenaUser) -> dict[str, Any]:
         "icon": icon,
         "title": row["title"],
         "message": row["message"],
-        "target_url": row["target_url"],
+        "target_url": notification_row_url(request, row),
         "source_ref": row["source_ref"],
         "context": row["context"],
         "read_at": _isoformat(row["read_at"]),
@@ -75,6 +76,7 @@ def _serialize_notification(row: RowMapping, user: ArenaUser) -> dict[str, Any]:
 
 @router.get("", name="arena_notifications_list")
 async def arena_notifications_list(
+    request: Request,
     current_user: CurrentArenaUser,
     session: DatabaseSession,
 ) -> dict[str, Any]:
@@ -87,7 +89,7 @@ async def arena_notifications_list(
     )
     unread_count = await count_unread_arena_notifications(session, user_id=user.id)
     return {
-        "notifications": [_serialize_notification(row, user) for row in rows],
+        "notifications": [_serialize_notification(request, row, user) for row in rows],
         "unread_count": unread_count,
         "limit": DEFAULT_NOTIFICATION_LIMIT,
     }

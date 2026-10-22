@@ -1,0 +1,104 @@
+/*
+ * NOCA -- Next Online Contest Administrator
+ * Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ */
+
+/* ============================================================
+   Badge holders modal (users/_badge_holders_modal.html)
+   ============================================================ */
+
+/* An earned badge is one button holding the image and the name; it sits inside
+   the heading, so the heading drops the margin it keeps for locked badges. */
+.arena-badge-name:has(> .arena-badge-trigger) {
+    margin-top: 0;
+}
+
+.arena-badge-trigger {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 0.5rem;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
+.arena-badge-trigger-label {
+    margin-top: 0.75rem;
+}
+
+.arena-badge-trigger:hover .arena-badge-trigger-label,
+.arena-badge-trigger:focus-visible .arena-badge-trigger-label {
+    color: var(--arena-primary-container);
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+}
+
+.arena-badge-trigger:focus-visible,
+.arena-badge-holders-body {
+    display: flex;
+    align-items: flex-start;
+    gap: 1rem;
+}
+
+.arena-badge-holders-content {
+    flex: 1;
+    min-width: 0;
+}
+
+/* Avatar-sized on small screens, the asset's native 256px on large ones. */
+.arena-badge-holders-image {
+    flex: none;
+    width: 64px;
+    height: 64px;
+    object-fit: contain;
+}
+
+@media (min-width: 992px) {
+    .arena-badge-holders-body {
+        gap: 1.5rem;
+    }
+
+    .arena-badge-holders-image {
+        width: 256px;
+        height: 256px;
+    }
+}
+
+.arena-badge-holders-requirement {
+    margin: 0 0 0.25rem;
+    color: var(--arena-on-surface-variant);
+}
+
+.arena-badge-holders-share {
+    margin: 0 0 1rem;
+    color: var(--arena-on-surface-variant);
+    font-size: 0.875rem;
+}
+
+.arena-badge-holders {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
+    gap: 0.75rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    justify-items: center;
+}
+
+/* Avatar-only component links: no text, so only a visible focus ring. */
+.arena-badge-holder {
+    display: inline-block;
+    border-radius: 50%;
+}
+
+.arena-badge-holder img {
+    width: 64px;
+    height: 64px;
+}

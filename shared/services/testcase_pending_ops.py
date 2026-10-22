@@ -29,9 +29,10 @@ removed still behaves as the interactive problem it is.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
+from shared.problem_statement_markdown import validate_explanation_content
 from shared.services.problem_package.testcase_archive import ParsedTestCases
 from shared.tc_zip import SingleTestCase, inline_oversized_side
 
@@ -47,6 +48,7 @@ class CaseContent:
         explanation: Author explanation, or ``None``.
         is_sample: Whether contestants see it. Always ``False`` for an
             interactive problem, whose examples are sample interactions.
+        explanation_source: Original field identity used in policy errors.
         states_metadata: Whether ``is_sample`` and ``explanation`` were *stated*
             by whoever submitted this content, rather than merely accompanying
             it. An inline edit form states both -- it shows the checkbox and the
@@ -62,6 +64,17 @@ class CaseContent:
     explanation: str | None = None
     is_sample: bool = False
     states_metadata: bool = False
+    explanation_source: str = field(default="", compare=False)
+    _explanation_errors: tuple[str, ...] | None = field(default=None, init=False, repr=False, compare=False)
+
+    @property
+    def explanation_errors(self) -> tuple[str, ...]:
+        """Check immutable source once, shared by form feedback and the save gate."""
+        if self._explanation_errors is None:
+            errors = tuple(validate_explanation_content(self.explanation)) if self.explanation else ()
+            object.__setattr__(self, "_explanation_errors", errors)
+        assert self._explanation_errors is not None
+        return self._explanation_errors
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,12 +124,12 @@ class SubmittedCaseRow:
     explanation: str
     is_sample: bool
     error: str = ""
-    error_field: Literal["", "input", "output"] = ""
+    error_field: Literal["", "input", "output", "explanation"] = ""
 
     @property
     def has_content(self) -> bool:
         """Return whether the row describes a case rather than an empty draft."""
-        return bool(self.input_text or self.output_text)
+        return bool(self.input_text or self.output_text or self.explanation.strip())
 
     def to_content(self, *, interactive: bool) -> CaseContent:
         """Convert the submitted text to the planner's content shape."""
@@ -124,6 +137,7 @@ class SubmittedCaseRow:
             input_bytes=self.input_text.encode(),
             output_bytes=None if interactive else self.output_text.encode(),
             explanation=self.explanation.strip() or None,
+            explanation_source=f"tc_explanation_{self.index}",
             is_sample=not interactive and self.is_sample,
         )
 
@@ -209,3 +223,33 @@ def parse_inline_added_cases(form: Mapping[str, Any], *, interactive: bool) -> t
     everything else on those pages posts immediately.
     """
     return tuple(row.to_content(interactive=interactive) for row in submitted_case_rows(form) if row.has_content)
+
+
+def validate_submitted_case_rows(rows: tuple[SubmittedCaseRow, ...]) -> tuple[SubmittedCaseRow, ...]:
+    """Attach field errors without changing any submitted source or sparse index."""
+    return _validate_case_submission(rows, interactive=False)[0]
+
+
+def parse_inline_case_submission(
+    form: Mapping[str, Any], *, interactive: bool
+) -> tuple[tuple[SubmittedCaseRow, ...], tuple[CaseContent, ...]]:
+    """Return form echo and checked case objects reused by the authoritative save gate."""
+    return _validate_case_submission(submitted_case_rows(form), interactive=interactive)
+
+
+def _validate_case_submission(
+    rows: tuple[SubmittedCaseRow, ...], *, interactive: bool
+) -> tuple[tuple[SubmittedCaseRow, ...], tuple[CaseContent, ...]]:
+    """Check each case once while preserving its sparse field identity for feedback."""
+    result = []
+    contents = []
+    for row in rows:
+        if row.has_content:
+            content = row.to_content(interactive=interactive)
+            if row.explanation.strip() and not (row.input_text or row.output_text):
+                row = replace(row, error="Provide input for this test case.", error_field="input")
+            elif errors := content.explanation_errors:
+                row = replace(row, error="; ".join(errors), error_field="explanation")
+            contents.append(content)
+        result.append(row)
+    return tuple(result), tuple(contents)

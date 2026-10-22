@@ -160,12 +160,12 @@ async def test_manage_page_and_legacy_urls_share_authorization(session: AsyncSes
 @pytest.mark.parametrize(
     ("query", "expected"),
     [
-        ("", "details"),
-        ("?tab=details", "details"),
+        ("", "students"),
+        ("?tab=details", "students"),
         ("?tab=board", "board"),
         ("?tab=students", "students"),
         ("?tab=problem-sets", "problem-sets"),
-        ("?tab=nope", "details"),
+        ("?tab=nope", "students"),
     ],
 )
 async def test_tab_parameter_selects_the_rendered_tab(session: AsyncSession, query: str, expected: str) -> None:
@@ -180,20 +180,27 @@ async def test_tab_parameter_selects_the_rendered_tab(session: AsyncSession, que
     assert f'data-class-manage-tab="{expected}"' in response.text
     assert response.text.count('aria-current="page"') == 1
     markers = {
-        "details": "arena-class-manage-details",
         "board": "No notices yet",
         "students": "data-student-autocomplete",
         "problem-sets": 'id="problem-set-create-modal"',
     }
     for tab, marker in markers.items():
         assert (marker in response.text) == (tab == expected), tab
-    # The header carries only the class name and the way back.
+    assert "arena-class-manage-details" in response.text
+    assert "About graphs" in response.text
+    assert "Basic data" not in response.text
+    assert response.text.index("arena-class-manage-details") < response.text.index("arena-class-manage-nav")
+    details_panel = response.text.split('aria-labelledby="class-manage-details-heading">', 1)[1].split("</section>", 1)[
+        0
+    ]
+    assert "Managed Class" not in details_panel
     assert "Managed Class" in response.text
     assert "Back to classes" in response.text
 
 
 @pytest.mark.asyncio
-async def test_details_tab_shows_class_data_and_edit_entry(session: AsyncSession) -> None:
+@pytest.mark.parametrize("tab", ["students", "problem-sets", "board"])
+async def test_persistent_panel_shows_class_data_and_edit_entry(session: AsyncSession, tab: str) -> None:
     affiliation = await _create_affiliation(session, "Graph University")
     judge = await _create_user(
         session,
@@ -209,7 +216,7 @@ async def test_details_tab_shows_class_data_and_edit_entry(session: AsyncSession
 
     app = _build_app(session)
     async with _client(app, judge) as client:
-        response = await client.get(f"/classes/{arena_class.id}/manage?back_page=2")
+        response = await client.get(f"/classes/{arena_class.id}/manage?back_page=2&tab={tab}")
 
     assert response.status_code == 200
     for expected in ("About graphs", "Running", "Judge Details", "Graph University", "Allowed", TODAY.isoformat()):
@@ -218,7 +225,7 @@ async def test_details_tab_shows_class_data_and_edit_entry(session: AsyncSession
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tab", ["details", "board", "students", "problem-sets"])
+@pytest.mark.parametrize("tab", ["board", "students", "problem-sets"])
 async def test_only_the_active_tab_is_queried(session: AsyncSession, monkeypatch: pytest.MonkeyPatch, tab: str) -> None:
     judge = await _judge(session, "lazy")
     arena_class = await _class(session, judge)
@@ -251,8 +258,8 @@ async def test_tab_links_drop_list_state_and_keep_parent_state(session: AsyncSes
     assert response.status_code == 200
     back_only = {key: value for key, value in SET_CONTEXT.items() if key.startswith("back_")}
     tab_links = _hrefs(response, rf"/classes/{arena_class.id}/manage(\?|$)")
-    by_tab = {_query(link).get("tab", "details"): _query(link) for link in tab_links if "page" not in _query(link)}
-    assert set(by_tab) == {"details", "board", "students", "problem-sets"}
+    by_tab = {_query(link).get("tab", "students"): _query(link) for link in tab_links if "page" not in _query(link)}
+    assert set(by_tab) == {"board", "students", "problem-sets"}
     for tab, query in by_tab.items():
         query.pop("tab", None)
         assert query == back_only, tab
@@ -369,7 +376,7 @@ async def test_manage_list_keeps_teacher_column_for_admins(session: AsyncSession
 
 
 @pytest.mark.asyncio
-async def test_class_create_opens_details_tab_and_cancel_returns_to_list(session: AsyncSession) -> None:
+async def test_class_create_opens_students_tab_and_cancel_returns_to_list(session: AsyncSession) -> None:
     judge = await _judge(session, "create")
 
     app = _build_app(session)
@@ -394,11 +401,11 @@ async def test_class_create_opens_details_tab_and_cancel_returns_to_list(session
 
 
 @pytest.mark.asyncio
-async def test_class_edit_returns_to_details_tab_with_parent_state(session: AsyncSession) -> None:
+async def test_class_edit_returns_to_students_tab_with_parent_state(session: AsyncSession) -> None:
     judge = await _judge(session, "edit")
     arena_class = await _class(session, judge)
     back = {"back_page": "2", "back_search": "algo"}
-    details_url = f"http://testserver/classes/{arena_class.id}/manage?back_page=2&back_search=algo"
+    manage_url = f"http://testserver/classes/{arena_class.id}/manage?back_page=2&back_search=algo"
     valid = {
         "name": "Renamed Class",
         "starts_on": TODAY.isoformat(),
@@ -412,14 +419,14 @@ async def test_class_edit_returns_to_details_tab_with_parent_state(session: Asyn
         refused = await client.post(f"/classes/{arena_class.id}/edit", data={**valid, **back, "name": " "})
         saved = await client.post(f"/classes/{arena_class.id}/edit", data={**valid, **back}, follow_redirects=False)
 
-    # Back and Cancel both lead to the basic-data tab.
-    assert _hrefs(form, rf"/classes/{arena_class.id}/manage") == [details_url, details_url]
+    # Back and Cancel both lead to the default management tab.
+    assert _hrefs(form, rf"/classes/{arena_class.id}/manage") == [manage_url, manage_url]
     assert _hidden_fields(form)["back_page"] == {"2"}
     assert refused.status_code == 200
     assert "Class name must not be empty." in refused.text
     assert _hidden_fields(refused)["back_search"] == {"algo"}
     assert saved.status_code == 303
-    assert saved.headers["location"] == details_url
+    assert saved.headers["location"] == manage_url
 
 
 @pytest.mark.asyncio
@@ -485,7 +492,7 @@ async def test_student_actions_return_to_students_tab_with_context(session: Asyn
     context = {"page": "2", "sort": "registered_at", "direction": "desc", "back_page": "3", "back_search": "algo"}
     tab_url = (
         f"http://testserver/classes/{arena_class.id}/manage"
-        "?tab=students&page=2&sort=registered_at&direction=desc&back_page=3&back_search=algo"
+        "?page=2&sort=registered_at&direction=desc&back_page=3&back_search=algo"
     )
 
     app = _build_app(session)
@@ -654,7 +661,8 @@ async def test_registration_request_notification_targets_students_tab(session: A
 
     assert response.status_code == 303
     members_url = app.state.email_service.send_email.call_args.kwargs["text_body"]
-    assert f"/classes/{arena_class.id}/manage?tab=students" in members_url
+    assert f"/classes/{arena_class.id}/manage" in members_url
+    assert "tab=students" not in members_url
 
 
 # --------------------------------------------------------------------------

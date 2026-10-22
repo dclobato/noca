@@ -1485,7 +1485,7 @@ Main entrypoints:
   `session_epoch`, `locked_ip` and `locked_at`, each problem's `validator_type`,
   `artifact_generation`, `public_export_generation`, and optional `editorial`,
   plus each clarification's `is_announcement`, in the payload rows and
-  embedding version-4 problem packages. It builds those packages with
+  embedding version-5 problem packages. It builds those packages with
   `require_importable=False`, so a
   contest holding an interactive problem whose validator source was removed stays
   backupable; restore never parses the embedded `problem.json`, and the validator
@@ -1535,7 +1535,7 @@ archive layout and fidelity notes.
 
 Purpose:
 - build the public post-contest problem-set archive: one ZIP bundling every
-  problem of a contest as its full version-4 package (statement, all test
+  problem of a contest as its full version-5 package (statement, all test
   cases — including secret ones, validator source, and `editorial.md` when
   set) plus a top-level `index.json` manifest, for anonymous download once the
   contest is over and its scoreboard has been released
@@ -2139,9 +2139,10 @@ Additional entrypoints (file I/O — sync, call via `anyio.to_thread.run_sync`):
 - `save_md_statement(problem_id, md_text, statement_dir) -> None`
 - `delete_problem_statement(problem_id, statement_dir) -> None` — deletes both PDF and MD files
 - `delete_md_statement(problem_id, statement_dir) -> None`
+- `validate_editorial_content(md_text) -> list[str]` — validates editorial Markdown: absolute HTTP(S) links and images allowed, raw HTML and other destinations rejected; used by problem create/edit and `editorial.md` import
 - `validate_md_content(md_text, *, allow_links=False) -> list[str]` — validates Markdown statement content; returns errors for disallowed features or oversized content (>512 KB). `allow_links=True` (the announcement board) accepts links while still refusing raw HTML and images
 - `get_testcase_path(problem_id, ordinal, ext, testcase_dir) -> Path`
-- `save_testcase_files(problem_id, ordinal, in_bytes, out_bytes, testcase_dir) -> tuple[int, int]` — normalizes content to Unix line endings (LF only) before writing and returns the written `(input_size_bytes, output_size_bytes)`; the add/edit/zip handlers persist those onto the `test_cases` row. The contest test-case root resolves to `<NOCA_PROBLEM_TESTCASE_DIR>/contest`. Inline add/edit is gated to ≤ `MAX_INLINE_TESTCASE_BYTES` (10 KB) per side; larger cases use the single-case ZIP download/replace routes (`download_test_case` / `replace_test_case`, no cap)
+- `save_testcase_files(problem_id, ordinal, in_bytes, out_bytes, testcase_dir) -> tuple[int, int]` — normalizes content to Unix line endings (LF only) before writing and returns the written `(input_size_bytes, output_size_bytes)`; the add/edit/zip handlers persist those onto the `test_cases` row. The contest test-case root resolves to `<NOCA_PROBLEM_TESTCASE_DIR>/contest`. Inline add/edit is gated to ≤ `MAX_INLINE_TESTCASE_BYTES` (10 KB) per side; larger cases use the single-case ZIP download/replace routes (`download_test_case` / `replace_test_case`, with shared archive ceilings)
 - `read_testcase_preview(problem_id, ordinal, testcase_dir, max_bytes=32) -> tuple[str, str]`
 - `read_testcase_full(problem_id, ordinal, testcase_dir) -> tuple[str, str]`
 - `delete_testcase_files(problem_id, ordinal, testcase_dir) -> None`
@@ -2149,15 +2150,20 @@ Additional entrypoints (file I/O — sync, call via `anyio.to_thread.run_sync`):
 - `renumber_testcase_files(problem_id, old_ordinal, new_ordinal, testcase_dir) -> None`
 - `reorder_testcase_files(problem_id, ordinal_map, testcase_dir) -> None` — collision-free arbitrary testcase file reorder using temporary paths
 
+Test-case explanations use the shared local-only Markdown policy before any
+case-save mutation or import. Links, images, raw HTML, and bare URL/e-mail
+autolinks are rejected with an explanation-specific error; fenced and inline
+code stay literal. Rejected operations retain the previous case data. No new
+inline explanation size cap is imposed; existing archive limits remain.
+
 Additional entrypoints (ZIP):
-- `parse_testcases_zip(zip_bytes) -> ParsedTestCases` — supports Layout A
-  (directory: `in/001.in`) and Layout B (flat: `001.in`); returns `.pairs`
-  (ordinal to input/output bytes) and `.explanations` (ordinal to UTF-8 text
-  from optional `explanation/NNN.txt`). It rejects mixed layouts, duplicate
-  logical members, invalid ordinals, incomplete pairs, and invalid UTF-8
-  explanations.
+- `parse_testcases_zip(zip_bytes) -> ParsedTestCases` — uses v5 aliases and arbitrary
+  paired names, root and `test/`/`tests/` flat layouts, shared archive safety, and
+  numeric-first ordering. Returns `.pairs`, `.explanations`, and structured
+  `.warnings`. Ambiguous streams and mixed layouts fail; unmatched members warn.
 - `problem_to_package(problem, testcase_dir, statement_dir, language_limits) -> ProblemPackage` — projects a contest problem onto the shared package contract, carrying its stored `validator_type` and attaching validator source **only** when that strategy is interactive, so a standard problem holding a stale validator row cannot produce a self-contradictory version-2 package; raises `PackageError` when no statement file is stored
-- `build_problem_export(problem, testcase_dir, statement_dir, destination, *, profile, language_limits=None, require_importable=True) -> Path` — writes through the shared version-4 package writer. A full package includes optional `editorial.md` with an independent nested digest, all test cases, the legacy `sha256` manifest, and validator source; a public package omits the editorial, private data, and `problem.json`. Full interactive exports still require validator source unless the Contest backup exporter passes `require_importable=False`.
+- `build_problem_export(problem, testcase_dir, statement_dir, destination, *, profile, language_limits=None, require_importable=True, testcase_width=4) -> Path` — writes through the shared version-5 package writer. A full package includes optional `editorial.md` with an independent nested digest, all test cases, the legacy `sha256` manifest, and validator source; a public package omits the editorial, private data, and `problem.json`. Full interactive exports still require validator source unless the Contest backup exporter passes `require_importable=False`. Backups also pass
+  `testcase_width=3` to preserve exact manifest-driven member names.
 
 Reuse this module when:
 - adding contest-problem management features
@@ -2510,3 +2516,37 @@ metadata in `problem.json` and source in `validator/validator<ext>` (named for t
 validator's language; the legacy `validator/source.txt` is still accepted on import). Imports always
 stage a fresh `PENDING` candidate and mark every packaged test case as a public
 sample. Public exports omit validator source.
+
+
+### Test-case archive imports (version 5)
+
+Problem packages declaring version 5 and bare test-case ZIPs share discovery,
+pairing, validation, source association, and warnings. Inputs accept `in/` or
+`input/`; outputs accept `out/`, `output/`, `sol/`, or `solution/`. Arbitrary
+matching direct-child names are supported. Flat `.in`/`.out`, `.sol`, or `.ans` pairs
+remain accepted at the root and are also accepted directly in `test/` or
+`tests/`. Mixed flat/separate-directory layouts and competing streams fail.
+
+Numeric keys sort first by value, followed by normalized named keys in
+code-point order. Samples and numeric explanations attach to source identities
+before contiguous renumbering. Missing sample references and ambiguous numeric
+metadata fail the whole import; unmatched files and orphan explanations warn
+through HTML flashes. Single-case uploads require exactly one usable case and
+retain the existing `input.txt`/`output.txt` representation.
+
+V5 exports use four-digit minimum case/explanation padding. Persistent storage
+and contest backups retain three-digit minimum padding; backup restore remains
+manifest-driven. Full packages declaring versions 1–4 keep legacy rules.
+
+
+Public problem and sample ZIP cache sidecars record the package format version
+alongside the digest and problem generation. Whole problem-set cache sidecars
+record the format version and digest as JSON. Older sidecars rebuild in place,
+so a deployment of v5 cannot keep serving the previous export naming policy.
+
+
+ZIP imports enforce 256 MiB compressed, 64 MiB per expanded file, and 512 MiB
+expanded total, including single-case replacement. Offline editing bypasses the
+10 KiB inline gate, not the archive ceilings. Parser warnings are flashed only
+after successful mutation. Relaxed single-case imports may include
+`explanation.txt`, provided no numbered explanation competes with it.

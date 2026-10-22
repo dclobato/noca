@@ -51,7 +51,7 @@ from shared.enumerations import (
     ProblemValidatorType,
     StatementLanguage,
 )
-from shared.problem_statement_markdown import validate_md_content
+from shared.problem_statement_markdown import validate_editorial_content, validate_md_content
 from shared.services.arena_difficulty_display import DifficultyDisplay, difficulty_display
 from shared.services.problem_package import (
     DEFAULT_MEMORY_LIMIT_KB,
@@ -166,7 +166,7 @@ def _validate_problem_data(
     if md_errors:
         raise ValueError(md_errors[0])
     if editorial and editorial.strip():
-        editorial_errors = validate_md_content(editorial)
+        editorial_errors = validate_editorial_content(editorial)
         if editorial_errors:
             raise ValueError(f"Editorial: {editorial_errors[0]}")
 

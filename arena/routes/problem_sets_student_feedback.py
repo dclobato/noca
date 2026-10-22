@@ -131,20 +131,14 @@ async def save_problem_set_student_feedback(
             feedback_error=str(exc),
         )
 
-    target_url = request.url_for(
-        "arena_student_class_problem_set_detail",
-        class_id=class_id,
-        set_id=set_id,
-    ).path
     await create_arena_notification(
         session,
         user_id=user_id,
         notification_kind=ArenaNotificationKind.PROBLEM_SET_FEEDBACK_POSTED,
         title="Problem set feedback",
         message=f"Your teacher left feedback on the problem set {problem_set.name}.",
-        target_url=target_url,
         source_ref=f"{set_id}:{user_id}:{int(feedback_at.timestamp() * 1_000_000)}",
-        context={"problem_set_id": set_id, "student_id": user_id},
+        context={"class_id": class_id, "problem_set_id": set_id, "student_id": user_id},
     )
     await session.commit()
     flash("Problem set feedback saved.", FlashCategory.SUCCESS)

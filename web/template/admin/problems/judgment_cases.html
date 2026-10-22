@@ -22,10 +22,14 @@
         </ol>
     </nav>
 {% endblock %}
+{% block extra_head %}
+    {% include "_partials/testcase_editor_head.html" %}
+{% endblock %}
 {% block content %}
     <div class="container py-5">{% include "_partials/judgment_shell.html" %}</div>
 {% endblock %}
 {% block extra_script %}
+    {% include "_partials/testcase_editor_scripts.html" %}
     <script src="{{ request.url_for('static_vendor', path='Sortable.min.js') }}"
             defer></script>
     <script src="{{ request.url_for('static_shared_js', path='tc-reorder-sortable.js') }}?v={{ app_version }}"
@@ -36,5 +40,6 @@
             defer></script>
     <script src="{{ request.url_for('static_shared_js', path='highlight-row.js') }}?v={{ app_version }}"
             defer></script>
-    <script src="{{ request.url_for('static_shared_js', path='problem-edit-unsaved-guard.js') }}?v={{ app_version }}"></script>
+    <script src="{{ request.url_for('static_shared_js', path='problem-edit-unsaved-guard.js') }}?v={{ app_version }}"
+            defer></script>
 {% endblock %}

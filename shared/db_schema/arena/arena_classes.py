@@ -16,6 +16,11 @@ A *problem set* belongs to exactly one class and is created only by the assigned
 teacher. It carries an optional ``starts_on``/``deadline`` window: it "accepts
 submissions" only while ``starts_on <= now <= deadline``. The problems that belong
 to a set are stored in the ``arena_problem_set_problems`` junction table.
+
+A set's ``language_mode`` decides which languages its tied submissions may use:
+``ALL`` follows the global catalog (languages activated later are included), while
+``SELECTED`` accepts only the rows of ``arena_problem_set_languages``. Those rows
+exist only while the mode is ``SELECTED``; an empty selection never means "all".
 """
 
 from __future__ import annotations
@@ -38,7 +43,11 @@ from sqlalchemy import (
 )
 from sqlalchemy import Enum as SAEnum
 
-from shared.enumerations import ArenaClassMembershipStatus, ArenaClassRegistrationStatus
+from shared.enumerations import (
+    ArenaClassMembershipStatus,
+    ArenaClassRegistrationStatus,
+    ArenaProblemSetLanguageMode,
+)
 
 from .._base import _created_at_column, _id_column, _updated_at_column, _utcnow, metadata
 
@@ -223,8 +232,46 @@ arena_problem_sets = Table(
             "share an identity even when they freeze at the same instant."
         ),
     ),
+    Column(
+        "language_mode",
+        # VARCHAR + CHECK rather than a native PostgreSQL enum, so the column can be
+        # added portably (SQLite batch mode) and extended without ALTER TYPE.
+        SAEnum(
+            ArenaProblemSetLanguageMode,
+            values_callable=lambda e: [m.value for m in e],
+            native_enum=False,
+            create_constraint=True,
+            length=16,
+            name="ck_arena_problem_sets_language_mode",
+        ),
+        nullable=False,
+        default=ArenaProblemSetLanguageMode.ALL,
+        server_default=text("'ALL'"),
+        comment="ALL accepts every active language; SELECTED only those in arena_problem_set_languages.",
+    ),
     _created_at_column(),
     _updated_at_column(),
+)
+
+arena_problem_set_languages = Table(
+    "arena_problem_set_languages",
+    metadata,
+    Column(
+        "problem_set_id",
+        String(36),
+        ForeignKey("arena_problem_sets.id", ondelete="CASCADE"),
+        primary_key=True,
+        comment="FK to arena_problem_sets.",
+    ),
+    Column(
+        "language_id",
+        String(64),
+        ForeignKey("languages.id", ondelete="CASCADE"),
+        primary_key=True,
+        comment="FK to languages; one of the languages a SELECTED-mode set accepts.",
+    ),
+    _created_at_column(),
+    Index("ix_arena_problem_set_languages_language", "language_id"),
 )
 
 arena_problem_set_problems = Table(

@@ -13,34 +13,29 @@ lose a test case must be refused rather than half-imported.
 
 from __future__ import annotations
 
-import stat
-import unicodedata
 import zipfile
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from shared.enumerations import ProblemValidatorType
 from shared.services.custom_validator import VALIDATOR_PACKAGE_DIR
 from shared.services.problem_image import EXT_TO_MIME
+from shared.services.problem_package.archive_safety import validate_archive
 from shared.services.problem_package.constants import (
     EDITORIAL_MD_MEMBER,
+    FORMAT_VERSION,
     INTERACTION_EXPLAIN_RE,
     INTERACTION_RE,
-    MACOS_JUNK_NAMES,
-    MACOS_JUNK_PREFIXES,
-    MAX_ARCHIVE_MEMBERS,
-    MAX_MEMBER_UNCOMPRESSED_BYTES,
     MAX_TEST_CASE_ORDINAL,
-    MAX_TOTAL_UNCOMPRESSED_BYTES,
     MIN_TEST_CASE_ORDINAL,
     PROBLEM_JSON_MEMBER,
     STATEMENT_MD_MEMBER,
     STATEMENT_PDF_MEMBER,
 )
-from shared.services.problem_package.errors import WARN_MACOS_METADATA, PackageError, PackageWarning
+from shared.services.problem_package.errors import WARN_UNRECOGNIZED_MEMBER, PackageError, PackageWarning
+from shared.services.problem_package.metadata import decode_problem_json, parse_metadata
+from shared.services.problem_package.model import PackageMetadata
 from shared.services.problem_package.testcase_archive import classify_testcase_member, index_testcase_members
-
-_ALLOWED_COMPRESSION = {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
-_ENCRYPTED_FLAG = 0x1
 
 
 class MemberKind(StrEnum):
@@ -74,6 +69,7 @@ class ArchivePlan:
     """The accepted, classified contents of an archive."""
 
     members: list[RecognizedMember] = field(default_factory=list)
+    metadata: PackageMetadata | None = None
     warnings: list[PackageWarning] = field(default_factory=list)
 
     def by_kind(self, kind: MemberKind) -> list[RecognizedMember]:
@@ -93,65 +89,39 @@ def scan_archive(archive: zipfile.ZipFile) -> ArchivePlan:
         PackageError: On any unsafe entry, collision, ceiling breach, or layout
             the format cannot represent without losing data.
     """
-    infos = archive.infolist()
-    if len(infos) > MAX_ARCHIVE_MEMBERS:
-        raise PackageError(f"Archive holds {len(infos)} members; the limit is {MAX_ARCHIVE_MEMBERS}.")
-
-    plan = ArchivePlan()
-    seen_exact: set[str] = set()
-    seen_normalized: set[str] = set()
-    total_uncompressed = 0
-    dropped_junk = False
-    logical_members: dict[tuple[MemberKind, int], str] = {}
-
-    for info in infos:
-        name = info.filename
-        if _is_junk(name):
-            dropped_junk = True
-            continue
-        if info.is_dir():
-            continue
-
-        _check_entry_safety(info)
-        if name in seen_exact:
-            raise PackageError(f"Archive contains duplicate member {name!r}.")
-        seen_exact.add(name)
-        normalized = unicodedata.normalize("NFC", name).casefold()
-        if normalized in seen_normalized:
-            raise PackageError(f"Archive contains members that collide case- or Unicode-insensitively: {name!r}.")
-        seen_normalized.add(normalized)
-
-        if info.file_size > MAX_MEMBER_UNCOMPRESSED_BYTES:
-            raise PackageError(
-                f"Member {name!r} expands to {info.file_size} bytes; the per-member limit is "
-                f"{MAX_MEMBER_UNCOMPRESSED_BYTES}."
-            )
-        total_uncompressed += info.file_size
-        if total_uncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES:
-            raise PackageError(
-                f"Archive expands to more than {MAX_TOTAL_UNCOMPRESSED_BYTES} bytes in total; refusing to extract it."
-            )
-
+    names, warnings = validate_archive(archive)
+    metadata = None
+    if PROBLEM_JSON_MEMBER in names:
         try:
-            classified = _classify(name, info.file_size)
+            metadata = parse_metadata(decode_problem_json(archive.read(PROBLEM_JSON_MEMBER)))
+        except zipfile.BadZipFile as exc:
+            raise PackageError(f"Member {PROBLEM_JSON_MEMBER!r} is corrupt: {exc}") from exc
+    version = metadata.format_version if metadata is not None else FORMAT_VERSION
+    require_output = metadata is None or metadata.validator_type is not ProblemValidatorType.INTERACTIVE
+    plan = ArchivePlan(warnings=warnings, metadata=metadata)
+    logical_members: dict[tuple[MemberKind, int], str] = {}
+    for name in names:
+        try:
+            classified = _classify(name, archive.getinfo(name).file_size, format_version=version)
         except ValueError as exc:
             raise PackageError(str(exc)) from exc
         if classified is None:
-            # Unrecognized but safe: ignored, so a newer producer's extra members
-            # do not make a package unreadable here.
+            if version >= 5:
+                plan.warnings.append(
+                    PackageWarning(WARN_UNRECOGNIZED_MEMBER, f"Unrecognized member {name!r} was ignored.")
+                )
             continue
         if classified.ordinal is not None:
             _record_logical_member(logical_members, classified, name)
         plan.members.append(classified)
-
     try:
-        index_testcase_members(member.name for member in plan.members)
+        index_testcase_members(
+            (member.name for member in plan.members),
+            format_version=version,
+            require_output=require_output,
+        )
     except ValueError as exc:
         raise PackageError(str(exc)) from exc
-    if dropped_junk:
-        plan.warnings.append(
-            PackageWarning(WARN_MACOS_METADATA, "macOS metadata entries (__MACOSX/, .DS_Store) were ignored.")
-        )
     return plan
 
 
@@ -160,50 +130,16 @@ def _record_logical_member(
     member: RecognizedMember,
     name: str,
 ) -> None:
-    """Reject a second member claiming the same kind and logical ordinal.
-
-    ``out/001.out`` and ``out/001.sol`` name the same stream, as do ``001.in``
-    and ``in/001.in``. Keeping the last silently, as the previous parser did,
-    means the package the author shipped is not the package that got imported.
-    """
+    """Reject duplicate sample-interaction members; case streams use the shared index."""
     ordinal = member.ordinal or 0
     previous = logical_members.get((member.kind, ordinal))
     if previous is not None:
-        if member.kind in (MemberKind.TESTCASE_INPUT, MemberKind.TESTCASE_OUTPUT):
-            side = "in" if member.kind is MemberKind.TESTCASE_INPUT else "out"
-            raise PackageError(
-                f"Members {previous!r} and {name!r} both provide the {side} stream of test case {ordinal}."
-            )
         label = member.kind.value.replace("_", " ")
         raise PackageError(f"Members {previous!r} and {name!r} both provide {label} ordinal {ordinal}.")
     logical_members[(member.kind, ordinal)] = name
 
 
-def _check_entry_safety(info: zipfile.ZipInfo) -> None:
-    """Reject an entry that must never be extracted.
-
-    Raises:
-        PackageError: On traversal, an absolute path, a backslash, duplicate
-            separators, a symlink, encryption, or unsupported compression.
-    """
-    name = info.filename
-    if name.startswith("/") or (len(name) > 1 and name[1] == ":"):
-        raise PackageError(f"Archive member {name!r} uses an absolute path.")
-    if "\\" in name:
-        raise PackageError(f"Archive member {name!r} uses a backslash path separator.")
-    if "//" in name:
-        raise PackageError(f"Archive member {name!r} uses duplicate path separators.")
-    if ".." in name.split("/"):
-        raise PackageError(f"Archive member {name!r} escapes the archive root.")
-    if info.flag_bits & _ENCRYPTED_FLAG:
-        raise PackageError(f"Archive member {name!r} is encrypted; encrypted packages are not supported.")
-    if info.compress_type not in _ALLOWED_COMPRESSION:
-        raise PackageError(f"Archive member {name!r} uses an unsupported compression method.")
-    if info.create_system == 3 and stat.S_ISLNK(info.external_attr >> 16):
-        raise PackageError(f"Archive member {name!r} is a symbolic link.")
-
-
-def _classify(name: str, size: int) -> RecognizedMember | None:
+def _classify(name: str, size: int, *, format_version: int) -> RecognizedMember | None:
     """Return the recognized member for ``name``, or ``None`` when unknown."""
     if name == PROBLEM_JSON_MEMBER:
         return RecognizedMember(name, MemberKind.PROBLEM_JSON, None, size)
@@ -214,14 +150,14 @@ def _classify(name: str, size: int) -> RecognizedMember | None:
     if name == EDITORIAL_MD_MEMBER:
         return RecognizedMember(name, MemberKind.EDITORIAL, None, size)
 
-    testcase = classify_testcase_member(name)
+    testcase = classify_testcase_member(name, format_version=format_version)
     if testcase is not None:
         kind = {
             "input": MemberKind.TESTCASE_INPUT,
             "output": MemberKind.TESTCASE_OUTPUT,
             "explanation": MemberKind.EXPLANATION,
         }[testcase.stream]
-        return RecognizedMember(name, kind, testcase.ordinal, size)
+        return RecognizedMember(name, kind, None, size)
 
     for pattern, kind in (
         (INTERACTION_RE, MemberKind.INTERACTION),
@@ -252,8 +188,3 @@ def _ordinal(raw: str, name: str) -> int:
             f"{MIN_TEST_CASE_ORDINAL}..{MAX_TEST_CASE_ORDINAL}."
         )
     return value
-
-
-def _is_junk(name: str) -> bool:
-    """Return whether a member is macOS packaging metadata."""
-    return name.startswith(MACOS_JUNK_PREFIXES) or name.rsplit("/", 1)[-1] in MACOS_JUNK_NAMES

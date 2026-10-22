@@ -191,7 +191,11 @@ whatever its dates say, and the deadline is judged by a clock read after the
 wait. The closure snapshot freezes the set under the same lock, so a tied
 submission either commits before the freeze, and is part of the snapshot and of
 the similarity analysis, or is refused. A request that began before the deadline
-and waited past the closure is refused.
+and waited past the closure is refused. Under the same lock the set's language
+policy is checked: a set in `SELECTED` mode refuses a language outside
+`arena_problem_set_languages`, before any submission, judgment, counter or job
+exists. A policy edit takes that row lock too, so a tie sees either the old
+policy or the new one.
 Explicit closure snapshots immediately; the rating worker snapshots naturally
 elapsed sets before its next problem-rating recomputation.
 
@@ -282,6 +286,15 @@ stops the iteration, and its verdict becomes the submission's, exactly as the
 first failing case does on a non-interactive problem. Reported wall time and
 memory are the worst readings across the cases that ran. A problem with no test
 cases cannot be judged and ends as internal `FAILED`.
+
+Each side runs as an attached Docker exec, and the bridge relays every line
+between them. The worker's event loop reads and writes both exec sockets
+directly, without passing through the Docker SDK thread pool, so a round trip
+costs a few hundred microseconds. Concurrent interactive judgments don't queue
+behind each other on the pool. Validators that time the contestant still count
+this relay cost; the
+[interactive validator guide](custom-validator/INTERACTIVE_VALIDATOR.md#the-relay-cost-per-round-trip)
+gives measured figures for sizing cases.
 
 Interactive judging creates no test-result rows. It stores one or two
 interactive-attempt rows for only the last executed test case, tagged with its

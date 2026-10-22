@@ -804,7 +804,8 @@ async def test_post_teacher_creates_feedback_and_notifies(session: AsyncSession)
         )
     ).all()
     assert len(notif) == 1
-    assert notif[0].target_url == f"/submissions/{sub_id}"
+    assert notif[0].target_url is None
+    assert notif[0].context == {"submission_id": sub_id}
     assert str(problem.arena_number) in notif[0].message
 
 
@@ -835,13 +836,15 @@ async def test_post_problem_set_feedback_saves_notifies_and_removes(session: Asy
     assert await get_problem_set_student_feedback(session, problem_set_id=pset.id, student_id=student.id) is None
     notifications = (
         await session.execute(
-            select(arena_notifications.c.target_url).where(
+            select(arena_notifications.c.target_url, arena_notifications.c.context).where(
                 arena_notifications.c.user_id == student.id,
                 arena_notifications.c.notification_kind == ArenaNotificationKind.PROBLEM_SET_FEEDBACK_POSTED.value,
             )
         )
     ).all()
-    assert notifications == [(f"/classes/{arena_class.id}/problem-sets/{pset.id}/detail",)]
+    assert notifications == [
+        (None, {"class_id": arena_class.id, "problem_set_id": pset.id, "student_id": student.id}),
+    ]
 
 
 @pytest.mark.asyncio

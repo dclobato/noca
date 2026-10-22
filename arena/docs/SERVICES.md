@@ -1365,14 +1365,20 @@ take a `testcase_dir` (the Arena root, `settings.PROBLEM_TESTCASE_DIR`).
 **Key behavior**
 
 - ordinals are 1-based and contiguous per problem; deletes and moves renumber both rows and files in lockstep
-- inline create/edit is gated: a normalized side larger than `MAX_INLINE_TESTCASE_BYTES` (10 KB) raises `ValueError`; large cases use the offline single-case ZIP download/replace path (no cap)
-- ZIP replace deletes all existing rows and files and rebuilds the set from the parsed archive (no cap)
+- inline create/edit is gated: a normalized side larger than `MAX_INLINE_TESTCASE_BYTES` (10 KB) raises `ValueError`; large cases use the offline single-case ZIP download/replace path (shared archive ceilings apply)
+- ZIP replace deletes all existing rows and files and rebuilds the set from the parsed archive (shared archive ceilings apply)
 - on an **interactive** (custom-validator) problem a case carries **input only**: any submitted
   expected output is discarded, no `.out` file is written, and `output_size_bytes` is stored null.
   The service decides this itself from `is_interactive()`, so routes never have to
 - file helpers delegate to `shared.services.testcase_files`, which validates
   UUID/slug-like problem ids and verifies resolved paths stay under the Arena
   test-case root
+
+Test-case explanations use the shared local-only Markdown policy before any
+case-save mutation or import. Links, images, raw HTML, and bare URL/e-mail
+autolinks are rejected with an explanation-specific error; fenced and inline
+code stay literal. Rejected operations retain the previous case data. No new
+inline explanation size cap is imposed; existing archive limits remain.
 
 **Public API:**
 
@@ -1386,11 +1392,11 @@ take a `testcase_dir` (the Arena root, `settings.PROBLEM_TESTCASE_DIR`).
 | `judgeability_error_for(session, problem)` | Why the problem cannot judge submissions yet, else `None`, via the shared cross-domain contract in `shared/services/problem_judgeability.py`. Used by the enable gate, so enablement, submission creation, and the worker cannot disagree about what "ready" means. |
 | `create_testcase(session, problem, *, input_content, output_content, is_sample, explanation=None, testcase_dir)` | Append a new test case (next ordinal); write files + sizes. On an interactive problem the output is discarded **and `is_sample` is forced false**. Raises `ValueError` if a normalized side exceeds `MAX_INLINE_TESTCASE_BYTES`. |
 | `update_testcase(session, tc, *, input_content, output_content, is_sample, explanation=None, testcase_dir)` | Overwrite files + sizes, sample flag, explanation. Same interactive rule and inline size gate. |
-| `replace_single_testcase(session, tc, *, input_bytes, output_bytes, explanation, testcase_dir)` | Replace one case's content from an offline upload (no size cap). `output_bytes=None` for an interactive problem. |
+| `replace_single_testcase(session, tc, *, input_bytes, output_bytes, explanation, testcase_dir)` | Replace already-validated case bytes without applying the inline editing gate. `output_bytes=None` for an interactive problem. |
 | `toggle_sample(session, tc)` | Flip the sample/secret flag without touching content and bump `updated_at`. Raises `ValueError` on an **interactive** problem: such a problem shows sample interactions, so none of its cases may be public. |
 | `delete_testcase(session, tc, *, testcase_dir)` | Delete one test case + files, then renumber remaining rows and files contiguously. |
 | `move_testcase(session, tc, new_ordinal, *, testcase_dir)` | Move one test case to a clamped 1-based ordinal; reorder rows and files. |
-| `replace_all_from_zip(session, problem, zip_bytes, *, default_is_sample=False, testcase_dir)` | Replace the full set from a ZIP parsed by `shared.tc_zip.parse_testcases_zip` (with `require_output=False` on an interactive problem); writes files + sizes (no cap). |
+| `replace_all_from_zip(session, problem, zip_bytes, *, default_is_sample=False, testcase_dir)` | Replace the full set from a ZIP parsed by `shared.tc_zip.parse_testcases_zip` (with `require_output=False` on an interactive problem); writes files + sizes under shared archive ceilings. Production upload routes consume parser warnings directly after successful mutation. |
 
 ---
 
@@ -1894,16 +1900,16 @@ Uses the following services:
 
 ### `arena/routes/admin_problem_tc.py`
 
-Uses the following services:
-
-- **`admin_problem_service.get_problem()`** — Shared fetch + judge ownership enforcement helper for all test-case routes
-- **`admin_problem_tc_service.create_testcase()`** — Add one test case via `POST /admin/problems/{problem_id}/testcases/add`
-- **`admin_problem_tc_service.get_testcase()`** — Scoped lookup for edit/delete routes
-- **`admin_problem_tc_service.update_testcase()`** — Test-case update via `POST /admin/problems/{problem_id}/testcases/{tc_id}/edit`
-- **`admin_problem_tc_service.toggle_sample()`** — Sample/secret flip via `POST /admin/problems/{problem_id}/testcases/{tc_id}/toggle-sample`
-- **`admin_problem_tc_service.delete_testcase()`** — Test-case removal + renumber via `POST /admin/problems/{problem_id}/testcases/{tc_id}/delete`
-- **`admin_problem_tc_service.replace_all_from_zip()`** — Bulk replacement via `POST /admin/problems/{problem_id}/testcases/zip-replace`
-- **`admin_problem_tc_service.replace_single_testcase()`** — Single-case offline replace via `POST /admin/problems/{problem_id}/testcases/{tc_id}/replace`; the matching `GET .../download` builds the single-case ZIP via `shared.tc_zip.build_single_testcase_zip`
+Single-case saves, offline replacements, and reorder actions use
+`admin_problem_case_actions.apply_case_action()` and the shared staged planner.
+`admin_problem_service.get_problem()` enforces ownership, and
+`admin_problem_tc_service.get_testcase()` scopes case lookups. Downloads use
+`shared.tc_zip.build_single_testcase_zip`. The older create/update/replace
+service APIs remain callable and enforce explanation policy independently;
+current routes do not invoke them. Rejected edit forms reuse submitted source
+without reading stored case content. After a failed transaction, the route
+reloads ORM objects explicitly before rendering. A vanished problem redirects
+to the problem list without reading its files.
 
 ### `arena/routes/admin_problem_api.py`
 
@@ -1980,7 +1986,7 @@ Service-only entry point for Arena source submissions. Called from the Arena HTT
 
 | Function | Description |
 |----------|-------------|
-| `create_arena_submission(session, user_id, problem_id, language_id, source_code, problem_set_id=None, bypass_rate_limit, rate_limit_window_minutes, rate_limit_max_submissions)` | Enforces the per-user rate limit, validates the problem/language/test cases, creates `ArenaSubmission` + `ArenaSubmissionJudgment`, updates tried/progress counters, and returns an `ArenaSubmissionCreationResult`. Aggregate rating counters count `ARENA_USER` attempts only; staff submissions still create submissions, judgments, and tried rows. The rate-limit window count is always computed. When the limit is reached and `bypass_rate_limit=False` it raises `ArenaSubmissionRateLimitError`; when `bypass_rate_limit=True` (staff) the submission is still created and the result carries `rate_limit_exceeded=True` / `rate_limit_next_allowed_at` so the route can flash a warning. When `problem_set_id` is given, validates the set is currently accepting, contains the problem, and the user is an active member of its class, then ties the submission to the set (teacher-visible); otherwise the submission stays private. Raises `ArenaSubmissionServiceError` for validation failures. A problem-set tie is the closure barrier: `_validate_problem_set_tie` locks the set row, re-reads it, refuses a set whose `membership_frozen_at` is set, and judges the window by a clock read after the lock rather than the one read when the request started. The snapshot writer freezes under the same lock, so a tied submission either commits before the freeze or is refused. |
+| `create_arena_submission(session, user_id, problem_id, language_id, source_code, problem_set_id=None, bypass_rate_limit, rate_limit_window_minutes, rate_limit_max_submissions)` | Enforces the per-user rate limit, validates the problem/language/test cases, creates `ArenaSubmission` + `ArenaSubmissionJudgment`, updates tried/progress counters, and returns an `ArenaSubmissionCreationResult`. Aggregate rating counters count `ARENA_USER` attempts only; staff submissions still create submissions, judgments, and tried rows. The rate-limit window count is always computed. When the limit is reached and `bypass_rate_limit=False` it raises `ArenaSubmissionRateLimitError`; when `bypass_rate_limit=True` (staff) the submission is still created and the result carries `rate_limit_exceeded=True` / `rate_limit_next_allowed_at` so the route can flash a warning. When `problem_set_id` is given, validates the set is currently accepting, contains the problem, and the user is an active member of its class, then ties the submission to the set (teacher-visible); otherwise the submission stays private. Raises `ArenaSubmissionServiceError` for validation failures. A problem-set tie is the closure barrier: `_validate_problem_set_tie` locks the set row, re-reads it, refuses a set whose `membership_frozen_at` is set, and judges the window by a clock read after the lock rather than the one read when the request started. The snapshot writer freezes under the same lock, so a tied submission either commits before the freeze or is refused. Still under that lock, `_validate_problem_set_language` refuses a language the set's policy excludes ("This language is not allowed in this problem set."), before any row, counter or job exists and regardless of `bypass_rate_limit`; free practice (`problem_set_id=None`) is not affected. |
 
 ---
 
@@ -2563,6 +2569,20 @@ link to a profile, so a link can never lead where the route refuses.
 |--------|-------------|
 | `can_view_public_profile(*, ativo, public_profile, ranking_visible, date_of_birth, viewer_role)` | True when the viewer is an `ARENA_ADMIN` (moderation bypass), or when the profile is active, opted in (`public_profile`), ranking-visible, **and not age-shielded**. `date_of_birth` is required and keyword-only precisely so a call site added later cannot skip the shield by omitting it: leaving it out fails at type-check time rather than opening a silent hole. The refusal stays a 404, never a 403, so a shielded profile is indistinguishable from one that does not exist. |
 
+### `badge_holders_service.py`
+
+Random sample of one badge's holders for the profile badge holders modal (`GET /badges/{badge_key}/holders.json`),
+filtered per viewer **before** the random order and the limit, so a hidden holder never takes a
+slot nor reaches the response.
+
+| Symbol | Description |
+|--------|-------------|
+| `sample_badge_holders(session, badge, viewer_role)` | One query over `arena_users` ⨝ `arena_user_badges` projecting only what the modal renders, ordered by `random()` and limited to `BADGE_HOLDER_SAMPLE_SIZE`. For a regular viewer it adds the SQL mirror of `can_view_public_profile` (active, `public_profile`, `ranking_visible`, `NOT shielded_users_clause`) and re-checks each row with the predicate itself; an `ARENA_ADMIN` draws from every holder. Each call draws again — nothing is cached. Names come from `resolve_display_identity` for every viewer, administrators included. Returns `list[BadgeHolder]`, distinct by the `(user_id, badge)` unique constraint. |
+| `BadgeHolder` | Frozen dataclass: `user_id`, `display_name`, `avatar_revision`. No email, birth date, location or submission data. |
+| `badge_holder_share(session, badge)` | Percentage of active Arena accounts holding `badge`: **every** holder (hidden, inactive and shielded included) over `COUNT(*)` of active accounts, capped at `100.0`, the same for every viewer. Returns `None` when no account is active. Being a single aggregate, it publishes nothing about any one person. |
+| `format_share(percent)` | One-decimal label (`"37.5%"`); a positive share below 0.05% renders `"<0.1%"` so a held badge never reads as `0.0%`. |
+| `BADGE_HOLDER_SAMPLE_SIZE` | `200`. Not configurable and not exposed as a query parameter. |
+
 ### `user_visibility_service.py`
 
 **The single owner of Arena's age-to-visibility rule (the "minor shield").** Every public read
@@ -2651,7 +2671,7 @@ ZIP export helpers for Arena problem test cases. Content is read from the shared
 
 | Symbol | Description |
 |--------|-------------|
-| `build_sample_testcases_zip(problem_id, test_cases, testcase_dir)` | Build an in-memory ZIP of the given `ArenaTestCase` objects, reading content from disk. Layout A: `in/{ordinal:03d}.in` + `out/{ordinal:03d}.out` (plus optional `explanation/{ordinal:03d}.txt`), sorted by ordinal, DEFLATE compressed. Missing files are written empty. Synchronous — callers in async context must use `anyio.to_thread.run_sync`. Returns `bytes`. |
+| `build_sample_testcases_zip(problem_id, test_cases, testcase_dir)` | Build an in-memory ZIP of the given `ArenaTestCase` objects, reading content from disk. Layout A: `in/{ordinal:04d}.in` + `out/{ordinal:04d}.out` (plus optional `explanation/{ordinal:04d}.txt`), sorted by ordinal, DEFLATE compressed. Missing files are written empty. Synchronous — callers in async context must use `anyio.to_thread.run_sync`. Returns `bytes`. |
 
 ### Notifications
 
@@ -2666,7 +2686,7 @@ Notifications tab.
 
 | Function | Description |
 |----------|-------------|
-| `create_arena_notification(executor, *, user_id, notification_kind, title, message, target_url, source_ref, context)` | Inserts one notification with idempotent upsert logic (no-op on duplicate `(user_id, notification_kind, source_ref)`). Returns the attempted notification id. Caller commits. |
+| `create_arena_notification(executor, *, user_id, notification_kind, title, message, target_url, source_ref, context)` | Inserts one notification with idempotent upsert logic (no-op on duplicate `(user_id, notification_kind, source_ref)`). Returns the attempted notification id. Caller commits. Typed producers leave `target_url` unset and record the destination's `context` keys instead (see the contract in `docs/SHARED_SERVICES.md`). |
 | `count_unread_arena_notifications(executor, *, user_id)` | Returns count of unread notifications (`read_at IS NULL`) for the user. |
 | `list_latest_arena_notifications(executor, *, user_id, limit)` | Returns up to 20 newest notification rows (newest first). Used by the topbar dropdown. |
 | `mark_arena_notification_read(executor, *, notification_id, user_id)` | Sets `read_at` on a single notification if not already set. Returns `True` if found. Caller commits. |
@@ -2680,6 +2700,38 @@ Notifications tab.
 |--------|-------------|
 | `GET /arena/notifications` | Returns the latest 20 current-user notifications and unread count. |
 | `POST /arena/notifications/{notification_id}/read` | Marks one current-user notification as read and returns the updated unread count. |
+
+**Destinations** (`arena/services/notification_links.py`): the link of a
+notification is derived at display time from its kind and `context`, against
+the current route table. It is the only place that maps a kind to a page: the
+dropdown JSON (`_serialize_notification`) and both list partials
+(`users/_notifications_list.html`, `admin/_user_notifications_list.html`, via the
+`arena_notification_url` template global) all call it, so a notification opens
+the same page wherever it is clicked.
+
+| Symbol | Description |
+|--------|-------------|
+| `NOTIFICATION_TARGETS` | Kind → `NotificationTarget(route_name, params, query)`. Each `ContextParam` names the route path parameter, the context key that fills it, and whether it must be a positive integer (`dbid` routes). `context_keys` is the minimum context a producer must record. |
+| `FALLBACK_ONLY_KINDS` | `OTHER`: no derived destination; a stored `target_url` is still honoured. |
+| `LINKLESS_KINDS` | `PROBLEM_PURGED`: never links, even when a stored `target_url` remains, because the problem no longer exists. |
+| `notification_url(request, kind, context, target_url)` | Returns the derived destination when the context holds a valid value for every parameter; otherwise the stored `target_url` unchanged (legacy rows); otherwise `None`. A derived destination wins over a conflicting stored URL. Unknown kinds use the stored URL. |
+| `notification_row_url(request, row)` | Same, for an `arena_notifications` row mapping. Registered as the `arena_notification_url` template global. |
+
+The derived destination is an origin-relative path: it carries the current
+`root_path` once and the fixed query (`?tab=badges`, `?tab=students`), never a
+scheme or host. Ids must be non-empty strings without `/` (integers are
+accepted and stringified); `arena_number` must be an integer or a digit string of
+at most ten digits in `1..PG_INT32_MAX`, the range the `dbid` route accepts. The
+digit count is bounded before conversion, so an oversized string cannot hit
+CPython's integer-conversion limit. Anything else falls back instead of raising. Resolution runs no query and
+does not check that the destination still exists or that the viewer may open
+it; the destination route enforces that as usual. The request is passed
+explicitly, so the service has no implicit HTTP context.
+
+A route name missing from the table is a programming error, not bad data, and is
+not caught: `tests/arena/test_notification_links.py` resolves every kind against
+the real `arena.main.app` routes, with and without a prefix, and checks that the
+badges and students tabs are actually selected.
 
 The topbar badge is rendered from `request.state.arena_unread_notification_count`,
 which is populated by `get_current_arena_user()` during authenticated requests.
@@ -3054,6 +3106,26 @@ banner/checkbox.
 | `problem_accepting_set_for_user(session, *, problem_id, user_id, now)` | The most urgent (earliest deadline) accepting set containing the problem in a class the user is active in, or None. |
 | `problem_in_any_set_for_user(session, *, problem_id, user_id)` | True when the problem is in any set (any window) of a class the user is active in. |
 
+### `arena_problem_set_language_service.py`
+
+Language policy of problem sets (issue #316) and the single rule shared by the
+management page, the submission form and `submission_service`. A set is either
+`ALL` (default; every globally active language, including ones enabled later) or
+`SELECTED` (only the rows of `arena_problem_set_languages`, which exist only in
+that mode). The policy never enables a globally inactive language. Takes an
+explicit `AsyncSession` and never commits.
+
+| Function | Description |
+|----------|-------------|
+| `LanguagePolicy.allows(language_id)` | `True` under `ALL`, membership of the selection under `SELECTED`. |
+| `is_problem_set_closed(problem_set, now)` | Frozen, or past a deadline (no deadline means open). Drives both the manage page's `is_closed` and the edit refusal. |
+| `load_language_policy(session, set_id)` | Reads mode and selection; a missing set raises `ArenaProblemSetNotFoundError`, never read as `ALL`. |
+| `submission_language_choices(session, problem_set_id)` | Active languages ordered by name with Ace mode, stub and `set_allowed` for the candidate set, plus `accepts_all`, `allowed_names` and `none_available` for the summary line. `problem_set_id=None` flags everything allowed. |
+| `manage_language_context(session, set_id)` | Mode plus active languages and still-selected inactive ones (shown badged) for the manage form. |
+| `update_language_policy(session, actor_id, actor_role, class_id, set_id, mode, language_ids, now)` | Assigned teacher or admin; set must belong to `class_id`. Takes the derived-data lock then the set row lock (as schedule/stop/reopen do), refuses a closed set, validates the mode, normalises ids, and for `SELECTED` refuses an empty selection, unknown ids, or one without any active language. Replaces the selection atomically; `ALL` clears it. |
+
+---
+
 ### `arena_problem_set_report_service.py`
 
 Teacher-facing reporting over set-tied submissions (`problem_set_id`).
@@ -3156,7 +3228,7 @@ persists nothing: no filter, group, median or copy of a source.
 | `pair.py` | `resolve_stored_pair(...)` and `load_pair_evidence(...)`: the pair row plus both witnesses, each required to belong to the set, the pair's problem and the participant it is stored for, and both in the same supported language; any failure is `SimilarityPairNotFoundError`. The active judgment of each witness is chosen with `single_active_arena_judgment_subquery`, and an unjudged attempt is still a witness. `earlier` is decided by `created_at` only (`simultaneous` when equal, never by UUID) |
 | `pair_diff.py` | `build_pair_diff(left, right)`: two aligned panels (`equal`, `replaced`, `left_only`, `right_only`). Reuses `source_evolution_diff.common_line_runs`, `exceeds_diff_limit` and its limits; no predecessor rule. `too_large` / `too_repetitive` keep both sources whole and numbered |
 | `people.py` | `load_avatar_revisions(session, user_ids)`: avatar revisions of the students a page shows as avatars (cache busting only; the JSON contract does not carry it) |
-| `serialization.py` | `serialize_report(report, pair_url)`: the JSON contract; no source, no submission id. Each group-edge evidence carries `earlier` (`low` / `high` / `simultaneous`) from the witnesses' `created_at`, which `build_report` loads only for the witnesses of group edges; equal or unknown times are `simultaneous`, never inferred from ids |
+| `serialization.py` | `serialize_report(report, pair_url_template)` and `serialize_problem_report(report, problem_id, pair_url_template)`: the [compact JSON contract](ROUTES.md#compact-similarity-report-json); compared-only indexed rows, sparse presentation overrides, and one pair URL template; no source, no submission id. The single-problem serializer packs only that matrix. Each group-edge evidence carries `earlier` (`low` / `high` / `simultaneous`) from the witnesses' `created_at`, which `build_report` loads only for the witnesses of group edges; equal or unknown times are `simultaneous`, never inferred from ids |
 
 `source_evolution_diff.common_line_runs(previous, current)` is the matching step
 of `build_source_diff` exposed on its own under the same work budget; the
@@ -3552,3 +3624,48 @@ the returned results, and tests verify those exact inputs and outputs.
 Source-example scores are explicitly illustrative, not Dolos measurements.
 This pure presentation helper reads no student data, runs no engine, imports
 no worker module, and writes nothing. It is not a new scoring pipeline.
+
+### Editorial PDF snapshot
+
+`problem_print_service.build_editorial_print_spec` creates a flowing document
+job containing the problem number and title, plain public author and optional
+affiliation, collection, categories, and editorial Markdown. Hidden authors
+remain omitted. Attribution, collection, and categories use inline labels and
+values, followed by an explicit Editorial heading. Missing collections or
+categories display an em dash. The
+editorial print route rechecks access and release policy before using the same
+renderer queue, spool, content cache, and bounded wait as problem printing.
+
+
+### Test-case archive imports (version 5)
+
+Problem packages declaring version 5 and bare test-case ZIPs share discovery,
+pairing, validation, source association, and warnings. Inputs accept `in/` or
+`input/`; outputs accept `out/`, `output/`, `sol/`, or `solution/`. Arbitrary
+matching direct-child names are supported. Flat `.in`/`.out`, `.sol`, or `.ans` pairs
+remain accepted at the root and are also accepted directly in `test/` or
+`tests/`. Mixed flat/separate-directory layouts and competing streams fail.
+
+Numeric keys sort first by value, followed by normalized named keys in
+code-point order. Samples and numeric explanations attach to source identities
+before contiguous renumbering. Missing sample references and ambiguous numeric
+metadata fail the whole import; unmatched files and orphan explanations warn
+through HTML flashes. Single-case uploads require exactly one usable case and
+retain the existing `input.txt`/`output.txt` representation.
+
+V5 exports use four-digit minimum case/explanation padding. Persistent storage
+and contest backups retain three-digit minimum padding; backup restore remains
+manifest-driven. Full packages declaring versions 1–4 keep legacy rules.
+
+
+Public problem and sample ZIP cache sidecars record the package format version
+alongside the digest and problem generation. Whole problem-set cache sidecars
+record the format version and digest as JSON. Older sidecars rebuild in place,
+so a deployment of v5 cannot keep serving the previous export naming policy.
+
+
+ZIP imports enforce 256 MiB compressed, 64 MiB per expanded file, and 512 MiB
+expanded total, including single-case replacement. Offline editing bypasses the
+10 KiB inline gate, not the archive ceilings. Parser warnings are flashed only
+after successful mutation. Relaxed single-case imports may include
+`explanation.txt`, provided no numbered explanation competes with it.

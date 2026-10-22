@@ -90,9 +90,11 @@
      * Convert Markdown source to sanitized HTML.
      *
      * @param {string} rawMarkdown Raw Markdown source.
+     * @param {{editorial?: boolean, localOnly?: boolean}} [options] `editorial` applies the editorial
+     *     context: external HTTP(S) images are kept, but loaded without a referrer.
      * @returns {string} Sanitized HTML, or an empty string when Marked is absent.
      */
-    function toHtml(rawMarkdown) {
+    function toHtml(rawMarkdown, options) {
         if (typeof marked === 'undefined') return '';
 
         marked.setOptions({ breaks: true, gfm: true });
@@ -116,7 +118,42 @@
             ? window.NocaMathShield.restoreMathSpans(html, shielded.spans)
             : html;
 
-        return typeof DOMPurify !== 'undefined' ? DOMPurify.sanitize(restored) : restored;
+        // Unsaved local-only content may still contain invalid destinations.
+        // Keep the preview inert until the server has validated the source.
+        var localOnly = options && options.localOnly;
+        if (localOnly && typeof DOMPurify === 'undefined') return '';
+        var sanitized = typeof DOMPurify !== 'undefined' ? DOMPurify.sanitize(restored, localOnly ? {
+            FORBID_TAGS: ['a', 'img', 'video', 'audio', 'source', 'iframe', 'object', 'embed', 'style', 'link'],
+            FORBID_ATTR: ['style', 'src', 'srcset', 'href', 'xlink:href', 'poster', 'background']
+        } : {}) : restored;
+        return options && options.editorial ? applyEditorialImages(sanitized) : sanitized;
+    }
+
+    /**
+     * Constrain images in already-sanitized editorial HTML.
+     *
+     * Runs on an inert `template`, so nothing is fetched here. Only absolute
+     * HTTP(S) sources survive; every kept image is tagged so it is requested
+     * without a referrer and marked as an external editorial image, which the
+     * renderer replaces with a textual reference in generated PDFs.
+     *
+     * @param {string} html Sanitized HTML.
+     * @returns {string} HTML with constrained images.
+     */
+    function applyEditorialImages(html) {
+        var template = document.createElement('template');
+        template.innerHTML = html;
+        template.content.querySelectorAll('img').forEach(function (image) {
+            var source = image.getAttribute('src') || '';
+            if (!/^https?:\/\//i.test(source)) {
+                image.remove();
+                return;
+            }
+            image.setAttribute('referrerpolicy', 'no-referrer');
+            image.setAttribute('loading', 'lazy');
+            image.setAttribute('data-noca-external-image', '');
+        });
+        return template.innerHTML;
     }
 
     /**
@@ -223,7 +260,9 @@
         // destroy the content instead of leaving it as readable plain text.
         if (typeof marked === 'undefined') return;
 
-        container.innerHTML = toHtml(readSource(container));
+        container.innerHTML = toHtml(readSource(container), {
+            editorial: container.getAttribute('data-noca-markdown-context') === 'editorial'
+        });
         await enhance(container);
     }
 

@@ -27,14 +27,14 @@
 {# One problem where a pair reached the threshold: number and score, in text, as
    one link to the pair screen. Order of registration is never a claim about who
    copied, so it is worded as a registration time. #}
-{% macro score_chip(item, first_name) %}
+{% macro score_chip(item, first_name, edge) %}
     {# Strings are built in expressions so reformatting cannot swallow their spaces. #}
     {% set meta = problem_meta[item.problem_id] %}
     {% set label = "#" ~ meta.arena_number %}
     {% set full_label = label ~ ": " ~ meta.title %}
     {% set order = (first_name ~ " registered first") if first_name else "same registration time" %}
     <a class="arena-sim-score"
-       href="{{ item.url }}"
+       href="{{ pair_url(item.problem_id, edge.low, edge.high) }}"
        title="{{ full_label ~ ' · ' ~ order }}">
         <span class="arena-sim-score-problem">{{ label }}</span>
         <span class="arena-sim-score-value">{{ "%.2f" | format(item.score) }}</span>
@@ -273,7 +273,7 @@
                                                                 <ul class="arena-sim-scores list-unstyled mb-0">
                                                                     {% for item in edge.evidence %}
                                                                         {% set first_name = names[edge.low] if item.earlier == "low" else (names[edge.high] if item.earlier == "high" else None) %}
-                                                                        <li>{{ score_chip(item, first_name) }}</li>
+                                                                        <li>{{ score_chip(item, first_name, edge) }}</li>
                                                                     {% endfor %}
                                                                 </ul>
                                                             </td>

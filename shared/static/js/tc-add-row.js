@@ -29,7 +29,12 @@
     if (button.dataset.tcRemoveBound === "true") return;
     button.dataset.tcRemoveBound = "true";
     button.addEventListener("click", function () {
-      button.closest(".card").remove();
+      var row = button.closest(".noca-inline-entry");
+      var next = row.nextElementSibling || row.previousElementSibling;
+      if (window.NocaTestcaseExplanations) window.NocaTestcaseExplanations.dispose(row);
+      row.remove();
+      var target = next ? next.querySelector('textarea[name^="tc_in_"]') : document.getElementById('tc-add-row-btn');
+      if (target) target.focus();
     });
   }
 
@@ -60,11 +65,16 @@
       '  <div class="col-12">' +
       '    <label class="form-label" for="' + explanationId + '">Explanation (optional)</label>' +
       '    <textarea name="tc_explanation_' + i + '" id="' + explanationId + '" rows="2" form="' + formId + '"' +
-      '              class="form-control form-control-sm"' +
+      '              class="form-control form-control-sm" data-testcase-explanation' +
+      '              aria-describedby="tc_explanation_help_' + i + '"' +
       '              placeholder="Explain why this test case produces its expected output…"></textarea>' +
-      '    <div class="form-text">' +
+      '    <div class="form-text" id="tc_explanation_help_' + i + '">' +
+      'Optional Markdown: **bold**, $math$, tables, Mermaid, and NOCA directives. ' +
+      'External links, images, and raw HTML are not allowed. ' +
+      '<button type="button" class="btn btn-link btn-sm p-0 align-baseline" ' +
+      'data-bs-toggle="modal" data-bs-target="#syntaxModal">Syntax examples</button> ' +
       (interactive ? 'Notes for judges; interactive cases are never shown to contestants.'
-                   : 'Shown to contestants below the sample.') +
+                   : 'Only public sample explanations are shown to contestants.') +
       '</div>' +
       '  </div>' +
       '</div>' +
@@ -76,6 +86,7 @@
       '</div>');
     bindRemove(div.querySelector("[data-tc-add-remove]"));
     container.appendChild(div);
+    if (window.NocaTestcaseExplanations) window.NocaTestcaseExplanations.init(div);
     div.querySelector("#" + inputId).focus();
   }
 

@@ -6,8 +6,9 @@
   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
   Shared optional Editorial pane for the Arena and Contest definition editors.
-  It deliberately mirrors the Markdown statement editor: the same shared
-  EasyMDE instance, preview pipeline, help, and content policy apply.
+  It uses the shared EasyMDE instance and preview pipeline of the statement
+  editor, but with its own content policy: external HTTP(S) links and images
+  are allowed here (and only here).
 #}
 {% set field_errors = field_errors | default({}) %}
 {% set editorial_error = field_errors.editorial | default("") %}
@@ -26,8 +27,13 @@
                 <div class="invalid-feedback d-block" id="editorial-server-error">{{ editorial_error }}</div>
             {% endif %}
             <div class="form-text small">
-                Optional official explanation and solution guide. Only text and formatting; external links and images
-                are not allowed.
+                Optional official explanation and solution guide. Hyperlinks and images are allowed, as long as
+                they use absolute <span class="font-monospace">http://</span> or
+                <span class="font-monospace">https://</span> addresses (HTTPS is recommended); raw HTML is not.
+            </div>
+            <div class="form-text small mt-1">
+                Images are loaded by each reader's browser from the third-party host, which can see the reader's
+                network address. Generated PDFs show the image's source link instead of downloading the image.
             </div>
             <div class="form-text small mt-1">
                 Support for <span class="fw-semibold">LaTeX</span> (

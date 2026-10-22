@@ -99,3 +99,30 @@ def test_documents_name_the_written_format_version(document: str, claim: str) ->
 
     assert stated, f"{document} no longer states the format version as /{claim}/"
     assert set(stated) == {str(FORMAT_VERSION)}
+
+
+@pytest.mark.parametrize("domain", _DOMAINS)
+def test_partial_documents_v5_case_contract(domain: str) -> None:
+    """Both import pages explain naming, version isolation, and sample failures."""
+    rendered = _render(domain)
+    for expected in (
+        "in/0001.in",
+        "out/0001.out",
+        "test/",
+        "tests/",
+        "input/",
+        "solution/",
+        "Numeric keys sort first",
+        "missing",
+        "sample reference fails",
+        "Versions 1–4 keep legacy rules",
+    ):
+        assert expected in rendered
+
+
+@pytest.mark.parametrize("domain", _DOMAINS)
+def test_partial_documents_limits_for_every_zip_upload(domain: str) -> None:
+    """Package help distinguishes archive ceilings from the inline editing gate."""
+    rendered = _render(domain)
+    for expected in ("256 MiB compressed", "64 MiB per expanded file", "512 MiB expanded", "single-case replacement"):
+        assert expected in rendered

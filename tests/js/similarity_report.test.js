@@ -29,6 +29,7 @@ function payload(overrides) {
     return Object.assign({
         problems: [{ problem_id: "p1", available: true, arena_number: 1, title: "One" }],
         reading: {
+            pair_url_template: "/pair/{problem}/{low}/{high}?threshold=0.9",
             parameters: { problems: ["p1"], threshold: 0.9, n_mode: "auto", n_requested: null, n: 2,
                 groups_applicable: true, query: { problems: "p1", threshold: "0.9", n: "auto" } },
             participants: [{ user_id: "a", name: "Ana" }, { user_id: "b", name: "Bia" }],
@@ -194,8 +195,8 @@ test("chained groups are described without claiming everyone is alike", () => {
     const data = payload();
     data.reading.participants.push({ user_id: "c", name: "Caio" });
     data.reading.groups = [{ members: ["a", "b", "c"], edges: [
-        { low: "a", high: "b", count: 2, evidence: [{ problem_id: "p1", score: 1, earlier: "low", url: "/pair/1" }] },
-        { low: "b", high: "c", count: 2, evidence: [{ problem_id: "p1", score: 0.95, earlier: "simultaneous", url: "/pair/2" }] },
+        { low: "a", high: "b", count: 2, evidence: [{ problem_id: "p1", score: 1, earlier: "low" }] },
+        { low: "b", high: "c", count: 2, evidence: [{ problem_id: "p1", score: 0.95, earlier: "simultaneous" }] },
     ] }];
     controller.render(data);
     const holder = nodes["[data-similarity-groups]"];
@@ -205,6 +206,7 @@ test("chained groups are described without claiming everyone is alike", () => {
     assert.match(text, /\/user\/b\/avatar\?v=0/);
     assert.match(text, /\/student\/b\?page=2/);
     assert.match(text, /Ana registered first/);
+    assert.match(text, /\/pair\/p1\/a\/b\?threshold=0\.9/);
     assert.match(text, /same registration time/);
 });
 
@@ -250,7 +252,7 @@ test("the linked pairs of each group are folded by default", () => {
     const { controller, nodes } = setup();
     const data = payload();
     data.reading.groups = [{ members: ["a", "b"], edges: [
-        { low: "a", high: "b", count: 1, evidence: [{ problem_id: "p1", score: 1, earlier: "low", url: "/pair/1" }] },
+        { low: "a", high: "b", count: 1, evidence: [{ problem_id: "p1", score: 1, earlier: "low" }] },
     ] }];
     controller.render(data);
     const section = nodes["[data-similarity-groups]"].children[0];

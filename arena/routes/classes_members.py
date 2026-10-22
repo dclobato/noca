@@ -145,7 +145,7 @@ async def class_members_add(
                 notification_kind=ArenaNotificationKind.CLASS_MEMBERSHIP_ADDED,
                 title="Added to class",
                 message=f'You have been added to "{class_detail.name}".',
-                target_url=class_url,
+                context={"class_id": class_id},
                 source_ref=f"{class_id}:{uid}:{_today()}",
             )
         await session.commit()
@@ -199,7 +199,7 @@ async def class_request_approve(
             notification_kind=ArenaNotificationKind.CLASS_REGISTRATION_APPROVED,
             title="Registration approved",
             message=f'Your request to join "{class_detail.name}" was approved.',
-            target_url=class_url,
+            context={"class_id": class_id},
             source_ref=decided.id,
         )
         await session.commit()
@@ -254,7 +254,6 @@ async def class_request_deny(
             notification_kind=ArenaNotificationKind.CLASS_REGISTRATION_DENIED,
             title="Registration denied",
             message=f'Your request to join "{class_detail.name}" was denied.{denial_suffix}',
-            target_url=str(request.url_for("arena_classes_registered")),
             source_ref=decided.id,
         )
         await session.commit()
@@ -306,7 +305,6 @@ async def class_member_remove(
                 notification_kind=ArenaNotificationKind.CLASS_MEMBERSHIP_REMOVED,
                 title="Removed from class",
                 message=f'You have been removed from "{class_detail.name}".',
-                target_url=str(request.url_for("arena_classes_registered")),
                 source_ref=f"{class_id}:{user_id}:{_today()}",
             )
             await session.commit()

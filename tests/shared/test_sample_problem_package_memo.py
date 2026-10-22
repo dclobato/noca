@@ -118,7 +118,7 @@ def test_memoized_bytes_are_a_complete_package() -> None:
 
     with zipfile.ZipFile(io.BytesIO(package.content)) as archive:
         names = set(archive.namelist())
-    assert {"problem.json", "statement.md", "editorial.md", "in/001.in", "out/001.out"} <= names
+    assert {"problem.json", "statement.md", "editorial.md", "in/0001.in", "out/0001.out"} <= names
 
 
 @pytest.mark.asyncio

@@ -41,6 +41,12 @@ var NocaSimilarityMatrix = (function () {
         return a < b ? a + "|" + b : b + "|" + a;
     }
 
+    // The server owns the route and query; only path identifiers are substituted.
+    function pairUrl(template, problem, low, high) {
+        return template.replace("{problem}", encodeURIComponent(problem))
+            .replace("{low}", encodeURIComponent(low)).replace("{high}", encodeURIComponent(high));
+    }
+
     // Header cells carry the 1-based position (compact for 35+ people); the
     // full name is the accessible name and the title.
     function headerCell(doc, scope, index, name) {
@@ -108,7 +114,16 @@ var NocaSimilarityMatrix = (function () {
     function buildProblemMatrix(doc, options) {
         var participants = options.participants;
         var byPair = {};
-        (options.cells || []).forEach(function (cell) {
+        (options.cells || []).forEach(function (row) {
+            var cell = row;
+            if (Array.isArray(row)) {
+                var overrides = row[4] || {};
+                cell = {
+                    low: participants[row[0]].user_id, high: participants[row[1]].user_id,
+                    state: "compared", score: overrides.score === undefined ? row[2] : overrides.score,
+                    intensity: row[3], bucket: overrides.bucket,
+                };
+            }
             byPair[pairKey(cell.low, cell.high)] = cell;
         });
         var median = formatScore(options.medianScore);
@@ -125,11 +140,13 @@ var NocaSimilarityMatrix = (function () {
                 none.appendChild(el(doc, "span", "visually-hidden", pair + ": no comparison possible"));
                 return none;
             }
-            var td = el(doc, "td", "noca-sim-cell noca-sim-cell--i" + bucket(cell.intensity));
+            var td = el(doc, "td", "noca-sim-cell noca-sim-cell--i" +
+                (cell.bucket === undefined ? bucket(cell.intensity) : cell.bucket));
             var raw = formatScore(cell.score);
             var label = pair + ": score " + raw + (median ? ", median " + median : "");
             var link = el(doc, "a", "noca-sim-cell-link", raw);
-            link.setAttribute("href", cell.url);
+            link.setAttribute("href", options.pairUrlTemplate
+                ? pairUrl(options.pairUrlTemplate, options.problemId, cell.low, cell.high) : cell.url);
             link.setAttribute("aria-label", label + ". Open the pair.");
             link.setAttribute("title", label);
             td.appendChild(link);
@@ -143,7 +160,11 @@ var NocaSimilarityMatrix = (function () {
     function buildAggregateMatrix(doc, options) {
         var participants = options.participants;
         var byPair = {};
-        (options.aggregate || []).forEach(function (item) {
+        (options.aggregate || []).forEach(function (row) {
+            var item = Array.isArray(row) ? {
+                low: participants[row[0]].user_id, high: participants[row[1]].user_id,
+                state: "compared", count: row[2], compared_problems: row[3],
+            } : row;
             byPair[pairKey(item.low, item.high)] = item;
         });
         var anchor = options.anchorFor || function () { return ""; };
@@ -187,6 +208,7 @@ var NocaSimilarityMatrix = (function () {
         bucket: bucket,
         formatScore: formatScore,
         pairKey: pairKey,
+        pairUrl: pairUrl,
         scaleNote: scaleNote,
         buildProblemMatrix: buildProblemMatrix,
         buildAggregateMatrix: buildAggregateMatrix,

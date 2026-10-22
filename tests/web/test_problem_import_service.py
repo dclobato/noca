@@ -308,10 +308,10 @@ async def test_validator_full_export_includes_candidate_but_public_export_omits_
         assert archive.read("validator/validator.py") == b"print('ready')\n"
         assert metadata["custom_validator"]["source_file"] == "validator/validator.py"
         assert metadata["custom_validator"]["language_id"] == "python3"
-        assert archive.read("in/001.in") == b"example\n"
+        assert archive.read("in/0001.in") == b"example\n"
         # An interactive problem has no expected output to ship, even if a stale
         # legacy .out file is still present on disk.
-        assert "out/001.out" not in archive.namelist()
+        assert "out/0001.out" not in archive.namelist()
     with zipfile.ZipFile(io.BytesIO(public)) as archive:
         assert "validator/validator.py" not in archive.namelist()
         assert "problem.json" not in archive.namelist()

@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_problem_sets import ArenaProblemSet
 from arena.models.arena_submissions import ArenaSubmission, ArenaSubmissionJudgment
+from arena.services.arena_problem_set_language_service import load_language_policy
 from arena.services.arena_problem_set_service import _is_accepting, _is_active_member
 from arena.services.problem_access_service import accepts_free_practice
 from arena.services.rate_limit_service import check_submission_rate_limit
@@ -102,7 +103,8 @@ async def create_arena_submission(
         source_code: Raw source code string.
         problem_set_id: When set, ties the submission to a problem set (making it
             visible to the set's teacher). The set must currently accept submissions,
-            contain the problem, and the user must be an active member of its class.
+            contain the problem, and accept the language, and the user must be an
+            active member of its class.
             None (the default) keeps the submission private.
         bypass_rate_limit: When True, skip the per-user rate limit check (e.g. admins/judges).
         rate_limit_window_minutes: Rolling window length for the rate limit check.
@@ -114,7 +116,7 @@ async def create_arena_submission(
     Raises:
         ArenaSubmissionRateLimitError: When the user exceeds the submission rate limit.
         ArenaSubmissionServiceError: When validation fails (empty code, unknown problem,
-            or an invalid problem set tie).
+            an invalid problem set tie, or a language the set does not accept).
     """
     allowed, next_allowed_at = await check_submission_rate_limit(
         session, user_id, rate_limit_window_minutes, rate_limit_max_submissions
@@ -153,6 +155,7 @@ async def create_arena_submission(
         raise ArenaSubmissionServiceError("This problem only accepts submissions through an existing assignment.")
     if problem_set_id is not None:
         await _validate_problem_set_tie(session, user_id, problem_id, problem_set_id)
+        await _validate_problem_set_language(session, problem_set_id, language_id)
     await _validate_problem_language_and_cases(session, problem_id, language_id)
     first_attempt = await _is_first_attempt(session, user_id, problem_id)
     is_rating_participant = await _counts_as_rating_attempt(session, user_id, problem_id)
@@ -291,6 +294,21 @@ async def _validate_problem_set_tie(
         raise ArenaSubmissionServiceError("This problem is not part of the problem set.")
     if not await _is_active_member(session, class_id=problem_set.class_id, user_id=user_id):
         raise ArenaSubmissionServiceError("You are not registered in this problem set's class.")
+
+
+async def _validate_problem_set_language(session: AsyncSession, problem_set_id: str, language_id: str) -> None:
+    """Refuse a tied submission in a language the set does not accept.
+
+    Runs after :func:`_validate_problem_set_tie`, so the set row lock is held and a
+    concurrent policy edit (which takes the same lock) is either fully visible or
+    not at all. Staff rate-limit exemptions do not apply here.
+
+    Raises:
+        ArenaSubmissionServiceError: When the set's policy excludes the language.
+    """
+    policy = await load_language_policy(session, problem_set_id)
+    if not policy.allows(language_id):
+        raise ArenaSubmissionServiceError("This language is not allowed in this problem set.")
 
 
 async def _is_first_attempt(session: AsyncSession, user_id: str, problem_id: str) -> bool:

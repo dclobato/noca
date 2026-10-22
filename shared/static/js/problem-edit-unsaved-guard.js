@@ -13,7 +13,8 @@
   // not already seen.
   var editForm = document.getElementById('edit-form')
     || document.getElementById('tc-add-form')
-    || document.getElementById('si-add-form');
+    || document.getElementById('si-add-form')
+    || document.getElementById('tc-edit-form');
   if (!editForm) return;
 
   var initialState = null;
@@ -49,7 +50,8 @@
   }
 
   function isDirty() {
-    return initialState !== null && currentState() !== initialState;
+    return editForm.dataset.nocaUnsaved === 'true'
+      || (initialState !== null && currentState() !== initialState);
   }
 
   function shouldIgnoreLink(link) {

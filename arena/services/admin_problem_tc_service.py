@@ -13,7 +13,7 @@ contiguous sequence; deletes and moves renumber both rows and files in lockstep.
 
 Inline (textarea) create/edit is gated: a normalized side larger than
 ``MAX_INLINE_TESTCASE_BYTES`` is rejected with ``ValueError`` and must be edited
-offline through the single-case ZIP download/replace round-trip (no size cap).
+offline through the single-case ZIP download/replace round-trip (shared ZIP ceilings apply).
 
 All mutating functions return a ``Callable[[], None]`` (the second element of
 their return tuple, or the sole return value for deletes) that the caller must
@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_problems import ArenaProblem, ArenaProblemCustomValidator, ArenaTestCase
 from shared.enumerations import CustomValidatorActiveState, ProblemValidatorType
+from shared.problem_statement_markdown import validate_explanation_content
 from shared.services.problem_judgeability import ProblemJudgeabilityFacts, judgeability_error
 from shared.services.testcase_files import (
     delete_all_testcase_files,
@@ -258,6 +259,8 @@ async def create_testcase(
     Raises:
         ValueError: If either normalized side exceeds ``MAX_INLINE_TESTCASE_BYTES``.
     """
+    if explanation and (errors := validate_explanation_content(explanation)):
+        raise ValueError("; ".join(errors))
     interactive = await is_interactive(session, problem.id)
     in_bytes = input_content.encode("utf-8")
     out_bytes = None if interactive else output_content.encode("utf-8")
@@ -308,6 +311,8 @@ async def update_testcase(
     Raises:
         ValueError: If either normalized side exceeds ``MAX_INLINE_TESTCASE_BYTES``.
     """
+    if explanation and (errors := validate_explanation_content(explanation)):
+        raise ValueError("; ".join(errors))
     interactive = await is_interactive(session, tc.problem_id)
     in_bytes = input_content.encode("utf-8")
     out_bytes = None if interactive else output_content.encode("utf-8")
@@ -338,13 +343,15 @@ async def replace_single_testcase(
     explanation: str | None,
     testcase_dir: Path,
 ) -> tuple[ArenaTestCase, Callable[[], None]]:
-    """Replace a single case's content from an offline upload (no size cap).
+    """Replace already-validated case bytes without applying the inline editing gate.
 
     Returns the mutated ``ArenaTestCase`` (not yet committed) and a zero-arg
     callable that the caller must invoke **after** committing to write the
     replacement files to disk. ``output_bytes`` is ``None`` on an interactive
     problem, whose cases carry input only.
     """
+    if explanation and (errors := validate_explanation_content(explanation)):
+        raise ValueError("; ".join(errors))
     in_norm = normalize_testcase_bytes(input_bytes)
     tc.input_size_bytes = len(in_norm)
     tc.output_size_bytes = None if output_bytes is None else len(normalize_testcase_bytes(output_bytes))
@@ -438,7 +445,7 @@ async def replace_all_from_zip(
     default_is_sample: bool = False,
     testcase_dir: Path,
 ) -> tuple[int, Callable[[], None]]:
-    """Replace all test cases for a problem from a ZIP archive (no size cap).
+    """Replace all test cases from a ZIP under the shared archive ceilings.
 
     Deletes all existing DB rows and inserts new metadata rows with sizes
     computed from in-memory normalization.  Returns the count of imported cases

@@ -562,6 +562,7 @@
                                    name="problem_set_id"
                                    value="{{ accepting_set.set_id }}"
                                    id="problem-set-optin"
+                                   data-problem-set-name="{{ accepting_set.name }}"
                                    checked>
                             <label class="form-check-label small" for="problem-set-optin">
                                 Submit this solution for problem set
@@ -569,16 +570,29 @@
                             </label>
                         </div>
                     {% endif %}
+                    {% set tie_mandatory = accepting_set and not free_practice_open %}
+                    {% if accepting_set %}
+                        <p class="text-muted small mb-0">
+                            {% if language_choices.accepts_all %}
+                                Accepted languages for this problem set: all.
+                            {% elif language_choices.none_available %}
+                                None of the languages this problem set accepts is available right now.
+                            {% else %}
+                                Accepted languages for this problem set: {{ language_choices.allowed_names | join(", ") }}.
+                            {% endif %}
+                        </p>
+                    {% endif %}
                     {# Language selector and submit — inline #}
                     <div class="d-flex align-items-center gap-2">
                         <select class="form-select form-select-sm arena-select-fit"
                                 id="language-select"
                                 name="language_id"
                                 aria-label="Language">
-                            {% for lang in active_languages %}
+                            {% for lang in language_choices.options if lang.set_allowed or not tie_mandatory %}
                                 <option value="{{ lang.id }}"
-                                        data-ace-mode="{{ ace_modes[lang.id] }}"
-                                        data-stub="{{ language_stubs[lang.id] | e }}"
+                                        data-ace-mode="{{ lang.ace_mode }}"
+                                        data-stub="{{ lang.stub | e }}"
+                                        data-set-allowed="{{ '1' if lang.set_allowed else '0' }}"
                                         {% if prefill_language_id %}{% if prefill_language_id == lang.id %}selected{% endif %}
                                         {% elif current_user.preferred_language_id == lang.id %}
                                         selected
@@ -587,11 +601,16 @@
                         </select>
                         <button type="button"
                                 id="submit-btn"
-                                class="btn btn-primary btn-sm ms-auto d-inline-flex align-items-center gap-1">
+                                class="btn btn-primary btn-sm ms-auto d-inline-flex align-items-center gap-1"
+                                {% if tie_mandatory and language_choices.none_available %}disabled{% endif %}>
                             {{ render_icon(icon="upload") }}
                             Submit
                         </button>
                     </div>
+                    <p id="language-policy-message"
+                       class="text-danger small mb-0"
+                       role="alert"
+                       hidden></p>
                     {# Code area #}
                     <div class="d-flex flex-column">
                         <div class="d-flex justify-content-between align-items-baseline mb-1">
@@ -788,6 +807,8 @@
         <script src="{{ request.url_for('arena_static_js', path='problem-code-editor.js') }}?v={{ app_version }}"
                 defer></script>
         <script src="{{ request.url_for('arena_static_js', path='problem-submit-modal.js') }}?v={{ app_version }}"
+                defer></script>
+        <script src="{{ request.url_for('arena_static_js', path='problem-language-policy.js') }}?v={{ app_version }}"
                 defer></script>
         <script src="{{ request.url_for('arena_static_js', path='problem-favorite-toggle.js') }}?v={{ app_version }}"
                 defer></script>

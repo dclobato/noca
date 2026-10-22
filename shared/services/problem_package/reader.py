@@ -37,16 +37,13 @@ from shared.services.problem_package.content import (
     read_pdf_statement,
 )
 from shared.services.problem_package.errors import (
-    WARN_IGNORED_INTERACTIVE_OUTPUT,
     WARN_INTERACTIONS_DROPPED,
-    WARN_ORPHAN_EXPLANATION,
     WARN_UNDECLARED_EDITORIAL,
     WARN_VALIDATOR_EXTENSION_MISMATCH,
     PackageError,
     PackageWarning,
 )
 from shared.services.problem_package.extraction import ExtractedMember, extract_members, verify_manifest
-from shared.services.problem_package.metadata import decode_problem_json, parse_metadata
 from shared.services.problem_package.model import (
     PackageImage,
     PackageMetadata,
@@ -57,7 +54,9 @@ from shared.services.problem_package.model import (
 )
 from shared.services.problem_package.preflight import ArchivePlan, MemberKind, scan_archive
 from shared.services.problem_package.staging import PackageStagingArea
-from shared.services.problem_package.testcase_archive import index_testcase_members, paired_testcase_ordinals
+from shared.services.problem_package.testcase_archive import index_testcase_members
+from shared.services.problem_package.testcase_index import SourceKey
+from shared.services.problem_package.testcase_pairing import resolve_numeric_reference, select_testcases
 from shared.services.sample_interactions import PackagedInteraction, parse_packaged_interactions
 
 
@@ -129,7 +128,9 @@ def _assemble(plan: ArchivePlan, extracted: dict[str, ExtractedMember]) -> Probl
     problem_json = plan.first(MemberKind.PROBLEM_JSON)
     if problem_json is None:
         raise PackageError("problem.json not found in ZIP.")
-    metadata = parse_metadata(decode_problem_json(extracted[problem_json.name].path.read_bytes()))
+    metadata = plan.metadata
+    if metadata is None:
+        raise PackageError("problem.json metadata is missing from the archive plan.")
 
     warnings = list(plan.warnings)
     warnings.extend(
@@ -302,34 +303,30 @@ def _read_test_cases(
     interactive: bool,
 ) -> tuple[tuple[PackageTestCase, ...], list[PackageWarning]]:
     """Pair, validate, and remap the package's test cases."""
-    warnings: list[PackageWarning] = []
     try:
-        index = index_testcase_members(member.name for member in plan.members)
-        kept = paired_testcase_ordinals(index, require_output=not interactive)
+        index = index_testcase_members(
+            (
+                member.name
+                for member in plan.members
+                if member.kind
+                in {
+                    MemberKind.TESTCASE_INPUT,
+                    MemberKind.TESTCASE_OUTPUT,
+                    MemberKind.EXPLANATION,
+                }
+            ),
+            format_version=metadata.format_version,
+            require_output=not interactive,
+        )
+        selection = select_testcases(index, require_output=not interactive)
+        samples = _resolve_samples(metadata, selection.keys, interactive=interactive)
     except ValueError as exc:
         raise PackageError(str(exc)) from exc
     inputs = index.inputs
     outputs = index.outputs
-    explanations = index.explanations
-
-    if interactive and outputs:
-        warnings.append(
-            PackageWarning(
-                WARN_IGNORED_INTERACTIVE_OUTPUT,
-                "The problem is interactive, so the package's expected-output files were ignored.",
-            )
-        )
-
-    orphans = sorted(set(explanations) - set(kept))
-    if orphans:
-        warnings.append(
-            PackageWarning(
-                WARN_ORPHAN_EXPLANATION,
-                f"Explanations for ordinals {orphans} have no matching test case and were ignored.",
-            )
-        )
-
-    samples = _resolve_samples(metadata, kept, interactive=interactive)
+    explanations = selection.explanations
+    kept = selection.keys
+    warnings = selection.warnings
     cases: list[PackageTestCase] = []
     for new_ordinal, source_ordinal in enumerate(kept, start=1):
         input_path = extracted[inputs[source_ordinal]].path
@@ -348,7 +345,7 @@ def _read_test_cases(
                 input_path=input_path,
                 output_path=output_path,
                 explanation=(
-                    read_explanation(extracted[explanation_name].path, new_ordinal)
+                    read_explanation(extracted[explanation_name].path, source_ordinal, member=explanation_name)
                     if explanation_name is not None
                     else None
                 ),
@@ -357,7 +354,7 @@ def _read_test_cases(
     return tuple(cases), warnings
 
 
-def _resolve_samples(metadata: PackageMetadata, kept: list[int], *, interactive: bool) -> set[int]:
+def _resolve_samples(metadata: PackageMetadata, kept: list[SourceKey], *, interactive: bool) -> set[SourceKey]:
     """Validate ``sample_testcases`` against the *source* ordinals it names.
 
     Validation happens before the contiguous remap, because that is the ordinal
@@ -371,12 +368,19 @@ def _resolve_samples(metadata: PackageMetadata, kept: list[int], *, interactive:
             "problem.json: 'sample_testcases' must be empty for an interactive problem, "
             "which presents sample interactions instead of sample test cases."
         )
-    unknown = sorted(set(declared) - set(kept))
-    if unknown:
+    resolved: set[SourceKey] = set()
+    missing: list[int] = []
+    for identity in declared:
+        key = resolve_numeric_reference(identity, kept)
+        if key is None:
+            missing.append(identity)
+        else:
+            resolved.add(key)
+    if missing:
         raise PackageError(
-            f"problem.json: 'sample_testcases' names ordinals the package has no test case for: {unknown}."
+            f"problem.json: 'sample_testcases' names ordinals the package has no test case for: {missing}."
         )
-    return set(declared)
+    return resolved
 
 
 def _read_image(

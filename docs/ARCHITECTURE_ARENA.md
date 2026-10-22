@@ -66,6 +66,22 @@ The definition editor disables ordinary deletion when these conditions are not
 met. It distinguishes submission history from problem-set membership and names
 every blocking set, its schedule, and its managing teacher before confirmation.
 
+Each problem set carries a language policy (`arena_problem_sets.language_mode`):
+`ALL`, the default every pre-existing set received, follows the active language
+catalog, including languages enabled later; `SELECTED` accepts only the rows of
+`arena_problem_set_languages`. `language_mode` is a VARCHAR with a CHECK rather
+than a native PostgreSQL enum, so the column was added portably and can grow
+without `ALTER TYPE`. `arena_problem_set_language_service` is the one rule used
+by the manage page, the problem-detail selector and the submission service. The
+submission service enforces it for set-tied submissions under the set row lock,
+after the closure checks and before any write; a policy edit takes the
+derived-data lock and then the same row lock, so a concurrent tie sees either
+the old policy or the new one, and edits are refused once the set is closed
+until an administrator reopens it. Changing the policy never touches earlier
+submissions or rejudges. On the problem page the opt-in tie only flags excluded
+languages and blocks Submit for that combination; the fixed tie lists only the
+accepted ones.
+
 Open problem sets remain editable after students submit. Removing a problem
 nulls those submissions' `problem_set_id`, making them private. Membership
 freezes only when the set closes or its snapshot is created. Explicit closure
@@ -85,6 +101,14 @@ marker. See the [v24.0.0 runbook](../MIGRATE_BEFORE_v24.0.0.md).
 A closure is also what the similarity worker analyses, and the report that reads
 its results (`arena/services/similarity_report/`) is a read-only projection onto
 the current roster; see [ARCHITECTURE_SIMILARITY.md](ARCHITECTURE_SIMILARITY.md#authorized-queries-and-evidence-arena).
+Similarity report serialization uses compared-only indexed matrix/aggregate
+rows and a single server-owned pair URL template. Sparse display overrides
+preserve score text and colours across four-decimal transport rounding. The
+single-problem endpoint serializes only its requested matrix; see the
+[JSON contract](../arena/docs/ROUTES.md#compact-similarity-report-json).
+Arena compresses responses of at least 1,000 bytes using Starlette gzip at
+level 6 when negotiated, while SSE and pre-encoded responses bypass it.
+
 A closure is also what the similarity worker analyses. Its results
 (`arena_similarity_runs`, `arena_similarity_pairs`) are derived data of one
 closure, so reopening deletes them in the same transaction and increments
@@ -95,6 +119,11 @@ submission is accepted only after the set row lock is held, with the set not
 frozen and the deadline judged by a clock read after the wait, so nothing can
 join a closure once it is recorded. See
 [ARCHITECTURE_SIMILARITY.md](ARCHITECTURE_SIMILARITY.md#life-cycle).
+
+Editorials may contain absolute HTTP(S) links and external images. The viewer and the
+problem create/edit documents opt into a wider `img-src` through
+`allow_external_images`; editorial PDFs list each external image as a source link instead of
+fetching it (see [ARCHITECTURE_RENDERER.md](ARCHITECTURE_RENDERER.md)).
 
 Disabled and retired problems use one access predicate across detail, print,
 editorial, statistics, exports, samples, favourites, and submission routes.
@@ -561,6 +590,34 @@ determined student can still reveal a secret case's expected output a few lines 
 wrong submission, up to the excerpt window and no further. The read happens only for
 `WA` and `PE`; every other verdict has no answer to contrast and skips the file
 entirely.
+
+## Notification destinations
+
+`Producer → kind + business context → arena_notifications → notification_links → JSON or template`
+
+An Arena notification stores **what happened** (its kind and identifiers in
+`context`), not **where to go**. Producers -- `autojudge`, `aiassistant`, the badge
+writer run by `rating`, and Arena routes -- used to persist `target_url` in three
+inconsistent shapes: hand-written paths in the workers (which have no `url_for`),
+absolute URLs carrying the scheme and host of the request that created the row, and
+an occasional bare path. The dropdown read that column while the two profile lists
+recomputed links for three kinds only, so the same notification could open two
+different pages, and a renamed route, tab, prefix or domain left dead links in the
+database with no test noticing.
+
+`arena/services/notification_links.py` now derives the destination at display time
+from a per-kind registry of named routes, so it always follows the current route
+table and `root_path`. Every display surface calls it. The stored `target_url`
+column survives only as a fallback for rows written before producers stopped
+filling it, and for the generic `OTHER` kind; such legacy rows keep whatever they
+stored until notification retention removes them. Rows are not migrated, and the
+resolver never parses an old URL or `source_ref` to reconstruct context.
+
+**Rollout order:** every Arena replica must run the resolver before any producer
+stops writing `target_url`, or an older Arena's dropdown renders those notifications
+without a link. Arena replicas are producers too, so a rolling replacement of
+several replicas needs the intermediate step-1 build first, or a coordinated
+cut-over. `MIGRATE_BEFORE_v24.2.0.md` records both procedures.
 
 ## Required announcements
 
@@ -1167,3 +1224,13 @@ problem template supplies the Web booklet's sample layout and adds Arena's
 problem metadata, plus a "Powered by" footer with page numbers past one page. No Arena-to-Web import or HTTP
 call is involved. See [Arena services](../arena/docs/SERVICES.md#problem_print_servicepy)
 and [renderer architecture](ARCHITECTURE_RENDERER.md).
+
+### Test-case explanation authoring
+
+Judgment-data pending rows and individual case forms use the shared
+statement-feature EasyMDE editor. Each explanation has independent source,
+preview, cursor, and undo history. Input/output fields remain plain text.
+The local-only explanation policy is enforced before the complete action saves;
+422 responses retain submitted source and sparse indices. Large cases retain
+the offline ZIP workflow. Public samples keep their existing visibility and
+rendering rules; interactive case explanations remain notes for judges.

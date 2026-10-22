@@ -132,9 +132,9 @@ async def test_public_export_ships_only_the_contestant_bundle(session: AsyncSess
     # Statement and the public case only: no problem.json, no secret case, and
     # therefore nothing that would let it be re-imported.
     assert "statement.md" in names
-    assert {"in/001.in", "out/001.out"} <= names
+    assert {"in/0001.in", "out/0001.out"} <= names
     assert "problem.json" not in names
-    assert not any(name.startswith(("in/002", "out/002")) for name in names)
+    assert not any(name.startswith(("in/0002", "out/0002")) for name in names)
 
 
 @pytest.mark.asyncio

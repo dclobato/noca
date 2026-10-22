@@ -23,6 +23,7 @@ from .files import (
     save_md_statement,
     save_problem_statement,
     save_testcase_files,
+    validate_editorial_content,
     validate_md_content,
 )
 from .importing import BALLOON_COLORS, import_problem_package
@@ -140,5 +141,6 @@ __all__ = [
     "unhide_sample_interactions",
     "update_sample_interaction",
     "upsert_language_limits",
+    "validate_editorial_content",
     "validate_md_content",
 ]

@@ -31,6 +31,7 @@ from web.routes import contest_admin_problem_edit as _contest_admin_problem_edit
 from web.routes import contest_admin_problem_limits as _contest_admin_problem_limits
 from web.routes.contest_admin_problem_edit_render import editor_notices
 from web.routes.contest_admin_problem_helpers import (
+    _editor_html,
     _html,
     _is_edit_allowed,
     _is_limits_edit_allowed,
@@ -56,6 +57,7 @@ from web.services.problem_service import (
     remove_problem_and_resequence,
     submitted_language_limits,
     upsert_language_limits,
+    validate_editorial_content,
     validate_md_content,
 )
 from web.services.problem_service.files import get_md_statement_path, get_statement_path
@@ -144,7 +146,7 @@ async def new_problem_form(
         return strategy
     templates = request.app.state.templates
     languages = await get_contest_languages(ctx.session, ctx.contest)
-    return _html(
+    return _editor_html(
         templates.TemplateResponse(
             request,
             "admin/problems/edit.html",
@@ -294,7 +296,7 @@ async def new_problem_submit(
         errors.append("Problem statement is required.")
 
     if editorial.strip():
-        editorial_errors = validate_md_content(editorial)
+        editorial_errors = validate_editorial_content(editorial)
         if editorial_errors:
             _contest_admin_problem_edit._add_field_error(
                 errors,
@@ -332,7 +334,7 @@ async def new_problem_submit(
             "output_limit_in_bytes": output_limit_in_bytes,
             "image_caption": image_caption,
         }
-        return _html(
+        return _editor_html(
             templates.TemplateResponse(
                 request,
                 "admin/problems/edit.html",

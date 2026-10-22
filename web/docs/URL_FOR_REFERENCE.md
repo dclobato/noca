@@ -232,7 +232,7 @@ Edit routes (`contest_admin_problem_edit.py`):
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
 | `GET /c/{slug}/admin/problems/{problem_id}/edit` | `edit_problem_form` | `slug=`, `problem_id=`; optional query `tab=` | `contest_admin_problem_edit.py` |
-| `POST /c/{slug}/admin/problems/{problem_id}/edit` | `edit_problem_submit` | `slug=`, `problem_id=`; form `active_tab`; HTML 422 opens the first invalid field | `contest_admin_problem_edit.py` |
+| `POST /c/{slug}/admin/problems/{problem_id}/edit` | `edit_problem_submit` | `slug=`, `problem_id=`; form `active_tab`; HTML 422 opens the first invalid field | `contest_admin_problem_edit.py` The optional `editorial` field uses the editorial Markdown policy (absolute HTTP(S) links and images, no raw HTML, no relative/other-scheme destinations, no bare GFM autolinks that break the policy, such as ftp://, credentialed URLs or e-mail addresses); the editor page (also on 422 re-renders) is marked to relax `img-src` for previews. |
 
 Limits routes (`contest_admin_problem_limits.py`):
 
@@ -277,14 +277,14 @@ expected output reaches an effective output limit. Move and sample-toggle routes
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
 | `GET /c/{slug}/admin/problems/{problem_id}/judgment` | `problem_judgment_home` | `slug=`, `problem_id=` | `contest_admin_problem_judgment_tc.py` |
-| `GET\|POST /c/{slug}/admin/problems/{problem_id}/judgment/test-cases` | `problem_judgment_cases` / `problem_judgment_cases_save` | `slug=`, `problem_id=`; invalid inline rows return retained HTML (422) | `contest_admin_problem_judgment_tc.py` |
+| `GET\|POST /c/{slug}/admin/problems/{problem_id}/judgment/test-cases` | `problem_judgment_cases` / `problem_judgment_cases_save` | `slug=`, `problem_id=`; invalid inline rows, including explanation-only drafts and disallowed references, return retained HTML (422) with sparse indices | `contest_admin_problem_judgment_tc.py` |
 | `POST /c/{slug}/admin/problems/{problem_id}/judgment/test-cases/upload` | `problem_judgment_case_upload` | `slug=`, `problem_id=` | `contest_admin_problem_judgment_tc.py` |
 | `POST /c/{slug}/admin/problems/{problem_id}/judgment/test-cases/bulk` | `problem_judgment_cases_replace_all` | `slug=`, `problem_id=` | `contest_admin_problem_judgment_tc.py` |
 | `POST /c/{slug}/admin/problems/{problem_id}/judgment/test-cases/{tc_id}/toggle-sample` | `problem_judgment_case_toggle_sample` | `slug=`, `problem_id=`, `tc_id=` | `contest_admin_problem_judgment_tc.py` |
 | `POST /c/{slug}/admin/problems/{problem_id}/judgment/test-cases/{tc_id}/replace` | `problem_judgment_case_replace` | `slug=`, `problem_id=`, `tc_id=` | `contest_admin_problem_judgment_tc.py` |
 | `POST /c/{slug}/admin/problems/{problem_id}/judgment/test-cases/{tc_id}/delete` | `problem_judgment_case_delete` | `slug=`, `problem_id=`, `tc_id=` | `contest_admin_problem_judgment_tc.py` |
 | `GET /c/{slug}/admin/problems/{problem_id}/judgment/validator` | `problem_judgment_validator` | `slug=`, `problem_id=` | `contest_admin_problem_judgment_pages.py` |
-| `GET\|POST /c/{slug}/admin/problems/{problem_id}/judgment/interactions` | `problem_judgment_interactions` / `problem_judgment_interactions_save` | `slug=`, `problem_id=`; invalid inline rows return retained HTML (422) | `contest_admin_problem_judgment_pages.py` |
+| `GET\|POST /c/{slug}/admin/problems/{problem_id}/judgment/interactions` | `problem_judgment_interactions` / `problem_judgment_interactions_save` | `slug=`, `problem_id=`; invalid inline rows, including explanation-only drafts and disallowed references, return retained HTML (422) with sparse indices | `contest_admin_problem_judgment_pages.py` |
 | `POST /c/{slug}/admin/problems/{problem_id}/judgment/interactions/{si_id}/delete` | `problem_judgment_interaction_delete` | `slug=`, `problem_id=`, `si_id=` | `contest_admin_problem_judgment_pages.py` |
 
 Legacy validator and interaction routes:
@@ -307,7 +307,7 @@ problem Save instead.
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
 | `GET /c/{slug}/admin/problems/{problem_id}/test-cases/{tc_id}/edit` | `edit_test_case_form` | `slug=`, `problem_id=`, `tc_id=`; Cancel returns to `#tc-{tc_id}` on judgment data | `contest_admin_problem_tc_pages.py` |
-| `POST /c/{slug}/admin/problems/{problem_id}/test-cases/{tc_id}/edit` | `edit_test_case` | `slug=`, `problem_id=`, `tc_id=` | `contest_admin_problem_tc.py` |
+| `POST /c/{slug}/admin/problems/{problem_id}/test-cases/{tc_id}/edit` | `edit_test_case` | `slug=`, `problem_id=`, `tc_id=`; local-only explanation errors return retained HTML (422) | `contest_admin_problem_tc.py` |
 | `POST /c/{slug}/admin/problems/{problem_id}/test-cases/{tc_id}/move` | `move_test_case_route` | `slug=`, `problem_id=`, `tc_id=` | `contest_admin_problem_tc.py` |
 | `GET /c/{slug}/admin/problems/{problem_id}/test-cases/{tc_id}/download` | `download_test_case` | `slug=`, `problem_id=`, `tc_id=` | `contest_admin_problem_tc.py` |
 | `POST /c/{slug}/admin/problems/{problem_id}/test-cases/{tc_id}/replace` | `replace_test_case` | `slug=`, `problem_id=`, `tc_id=` | `contest_admin_problem_tc.py` (deprecated) |
@@ -365,3 +365,31 @@ viewer; they don't open a second session for media reads or writes.
   `request.url_for('contest_dashboard', slug=...)` or, for UberAdmins,
   `request.url_for('uberadmin_dashboard')`. The redirect carries a danger flash
   naming the denied role; HTMX requests use `HX-Redirect`.
+
+
+### Test-case archive imports (version 5)
+
+Problem packages declaring version 5 and bare test-case ZIPs share discovery,
+pairing, validation, source association, and warnings. Inputs accept `in/` or
+`input/`; outputs accept `out/`, `output/`, `sol/`, or `solution/`. Arbitrary
+matching direct-child names are supported. Flat `.in`/`.out`, `.sol`, or `.ans` pairs
+remain accepted at the root and are also accepted directly in `test/` or
+`tests/`. Mixed flat/separate-directory layouts and competing streams fail.
+
+Numeric keys sort first by value, followed by normalized named keys in
+code-point order. Samples and numeric explanations attach to source identities
+before contiguous renumbering. Missing sample references and ambiguous numeric
+metadata fail the whole import; unmatched files and orphan explanations warn
+through HTML flashes. Single-case uploads require exactly one usable case and
+retain the existing `input.txt`/`output.txt` representation.
+
+V5 exports use four-digit minimum case/explanation padding. Persistent storage
+and contest backups retain three-digit minimum padding; backup restore remains
+manifest-driven. Full packages declaring versions 1–4 keep legacy rules.
+
+
+Test-case ZIP uploads, including single-case replacement, enforce 256 MiB
+compressed, 64 MiB per expanded file, and 512 MiB expanded total. Upload help
+states these ceilings separately from the inline editing gate. Parser warnings
+are shown after the mutation succeeds. A relaxed single-case archive can also
+carry `explanation.txt`; competing explanation representations fail.

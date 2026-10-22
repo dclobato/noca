@@ -17,6 +17,7 @@ from .arena_classes import (
     arena_class_memberships,
     arena_class_registration_requests,
     arena_classes,
+    arena_problem_set_languages,
     arena_problem_set_problems,
     arena_problem_sets,
 )
@@ -95,6 +96,7 @@ __all__ = [
     "arena_problem_set_membership_snapshots",
     "arena_problem_set_result_snapshots",
     "arena_problem_set_student_feedback",
+    "arena_problem_set_languages",
     "arena_problem_set_problems",
     "arena_problem_set_user_snapshots",
     "arena_problem_set_verdict_count_snapshots",

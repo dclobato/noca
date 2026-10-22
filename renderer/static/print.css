@@ -29,6 +29,13 @@ body.noca-print {
   margin: 0;
 }
 
+/* Long image/link URLs wrap instead of overflowing the page. */
+.noca-print-external-image,
+.noca-print-external-image a {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
 /* Keep blocks that are unreadable when split on one page. */
 .noca-print-markdown :is(pre, table, figure, blockquote, .mermaid, .katex-display, img) {
   break-inside: avoid;

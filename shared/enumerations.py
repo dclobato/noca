@@ -313,6 +313,13 @@ class ArenaClassRegistrationStatus(StrEnum):
     DENIED = "DENIED"  # rejected by teacher/admin
 
 
+class ArenaProblemSetLanguageMode(StrEnum):
+    """Which languages a problem set accepts for set-tied submissions."""
+
+    ALL = "ALL"  # every globally active language, including ones activated later
+    SELECTED = "SELECTED"  # only the languages listed in arena_problem_set_languages
+
+
 class AnnouncementDomain(StrEnum):
     """Surface that published a platform announcement (``announcements.domain``)."""
 
@@ -328,6 +335,7 @@ class ArenaNotificationKind(StrEnum):
     SUBMISSION_JUDGED = "SUBMISSION_JUDGED"
     AI_REVIEW_COMPLETED = "AI_REVIEW_COMPLETED"
     AI_REVIEW_FAILED = "AI_REVIEW_FAILED"
+    BADGE_AWARDED = "BADGE_AWARDED"
     CLASS_REGISTRATION_REQUEST = "CLASS_REGISTRATION_REQUEST"
     CLASS_REGISTRATION_APPROVED = "CLASS_REGISTRATION_APPROVED"
     CLASS_REGISTRATION_DENIED = "CLASS_REGISTRATION_DENIED"
@@ -407,6 +415,7 @@ ARENA_NOTIFICATION_ICONS: dict[ArenaNotificationKind, str] = {
     ArenaNotificationKind.SUBMISSION_JUDGED: "bug_report",
     ArenaNotificationKind.AI_REVIEW_COMPLETED: "psychology_alt",
     ArenaNotificationKind.AI_REVIEW_FAILED: "cognition",
+    ArenaNotificationKind.BADGE_AWARDED: "military_tech",
     ArenaNotificationKind.CLASS_REGISTRATION_REQUEST: "how_to_reg",
     ArenaNotificationKind.CLASS_REGISTRATION_APPROVED: "check_circle",
     ArenaNotificationKind.CLASS_REGISTRATION_DENIED: "cancel",
@@ -455,6 +464,26 @@ class ArenaBadge(StrEnum):
     ROCK_CRACKER = "rockcracker"
     ALMOST_LATE = "almostlate"
     TRIMMER = "trimmer"
+    EARLY_RISER = "earlyriser"
+    SYNTAX_SLAYER = "syntaxslayer"
+    MARATHON = "marathon"
+    STRIKE_100 = "strike100"
+    STRIKE_365 = "strike365"
+    PROBLEMS_50 = "50problems"
+    PROBLEMS_250 = "250problems"
+    PROBLEMS_1000 = "1000problems"
+    NEVER_SURRENDER = "neversurrender"
+    POLYGLOT = "polyglot"
+    SANTAS_HELPER = "santashelper"
+    NEW_YEAR_CODER = "newyearcoder"
+    PHOTO_FINISH = "photofinish"
+    EARLY_BIRD = "earlybird"
+    HAT_TRICK = "hattrick"
+    COMEBACK = "comeback"
+    FLAWLESS = "flawless"
+    LONE_WOLF = "lonewolf"
+    EXPLORER = "explorer"
+    FULL_HOUSE = "fullhouse"
 
 
 # Display metadata for each badge. "label" is a short human title, "description" is the
@@ -590,5 +619,105 @@ ARENA_BADGE_METADATA: dict[str, dict[str, str]] = {
         "label": "Trimmer",
         "description": "Fix a presentation error on the next submission",
         "image": "trimmer.png",
+    },
+    ArenaBadge.EARLY_RISER.value: {
+        "label": "Early Riser",
+        "description": "Get an Accepted submission between 05:00 and 07:00 local time",
+        "image": "earlyriser.png",
+    },
+    ArenaBadge.SYNTAX_SLAYER.value: {
+        "label": "Syntax Slayer",
+        "description": "Get Accepted right after a Compilation Error on the same problem",
+        "image": "syntaxslayer.png",
+    },
+    ArenaBadge.MARATHON.value: {
+        "label": "Marathon",
+        "description": "Solve 5 different problems on the same local day",
+        "image": "marathon.png",
+    },
+    ArenaBadge.STRIKE_100.value: {
+        "label": "Strike 100",
+        "description": "Solve at least one problem on each of 100 consecutive days",
+        "image": "strike100.png",
+    },
+    ArenaBadge.STRIKE_365.value: {
+        "label": "Strike 365",
+        "description": "Solve at least one problem on each of 365 consecutive days",
+        "image": "strike365.png",
+    },
+    ArenaBadge.PROBLEMS_50.value: {
+        "label": "50 Problems",
+        "description": "Solved 50 different problems",
+        "image": "50problems.png",
+    },
+    ArenaBadge.PROBLEMS_250.value: {
+        "label": "250 Problems",
+        "description": "Solved 250 different problems",
+        "image": "250problems.png",
+    },
+    ArenaBadge.PROBLEMS_1000.value: {
+        "label": "1000 Problems",
+        "description": "Solved 1000 different problems",
+        "image": "1000problems.png",
+    },
+    ArenaBadge.NEVER_SURRENDER.value: {
+        "label": "Never Surrender",
+        "description": "Get Accepted after at least 10 Wrong Answers on the same problem",
+        "image": "neversurrender.png",
+    },
+    ArenaBadge.POLYGLOT.value: {
+        "label": "Polyglot",
+        "description": "Get Accepted in 5 different languages",
+        "image": "polyglot.png",
+    },
+    ArenaBadge.SANTAS_HELPER.value: {
+        "label": "Santa's Helper",
+        "description": "Get an Accepted submission on December 25th (local time)",
+        "image": "santashelper.png",
+    },
+    ArenaBadge.NEW_YEAR_CODER.value: {
+        "label": "New Year Coder",
+        "description": "Get an Accepted submission on January 1st (local time)",
+        "image": "newyearcoder.png",
+    },
+    ArenaBadge.PHOTO_FINISH.value: {
+        "label": "Photo Finish",
+        "description": "Solve a problem-set problem in the last 10 minutes before its deadline",
+        "image": "photofinish.png",
+    },
+    ArenaBadge.EARLY_BIRD.value: {
+        "label": "Early Bird",
+        "description": "Solve a problem-set problem within 24 hours of the set opening",
+        "image": "earlybird.png",
+    },
+    ArenaBadge.HAT_TRICK.value: {
+        "label": "Hat Trick",
+        "description": "Solve 3 different problems within 24 hours",
+        "image": "hattrick.png",
+    },
+    ArenaBadge.COMEBACK.value: {
+        "label": "Comeback",
+        "description": "Get Accepted after at least 30 days away from the Arena",
+        "image": "comeback.png",
+    },
+    ArenaBadge.FLAWLESS.value: {
+        "label": "Flawless",
+        "description": "Solve every problem of a problem set with no non-Accepted attempt",
+        "image": "flawless.png",
+    },
+    ArenaBadge.LONE_WOLF.value: {
+        "label": "Lone Wolf",
+        "description": "Be the only active class member to solve a problem-set problem",
+        "image": "lonewolf.png",
+    },
+    ArenaBadge.EXPLORER.value: {
+        "label": "Explorer",
+        "description": "Solve problems in at least 5 different categories",
+        "image": "explorer.png",
+    },
+    ArenaBadge.FULL_HOUSE.value: {
+        "label": "Full House",
+        "description": "Solve a problem in every non-empty category",
+        "image": "fullhouse.png",
     },
 }

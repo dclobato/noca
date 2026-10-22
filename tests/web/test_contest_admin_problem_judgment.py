@@ -286,14 +286,21 @@ async def test_a_malformed_interaction_is_retained_beside_its_error(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("layout", ["legacy", "aliases", "tests"])
 async def test_uploading_single_case_archives_applies_immediately(
     client: AsyncClient,
     session: AsyncSession,
     upcoming_contest: Contest,  # noqa: F811
+    layout: str,
 ) -> None:
     problem = await _make_problem(session, upcoming_contest, cases=0)
     problem_id = problem.id
-    archive = _zip({"input.txt": b"z-in\n", "output.txt": b"z-out\n"})
+    members = {"input.txt": b"z-in\n", "output.txt": b"z-out\n"}
+    if layout == "aliases":
+        members = {"input/Example": b"z-in\n", "solution/Example": b"z-out\n"}
+    elif layout == "tests":
+        members = {"test/Example.in": b"z-in\n", "test/Example.sol": b"z-out\n", "test/Unused.in": b"unused"}
+    archive = _zip(members)
 
     response = await client.post(
         _page(problem_id) + "/upload",
@@ -306,14 +313,21 @@ async def test_uploading_single_case_archives_applies_immediately(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("layout", ["legacy", "aliases", "tests"])
 async def test_replacing_all_cases_applies_immediately(
     client: AsyncClient,
     session: AsyncSession,
     upcoming_contest: Contest,  # noqa: F811
+    layout: str,
 ) -> None:
     problem = await _make_problem(session, upcoming_contest)
     problem_id = problem.id
-    archive = _zip({"001.in": b"only-in\n", "001.out": b"only-out\n"})
+    members = {"001.in": b"only-in\n", "001.out": b"only-out\n"}
+    if layout == "aliases":
+        members = {"input/Example": b"only-in\n", "solution/Example": b"only-out\n"}
+    elif layout == "tests":
+        members = {"tests/Example.in": b"only-in\n", "tests/Example.sol": b"only-out\n"}
+    archive = _zip(members)
 
     response = await client.post(
         _page(problem_id) + "/bulk",
@@ -326,10 +340,16 @@ async def test_replacing_all_cases_applies_immediately(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "archive",
+    [b"not a zip", _zip({"A.in": b"a", "A.out": b"b", "A.sol": b"c"})],
+    ids=["invalid-zip", "ambiguous-stream"],
+)
 async def test_an_unreadable_archive_changes_nothing(
     client: AsyncClient,
     session: AsyncSession,
     upcoming_contest: Contest,  # noqa: F811
+    archive: bytes,
 ) -> None:
     problem = await _make_problem(session, upcoming_contest)
     problem_id = problem.id
@@ -337,7 +357,7 @@ async def test_an_unreadable_archive_changes_nothing(
 
     response = await client.post(
         _page(problem_id) + "/bulk",
-        files={"tc_bulk_zip": ("all.zip", b"not a zip", "application/zip")},
+        files={"tc_bulk_zip": ("all.zip", archive, "application/zip")},
     )
 
     assert response.status_code == 303
@@ -355,7 +375,7 @@ async def test_replace_all_warns_from_the_final_output_sizes(
     problem = await _make_problem(session, upcoming_contest)
     problem.output_limit_in_bytes = len(b"new-output\n")
     await session.commit()
-    archive = _zip({"001.in": b"new-input\n", "001.out": b"new-output\n"})
+    archive = _zip({"test/Named.in": b"new-input\n", "test/Named.out": b"new-output\n", "test/Unused.in": b"unused"})
 
     response = await client.post(
         _page(problem.id) + "/bulk",
@@ -365,6 +385,7 @@ async def test_replace_all_warns_from_the_final_output_sizes(
 
     assert response.status_code == 303
     assert "may receive OLE" in rendered.text
+    assert "Files without matching output" in rendered.text
 
 
 @pytest.mark.asyncio
@@ -421,18 +442,30 @@ async def test_deleting_a_case_renumbers_the_survivors(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("layout", ["legacy", "aliases", "tests"])
+@pytest.mark.parametrize("retained_route", [False, True])
 async def test_replacing_one_case_keeps_the_others(
     client: AsyncClient,
     session: AsyncSession,
     upcoming_contest: Contest,  # noqa: F811
+    layout: str,
+    retained_route: bool,
 ) -> None:
     problem = await _make_problem(session, upcoming_contest)
     problem_id = problem.id
     second = (await _cases(session, problem_id))[1]
-    archive = _zip({"input.txt": b"new-in\n", "output.txt": b"new-out\n"})
+    members = {"input.txt": b"new-in\n", "output.txt": b"new-out\n"}
+    if layout == "aliases":
+        members = {"input/Example": b"new-in\n", "solution/Example": b"new-out\n"}
+    elif layout == "tests":
+        members = {"test/Example.in": b"new-in\n", "test/Example.sol": b"new-out\n", "test/Unused.in": b"unused"}
+    archive = _zip(members)
 
+    url = _page(problem_id) + f"/{second.id}/replace"
+    if retained_route:
+        url = url.replace("/judgment/test-cases/", "/test-cases/")
     response = await client.post(
-        _page(problem_id) + f"/{second.id}/replace",
+        url,
         files={"zip_file": ("case.zip", archive, "application/zip")},
     )
 

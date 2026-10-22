@@ -443,7 +443,6 @@ class _CustomValidatorMixin(_ArenaSolverMixin):
                 notification_kind=ArenaNotificationKind.CUSTOM_VALIDATOR_DISABLED,
                 title="Custom validator disabled",
                 message=owner_message,
-                target_url=f"/admin/problems/{problem_id}/edit",
                 source_ref=f"custom-validator-disabled:{problem_id}",
                 context={"problem_id": problem_id, "judgment_id": triggering_judgment_id},
             )

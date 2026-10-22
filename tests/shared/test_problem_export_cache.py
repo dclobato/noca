@@ -27,6 +27,7 @@ from shared.services.problem_export_cache import (
     ensure_cached_export,
     export_cache_dir,
 )
+from shared.services.problem_package.constants import FORMAT_VERSION
 
 PROBLEM_ID = "11111111-2222-3333-4444-555555555555"
 
@@ -278,3 +279,21 @@ async def test_discard_removes_both_files_and_is_idempotent(tmp_path: Path) -> N
     assert not _sidecar(cache_dir).exists()
     await discard_cached_export(cache_dir, PROBLEM_ID)
     await discard_cached_export(export_cache_dir(tmp_path / "never-used"), PROBLEM_ID)
+
+
+@pytest.mark.parametrize("version", [None, FORMAT_VERSION - 1])
+async def test_package_format_change_invalidates_export_cache(tmp_path: Path, version: int | None) -> None:
+    """A current problem generation does not make a pre-v5 archive current."""
+    calls: list[bytes] = []
+    cache_dir = export_cache_dir(tmp_path)
+    path = await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"old", calls))
+    payload = json.loads(_sidecar(cache_dir).read_text())
+    if version is None:
+        payload.pop("format_version")
+    else:
+        payload["format_version"] = version
+    _sidecar(cache_dir).write_text(json.dumps(payload), encoding="ascii")
+    rebuilt = await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"new", calls))
+    assert rebuilt == path
+    assert rebuilt.read_bytes() == b"new"
+    assert len(calls) == 2

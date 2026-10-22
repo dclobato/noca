@@ -94,8 +94,8 @@ async def _render_class_form(
     """Render the class create/edit form.
 
     When editing, ``nav_context`` carries the ``back_*`` state of the parent
-    list so that saving, cancelling and going back all land on the basic-data
-    tab of the class with that state intact.
+    list so that saving, cancelling and going back all land on the default
+    Students tab of the class with that state intact.
     """
     today = _today()
     detail = None
@@ -327,7 +327,7 @@ async def class_create(
     current_user: ArenaUser | None = Depends(get_current_arena_user),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Create a class and open its management page on the basic-data tab."""
+    """Create a class and open its management page on the Students tab."""
     user_or_redirect = require_user(request, current_user)
     if isinstance(user_or_redirect, RedirectResponse):
         return user_or_redirect
@@ -422,8 +422,8 @@ async def class_request_registration(
             message=(
                 f'{user_or_redirect.nome} has requested to join "{class_detail.name}". Review the pending request.'
             ),
-            target_url=members_url,
             source_ref=reg_request.id,
+            context={"class_id": class_id},
         )
         await session.commit()
     except (ArenaClassNotFoundError, ArenaClassValidationError) as exc:

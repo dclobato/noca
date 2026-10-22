@@ -16,25 +16,30 @@ Every badge names the submission that earned it. ``submission_id`` is
 awarding a claim with nothing behind it, and deleting a submission deletes the
 badges that named it.
 
-Two passes share one implementation:
+Two passes share the rule implementations:
 
 * The **full-reconcile** pass evaluates all history, so its result is the whole
-  desired ledger. Rows it does not name are revoked -- a badge whose criterion
-  stopped holding, or whose anchoring submission was rejudged off Accepted, goes
-  away -- and rows whose canonical submission moved are re-anchored in place,
-  keeping ``awarded_at`` while eligibility is uninterrupted.
+  desired ledger. It runs in batches of users (``arena_badge_reconcile``, #322).
+  Rows it does not name are revoked -- a badge whose criterion stopped holding,
+  or whose anchoring submission was rejudged off Accepted, goes away -- and rows
+  whose canonical submission moved are re-anchored in place, keeping
+  ``awarded_at`` while eligibility is uninterrupted.
 * The **incremental** pass is a performance optimization bounded by a watermark.
   It sees a subset of history, so it may only insert; revoking from a partial
   view would delete every badge it did not look at.
 
-Because the full pass owns correctness, every family is invoked on it even when
-the event batch is empty: an empty batch means an empty desired state, which is
-exactly the situation in which the last remaining badges must be revoked.
+Because the full pass owns correctness, it visits every user with a submission
+or a badge even when they have no event: an empty desired state for a user is
+exactly the situation in which their last remaining badges must be revoked.
 
-Data access lives in ``arena_badge_data``, the writes in
-``arena_badge_writer``, the aggregate rules (streaks, problem counts,
-FULL_CLEAR) in ``arena_badge_rules``, and the dynamic rules in
-``arena_badge_rules_cleancode`` and ``arena_badge_rules_rock_cracker``. See
+Data access lives in ``arena_badge_data``, the writes in ``arena_badge_writer``,
+the per-submission rules in ``arena_badge_rules_per_ac``, the aggregate rules
+(streaks, FULL_CLEAR) in ``arena_badge_rules``, and ROCK_CRACKER in
+``arena_badge_rules_rock_cracker``. On a full pass the population badges -- FIRST_SOLVER,
+FIRST_TO_HAND_IN, ALMOST_LATE, CLEAN_CODE, ROCK_CRACKER, LONE_WOLF, FLAWLESS,
+FULL_CLEAR, EXPLORER and FULL_HOUSE -- are derived in SQL by ``arena_badge_population``
+instead (#322); the incremental pass keeps the Python rules, and CLEAN_CODE, which
+ranks a whole solver population, runs on the full pass only. See
 ``docs/ARENA_BADGES.md``, ``docs/SHARED_SERVICES.md`` and
 ``docs/ARCHITECTURE_RATING.md`` for the model.
 """
@@ -44,41 +49,28 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 
-import pytz
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.enumerations import ArenaBadge, Verdict
 from shared.services.arena_badge_data import (
     AcEvent,
     NonAcEvent,
-    PairHistory,
     as_utc,
     fetch_ac_events,
     fetch_recent_non_ac_submissions,
-    load_pair_history,
     load_state_for_update,
     save_state,
-    timezone_name,
 )
-from shared.services.arena_badge_rules import award_full_clear, award_problem_counts, award_streaks
-from shared.services.arena_badge_rules_catalogue import (
-    award_first_solver,
-    award_languages,
-)
-from shared.services.arena_badge_rules_cleancode import reconcile_clean_code
+from shared.services.arena_badge_reconcile import per_user_badges, reconcile_full_pass
+from shared.services.arena_badge_rules import award_full_clear
+from shared.services.arena_badge_rules_catalogue import award_first_solver
+from shared.services.arena_badge_rules_per_ac import PerAcAccumulator, per_ac_awards
 from shared.services.arena_badge_rules_rock_cracker import reconcile_rock_cracker
-from shared.services.arena_badge_rules_sequences import award_this_is_the_way, lococoder_awards
 from shared.services.arena_badge_rules_sets import award_almost_late, award_first_to_hand_in
 from shared.services.arena_badge_writer import BadgeAwards, apply_badge_awards
 
-__all__ = ["compute_badge_awards"]
+__all__ = ["PerAcAccumulator", "compute_badge_awards", "per_ac_awards"]
 
 _LOGGER = logging.getLogger(__name__)
-
-_NEVER_GIVE_UP_WA = 5
-_NIGHT_START_HOUR = 0
-_NIGHT_END_HOUR = 5  # exclusive
-_WEEKEND_WEEKDAYS = (5, 6)  # Saturday, Sunday
 
 
 async def compute_badge_awards(
@@ -117,10 +109,15 @@ async def compute_badge_awards(
             last_reconciled is None or (now - as_utc(last_reconciled)).total_seconds() >= reconcile_interval_seconds
         )
 
-    events = await fetch_ac_events(session, full_reconcile, watermark, lookback_seconds)
-    non_ac_events = await fetch_recent_non_ac_submissions(session, full_reconcile, watermark, lookback_seconds)
-    desired = await _desired_badges(session, events, non_ac_events, now=now, full_reconcile=full_reconcile)
-    counts = await apply_badge_awards(session, desired, full_reconcile=full_reconcile)
+    if full_reconcile:
+        result = await reconcile_full_pass(session, now=now)
+        counts, batch_max = result.counts, result.last_finished_at
+    else:
+        events = await fetch_ac_events(session, False, watermark, lookback_seconds)
+        non_ac_events = await fetch_recent_non_ac_submissions(session, False, watermark, lookback_seconds)
+        desired = await _incremental_badges(session, events, non_ac_events, now=now)
+        counts = await apply_badge_awards(session, desired, full_reconcile=False)
+        batch_max = max([e.finished_at for e in events] + [e.finished_at for e in non_ac_events], default=None)
     _LOGGER.info(
         "Badge %s pass: %d awarded, %d re-anchored, %d revoked",
         "full-reconcile" if full_reconcile else "incremental",
@@ -129,105 +126,34 @@ async def compute_badge_awards(
         counts.revoked,
     )
 
-    batch_max = max(
-        [e.finished_at for e in events] + [e.finished_at for e in non_ac_events],
-        default=None,
-    )
     candidates = [ts for ts in (watermark, batch_max) if ts is not None]
     await save_state(session, now, max(candidates) if candidates else None, full_reconcile)
     return counts.inserted
 
 
-async def _desired_badges(
+async def _incremental_badges(
     session: AsyncSession,
     events: list[AcEvent],
     non_ac_events: list[NonAcEvent],
     *,
     now: datetime,
-    full_reconcile: bool,
 ) -> BadgeAwards:
-    """Ask every rule family which badges its events currently earn.
+    """Ask every rule family which badges the incremental batch currently earns.
 
-    On a full pass the families run even with nothing in the batch: an empty
-    corpus earns no badges, and saying so is how the last stale rows are revoked.
-    An incremental pass with nothing to look at can skip the families that would
-    only re-derive what they already hold.
+    The batch is a subset of history, so the result may only be inserted. The
+    population rules run in Python over the touched users and problems; the full
+    pass derives them in SQL instead (``arena_badge_reconcile``). CLEAN_CODE
+    ranks a whole solver population and so runs on the full pass only.
 
     The families own disjoint badges, so their results merge without collision.
     """
-    desired: BadgeAwards = {}
-    if events or full_reconcile:
-        history = await load_pair_history(session, events)
-        desired |= per_ac_awards(events, history)
+    desired = await per_user_badges(session, events, non_ac_events, with_population=True)
+    if events:
         desired |= await award_full_clear(session, events)
-        desired |= await award_streaks(session, events)
-        desired |= await award_problem_counts(session, events)
-        desired |= await award_languages(session, events)
         desired |= await award_first_solver(session, events)
         desired |= await award_first_to_hand_in(session, events)
-        desired |= await award_almost_late(session, events, now=now, full_reconcile=full_reconcile)
-        desired |= await award_this_is_the_way(session, events)
-    if non_ac_events or full_reconcile:
-        desired |= lococoder_awards(non_ac_events)
+        desired |= await award_almost_late(session, events, now=now, full_reconcile=False)
     affected_problem_ids = {event.problem_id for event in events}
     affected_problem_ids.update(event.problem_id for event in non_ac_events)
-    desired |= await reconcile_rock_cracker(
-        session,
-        full_reconcile=full_reconcile,
-        affected_problem_ids=affected_problem_ids,
-    )
-    if full_reconcile:
-        # CLEAN_CODE ranks each problem's whole solver population, so it runs only
-        # here, where the pass has loaded all of it. See
-        # shared/services/arena_badge_rules_cleancode.py.
-        desired |= await reconcile_clean_code(session)
+    desired |= await reconcile_rock_cracker(session, full_reconcile=False, affected_problem_ids=affected_problem_ids)
     return desired
-
-
-def per_ac_awards(events: list[AcEvent], history: PairHistory) -> BadgeAwards:
-    """Derive the per-submission badges for every event in chronological order.
-
-    Events arrive in chronological order, so the first grant of a badge is the
-    earliest qualifying AC -- which is the submission the badge is anchored to.
-    Every event is walked, holder or not: on a full pass the result is the
-    complete desired state for these badges, and a user skipped because they
-    already hold one would read as no longer earning it.
-    """
-    awards: BadgeAwards = {}
-
-    def grant(user_id: str, badge: ArenaBadge, submission_id: str) -> None:
-        awards.setdefault((user_id, badge), submission_id)
-
-    for event in events:
-        tz = pytz.timezone(timezone_name(event))
-        local = as_utc(event.created_at).astimezone(tz)
-        grant(event.user_id, ArenaBadge.HELLO_WORLD, event.submission_id)
-        if _NIGHT_START_HOUR <= local.hour < _NIGHT_END_HOUR:
-            grant(event.user_id, ArenaBadge.NIGHT_WORKER, event.submission_id)
-        if local.weekday() in _WEEKEND_WEEKDAYS:
-            grant(event.user_id, ArenaBadge.WEEKEND_WORKER, event.submission_id)
-
-        prior = _submissions_before(history.get((event.user_id, event.problem_id), []), event)
-        if not prior:
-            grant(event.user_id, ArenaBadge.ONE_SHOT, event.submission_id)
-        if sum(1 for _, _, v in prior if v == Verdict.WA.value) >= _NEVER_GIVE_UP_WA:
-            grant(event.user_id, ArenaBadge.NEVER_GIVE_UP, event.submission_id)
-        if any(v in (Verdict.TLE.value, Verdict.MLE.value) for _, _, v in prior):
-            grant(event.user_id, ArenaBadge.BIT_SCRUBBER, event.submission_id)
-        if prior and prior[-1][2] == Verdict.RE.value:
-            grant(event.user_id, ArenaBadge.BUG_KILLER, event.submission_id)
-        if prior and prior[-1][2] == Verdict.PE.value:
-            grant(event.user_id, ArenaBadge.TRIMMER, event.submission_id)
-    return awards
-
-
-def _submissions_before(
-    pair_history: list[tuple[datetime, str, str | None]], event: AcEvent
-) -> list[tuple[datetime, str, str | None]]:
-    """Return the user's submissions for the problem strictly before this AC.
-
-    Ordering is canonical ``(created_at, id)`` so equal timestamps are
-    deterministic and match the batch order.
-    """
-    key = (as_utc(event.created_at), event.submission_id)
-    return [row for row in pair_history if (as_utc(row[0]), row[1]) < key]

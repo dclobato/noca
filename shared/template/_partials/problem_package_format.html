@@ -27,7 +27,7 @@
 {# Field rows: (name, type, required, domains). `domains` is "all", "arena" or "contest".
    Every key is parsed and exported by both domains; "arena"/"contest" marks
    which side actually *stores* it. Adding a package field means adding one row here. #}
-{% set package_fields = [("format_version", "integer (1, 2, 3 or 4; exports write 4)", false, "all"), ("validator_type", "\"standard\" or \"interactive\" (required in versions 2–4)", false, "all"), ("title", "string (maximum 256 characters)", true, "all"), ("author", "string (maximum 256 characters) or null", false, "all"), ("notes", "string (maximum 512 characters) or null", false, "all"), ("editorial", "object or null — see below", false, "all"), ("time_limit_ms", "integer ≥ 1 (default 1000)", false, "all"), ("memory_limit_kb", "integer ≥ 1 (default 262144)", false, "all"), ("pids_limit", "integer ≥ 1 (default 64)", false, "all"), ("output_limit_in_bytes", "integer ≥ 1 (default 65536, never null)", false, "all"), ("categories", "array of strings", false, "all"), ("sample_testcases", "array of ascending ordinals", false, "all"), ("image", "filename string or null", false, "all"), ("image_caption", "string (maximum 512 characters) or null", false, "all"), ("custom_validator", "object or null — see below", false, "all"), ("sha256", "object — see below", false, "all"), ("source", "string (maximum 256 characters) or null", false, "arena"), ("hide_author_show_source", "boolean", false, "arena"), ("license", "string (maximum 256 characters) or null", false, "arena"), ("statement_language", "\"pt\", \"en\", \"es\" or null", false, "arena"), ("expected_difficulty", "integer 1–100 or null", false, "arena"), ("collection", "collection slug string or null (added in version 4)", false, "arena"), ("color", "hex string e.g. #ff0000, or null", false, "contest"), ("language_limits", "object — see below", false, "contest")] %}
+{% set package_fields = [("format_version", "integer (1, 2, 3, 4 or 5; exports write 5)", false, "all"), ("validator_type", "\"standard\" or \"interactive\" (required in versions 2–5)", false, "all"), ("title", "string (maximum 256 characters)", true, "all"), ("author", "string (maximum 256 characters) or null", false, "all"), ("notes", "string (maximum 512 characters) or null", false, "all"), ("editorial", "object or null — see below", false, "all"), ("time_limit_ms", "integer ≥ 1 (default 1000)", false, "all"), ("memory_limit_kb", "integer ≥ 1 (default 262144)", false, "all"), ("pids_limit", "integer ≥ 1 (default 64)", false, "all"), ("output_limit_in_bytes", "integer ≥ 1 (default 65536, never null)", false, "all"), ("categories", "array of strings", false, "all"), ("sample_testcases", "array of ascending ordinals", false, "all"), ("image", "filename string or null", false, "all"), ("image_caption", "string (maximum 512 characters) or null", false, "all"), ("custom_validator", "object or null — see below", false, "all"), ("sha256", "object — see below", false, "all"), ("source", "string (maximum 256 characters) or null", false, "arena"), ("hide_author_show_source", "boolean", false, "arena"), ("license", "string (maximum 256 characters) or null", false, "arena"), ("statement_language", "\"pt\", \"en\", \"es\" or null", false, "arena"), ("expected_difficulty", "integer 1–100 or null", false, "arena"), ("collection", "collection slug string or null (added in version 4)", false, "arena"), ("color", "hex string e.g. #ff0000, or null", false, "contest"), ("language_limits", "object — see below", false, "contest")] %}
 {% if package_sample_url %}
 <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
 <a href="{{ package_sample_url }}" class="btn btn-outline-primary btn-sm">Download sample package</a>
@@ -47,14 +47,14 @@
 │   ├── 001.interaction
 │   └── 001.explain      (optional)
 ├── in/
-│   ├── 001.in
-│   └── 002.in
+│   ├── 0001.in
+│   └── 0002.in
 ├── out/
-│   ├── 001.out          (or 001.sol)
-│   └── 002.out          (or 002.sol)
+│   ├── 0001.out          (or 0001.sol / 0001.ans)
+│   └── 0002.out          (or 0002.sol / 0002.ans)
 └── explanation/         (optional)
-    ├── 001.txt
-    └── 002.txt</pre>
+    ├── 0001.txt
+    └── 0002.txt</pre>
 {% else %}
 <pre class="{{ pre_class }}">/
 ├── problem.json                    ← required
@@ -67,19 +67,24 @@
 │   ├── 001.interaction
 │   └── 001.explain                 (optional)
 ├── in/
-│   ├── 001.in
-│   └── 002.in
+│   ├── 0001.in
+│   └── 0002.in
 ├── out/
-│   ├── 001.out                     (or 001.sol)
-│   └── 002.out                     (or 002.sol)
+│   ├── 0001.out                     (or 0001.sol / 0001.ans)
+│   └── 0002.out                     (or 0002.sol / 0002.ans)
 └── explanation/                    (optional)
-    ├── 001.txt
-    └── 002.txt</pre>
+    ├── 0001.txt
+    └── 0002.txt</pre>
 {% endif %}
 <p class="text-muted small mb-3">
-A flat test-case layout (<code>001.in</code> / <code>001.out</code> or
-<code>001.sol</code> at the package root) is also accepted, but a package must not
-<strong>mix</strong> the flat and directory layouts — they share one ordinal space.
+V5 accepts arbitrary paired names in <code>in/</code> or <code>input/</code>
+and <code>out/</code>, <code>output/</code>, <code>sol/</code>, or
+<code>solution/</code>. Flat <code>A.in</code> / <code>A.out</code>,
+<code>A.sol</code>, or <code>A.ans</code> files are accepted at the root and directly inside
+<code>test/</code> or <code>tests/</code>. Root-level numeric layouts remain
+supported. Do not mix flat and separate-directory layouts. Only direct children
+are recognized. Duplicate stream candidates fail rather than selecting a file.
+Exports use <code>in/0001.in</code> and <code>out/0001.out</code> with four-digit minimum padding.
 </p>
 <h3 class="h6 text-uppercase text-muted mb-2">Package profiles</h3>
 <ul class="small mb-3">
@@ -138,7 +143,11 @@ the other module without a field silently disappearing.
 The ordinals — in the package's own numbering, strictly ascending — that become
 <strong>public</strong> test cases. Everything else is secret. Explanations are shown next to
 public cases, so a package that names none shows contestants no worked examples. It must be
-empty for an interactive problem.
+empty for an interactive problem. References identify numeric source keys before
+renumbering, never final positions. Named cases cannot be selected. A missing
+sample reference fails the entire import; a numeric reference ambiguous between
+mixed keys such as <code>001</code> and <code>1</code> also fails. Explanations
+keep numeric source references; orphan explanations produce warnings.
 </p>
 <pre class="{{ pre_class }}">"sample_testcases": [1, 3]</pre>
 <h3 class="h6 text-uppercase text-muted mb-2">
@@ -208,7 +217,7 @@ empty for an interactive problem.
 {% endif %}
 <h3 class="h6 text-uppercase text-muted mb-2">Format version and validation strategy</h3>
 <p class="text-muted small mb-2">
-    Exports write <code>format_version: 4</code>. Versions 1, 2 and 3 still import; any other value
+    Exports write <code>format_version: 5</code>. Versions 1, 2, 3 and 4 still import; any other value
     is refused before the rest of the package is read.
 </p>
 <ul class="small mb-3">
@@ -216,6 +225,15 @@ empty for an interactive problem.
         <strong>Version 4 adds <code>collection</code>.</strong> The slug of the single Arena
         collection the problem is filed under. Earlier versions do not carry the key, which reads as
         unfiled.
+    </li>
+    <li>
+        <strong>Version 5 relaxes test-case naming.</strong> Numeric keys sort first by
+        value, then named keys by NFC-normalized, casefolded code-point order:
+        <code>1, 2, 10, teste1, teste10, teste2</code>. Numeric-only archives keep
+        leading-zero equivalence; mixed archives pair literal normalized keys.
+        Samples and explanations follow source identities before local numbering.
+        Exports use four-digit minimum padding; stored files and contest backups
+        retain three-digit minimum padding. Versions 1–4 keep legacy rules.
     </li>
     <li>
         <strong>Version 3 makes per-language time limits per run.</strong>
@@ -235,7 +253,7 @@ empty for an interactive problem.
         <code>validator_type</code> key in a version-1 package is ignored.
     </li>
     <li>
-        <strong>Versions 2 to 4 must be self-consistent.</strong> <code>"standard"</code> requires
+        <strong>Versions 2 to 5 must be self-consistent.</strong> <code>"standard"</code> requires
         <code>"custom_validator": null</code> and no <code>validator/</code> members;
         <code>"interactive"</code> requires a <code>custom_validator</code>. A package that
         contradicts itself is refused before anything is stored.
@@ -276,6 +294,12 @@ empty for an interactive problem.
     </li>
     <li>Full exports of an interactive problem include the validator source; public bundles never do.</li>
 </ul>
+<h3 class="h6 text-uppercase text-muted mb-2">ZIP upload limits</h3>
+<p class="text-muted small mb-3">
+    {% include "_partials/testcase_zip_limits.html" %}
+    These ceilings apply to full packages, bulk test-case uploads, and single-case replacement.
+    The 10 KB inline editing gate is separate.
+</p>
 <h3 class="h6 text-uppercase text-muted mb-2">Validation rules</h3>
 <ul class="small mb-0">
     {% if is_arena %}
@@ -293,8 +317,10 @@ empty for an interactive problem.
         </li>
     {% endif %}
     <li>
-        At least one test case is required (ordinals 1–1000, up to 1000 cases), and both files must be
-        present for each ordinal unless the problem is interactive.
+        At least one usable case is required, up to 1000 retained cases. Source numeric
+        keys above 1000 are valid in v5. Unmatched or misplaced files produce warnings;
+        no usable cases fails. Single-case replacement accepts exactly one usable case,
+        with warnings for unmatched files. Legacy input.txt/output.txt downloads remain supported.
     </li>
     <li>
         Test-case content must be valid UTF-8 — binary test cases are refused. Windows line endings are

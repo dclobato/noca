@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -14,7 +14,8 @@ their own domain updates.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -27,6 +28,25 @@ from shared.db_schema.arena.arena_notifications import arena_notifications
 from shared.enumerations import ArenaNotificationKind
 
 DEFAULT_NOTIFICATION_LIMIT = 20
+_INSERT_CHUNK = 1000
+
+
+@dataclass(frozen=True)
+class ArenaNotificationDraft:
+    """Producer-supplied content for a durable notification, before insertion.
+
+    Leave ``target_url`` unset: the Arena derives each kind's destination from
+    ``context`` at display time (``arena/services/notification_links.py``). The
+    field remains only for legacy rows and the generic ``OTHER`` kind.
+    """
+
+    user_id: str
+    notification_kind: ArenaNotificationKind
+    title: str
+    message: str
+    target_url: str | None = None
+    source_ref: str | None = None
+    context: Mapping[str, Any] | None = None
 
 
 def _utcnow() -> datetime:
@@ -41,12 +61,12 @@ def _dialect_name(executor: Any) -> str:
     return cast(str, bind.dialect.name)
 
 
-def _insert_statement(executor: Any, values: dict[str, Any]) -> Any:
+def _insert_statement(executor: Any, values: list[dict[str, Any]]) -> Any:
     dialect_name = _dialect_name(executor)
     if dialect_name == "postgresql":
         return (
             postgresql_insert(arena_notifications)
-            .values(**values)
+            .values(values)
             .on_conflict_do_nothing(
                 index_elements=[
                     arena_notifications.c.user_id,
@@ -58,7 +78,7 @@ def _insert_statement(executor: Any, values: dict[str, Any]) -> Any:
     if dialect_name == "sqlite":
         return (
             sqlite_insert(arena_notifications)
-            .values(**values)
+            .values(values)
             .on_conflict_do_nothing(
                 index_elements=[
                     arena_notifications.c.user_id,
@@ -67,7 +87,41 @@ def _insert_statement(executor: Any, values: dict[str, Any]) -> Any:
                 ]
             )
         )
-    return arena_notifications.insert().values(**values)
+    return arena_notifications.insert().values(values)
+
+
+async def create_arena_notifications(executor: Any, drafts: Sequence[ArenaNotificationDraft]) -> list[str]:
+    """Insert notifications in bounded batches without committing.
+
+    Args:
+        executor: Async SQLAlchemy session or connection.
+        drafts: Producer-owned messages and idempotency references.
+
+    Returns:
+        Attempted notification ids, including inserts ignored on conflict,
+        matching the single-notification helper's return contract.
+    """
+    ids: list[str] = []
+    for start in range(0, len(drafts), _INSERT_CHUNK):
+        rows = []
+        for draft in drafts[start : start + _INSERT_CHUNK]:
+            notification_id = str(uuid.uuid4())
+            ids.append(notification_id)
+            rows.append(
+                {
+                    "id": notification_id,
+                    "user_id": draft.user_id,
+                    "notification_kind": draft.notification_kind.value,
+                    "title": draft.title,
+                    "message": draft.message,
+                    "target_url": draft.target_url,
+                    "source_ref": draft.source_ref,
+                    "context": dict(draft.context) if draft.context is not None else None,
+                    "created_at": _utcnow(),
+                }
+            )
+        await executor.execute(_insert_statement(executor, rows))
+    return ids
 
 
 async def create_arena_notification(
@@ -89,9 +143,12 @@ async def create_arena_notification(
         notification_kind: Notification category.
         title: Short display title.
         message: Human-readable body text.
-        target_url: Optional destination URL. Use ``None`` until a real target exists.
+        target_url: Obsolete for typed producers; leave it ``None``. The Arena derives
+            the destination from ``notification_kind`` and ``context``. Kept for the
+            generic ``OTHER`` kind and as the fallback of legacy rows.
         source_ref: Optional producer-owned idempotency key.
-        context: Optional small JSON payload for future clients.
+        context: Small JSON payload. Must carry the keys the kind's destination
+            needs (see ``docs/SHARED_SERVICES.md``), such as ``submission_id``.
 
     Returns:
         str: The generated notification id. If an idempotent insert is ignored,
@@ -100,20 +157,21 @@ async def create_arena_notification(
     Notes:
         The caller owns the transaction and must commit or roll back.
     """
-    notification_id = str(uuid.uuid4())
-    values = {
-        "id": notification_id,
-        "user_id": user_id,
-        "notification_kind": notification_kind.value,
-        "title": title,
-        "message": message,
-        "target_url": target_url,
-        "source_ref": source_ref,
-        "context": dict(context) if context is not None else None,
-        "created_at": _utcnow(),
-    }
-    await executor.execute(_insert_statement(executor, values))
-    return notification_id
+    ids = await create_arena_notifications(
+        executor,
+        [
+            ArenaNotificationDraft(
+                user_id=user_id,
+                notification_kind=notification_kind,
+                title=title,
+                message=message,
+                target_url=target_url,
+                source_ref=source_ref,
+                context=context,
+            )
+        ],
+    )
+    return ids[0]
 
 
 async def count_unread_arena_notifications(executor: Any, *, user_id: str) -> int:

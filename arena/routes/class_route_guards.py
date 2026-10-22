@@ -60,7 +60,7 @@ def is_manager(user: ArenaUser) -> bool:
 
 
 #: Tabs of the class management page, in display order. The first is the default.
-MANAGE_TABS: tuple[str, ...] = ("details", "board", "students", "problem-sets")
+MANAGE_TABS: tuple[str, ...] = ("students", "problem-sets", "board")
 
 #: Default ``(sort, direction)`` of each paginated tab list. A value equal to its
 #: default is left out of generated URLs.
@@ -182,7 +182,7 @@ def class_manage_url(
     request: Request,
     *,
     class_id: str,
-    tab: str = "details",
+    tab: str = "students",
     context: ClassNavContext | None = None,
     fragment: str = "",
 ) -> str:

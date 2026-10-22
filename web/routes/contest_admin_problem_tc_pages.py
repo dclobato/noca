@@ -45,6 +45,19 @@ async def edit_test_case_form(
     tc_id: str,
     ctx: ContestAdminContext = Depends(get_contest_admin_context),
 ) -> HTMLResponse:
+    return await render_test_case_form(request, problem_id, tc_id, ctx)
+
+
+async def render_test_case_form(
+    request: Request,
+    problem_id: str,
+    tc_id: str,
+    ctx: ContestAdminContext,
+    *,
+    submitted: dict[str, str | bool] | None = None,
+    errors: list[str] | None = None,
+) -> HTMLResponse:
+    """Render the existing case or echo a rejected form without changing it."""
     templates = request.app.state.templates
     problem = await get_problem_in_contest(ctx.session, ctx.contest, problem_id)
     if problem is None:
@@ -65,7 +78,7 @@ async def edit_test_case_form(
 
     tc_in = ""
     tc_out = ""
-    if not offline:
+    if submitted is None and not offline:
         tc_in, tc_out = await anyio.to_thread.run_sync(_read_testcase_full_for(problem.id, tc.ordinal, testcase_dir))
     return _html(
         templates.TemplateResponse(
@@ -90,13 +103,15 @@ async def edit_test_case_form(
                         "replace_test_case", slug=ctx.contest.login_slug, problem_id=problem.id, tc_id=tc.id
                     )
                 ),
-                "form_data": {
+                "form_data": submitted
+                if submitted is not None
+                else {
                     "tc_in": tc_in,
                     "tc_out": tc_out,
                     "is_sample": tc.is_sample,
                     "explanation": tc.explanation or "",
                 },
-                "errors": [],
+                "errors": errors or [],
                 "is_edit_allowed": _is_edit_allowed(ctx.contest),
                 "back_url": editor_url(
                     request.url_for(
@@ -107,6 +122,7 @@ async def edit_test_case_form(
                     anchor=f"tc-{tc.id}",
                 ),
             },
+            status_code=422 if errors else 200,
         )
     )
 

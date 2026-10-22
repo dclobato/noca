@@ -192,7 +192,9 @@ var ArenaSimilarityReport = (function () {
                     : "same registration time";
             var label = "#" + meta.arena_number;
             var link = make("a", "arena-sim-score");
-            link.setAttribute("href", ev.url);
+            link.setAttribute("href", Matrix.pairUrl(
+                payload.reading.pair_url_template, ev.problem_id, edge.low, edge.high
+            ));
             link.setAttribute("title", label + ": " + meta.title + " \u00b7 " + order);
             link.appendChild(make("span", "arena-sim-score-problem", label));
             link.appendChild(make("span", "arena-sim-score-value", Matrix.formatScore(ev.score)));
@@ -322,6 +324,8 @@ var ArenaSimilarityReport = (function () {
                 wrap.appendChild(Matrix.buildProblemMatrix(doc, {
                     participants: reading.participants,
                     cells: item.cells,
+                    problemId: item.problem_id,
+                    pairUrlTemplate: reading.pair_url_template,
                     medianScore: item.median_score,
                     caption: "Similarity of each pair of students on " + problemLabel(info[problem.problem_id]),
                 }));

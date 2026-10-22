@@ -50,6 +50,7 @@ from shared.enumerations import (
     ProblemValidatorType,
     Verdict,
 )
+from tests.notification_contract import assert_notification_contract
 
 
 async def test_get_arena_submission_for_judging_happy_path(engine, session: AsyncSession) -> None:
@@ -331,7 +332,7 @@ async def test_arena_judgment_done_records_first_solver_stats(engine, session: A
         assert len(notifications) == 1
         notification = notifications[0]
         assert notification.notification_kind == "SUBMISSION_JUDGED"
-        assert notification.target_url == f"/submissions/{accepted_submission.id}"
+        assert_notification_contract(notification, submission_id=accepted_submission.id)
         assert notification.message == (
             "Your submission for problem 1 - Arena Solve Problem was judged. View the result."
         )
@@ -620,3 +621,4 @@ async def test_arena_validator_crash_containment_is_idempotent(engine, session: 
     assert validator is not None and validator.active_state == CustomValidatorActiveState.RUNTIME_FAILED
     assert all(judgment.status == JudgmentStatus.FAILED.value for judgment in queued_judgments)
     assert len(notifications) == 1
+    assert_notification_contract(notifications[0], problem_id=problem.id)

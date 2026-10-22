@@ -4,13 +4,14 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""Aggregate badge rules: streaks, problem counts, and FULL_CLEAR.
+"""Aggregate badge rules: streaks and FULL_CLEAR.
 
 These rules need per-problem or per-user aggregates rather than a single
 submission's history, so they live apart from the per-submission evaluator in
 ``arena_badges``. Data access helpers come from ``arena_badge_data``. The
-dynamic rules live in ``arena_badge_rules_cleancode`` and
-``arena_badge_rules_rock_cracker``.
+dynamic ROCK_CRACKER rule lives in ``arena_badge_rules_rock_cracker``, and on a full
+pass FULL_CLEAR and the other population badges are derived in SQL by
+``arena_badge_population``.
 
 An aggregate badge is earned by a *set* of submissions crossing a threshold, so
 "the submission that awarded it" is a convention rather than a fact. The
@@ -28,6 +29,7 @@ a state these rules can produce.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Collection, Iterable, Mapping
 from datetime import date, datetime, timedelta
 
 import pytz
@@ -46,6 +48,7 @@ from shared.services.arena_badge_data import (
     as_utc,
     load_first_ac_submissions,
     timezone_name,
+    user_submissions,
 )
 from shared.services.arena_badge_writer import BadgeAwards
 from shared.services.arena_query_helpers import active_arena_judgment_subquery, active_class_members_subquery
@@ -54,13 +57,13 @@ _STRIKE_THRESHOLDS: tuple[tuple[int, ArenaBadge], ...] = (
     (3, ArenaBadge.STRIKE_3),
     (7, ArenaBadge.STRIKE_7),
     (30, ArenaBadge.STRIKE_30),
+    (100, ArenaBadge.STRIKE_100),
+    (365, ArenaBadge.STRIKE_365),
 )
-_PROBLEM_COUNT_THRESHOLDS: tuple[tuple[int, ArenaBadge], ...] = (
-    (10, ArenaBadge.PROBLEMS_10),
-    (25, ArenaBadge.PROBLEMS_25),
-    (100, ArenaBadge.PROBLEMS_100),
-    (500, ArenaBadge.PROBLEMS_500),
-)
+# Users per streak query and upsert: one bind parameter each in the query, and six
+# per row in the upsert (four streak values plus two column defaults), so a chunk of
+# 6,000 parameters stays far below asyncpg's 32,767.
+_STREAK_USER_CHUNK = 1000
 
 
 def consecutive_runs(days: list[date]) -> tuple[int, int]:
@@ -106,109 +109,132 @@ def streak_crossing_days(days: list[date], thresholds: tuple[int, ...]) -> dict[
     return crossings
 
 
-async def award_streaks(session: AsyncSession, events: list[AcEvent]) -> BadgeAwards:
-    """Recompute per-user solve streaks and derive the STRIKE badges they hold.
+class StreakRule:
+    """The solve-day streaks of one user, fed their Accepted rows one at a time.
 
-    Each badge is anchored to the user's earliest AC on the day their longest run
-    first reached that length: the submission that completed the streak. The
-    ``arena_user_ratings`` streak columns are upserted as a side effect, since the same
-    per-day walk produces both.
+    The state is the earliest ``(created_at, id)`` AC of each local solve-day;
+    ``ac_join`` may repeat a submission with tied judgments, and keeping the
+    minimum per day makes that harmless. Each STRIKE badge is anchored to the
+    user's earliest AC on the day their longest run first reached that length:
+    the submission that completed the streak.
     """
-    awards: BadgeAwards = {}
-    by_user: dict[str, AcEvent] = {e.user_id: e for e in events}
-    active = active_arena_judgment_subquery()
-    for user_id, sample in by_user.items():
-        tz = pytz.timezone(timezone_name(sample))
-        rows = (
-            await session.execute(
-                select(_submissions.c.created_at, _submissions.c.id)
-                .select_from(ac_join(active))
-                .where(_submissions.c.user_id == user_id)
-            )
-        ).all()
-        first_of_day: dict[date, tuple[datetime, str]] = {}
-        for created_at, submission_id in rows:
-            created = as_utc(created_at)
-            day = created.astimezone(tz).date()
-            if day not in first_of_day or (created, submission_id) < first_of_day[day]:
-                first_of_day[day] = (created, submission_id)
-        days = sorted(first_of_day)
+
+    def __init__(self, timezone: str) -> None:
+        """Start with no solve-days, reading days in ``timezone``."""
+        self._zone = pytz.timezone(timezone)
+        self._first_of_day: dict[date, tuple[datetime, str]] = {}
+
+    def feed(self, created_at: datetime, submission_id: str) -> None:
+        """Take one Accepted row."""
+        created = as_utc(created_at)
+        day = created.astimezone(self._zone).date()
+        if day not in self._first_of_day or (created, submission_id) < self._first_of_day[day]:
+            self._first_of_day[day] = (created, submission_id)
+
+    def result(self, user_id: str) -> tuple[dict[str, object] | None, BadgeAwards]:
+        """Return the user's streak columns (``None`` without a solve-day) and STRIKE badges."""
+        days = sorted(self._first_of_day)
         if not days:
-            continue
+            return None, {}
         current, longest = consecutive_runs(days)
-        is_sqlite = session.bind is not None and session.bind.dialect.name == "sqlite"
-        insert = sqlite_insert if is_sqlite else pg_insert
-        greatest = func.max if is_sqlite else func.greatest
-        await session.execute(
-            insert(_ratings)
-            .values(user_id=user_id, current_streak=current, last_ac_date=days[-1], longest_streak=longest)
-            .on_conflict_do_update(
-                index_elements=["user_id"],
-                set_={
-                    "current_streak": current,
-                    "last_ac_date": days[-1],
-                    "longest_streak": greatest(_ratings.c.longest_streak, longest),
-                },
-            )
-        )
+        row: dict[str, object] = {
+            "user_id": user_id,
+            "current_streak": current,
+            "last_ac_date": days[-1],
+            "longest_streak": longest,
+        }
         crossings = streak_crossing_days(days, tuple(threshold for threshold, _ in _STRIKE_THRESHOLDS))
+        awards: BadgeAwards = {}
         for threshold, badge in _STRIKE_THRESHOLDS:
             crossing_day = crossings.get(threshold)
             if longest < threshold or crossing_day is None:
                 continue
-            awards[(user_id, badge)] = first_of_day[crossing_day][1]
+            awards[(user_id, badge)] = self._first_of_day[crossing_day][1]
+        return row, awards
+
+
+async def award_streaks(session: AsyncSession, events: list[AcEvent]) -> BadgeAwards:
+    """Recompute per-user solve streaks and derive the STRIKE badges they hold.
+
+    The ``arena_user_ratings`` streak columns are upserted as a side effect, since
+    the same per-day walk produces both (:class:`StreakRule`).
+
+    The ACs of all event users come from one query per chunk of users, and the
+    streak columns go back in one multi-row upsert per chunk, rather than a query
+    and an upsert per user (#322). A user's days are read in their own timezone,
+    taken from their last event.
+    """
+    awards: BadgeAwards = {}
+    by_user: dict[str, AcEvent] = {e.user_id: e for e in events}
+    user_ids = sorted(by_user)
+    for start in range(0, len(user_ids), _STREAK_USER_CHUNK):
+        chunk = user_ids[start : start + _STREAK_USER_CHUNK]
+        rules = {user_id: StreakRule(timezone_name(by_user[user_id])) for user_id in chunk}
+        active = active_arena_judgment_subquery(user_submissions(chunk))
+        for user_id, created_at, submission_id in (
+            await session.execute(
+                select(_submissions.c.user_id, _submissions.c.created_at, _submissions.c.id)
+                .select_from(ac_join(active))
+                .where(_submissions.c.user_id.in_(chunk))
+            )
+        ).all():
+            rules[user_id].feed(created_at, submission_id)
+        streak_rows: list[dict[str, object]] = []
+        for user_id in chunk:
+            row, user_awards = rules[user_id].result(user_id)
+            if row is not None:
+                streak_rows.append(row)
+            awards |= user_awards
+        await upsert_streaks(session, streak_rows)
     return awards
 
 
-async def award_problem_counts(session: AsyncSession, events: list[AcEvent]) -> BadgeAwards:
-    """Derive the N-distinct-problems badges from the users' solved-problem counts.
+async def upsert_streaks(session: AsyncSession, rows: list[dict[str, object]]) -> None:
+    """Write the streak columns of ``rows``, never lowering ``longest_streak``.
 
-    Reads ``arena_problem_solvers`` (one row per ``(user_id, problem_id)``) in
-    solve order and returns every crossed threshold. Only users in the current
-    batch are counted: a user can cross a threshold only by a new AC, which
-    produces an event; the periodic full reconcile re-evaluates all AC history.
-
-    The rows are ordered rather than merely counted because each badge is
-    anchored to the submission that crossed its threshold: the user's first AC on
-    the Nth distinct problem they solved. ``arena_problem_solvers`` records only
-    ``solved_at``, so the anchoring submissions are resolved in one batch query.
-    A solver row whose ACs are all gone -- rejudged away, say -- resolves to no
-    anchor, and the threshold it would have crossed yields no badge.
+    One multi-row upsert per chunk of :data:`_STREAK_USER_CHUNK` users.
     """
-    user_ids = {e.user_id for e in events}
-    if not user_ids:
-        return {}
-    solved: dict[str, list[str]] = defaultdict(list)
-    for user_id, problem_id in (
+    is_sqlite = session.bind is not None and session.bind.dialect.name == "sqlite"
+    insert = sqlite_insert if is_sqlite else pg_insert
+    greatest = func.max if is_sqlite else func.greatest
+    for start in range(0, len(rows), _STREAK_USER_CHUNK):
+        statement = insert(_ratings).values(rows[start : start + _STREAK_USER_CHUNK])
         await session.execute(
-            select(arena_problem_solvers.c.user_id, arena_problem_solvers.c.problem_id)
-            .where(arena_problem_solvers.c.user_id.in_(user_ids))
-            .order_by(
-                arena_problem_solvers.c.user_id,
-                arena_problem_solvers.c.solved_at,
-                arena_problem_solvers.c.problem_id,
+            statement.on_conflict_do_update(
+                index_elements=["user_id"],
+                set_={
+                    "current_streak": statement.excluded.current_streak,
+                    "last_ac_date": statement.excluded.last_ac_date,
+                    "longest_streak": greatest(_ratings.c.longest_streak, statement.excluded.longest_streak),
+                },
             )
         )
-    ).all():
-        solved[user_id].append(problem_id)
 
-    crossing_pairs = {
-        (user_id, problems[threshold - 1])
-        for user_id, problems in solved.items()
-        for threshold, _ in _PROBLEM_COUNT_THRESHOLDS
-        if len(problems) >= threshold
-    }
-    anchors = await load_first_ac_submissions(session, crossing_pairs)
 
-    awards: BadgeAwards = {}
-    for user_id, problems in solved.items():
-        for threshold, badge in _PROBLEM_COUNT_THRESHOLDS:
-            if len(problems) < threshold:
-                continue
-            anchor = anchors.get((user_id, problems[threshold - 1]))
-            if anchor is not None:
-                awards[(user_id, badge)] = anchor
-    return awards
+def completing_problem(
+    set_ids: Iterable[str], set_problems: Mapping[str, Collection[str]], solved: Mapping[str, datetime]
+) -> str | None:
+    """Return the problem whose AC completed the user's earliest-completed set.
+
+    This is the single FULL_CLEAR completion selection, shared with FLAWLESS so
+    both badges anchor on the same problem. Among the sets the user has fully
+    solved -- non-empty, every problem in ``solved`` -- it picks the one completed
+    earliest, ties broken by set id, then the problem within it solved last, ties
+    broken by problem id.
+
+    Args:
+        set_ids: Candidate set ids.
+        set_problems: Current problem ids per set id.
+        solved: ``solved_at`` per problem id the user has solved.
+
+    Returns:
+        The completing problem id, or None when no candidate set is fully solved.
+    """
+    qualifying = [sid for sid in set_ids if set_problems[sid] and all(p in solved for p in set_problems[sid])]
+    if not qualifying:
+        return None
+    best_set = min(qualifying, key=lambda sid: (max(solved[p] for p in set_problems[sid]), sid))
+    return max(set_problems[best_set], key=lambda p: (solved[p], p))
 
 
 async def award_full_clear(session: AsyncSession, events: list[AcEvent]) -> BadgeAwards:
@@ -311,12 +337,9 @@ async def award_full_clear(session: AsyncSession, events: list[AcEvent]) -> Badg
     completing: dict[str, str] = {}
     for user_id, set_ids_in_reach in candidate_sets.items():
         solved = user_solved.get(user_id, {})
-        qualifying = [sid for sid in set_ids_in_reach if set_problems[sid] and set_problems[sid] <= solved.keys()]
-        if not qualifying:
-            continue
-        # The set completed earliest, then the problem within it solved last.
-        best_set = min(qualifying, key=lambda sid: (max(solved[p] for p in set_problems[sid]), sid))
-        completing[user_id] = max(set_problems[best_set], key=lambda p: (solved[p], p))
+        problem_id = completing_problem(set_ids_in_reach, set_problems, solved)
+        if problem_id is not None:
+            completing[user_id] = problem_id
 
     anchors = await load_first_ac_submissions(session, set(completing.items()))
     return {

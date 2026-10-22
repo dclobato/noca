@@ -52,3 +52,6 @@ WARN_UNDECLARED_EDITORIAL = "undeclared_editorial"
 WARN_VALIDATOR_EXTENSION_MISMATCH = "validator_extension_mismatch"
 WARN_STATEMENT_LANGUAGE_UNSTATED = "statement_language_unstated"
 WARN_OUTPUT_LIMIT_MISMATCH = "output_limit_mismatch"
+
+WARN_UNRECOGNIZED_MEMBER = "unrecognized_member"
+WARN_UNMATCHED_TESTCASE = "unmatched_testcase"

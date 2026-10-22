@@ -21,6 +21,7 @@ whose ACs have all gone away resolves to no anchor and therefore to no badge.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Collection
 from datetime import datetime
 
 from sqlalchemy import select
@@ -29,7 +30,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from shared.db_schema.arena import arena_problem_solvers, arena_problems
 from shared.db_schema.arena import arena_submissions as _submissions
 from shared.enumerations import ArenaBadge
-from shared.services.arena_badge_data import AcEvent, ac_join, as_utc, load_first_ac_submissions
+from shared.services.arena_badge_data import (
+    AcEvent,
+    ac_join,
+    as_utc,
+    chunked,
+    fits_one_chunk,
+    load_first_ac_submissions,
+    user_submissions,
+)
 from shared.services.arena_badge_writer import BadgeAwards
 from shared.services.arena_query_helpers import active_arena_judgment_subquery
 
@@ -40,48 +49,83 @@ _LANGUAGE_THRESHOLDS: tuple[tuple[int, ArenaBadge], ...] = (
 )
 
 
+class LanguageRule:
+    """The distinct-language tiers of one user, fed their Accepted rows in canonical order.
+
+    Each badge is anchored to the AC that first brought a pair's distinct-language
+    count up to the threshold; a user who crosses a threshold on two problems keeps
+    the earlier crossing. Only pairs with an event count, and whether a pair has
+    one is known only once the user's history is read, so every pair's crossings
+    are kept until :meth:`awards` names the event pairs.
+    """
+
+    def __init__(self) -> None:
+        """Start with no rows seen."""
+        self._order = 0
+        self._languages: dict[str, set[str]] = defaultdict(set)
+        self._crossings: dict[str, dict[ArenaBadge, tuple[int, str]]] = defaultdict(dict)
+
+    def feed(self, problem_id: str, language_id: str, submission_id: str) -> None:
+        """Take one Accepted row of the problem."""
+        self._order += 1
+        languages = self._languages[problem_id]
+        languages.add(language_id)
+        for threshold, badge in _LANGUAGE_THRESHOLDS:
+            if len(languages) == threshold:
+                self._crossings[problem_id].setdefault(badge, (self._order, submission_id))
+
+    def awards(self, user_id: str, event_problems: Collection[str]) -> BadgeAwards:
+        """Return the tiers crossed on the user's event pairs, earliest crossing first."""
+        earliest: dict[ArenaBadge, tuple[int, str]] = {}
+        for problem_id in event_problems:
+            for badge, crossing in self._crossings.get(problem_id, {}).items():
+                if badge not in earliest or crossing < earliest[badge]:
+                    earliest[badge] = crossing
+        return {(user_id, badge): submission_id for badge, (_, submission_id) in earliest.items()}
+
+
 async def award_languages(session: AsyncSession, events: list[AcEvent]) -> BadgeAwards:
     """Derive the distinct-language badges for affected ``(user, problem)`` pairs.
 
     The submissions are walked in ``(created_at, id)`` order rather than counted
     in SQL, so each badge can be anchored to the AC that first brought the pair's
-    distinct-language count up to the threshold.
+    distinct-language count up to the threshold (:class:`LanguageRule`).
     """
     pairs = {(e.user_id, e.problem_id) for e in events}
     if not pairs:
         return {}
 
-    user_ids = {user_id for user_id, _ in pairs}
-    problem_ids = {problem_id for _, problem_id in pairs}
-    active = active_arena_judgment_subquery()
-    rows = (
-        await session.execute(
-            select(
-                _submissions.c.user_id,
-                _submissions.c.problem_id,
-                _submissions.c.language_id,
-                _submissions.c.id,
+    # Users go in chunks, and the problem list narrows each chunk only while it
+    # fits one; a user's rows all fall in one chunk, in canonical order (#322).
+    problem_ids = sorted({problem_id for _, problem_id in pairs})
+    rules: dict[str, LanguageRule] = defaultdict(LanguageRule)
+    for chunk in chunked(sorted({user_id for user_id, _ in pairs})):
+        criteria = [_submissions.c.user_id.in_(chunk)]
+        if fits_one_chunk(problem_ids):
+            criteria.append(_submissions.c.problem_id.in_(problem_ids))
+        active = active_arena_judgment_subquery(user_submissions(chunk))
+        rows = (
+            await session.execute(
+                select(
+                    _submissions.c.user_id,
+                    _submissions.c.problem_id,
+                    _submissions.c.language_id,
+                    _submissions.c.id,
+                )
+                .select_from(ac_join(active))
+                .where(*criteria)
+                .order_by(_submissions.c.created_at, _submissions.c.id)
             )
-            .select_from(ac_join(active))
-            .where(_submissions.c.user_id.in_(user_ids), _submissions.c.problem_id.in_(problem_ids))
-            .order_by(_submissions.c.created_at, _submissions.c.id)
-        )
-    ).all()
-
-    seen_languages: dict[tuple[str, str], set[str]] = defaultdict(set)
-    # (user, badge) -> the submission that first reached the threshold. A user
-    # who crosses the same threshold on two problems keeps the earlier crossing,
-    # since the rows arrive in canonical (created_at, id) order.
-    crossings: BadgeAwards = {}
-    for row in rows:
-        pair = (row.user_id, row.problem_id)
-        if pair not in pairs:
-            continue
-        seen_languages[pair].add(row.language_id)
-        for threshold, badge in _LANGUAGE_THRESHOLDS:
-            if len(seen_languages[pair]) == threshold:
-                crossings.setdefault((row.user_id, badge), row.id)
-    return crossings
+        ).all()
+        for row in rows:
+            rules[row.user_id].feed(row.problem_id, row.language_id, row.id)
+    event_problems: dict[str, set[str]] = defaultdict(set)
+    for user_id, problem_id in pairs:
+        event_problems[user_id].add(problem_id)
+    awards: BadgeAwards = {}
+    for user_id, rule in rules.items():
+        awards |= rule.awards(user_id, event_problems[user_id])
+    return awards
 
 
 async def award_first_solver(session: AsyncSession, events: list[AcEvent]) -> BadgeAwards:

@@ -19,6 +19,7 @@ from __future__ import annotations
 import io
 
 import pytest
+from playwright.async_api import BrowserContext, Page
 from pypdf import PdfReader
 
 from renderer.browser import PdfPrinter, RenderError
@@ -175,3 +176,82 @@ async def test_footer_preserves_chromium_document_without_object_count_warning(
     assert "Powered by NOCA v1.0" in text
     links = [annotation.get_object()["/A"]["/URI"] for annotation in stamped.pages[0]["/Annots"]]
     assert links == ["https://example.org/contest"]
+
+
+async def test_editorial_external_images_become_source_references(
+    printer: PdfPrinter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every image becomes a clickable reference without even attempting an external request."""
+    requests: list[str] = []
+    original = BrowserContext.new_page
+
+    async def observe_page(context: BrowserContext) -> Page:
+        page = await original(context)
+        page.on("request", lambda request: requests.append(request.url))
+        return page
+
+    monkeypatch.setattr(BrowserContext, "new_page", observe_page)
+    markdown = (
+        "Plain ![Graph](https://example.org/graph.png) image.\n\n"
+        "[Read ![A](https://example.org/a.png) and ![B](http://127.0.0.1/b.png) explanation](https://example.org/page)\n\n"
+        "![](https://example.org/noalt.png)\n"
+    )
+    spec = RenderJobSpec(RenderTemplate.DOCUMENT, markdown=markdown, data={"markdown_context": "editorial"})
+
+    pdf = await printer.print_page(build_page(spec))
+
+    assert requests and all(url.startswith("https://render.noca.invalid/") for url in requests)
+    reader = PdfReader(io.BytesIO(pdf))
+    text = " ".join(page.extract_text() for page in reader.pages).replace("\n", "")
+    assert "External image: Graph" in text and "https://example.org/graph.png" in text
+    assert "Read" in text and "explanation" in text
+    assert "External image: A — https://example.org/a.png" in text
+    assert "External image: B — http://127.0.0.1/b.png" in text
+    assert text.index("External image: A") < text.index("External image: B") < text.index("explanation")
+    assert "image link: https://example.org/page" in text
+    assert "External image: Image" in text and "noalt.png" in text
+    destinations = {
+        str(annotation.get_object().get("/A", {}).get("/URI"))
+        for page in reader.pages
+        for annotation in page.get("/Annots", [])
+    }
+    assert {
+        "https://example.org/graph.png",
+        "https://example.org/a.png",
+        "http://127.0.0.1/b.png",
+        "https://example.org/page",
+    } <= destinations
+
+
+async def test_rich_sample_explanations_print_without_external_requests(
+    printer: PdfPrinter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The published sample pipeline prints local explanation features and literal URLs."""
+    requests: list[str] = []
+    original = BrowserContext.new_page
+
+    async def observe_page(context: BrowserContext) -> Page:
+        page = await original(context)
+        page.on("request", lambda request: requests.append(request.url))
+        return page
+
+    monkeypatch.setattr(BrowserContext, "new_page", observe_page)
+    source = (
+        "**Sample reasoning** $x^2$\n\n::: align center\n\nCentered reasoning.\n\n"
+        "| Term | Value |\n| --- | --- |\n| Result | 42 |\n\n"
+        "```mermaid\ngraph TD; Alpha-->Beta\n```\n\n`https://external.example/literal`"
+    )
+    data = {
+        "label": "A",
+        "title": "Rich explanation",
+        "statement": "markdown",
+        "samples": [{"input": "1\n", "output": "42\n", "explanation": source}],
+    }
+    pdf = await printer.print_page(build_page(RenderJobSpec(RenderTemplate.PROBLEM, markdown="Statement", data=data)))
+    text = " ".join(page.extract_text() for page in PdfReader(io.BytesIO(pdf)).pages)
+    assert "Sample reasoning" in text and "$x^2$" not in text
+    assert "Centered reasoning" in text and "::: align" not in text
+    assert "Result" in text and "42" in text
+    assert "Alpha" in text and "Beta" in text and "graph TD" not in text
+    assert "https://external.example/literal" in text
+    assert requests and all(url.startswith("https://render.noca.invalid/") for url in requests)

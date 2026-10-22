@@ -405,7 +405,6 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
                 f"Your submission for problem {submission.problem_number} - "
                 f"{submission.problem_title} was judged. View the result."
             ),
-            target_url=f"/submissions/{submission.submission_id}",
             source_ref=submission.judgment_id,
             context={
                 "submission_id": submission.submission_id,

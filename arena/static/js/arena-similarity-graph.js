@@ -168,6 +168,7 @@ var ArenaSimilarityGraph = (function () {
         var meta = {};
         var manager = null;
         var formatScore = deps.formatScore;
+        var pairUrlTemplate = null;
 
         function $(sel) { return root.querySelector(sel); }
 
@@ -212,7 +213,9 @@ var ArenaSimilarityGraph = (function () {
                     var li = make("li");
                     var link = make("a", "arena-sim-graph-pair", problemLabel(item.problem_id) + ": score " +
                         formatScore(item.score));
-                    link.setAttribute("href", item.url);
+                    link.setAttribute("href", pairUrlTemplate
+                        ? win.NocaSimilarityMatrix.pairUrl(pairUrlTemplate, item.problem_id, edge.low, edge.high)
+                        : item.url);
                     li.appendChild(link);
                     list.appendChild(li);
                 });
@@ -359,6 +362,7 @@ var ArenaSimilarityGraph = (function () {
             meta = {};
             data.problems.forEach(function (p) { meta[p.problem_id] = p; });
             var reading = data.reading;
+            pairUrlTemplate = reading.pair_url_template;
             if (!reading.groups.length || !reading.participants.length) {
                 model = null;
                 dispose();

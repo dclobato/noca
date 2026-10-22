@@ -57,8 +57,7 @@ from shared.services.testcase_pending_ops import (
     case_content_from_single_archive,
     case_contents_from_bulk_archive,
     first_oversized_submitted_case,
-    parse_inline_added_cases,
-    submitted_case_rows,
+    parse_inline_case_submission,
 )
 from shared.tc_zip import MAX_INLINE_TESTCASE_BYTES, parse_single_testcase_zip
 
@@ -106,13 +105,14 @@ def _refuse_unsupported(problem: ArenaProblem, flash: FlashDep, request: Request
 async def _render_rejected_cases(
     request: Request,
     session: AsyncSession,
-    problem: ArenaProblem,
+    problem_id: str,
     current_user: ArenaUser,
     rows: tuple[SubmittedCaseRow, ...],
     message: str,
 ) -> HTMLResponse:
     """Render submitted testcase rows beside their validation error."""
-    problem = await get_problem_or_403(problem.id, current_user, session)
+    await session.refresh(current_user)
+    problem = await get_problem_or_403(problem_id, current_user, session)
     context = await build_judgment_context(
         request,
         session,
@@ -210,15 +210,24 @@ async def admin_problem_judgment_cases_save(
     if refusal is not None:
         return refusal
 
+    problem_id = problem.id
     interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
     form = await request.form()
-    submitted = submitted_case_rows(form)
-    added = parse_inline_added_cases(form, interactive=interactive)
+    submitted, added = parse_inline_case_submission(form, interactive=interactive)
+    if any(row.error for row in submitted):
+        return await _render_rejected_cases(
+            request,
+            session,
+            problem_id,
+            current_user,
+            submitted,
+            "Correct the highlighted test case and save again.",
+        )
     if not added:
         return await _render_rejected_cases(
             request,
             session,
-            problem,
+            problem_id,
             current_user,
             submitted,
             "Nothing to add: type a test case first.",
@@ -235,7 +244,7 @@ async def admin_problem_judgment_cases_save(
         return await _render_rejected_cases(
             request,
             session,
-            problem,
+            problem_id,
             current_user,
             errored,
             "Correct the highlighted test case and save again.",
@@ -251,12 +260,12 @@ async def admin_problem_judgment_cases_save(
         flash_output_limit_advisories(flash, advisories)
     except ProblemVanished:
         flash("Problem not found.", FlashCategory.DANGER)
-        return _to(request, problem.id)
+        return RedirectResponse(url=request.url_for("arena_admin_problem_list"), status_code=303)
     except ValueError as exc:
         return await _render_rejected_cases(
             request,
             session,
-            problem,
+            problem_id,
             current_user,
             submitted,
             str(exc),
@@ -281,11 +290,13 @@ async def admin_problem_judgment_case_upload(
 
     interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
     added: list[CaseContent] = []
+    archive_warnings: list[str] = []
     for position, upload in enumerate(tc_add_zip, start=1):
         if not upload.filename:
             continue
         try:
             single = parse_single_testcase_zip(await upload.read(), require_output=not interactive)
+            archive_warnings.extend(warning.message for warning in single.warnings)
         except ValueError as exc:
             flash(f"Test case ZIP #{position}: {exc}", FlashCategory.DANGER)
             return _to(request, problem.id)
@@ -307,6 +318,8 @@ async def admin_problem_judgment_case_upload(
         flash(str(exc) or "Problem not found.", FlashCategory.DANGER)
         return _to(request, problem.id)
 
+    for message in archive_warnings:
+        flash(message, FlashCategory.WARNING)
     flash(f"{len(added)} test case(s) added from ZIP.", FlashCategory.SUCCESS)
     return _to(request, problem.id)
 
@@ -339,6 +352,8 @@ async def admin_problem_judgment_cases_replace_all(
         flash(str(exc) or "Problem not found.", FlashCategory.DANGER)
         return _to(request, problem.id)
 
+    for warning in parsed.warnings:
+        flash(warning.message, FlashCategory.WARNING)
     flash(f"Test cases replaced: {len(cases)} case(s) imported.", FlashCategory.SUCCESS)
     return _to(request, problem.id)
 
@@ -433,6 +448,8 @@ async def admin_problem_judgment_case_replace(
         flash(str(exc) or "Problem not found.", FlashCategory.DANGER)
         return _to(request, problem.id, anchor=f"tc-{tc_id}")
 
+    for warning in single.warnings:
+        flash(warning.message, FlashCategory.WARNING)
     flash(f"Test case #{ordinal} replaced.", FlashCategory.SUCCESS)
     return _to(request, problem.id, anchor=f"tc-{tc_id}")
 

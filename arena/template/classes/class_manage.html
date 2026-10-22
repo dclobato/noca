@@ -29,6 +29,7 @@
                     Back to classes
                 </a>
             </header>
+            {% include "classes/_manage_details.html" %}
             {% with tabs_label="Class management sections" %}
                 {% include "classes/_class_tabs.html" %}
             {% endwith %}
@@ -40,8 +41,6 @@
                     {% include "classes/_manage_tab_problem_sets.html" %}
                 {% elif active_tab == "board" %}
                     {% include "classes/_manage_tab_board.html" %}
-                {% else %}
-                    {% include "classes/_manage_tab_details.html" %}
                 {% endif %}
             </div>
         </div>

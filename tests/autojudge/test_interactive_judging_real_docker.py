@@ -111,6 +111,26 @@ sys.stdin.readline()
 sys.exit(3)
 """
 
+# Writes as fast as it can and never ends a line, so the validator never gets one to
+# answer: only the judge's output-limit counter can stop it.
+FLOODING_CONTESTANT = """\
+import sys
+
+while True:
+    sys.stdout.write("x" * 4096)
+    sys.stdout.flush()
+"""
+
+# Reads the validator's first hint, then stops talking without exiting.
+STALLING_CONTESTANT = """\
+import sys
+import time
+
+print(500, flush=True)
+sys.stdin.readline()
+time.sleep(600)
+"""
+
 # The announce protocol: the round only ends when the contestant declares "!answer", and
 # this validator then takes its time exiting. So the contestant, which exits the moment it
 # has announced, is *always* the first process to end: the exit race becomes a certainty.
@@ -427,3 +447,46 @@ async def test_a_contestant_outliving_the_validator_is_terminated(
     assert [attempt["test_case_ordinal"] for attempt in attempts] == [1, 2]
     assert all(attempt["result"].contestant_terminated for attempt in attempts)
     assert time.monotonic() - started < settings.CUSTOM_VALIDATOR_WATCHDOG_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_a_flooding_contestant_is_stopped_at_the_output_limit(
+    pool: PoolManager, python3: LanguageConfig, docker_client: docker.DockerClient
+) -> None:
+    """A stream that never stops arriving must not starve the bridge's output-limit counter."""
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        verdict, attempts = await _judge(
+            contestant_source=FLOODING_CONTESTANT,
+            test_cases=[(1, b"42 50\n")],
+            pool=pool,
+            python3=python3,
+            docker_client=docker_client,
+            executor=executor,
+        )
+
+    assert verdict == Verdict.OLE
+    assert attempts[-1]["result"].contestant_output_bytes >= 65536
+    assert time.monotonic() - started < 60
+
+
+@pytest.mark.asyncio
+async def test_a_contestant_that_stops_replying_reaches_the_watchdog_as_tle(
+    pool: PoolManager, python3: LanguageConfig, docker_client: docker.DockerClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The validator spoke last, so the stall is the contestant's: TLE, not a retried failure."""
+    monkeypatch.setattr(settings, "CUSTOM_VALIDATOR_WATCHDOG_SECONDS", 3)
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        verdict, attempts = await _judge(
+            contestant_source=STALLING_CONTESTANT,
+            test_cases=[(1, b"42 50\n")],
+            pool=pool,
+            python3=python3,
+            docker_client=docker_client,
+            executor=executor,
+        )
+
+    assert verdict == Verdict.TLE
+    assert [attempt["result"].watchdog_stalled_side for attempt in attempts] == ["contestant"]
+    assert time.monotonic() - started < 60

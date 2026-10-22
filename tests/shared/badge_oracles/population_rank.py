@@ -4,25 +4,10 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""The dynamic CLEAN_CODE badge rule: top-5% ranking, re-derived every full pass.
+"""Oracle: CLEAN_CODE and ROCK_CRACKER as derived at ``4d31f19a``.
 
-CLEAN_CODE records a *rank*, and that rank moves as faster solvers arrive, so
-:func:`reconcile_clean_code` re-derives the whole holder set from all Accepted
-history on the full-reconcile pass rather than awarding incrementally.
-
-Qualification is per problem: a user is in the band when their best time and
-their best memory on one problem both fall inside its top 5%. Those two minima
-are taken per axis and can come from different submissions, so the badge row
-names a **representative** submission rather than "the one that qualified you":
-among the user's ACs on a qualifying problem, the one minimising
-``(wall_time, memory, created_at, id)``, and the same comparison across several
-qualifying problems. It is deterministic, re-derives identically every pass, and
-points at the holder's cleanest solution. A qualifier with no AC carrying both
-measurements has no representative and therefore no badge -- the ledger holds no
-row that names nothing.
-
-Ranking lives here as pure functions over already-loaded rows so the thresholds,
-the tie rule, and the minimum population are testable without a database.
+CLEAN_CODE ranks every Accepted row of the platform in Python; ROCK_CRACKER loads
+every qualifying solve in order. #322 moved both rankings into SQL.
 """
 
 from __future__ import annotations
@@ -33,12 +18,17 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Row
+from sqlalchemy import Row, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.selectable import Subquery
 
+from shared.db_schema.arena import arena_problem_solvers, arena_problems
+from shared.db_schema.arena import arena_submissions as _submissions
 from shared.enumerations import ArenaBadge
-from shared.services.arena_badge_data import as_utc, fetch_all_ac_metrics
+from shared.services.arena_badge_data import as_utc
 from shared.services.arena_badge_writer import BadgeAwards
+from shared.services.arena_query_helpers import counts_toward_problem_rating
+from tests.shared.badge_oracles.anchors import fetch_all_ac_metrics, load_first_ac_submissions
 
 # Ordering key for a candidate anchor: cleanest first, then oldest, then id.
 _Representative = tuple[int, int, datetime, str]
@@ -178,3 +168,134 @@ async def reconcile_clean_code(session: AsyncSession) -> BadgeAwards:
             if candidate is not None and (user_id not in best or candidate < best[user_id]):
                 best[user_id] = candidate
     return {(user_id, ArenaBadge.CLEAN_CODE): candidate[3] for user_id, candidate in best.items()}
+
+
+_ROCK_CRACKER_RATE_DENOMINATOR = 5
+
+
+def _attempted_users_by_problem(problem_ids: set[str] | None) -> Subquery:
+    """Return participant attempt counts grouped by problem.
+
+    Attempts deliberately come from raw submissions without a judgment join,
+    matching problem-rating statistics: pending and unjudged submissions count.
+    """
+    statement = (
+        select(
+            _submissions.c.problem_id.label("problem_id"),
+            func.count(func.distinct(_submissions.c.user_id)).label("attempted_users"),
+        )
+        .select_from(
+            _submissions.join(
+                arena_problems,
+                arena_problems.c.id == _submissions.c.problem_id,
+            )
+        )
+        .where(
+            counts_toward_problem_rating(
+                _submissions.c.user_id,
+                arena_problems.c.owner_id,
+            )
+        )
+    )
+    if problem_ids is not None:
+        statement = statement.where(_submissions.c.problem_id.in_(problem_ids))
+    return statement.group_by(_submissions.c.problem_id).subquery()
+
+
+def _solved_users_by_problem(problem_ids: set[str] | None) -> Subquery:
+    """Return current participant solver counts grouped by problem."""
+    statement = (
+        select(
+            arena_problem_solvers.c.problem_id.label("problem_id"),
+            func.count().label("solved_users"),
+        )
+        .select_from(
+            arena_problem_solvers.join(
+                arena_problems,
+                arena_problems.c.id == arena_problem_solvers.c.problem_id,
+            )
+        )
+        .where(
+            counts_toward_problem_rating(
+                arena_problem_solvers.c.user_id,
+                arena_problems.c.owner_id,
+            )
+        )
+    )
+    if problem_ids is not None:
+        statement = statement.where(arena_problem_solvers.c.problem_id.in_(problem_ids))
+    return statement.group_by(arena_problem_solvers.c.problem_id).subquery()
+
+
+async def _qualifying_solves(
+    session: AsyncSession,
+    problem_ids: set[str] | None,
+) -> list[tuple[str, str]]:
+    """Return each qualifying ``(user_id, problem_id)`` in anchor order."""
+    attempts = _attempted_users_by_problem(problem_ids)
+    solves = _solved_users_by_problem(problem_ids)
+    rows = (
+        await session.execute(
+            select(
+                arena_problem_solvers.c.user_id,
+                arena_problem_solvers.c.problem_id,
+            )
+            .select_from(
+                arena_problem_solvers.join(
+                    arena_problems,
+                    arena_problems.c.id == arena_problem_solvers.c.problem_id,
+                )
+                .join(attempts, attempts.c.problem_id == arena_problem_solvers.c.problem_id)
+                .join(solves, solves.c.problem_id == arena_problem_solvers.c.problem_id)
+            )
+            .where(
+                counts_toward_problem_rating(
+                    arena_problem_solvers.c.user_id,
+                    arena_problems.c.owner_id,
+                ),
+                solves.c.solved_users * _ROCK_CRACKER_RATE_DENOMINATOR < attempts.c.attempted_users,
+            )
+            .order_by(
+                arena_problem_solvers.c.solved_at,
+                arena_problem_solvers.c.problem_id,
+                arena_problem_solvers.c.user_id,
+            )
+        )
+    ).all()
+    return [(row.user_id, row.problem_id) for row in rows]
+
+
+async def reconcile_rock_cracker(
+    session: AsyncSession,
+    *,
+    full_reconcile: bool,
+    affected_problem_ids: set[str],
+) -> BadgeAwards:
+    """Derive the ROCK_CRACKER holders, over the catalogue or the touched problems.
+
+    Args:
+        session: Active async session.
+        full_reconcile: Whether to rank every problem rather than only the
+            problems this cycle touched. Only a full pass produces the complete
+            holder set the reconciliation may revoke against.
+        affected_problem_ids: Problems named by this cycle's event batches.
+
+    Returns:
+        Each qualifying user mapped to their first AC on the earliest-solved
+        problem that qualifies now. A user whose qualifying solve resolves to no
+        live AC is absent.
+    """
+    if not full_reconcile and not affected_problem_ids:
+        return {}
+
+    problem_ids = None if full_reconcile else affected_problem_ids
+    first_crack: dict[str, str] = {}
+    for user_id, problem_id in await _qualifying_solves(session, problem_ids):
+        first_crack.setdefault(user_id, problem_id)
+
+    anchors = await load_first_ac_submissions(session, set(first_crack.items()))
+    return {
+        (user_id, ArenaBadge.ROCK_CRACKER): anchors[(user_id, problem_id)]
+        for user_id, problem_id in first_crack.items()
+        if (user_id, problem_id) in anchors
+    }

@@ -52,7 +52,7 @@ from arena.services.similarity_report.pair import EVIDENCE_GONE, SimilarityPairN
 from arena.services.similarity_report.parameters import parse_reading_parameters, reading_query_params
 from arena.services.similarity_report.people import load_avatar_revisions
 from arena.services.similarity_report.reading import build_report, read_roster
-from arena.services.similarity_report.serialization import serialize_report
+from arena.services.similarity_report.serialization import serialize_problem_report, serialize_report
 from shared.enumerations import VERDICT_BADGE_CLASSES
 from shared.services.similarity_reading import ReadingParameterError, RequestedParameters
 
@@ -183,7 +183,8 @@ async def class_problem_set_similarity(
     viewer, class_detail, scope = loaded
     report = await _read_report(session, scope, requested)
     nav = await read_nav_context(request)
-    payload = serialize_report(report, _pair_url_builder(request, scope, _report_query(report), nav))
+    pair_url = _pair_url_builder(request, scope, _report_query(report), nav)
+    payload = serialize_report(report, pair_url("{problem}", "{low}", "{high}"))
     in_groups = {member for group in report.reading.groups for member in group.members} if report.reading else set()
     avatar_revisions = await load_avatar_revisions(session, in_groups)
     templates = request.app.state.arena_templates
@@ -198,6 +199,7 @@ async def class_problem_set_similarity(
                 "set_id": set_id,
                 "report": report,
                 "payload": payload,
+                "pair_url": pair_url,
                 "names": report.names,
                 "avatar_revisions": avatar_revisions,
                 "nav_params": nav.params("problem-sets"),
@@ -250,7 +252,8 @@ async def class_problem_set_similarity_data(
     _viewer, _detail, scope = loaded
     report = await _read_report(session, scope, requested)
     nav = await read_nav_context(request)
-    payload = serialize_report(report, _pair_url_builder(request, scope, _report_query(report), nav))
+    pair_url = _pair_url_builder(request, scope, _report_query(report), nav)
+    payload = serialize_report(report, pair_url("{problem}", "{low}", "{high}"))
     return JSONResponse(payload, headers=_PRIVATE)
 
 
@@ -295,25 +298,10 @@ async def class_problem_set_similarity_problem(
     _viewer, _detail, scope = loaded
     report = await _read_report(session, scope, requested)
     nav = await read_nav_context(request)
-    payload = serialize_report(report, _pair_url_builder(request, scope, _report_query(report), nav))
-    reading = payload.get("reading")
-    if reading is None:
+    pair_url = _pair_url_builder(request, scope, _report_query(report), nav)
+    body = serialize_problem_report(report, problem_id, pair_url("{problem}", "{low}", "{high}"))
+    if body is None:
         raise HTTPException(status_code=404, detail="Problem not found")
-    match = next(
-        (item for item in reading["problem_readings"] if item["problem_id"] == problem_id and item["available"]),
-        None,
-    )
-    if match is None:
-        raise HTTPException(status_code=404, detail="Problem not found")
-    body = {
-        "set_id": payload["set_id"],
-        "state": payload["state"],
-        "analysis": payload["analysis"],
-        "parameters": reading["parameters"],
-        "participants": reading["participants"],
-        "problem": next(item for item in payload["problems"] if item["problem_id"] == problem_id),
-        "reading": match,
-    }
     return JSONResponse(body, headers=_PRIVATE)
 
 

@@ -40,6 +40,7 @@ from shared.services.problem_export_cache import (
 from tests.arena._admin_problem_app import build_admin_app, create_user, login_token
 from tests.arena.test_admin_problem_judgment import _make_problem
 from tests.arena.test_arena_problem_set_service import _make_language, _make_user, _submit
+from tests.notification_contract import assert_notification_contract, notification_rows
 
 _PASSWORD = "Senha@Forte1!"
 _WRONG_PASSWORD = "WrongPass1!"
@@ -464,6 +465,8 @@ async def test_purge_removes_the_problem_and_tells_the_affected_manager(session:
     assert response.headers["location"].endswith("/admin/problems")
     assert await session.get(ArenaProblem, problem_id) is None
     assert ArenaNotificationKind.PROBLEM_PURGED.value in await _notification_kinds(session, teacher.id)
+    for row in await notification_rows(session, user_id=teacher.id, kind=ArenaNotificationKind.PROBLEM_PURGED):
+        assert_notification_contract(row, problem_id=problem_id)
     assert _emailed_addresses(app) == [teacher.email_normalizado]
     assert set_id is not None, "the set itself survives its purged problem"
 
@@ -481,6 +484,10 @@ async def test_retirement_tells_the_manager_of_an_active_assignment(session: Asy
 
     assert response.status_code == 303
     assert ArenaNotificationKind.PROBLEM_RETIRED.value in await _notification_kinds(session, teacher.id)
+    problem = await session.get(ArenaProblem, problem_id)
+    assert problem is not None
+    for row in await notification_rows(session, user_id=teacher.id, kind=ArenaNotificationKind.PROBLEM_RETIRED):
+        assert_notification_contract(row, problem_id=problem_id, arena_number=problem.arena_number)
     assert _emailed_addresses(app) == [teacher.email_normalizado]
 
 

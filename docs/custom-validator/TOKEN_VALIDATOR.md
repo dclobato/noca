@@ -108,7 +108,7 @@ content at the storage boundary.
 
 A full problem package carries every standard case as matched `in/NNN.in` and
 `out/NNN.out` members. A public package carries only sample pairs. Package
-imports also accept `.sol` as an output suffix and remap source ordinals into a
+imports also accept `.sol` and `.ans` as output suffixes and remap source ordinals into a
 contiguous sequence. See the [test-case package contract](../PROBLEM_PACKAGE_FORMAT.md#test-cases)
 for archive limits and complete pairing rules.
 

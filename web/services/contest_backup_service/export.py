@@ -135,6 +135,7 @@ async def build_contest_backup(
                     # never parses this problem.json -- and the validator row
                     # itself is preserved verbatim in problems.json.
                     require_importable=False,
+                    testcase_width=3,
                 )
             )
         await anyio.to_thread.run_sync(_append_problem_folder, dest_path, entry["dir"], package_path)

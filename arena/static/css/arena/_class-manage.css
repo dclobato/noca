@@ -83,6 +83,11 @@
     padding: var(--arena-gutter);
 }
 
+.arena-class-manage-details {
+    padding-top: 0;
+    border-bottom: 1px solid var(--arena-outline-variant);
+}
+
 .arena-class-manage-details-header {
     display: flex;
     flex-wrap: wrap;
@@ -94,7 +99,7 @@
 
 .arena-class-manage-details-list {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--arena-space-md) var(--arena-space-lg);
     margin: 0;
 }
@@ -144,6 +149,12 @@
     color: var(--arena-on-surface);
     font-family: 'Public Sans', sans-serif;
     font-size: 1rem;
+}
+
+@media (min-width: 576px) and (max-width: 991.98px) {
+    .arena-class-manage-details-list {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
 }
 
 @media (max-width: 575.98px) {

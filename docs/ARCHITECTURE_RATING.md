@@ -13,6 +13,7 @@ one process.
 Related references:
 - [ARCHITECTURE.md](ARCHITECTURE.md) for the system overview and the boundary between modules
 - [ARENA_BADGES.md](ARENA_BADGES.md) for the badge catalogue and rules
+- [BADGE_RECONCILE_BENCHMARK.md](BADGE_RECONCILE_BENCHMARK.md) for measuring the full badge pass on synthetic data
 - [SHARED_SERVICES.md](SHARED_SERVICES.md) for `arena_badges`, `arena_problem_stats`, and the difficulty display helpers
 - [ARCHITECTURE_ARENA.md](ARCHITECTURE_ARENA.md) for the Arena surfaces that read what this worker writes
 
@@ -44,6 +45,11 @@ timer) awards Arena gamification badges from submission and catalogue state
 (`shared.services.arena_badges`): each cycle runs a cheap incremental pass bounded by a
 watermark, and periodically a full reconciliation pass re-evaluates all relevant
 history so dynamic badges (CLEAN_CODE and ROCK_CRACKER) and late data stay correct.
+The effort badges (time-of-day, holiday, Strike 100/365, problem-count, adjacency,
+language-diversity, Marathon, Hat Trick, Comeback, problem-set quality and
+category-coverage rules) read each affected user's complete submission history,
+including attempts without a result; only the full pass may revoke them. See
+[ARENA_BADGES.md](ARENA_BADGES.md#effort-badges).
 `NOCA_RATING_COMPUTE_ON_STARTUP` makes that startup cycle a full reconciliation
 rather than an incremental pass, on the same reasoning as the rating and
 statistics loops it also applies to: a restart is normally a deploy, the one
@@ -77,6 +83,52 @@ over an unchanged database issues no statement at all. Because it is now rewritt
 rather than appended to, the table carries per-table autovacuum storage parameters
 (migration `202609100002`) and an index on `submission_id` so the cascade does not
 scan.
+
+### The full reconciliation pass
+
+A full pass derives the complete ledger, which on a large platform is too much
+to hold, load or write at once. It is therefore split by user (#322), all in
+the loop's one transaction and under the `arena_badge_cycle_state` row lock:
+
+1. **Population badges in SQL.** FIRST_SOLVER, FIRST_TO_HAND_IN, ALMOST_LATE,
+   CLEAN_CODE, ROCK_CRACKER, LONE_WOLF, FLAWLESS, FULL_CLEAR, EXPLORER and
+   FULL_HOUSE rank or join populations larger than any user. Each is one
+   `INSERT … SELECT` into the per-pass temporary table `badge_pass_population`,
+   over inputs staged once per pass into temporary tables and analyzed
+   (`arena_badge_population`, `arena_badge_population_sources`). Only their
+   final rows ever reach Python.
+2. **Pages of users.** The users with a submission or a badge are paged by id,
+   1,000 at a time (`arena_badge_reconcile`), so a holder whose history is gone
+   is still visited and revoked.
+3. **One streamed read per page.** Each page's history is read once through a
+   server-side cursor (`arena_badge_history`) and fed to per-user accumulators
+   (`arena_badge_user_pass`), whose state is bounded by distinct problems, days
+   or languages, never by submissions.
+4. **A scoped write per page.** The page's per-user awards and its rows of the
+   population table are its users' complete desired state, which the writer
+   applies with `scope_user_ids` set to the page. Each user is in one page, so
+   they get one writer call and at most one notification per pass; the streak
+   columns are upserted per page.
+
+Every list a statement binds is capped by a module constant, never by the
+platform's size, so no statement approaches PostgreSQL's 32,767-parameter
+limit. The temporary tables live for one pass: dropped before it starts and
+when it ends, `ON COMMIT DROP`, and rolled back with the transaction. The
+incremental pass is not batched: it keeps the per-family loaders over its
+watermark batch, and the list rules feed the same accumulators. The measured
+cost of the full pass by platform size is in
+[BADGE_RECONCILE_BENCHMARK.md](BADGE_RECONCILE_BENCHMARK.md).
+
+The badge writer groups actually inserted awards into one `BADGE_AWARDED`
+notification per user per cycle. Award inserts and the shared notification
+service's inserts use bounded batches; their transaction commits or rolls
+back together. A summary uses the lexicographically smallest inserted award
+row id as `source_ref` and lists the badge keys in `context.badges`. This
+includes retroactive grants and re-earned badges, whose fresh row ids identify
+distinct events. Existing awards, re-anchors, revocations, and inserts skipped
+by a uniqueness conflict are silent. The Arena displays these messages through
+its existing notification UI, linked to the owner's Badges tab; the rating
+worker imports no Arena routes or models.
 
 See [Which submission earned a badge](ARENA_BADGES.md#which-submission-earned-a-badge)
 for what each rule names and how a badge with several possible witnesses picks

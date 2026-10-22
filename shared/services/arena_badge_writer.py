@@ -28,22 +28,31 @@ UPDATE and no DELETE; the re-anchor statement additionally carries an
 That matters because this table is now rewritten by every full reconciliation
 rather than appended to, and an unconditional rewrite per holder per pass would
 produce a dead tuple for every badge on the platform every cycle.
+
+Each user's inserted awards are grouped into one durable notification per pass,
+inserted in batches in the same transaction. Only rows returned by INSERT notify;
+conflicts, surviving awards, re-anchors and revocations are silent. A re-earned
+badge has a new row id and notifies again.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Collection
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any
+from typing import cast as typing_cast
 
-from sqlalchemy import CursorResult, delete, select, update
+from sqlalchemy import CursorResult, String, cast, column, delete, select, update, values
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.db_schema._base import _new_uuid, _utcnow
 from shared.db_schema.arena import arena_user_badges
-from shared.enumerations import ArenaBadge
+from shared.enumerations import ARENA_BADGE_METADATA, ArenaBadge, ArenaNotificationKind
+from shared.services.arena_notification_service import ArenaNotificationDraft, create_arena_notifications
 
 # The desired badge ledger: every (user, badge) a rule family says is currently
 # earned, mapped to the submission that earned it. There is no NULL case -- a
@@ -82,7 +91,7 @@ def _chunks(values: list[str]) -> list[list[str]]:
     return [values[start : start + _CHUNK] for start in range(0, len(values), _CHUNK)]
 
 
-async def load_current_badges(session: AsyncSession, user_ids: set[str] | None) -> BadgeAwards:
+async def load_current_badges(session: AsyncSession, user_ids: Collection[str] | None) -> BadgeAwards:
     """Return the ledger as it stands, for ``user_ids`` or for everyone.
 
     Args:
@@ -112,23 +121,43 @@ async def apply_badge_awards(
     desired: BadgeAwards,
     *,
     full_reconcile: bool,
+    scope_user_ids: Collection[str] | None = None,
 ) -> BadgeWriteCounts:
     """Make ``arena_user_badges`` match ``desired``. Caller commits.
+
+    A full pass may be applied in pieces. ``scope_user_ids`` names the users whose
+    complete desired state ``desired`` is: the ledger is loaded for them only, and
+    re-anchoring and revocation never reach anyone else. A scoped user absent from
+    ``desired`` therefore loses every badge, which is how a holder without
+    eligible history is revoked. Without a scope, a full pass covers the whole
+    ledger.
 
     Args:
         session: Active async session (transaction owned by the caller).
         desired: The badges the rules say are currently earned. On a full pass
-            this is the complete desired state; on an incremental pass it is a
-            subset and only drives inserts.
+            this is the complete desired state of the scope; on an incremental
+            pass it is a subset and only drives inserts.
         full_reconcile: Whether ``desired`` was derived from all history.
+        scope_user_ids: The users a full pass covers in this call, or ``None``
+            for every user. Ignored by an incremental pass. Every key of
+            ``desired`` must belong to the scope.
 
     Returns:
         Counts of the rows inserted, re-anchored and revoked.
+
+    Raises:
+        ValueError: When ``desired`` names a user outside ``scope_user_ids``.
     """
-    current = await load_current_badges(session, None if full_reconcile else {user_id for user_id, _ in desired})
-    inserted = await _insert_missing(session, desired, current)
     if not full_reconcile:
-        return BadgeWriteCounts(inserted=inserted)
+        current = await load_current_badges(session, {user_id for user_id, _ in desired})
+        return BadgeWriteCounts(inserted=await _insert_missing(session, desired, current))
+    if scope_user_ids is not None:
+        scope = set(scope_user_ids)
+        outside = {user_id for user_id, _ in desired} - scope
+        if outside:
+            raise ValueError(f"desired names {len(outside)} user(s) outside the scope")
+    current = await load_current_badges(session, scope_user_ids)
+    inserted = await _insert_missing(session, desired, current)
     reanchored = await _reanchor(session, desired, current)
     revoked = await _revoke(session, desired, current)
     return BadgeWriteCounts(inserted=inserted, reanchored=reanchored, revoked=revoked)
@@ -150,10 +179,50 @@ async def _insert_missing(session: AsyncSession, desired: BadgeAwards, current: 
     if not rows:
         return 0
     insert = sqlite_insert if _dialect_name(session) == "sqlite" else pg_insert
-    await session.execute(
-        insert(arena_user_badges).values(rows).on_conflict_do_nothing(index_elements=["user_id", "badge"])
-    )
-    return len(rows)
+    inserted: list[Row[Any]] = []
+    for start in range(0, len(rows), _CHUNK):
+        inserted.extend(
+            (
+                await session.execute(
+                    insert(arena_user_badges)
+                    .values(rows[start : start + _CHUNK])
+                    .on_conflict_do_nothing(index_elements=["user_id", "badge"])
+                    .returning(arena_user_badges.c.id, arena_user_badges.c.user_id, arena_user_badges.c.badge)
+                )
+            ).all()
+        )
+    by_user: dict[str, list[tuple[str, ArenaBadge]]] = defaultdict(list)
+    for award in inserted:
+        by_user[award.user_id].append((award.id, award.badge))
+    await _notify_awards(session, by_user)
+    return len(inserted)
+
+
+async def _notify_awards(session: AsyncSession, by_user: dict[str, list[tuple[str, ArenaBadge]]]) -> None:
+    """Notify each user once for all badges actually inserted in this pass."""
+    drafts = []
+    for user_id, awards in sorted(by_user.items()):
+        badges = sorted((badge.value for _, badge in awards))
+        if len(badges) == 1:
+            metadata = ARENA_BADGE_METADATA[badges[0]]
+            title = "Badge earned"
+            requirement = metadata["description"].rstrip(".")
+            message = f"You earned the {metadata['label']} badge. Requirement: {requirement}."
+        else:
+            title = "Badges earned"
+            names = ", ".join(ARENA_BADGE_METADATA[badge]["label"] for badge in badges)
+            message = f"You earned {len(badges)} badges: {names}."
+        drafts.append(
+            ArenaNotificationDraft(
+                user_id=user_id,
+                notification_kind=ArenaNotificationKind.BADGE_AWARDED,
+                title=title,
+                message=message,
+                source_ref=min(award_id for award_id, _ in awards),
+                context={"badges": badges},
+            )
+        )
+    await create_arena_notifications(session, drafts)
 
 
 async def _reanchor(session: AsyncSession, desired: BadgeAwards, current: BadgeAwards) -> int:
@@ -164,23 +233,39 @@ async def _reanchor(session: AsyncSession, desired: BadgeAwards, current: BadgeA
     or a faster solution displaces the one that put a CLEAN_CODE holder in the
     band. Leaving the old anchor in place would satisfy ``NOT NULL`` while still
     naming work that no longer earns the badge.
+
+    The moves go out in chunks, one ``UPDATE`` per chunk driven by a named
+    ``VALUES`` CTE (SQLite rejects an aliased inline ``VALUES`` in ``FROM``). The
+    ``IS DISTINCT FROM`` guard keeps a row that already holds its anchor from
+    being rewritten. The count is the moves derived in memory, as before.
     """
-    changed = 0
-    for (user_id, badge), submission_id in desired.items():
-        held = current.get((user_id, badge), submission_id)
-        if held == submission_id:
-            continue
-        await session.execute(
-            update(arena_user_badges)
-            .where(
-                arena_user_badges.c.user_id == user_id,
-                arena_user_badges.c.badge == badge.value,
-                arena_user_badges.c.submission_id.is_distinct_from(submission_id),
+    moves = sorted(
+        (user_id, badge.value, submission_id)
+        for (user_id, badge), submission_id in desired.items()
+        if current.get((user_id, badge), submission_id) != submission_id
+    )
+    table = arena_user_badges
+    for start in range(0, len(moves), _CHUNK):
+        moved = (
+            values(
+                column("user_id", String),
+                column("badge", String),
+                column("submission_id", String),
+                name="moved",
             )
-            .values(submission_id=submission_id)
+            .data(moves[start : start + _CHUNK])
+            .cte("moved")
         )
-        changed += 1
-    return changed
+        await session.execute(
+            update(table)
+            .where(
+                table.c.user_id == moved.c.user_id,
+                table.c.badge == cast(moved.c.badge, table.c.badge.type),
+                table.c.submission_id.is_distinct_from(moved.c.submission_id),
+            )
+            .values(submission_id=moved.c.submission_id)
+        )
+    return len(moves)
 
 
 async def _revoke(session: AsyncSession, desired: BadgeAwards, current: BadgeAwards) -> int:
@@ -192,7 +277,7 @@ async def _revoke(session: AsyncSession, desired: BadgeAwards, current: BadgeAwa
     revoked = 0
     for badge, user_ids in stale.items():
         for chunk in _chunks(sorted(user_ids)):
-            result = cast(
+            result = typing_cast(
                 CursorResult[Any],
                 await session.execute(
                     delete(arena_user_badges).where(

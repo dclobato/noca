@@ -32,6 +32,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import ChoiceLoader, FileSystemLoader
 from secrets_manager import SecretsConfig, SecretsManager
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 from arena.config import settings
@@ -81,6 +82,7 @@ from arena.routes.auth_parental_grant import router as arena_auth_parental_grant
 from arena.routes.auth_parental_revoke import router as arena_auth_parental_revoke_router
 from arena.routes.auth_password import router as arena_auth_password_router
 from arena.routes.auth_signup import router as arena_auth_signup_router
+from arena.routes.badges import router as arena_badges_router
 from arena.routes.classes import router as arena_classes_router
 from arena.routes.classes_board import router as arena_classes_board_router
 from arena.routes.classes_board_acknowledge import router as arena_classes_board_acknowledge_router
@@ -104,6 +106,7 @@ from arena.routes.problem_sets_autocomplete import router as arena_problem_sets_
 from arena.routes.problem_sets_batch_feedback import router as arena_problem_sets_batch_feedback_router
 from arena.routes.problem_sets_evolution import router as arena_problem_sets_evolution_router
 from arena.routes.problem_sets_full_report import router as arena_problem_sets_full_report_router
+from arena.routes.problem_sets_languages import router as arena_problem_sets_languages_router
 from arena.routes.problem_sets_reopen import router as arena_problem_sets_reopen_router
 from arena.routes.problem_sets_report import router as arena_problem_sets_report_router
 from arena.routes.problem_sets_similarity import router as arena_problem_sets_similarity_router
@@ -593,6 +596,9 @@ app = FastAPI(
 )
 register_error_handlers(app)
 
+# Compress large Arena responses; Starlette bypasses text/event-stream.
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=6)
+
 # Middleware order matters: SessionMiddleware must wrap ArenaAuthMiddleware so
 # that the session is available when the auth middleware writes flash messages.
 # The multipart limiter is outermost, but it delegates error rendering through
@@ -694,6 +700,7 @@ app.include_router(arena_problem_sets_similarity_router)
 app.include_router(arena_problem_sets_student_feedback_router)
 app.include_router(arena_problem_sets_batch_feedback_router)
 app.include_router(arena_problem_sets_reopen_router)
+app.include_router(arena_problem_sets_languages_router)
 app.include_router(arena_problem_sets_autocomplete_router)
 app.include_router(arena_student_problem_sets_router)
 app.include_router(arena_submissions_router)
@@ -708,6 +715,7 @@ app.include_router(arena_problem_editorial_router)
 app.include_router(arena_users_router)
 app.include_router(arena_user_username_api_router)
 app.include_router(arena_user_public_profile_router)
+app.include_router(arena_badges_router)
 app.include_router(arena_user_submission_status_router)
 app.include_router(arena_user_security_router)
 app.include_router(arena_notifications_router)

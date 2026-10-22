@@ -23,8 +23,11 @@ from shared.services.sample_interactions import (
     MAX_INTERACTION_MEMBER_BYTES,
 )
 
-FORMAT_VERSION = 4
+FORMAT_VERSION = 5
 """The package format version this build writes.
+
+Version 5 adds relaxed test-case naming, deterministic numeric-first ordering,
+and four-digit minimum export padding. Versions 1–4 keep their original rules.
 
 Version 4 adds the optional ``collection`` field: the slug of the Arena
 collection (an event or a class) the problem is filed under. A problem belongs
@@ -53,7 +56,7 @@ An import of anything older has to divide that field by the repetition count in
 effect for it; at or above this version the stored value is used as written.
 """
 
-SUPPORTED_FORMAT_VERSIONS = (LEGACY_FORMAT_VERSION, 2, 3, FORMAT_VERSION)
+SUPPORTED_FORMAT_VERSIONS = (LEGACY_FORMAT_VERSION, 2, 3, 4, FORMAT_VERSION)
 """Every package format version this build accepts on import."""
 
 # --- Field-length caps (the larger of each historical pair, both domains) -----

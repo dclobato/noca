@@ -150,40 +150,32 @@ for authoring a problem package, with JSON staying canonical.
 
 ## Autojudge
 
-Beyond the checker work above, one accepted item, found in production, and one
-idea.
+The interactive bridge now drives Docker's exec sockets from the event loop.
+The remaining production investigation concerns total evaluation time and the
+reaper requeuing long-running evaluations that are still making progress.
 
-The accepted item is the interactive bridge. Relaying one line between contestant and
-validator crosses several thread-pool hand-offs, so a round trip costs about a
-millisecond against roughly twenty microseconds over plain pipes, and the cost
-grows with the number of concurrent interactive judgments. Because an
-interactive validator charges relay latency to the contestant, protocols built
-from many short exchanges give correct solutions TLE and hold a worker for
-minutes. Driving the hijacked socket from the event loop instead is the
-proposed fix; the issue carries the measurements, the remaining dockerd-side
-cost it does not address, and the per-round-trip budget problem setters should
-be given once the real figure is known.
+The planned diagnostics separate queue time, dispatch attempts, per-case
+processing, and contestant wall time, with message and byte counters. They
+preserve the policy of retaining the last case's transcript rather than every
+conversation. Web and Arena administrators will be able to inspect these
+metrics, attempts, and case progress from the submission page without exposing
+secret test data to participants.
 
-The idea is adding APL as a judge language.
+Adding Clipper 5.x is also open. APL remains an idea rather than an accepted
+contract.
 
-[Open `autojudge` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=48&state=open)
+[Open `autojudge` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=48&state=open) ·
+[`custom-validator`](https://git.lobato.org:10880/dclobato/noca/issues?labels=55&state=open)
 
 ## Document rendering
 
-The PDF renderer has landed. It is a schema-free Playwright worker that prints
-Markdown to A4, and it already backs the Web contest problem booklet, the Web
-contest close-out documents (the statistics report, the clarification record,
-and the full submission record with its judging decisions), and Arena's problem
-print. Its accepted issue stays open for the consumers and options it
-has not reached yet: converting contest logistics documents, offering editorials
-as PDF downloads, and moving rendered output to S3-compatible object storage.
-The issue also records why an existing open-source service (`pdfoid`) was
-rejected in favour of a NOCA-native worker.
+The PDF renderer is implemented, including editorial PDF downloads. The open
+rendering idea is a `table-caption` directive for the shared Markdown pipeline.
+Cleanup of derived objects on S3 backends without lifecycle rules remains a
+separate shared-storage idea.
 
-One idea sits beside it: a `table-caption` directive for the shared Markdown
-pipeline.
-
-[Open `docs-rendering` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=52&state=open)
+[Open `docs-rendering` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=52&state=open) ·
+[`shared`](https://git.lobato.org:10880/dclobato/noca/issues?labels=49&state=open)
 
 ## Similarity analysis
 
@@ -205,34 +197,28 @@ being duplicated and guarded by a parity test.
 [Search open similarity issues](https://git.lobato.org:10880/dclobato/noca/issues?q=similarity&state=open) ·
 [`shared`](https://git.lobato.org:10880/dclobato/noca/issues?labels=49&state=open)
 
-## Resizable table columns
-
-Wide Web and Arena tables give the user no way to change column widths. The
-accepted item is a small shared, dependency-free script that enhances opted-in
-server-rendered tables rather than a grid library: layout stays untouched until
-the first drag, widths persist per stable table key instead of per URL, and the
-grips are keyboard-accessible and survive live re-rendering of the runs list.
-
-[Open `shared`](https://git.lobato.org:10880/dclobato/noca/issues?labels=49&state=open) ·
-[`web`](https://git.lobato.org:10880/dclobato/noca/issues?labels=50&state=open) ·
-[`arena`](https://git.lobato.org:10880/dclobato/noca/issues?labels=51&state=open)
-
 ## Arena
 
-Beyond the token and API work above, one accepted proposal and one idea.
+Beyond the token and API work above, the open product work adds a description,
+reference URL, and optional logo to problem collections, with a collection
+page and collection-based navigation under consideration. Problem search also
+needs a filter by validator type. Administrative submission diagnostics are
+covered by the autojudge work above.
 
-The proposal extends Arena's badge set, which reconciles awards from live data
-on every rating pass. It grades candidates by implementation effort: variations
-of existing rules (new day, streak and problem-count tiers, holiday dates),
-rules that need a new cross-reference such as deadlines, inactivity gaps or
-category coverage, and a high-effort tier — rating-threshold and community
-badges — that first needs an architecture decision on how a historical
-milestone fits a reconciled model.
+The expanded badge catalogue and grouped award notifications are implemented.
+Scaling badge reconciliation remains open: the benchmark is available and
+batch processing has landed, but the calculation and writer still need to
+meet their performance and memory budgets. A subsequent delivery adds batch
+commits, durable progress, exclusive execution, and recovery after failure.
+These unfinished deliveries remain open even where this release contains
+intermediate improvements.
 
-The idea, not an accepted contract, is a Telegram bot, both for pushing
-notifications to users and as a second-factor device.
+The Telegram bot remains an idea, both for pushing notifications to users and
+as a second-factor device.
 
-[Open `arena` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=51&state=open)
+[Open `arena` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=51&state=open) ·
+[`problem-editor`](https://git.lobato.org:10880/dclobato/noca/issues?labels=59&state=open) ·
+[`rating`](https://git.lobato.org:10880/dclobato/noca/issues?labels=60&state=open)
 
 ## What has landed
 

@@ -1166,6 +1166,10 @@ async def test_submission_detail_ac_hides_ai_section(session: AsyncSession) -> N
     assert "AI Review" not in resp.text
     assert "data-submission-detail-live" not in resp.text
     assert "confetti-celebrate.js" not in resp.text
+    assert 'id="retry-btn"' in resp.text
+    assert "Resubmit" in resp.text
+    assert "Edit and try again" not in resp.text
+    assert f"?continue={sub_id}" in resp.text
 
 
 @pytest.mark.asyncio

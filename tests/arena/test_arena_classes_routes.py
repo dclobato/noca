@@ -60,6 +60,7 @@ from arena.routes.problem_sets_autocomplete import router as arena_problem_sets_
 from arena.routes.problem_sets_batch_feedback import router as arena_problem_sets_batch_feedback_router
 from arena.routes.problem_sets_evolution import router as arena_problem_sets_evolution_router
 from arena.routes.problem_sets_full_report import router as arena_problem_sets_full_report_router
+from arena.routes.problem_sets_languages import router as arena_problem_sets_languages_router
 from arena.routes.problem_sets_reopen import router as arena_problem_sets_reopen_router
 from arena.routes.problem_sets_report import router as arena_problem_sets_report_router
 from arena.routes.problem_sets_student_feedback import router as arena_problem_sets_student_feedback_router
@@ -80,6 +81,7 @@ from shared.enumerations import (
     Verdict,
 )
 from tests.arena.conftest import install_arena_templates, mount_arena_base_routes
+from tests.notification_contract import assert_notification_contract, notification_rows
 from web.models.language import Language
 
 TEST_JWT_SECRET = "test-secret-key-for-class-route-tests-32b!"
@@ -220,6 +222,7 @@ def _build_app(session: AsyncSession, *, dependencies: list[Any] | None = None) 
     app.include_router(arena_problem_sets_student_feedback_router)
     app.include_router(arena_problem_sets_batch_feedback_router)
     app.include_router(arena_problem_sets_reopen_router)
+    app.include_router(arena_problem_sets_languages_router)
     app.include_router(arena_problem_sets_autocomplete_router)
     app.include_router(arena_legal_router)
     return app
@@ -989,6 +992,10 @@ async def test_registration_request_sends_teacher_email(session: AsyncSession) -
         .all()
     )
     assert ArenaNotificationKind.CLASS_REGISTRATION_REQUEST.value in notifs
+    for row in await notification_rows(
+        session, user_id=teacher.id, kind=ArenaNotificationKind.CLASS_REGISTRATION_REQUEST
+    ):
+        assert_notification_contract(row, class_id=arena_class.id)
 
 
 @pytest.mark.asyncio
@@ -1050,6 +1057,10 @@ async def test_registration_approval_sends_student_email(session: AsyncSession) 
         .all()
     )
     assert ArenaNotificationKind.CLASS_REGISTRATION_APPROVED.value in notifs
+    for row in await notification_rows(
+        session, user_id=student.id, kind=ArenaNotificationKind.CLASS_REGISTRATION_APPROVED
+    ):
+        assert_notification_contract(row, class_id=arena_class.id)
 
 
 @pytest.mark.asyncio
@@ -1110,6 +1121,10 @@ async def test_registration_denial_sends_student_email_with_reason(session: Asyn
         .all()
     )
     assert ArenaNotificationKind.CLASS_REGISTRATION_DENIED.value in notifs
+    for row in await notification_rows(
+        session, user_id=student.id, kind=ArenaNotificationKind.CLASS_REGISTRATION_DENIED
+    ):
+        assert_notification_contract(row)
 
 
 @pytest.mark.asyncio
@@ -1161,6 +1176,8 @@ async def test_direct_add_creates_membership_added_notification_and_email(sessio
         .all()
     )
     assert ArenaNotificationKind.CLASS_MEMBERSHIP_ADDED.value in notifs
+    for row in await notification_rows(session, user_id=student.id, kind=ArenaNotificationKind.CLASS_MEMBERSHIP_ADDED):
+        assert_notification_contract(row, class_id=arena_class.id)
 
 
 @pytest.mark.asyncio
@@ -1213,6 +1230,10 @@ async def test_member_remove_sends_removed_email(session: AsyncSession) -> None:
         .all()
     )
     assert ArenaNotificationKind.CLASS_MEMBERSHIP_REMOVED.value in notifs
+    for row in await notification_rows(
+        session, user_id=student.id, kind=ArenaNotificationKind.CLASS_MEMBERSHIP_REMOVED
+    ):
+        assert_notification_contract(row)
 
 
 @pytest.mark.asyncio

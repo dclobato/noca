@@ -141,6 +141,16 @@ def build_desired_cases(
     Returns:
         list[DesiredCase]: The final list, in final order.
     """
+    supplied = [
+        *((f"Added test case {index}", case) for index, case in enumerate(ops.added, start=1)),
+        *((f"Test case {case_id}", case) for case_id, case in ops.replacements.items()),
+        *((f"Archive test case {index}", case) for index, case in enumerate(ops.bulk_cases or (), start=1)),
+    ]
+    for identity, supplied_case in supplied:
+        if errors := supplied_case.explanation_errors:
+            identity = supplied_case.explanation_source or identity
+            raise PendingOpsError(f"{identity}: {'; '.join(errors)}")
+
     if ops.bulk_cases is not None:
         return [
             DesiredCase(

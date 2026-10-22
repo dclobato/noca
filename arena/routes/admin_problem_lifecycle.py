@@ -72,7 +72,6 @@ async def _notify_managers(
     kind: ArenaNotificationKind,
     title: str,
     message: str,
-    target_url: str | None,
     active_future_only: bool = False,
 ) -> None:
     seen: set[str] = set()
@@ -88,7 +87,6 @@ async def _notify_managers(
             notification_kind=kind,
             title=title,
             message=message,
-            target_url=target_url,
             source_ref=f"{kind.value.lower()}:{impact.problem_id}:{impact.retired_at or 'purge'}",
             context={"problem_id": impact.problem_id, "arena_number": impact.arena_number},
         )
@@ -106,14 +104,12 @@ async def retire_problem(
     await get_problem_or_403(problem_id, current_user, session)
     try:
         impact = await lifecycle.retire_problem(session, problem_id)
-        problem_url = str(request.url_for("arena_problem_detail", arena_number=impact.arena_number))
         await _notify_managers(
             session,
             impact,
             kind=ArenaNotificationKind.PROBLEM_RETIRED,
             title=f"Problem #{impact.arena_number} retired",
             message="Existing assignments remain usable, but this problem cannot be assigned to new sets.",
-            target_url=problem_url,
             active_future_only=True,
         )
         await record_admin_action(
@@ -254,7 +250,6 @@ async def purge_problem(
             kind=ArenaNotificationKind.PROBLEM_PURGED,
             title=f"Problem #{prepared.impact.arena_number} purged",
             message="The problem was permanently removed. Closed assignment history remains available.",
-            target_url=None,
         )
         await record_admin_action(
             session,

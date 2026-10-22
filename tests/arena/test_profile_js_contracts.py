@@ -36,7 +36,7 @@ _JS_DIR = Path(__file__).resolve().parent / "js"
 
 @pytest.mark.parametrize(
     "script_name",
-    ["profile-visibility-save.test.cjs", "username-availability.test.cjs"],
+    ["profile-visibility-save.test.cjs", "username-availability.test.cjs", "badge-holders-modal.test.cjs"],
 )
 def test_profile_javascript_contract(script_name: str) -> None:
     """Execute one Node contract test and require a clean exit."""

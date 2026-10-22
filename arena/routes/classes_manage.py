@@ -4,7 +4,7 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""Arena class management page: one class, four server-rendered tabs.
+"""Arena class management page: class details above three server-rendered tabs.
 
 The page gathers what used to be three separate screens (class data, students,
 problem sets) plus the notice board. The active tab comes from ``tab=`` and is
@@ -56,7 +56,6 @@ _ROWS_PER_PAGE = 25
 
 #: Label and icon of each tab, keyed by its ``tab=`` value.
 _TAB_LABELS: dict[str, tuple[str, str]] = {
-    "details": ("Basic data", "info"),
     "board": ("Notice board", "campaign"),
     "students": ("Students", "group"),
     "problem-sets": ("Problem sets", "assignment"),

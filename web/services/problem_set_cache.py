@@ -13,8 +13,8 @@ is configured, the archive is built **once** per contest and reused:
 
 - the filename is deterministic (derived from the unique contest slug), so
   lookups need no index or database table;
-- a ``<name>.sha256`` sidecar holds the digest of the ZIP it accompanies, and
-  a cached file is served only when the digest matches — a truncated or
+- a ``<name>.sha256`` JSON sidecar holds the ZIP digest and package format
+  version; a cached file is served only when both match — a truncated or
   corrupted cache entry is rebuilt instead of served;
 - publishing is atomic: the archive is built under a temporary name in the
   same directory and ``os.replace``-d into place, so no reader can observe a
@@ -42,6 +42,7 @@ later re-release cannot serve an archive built before the problems were edited.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import tempfile
 from collections.abc import Awaitable, Callable
@@ -49,6 +50,7 @@ from pathlib import Path
 
 import anyio
 
+from shared.services.problem_package.constants import FORMAT_VERSION
 from web.models.contest import Contest
 from web.services.problem_set_service import problem_set_filename
 
@@ -81,14 +83,20 @@ def _cache_hit(archive_path: Path) -> bool:
     sidecar = _sidecar_path(archive_path)
     if not archive_path.is_file() or not sidecar.is_file():
         return False
-    recorded = sidecar.read_text(encoding="ascii").strip()
-    return len(recorded) == 64 and _sha256_of(archive_path) == recorded
+    try:
+        recorded = json.loads(sidecar.read_text(encoding="ascii"))
+    except OSError, ValueError:
+        return False
+    if not isinstance(recorded, dict) or recorded.get("format_version") != FORMAT_VERSION:
+        return False
+    return _sha256_of(archive_path) == recorded.get("sha256")
 
 
 def _publish(temp_path: Path, archive_path: Path) -> None:
     """Write the sidecar for the built temp file and atomically publish both."""
     sidecar_temp = _sidecar_path(temp_path)
-    sidecar_temp.write_text(_sha256_of(temp_path), encoding="ascii")
+    payload = {"sha256": _sha256_of(temp_path), "format_version": FORMAT_VERSION}
+    sidecar_temp.write_text(json.dumps(payload), encoding="ascii")
     os.replace(temp_path, archive_path)
     os.replace(sidecar_temp, _sidecar_path(archive_path))
 

@@ -23,10 +23,11 @@ current file from an outdated one:
 - the path is canonical per problem, overwritten in place. Keying the filename by
   generation instead would leave a new, never-collected file behind on every save;
 - the sidecar records both the SHA-256 of the ZIP it accompanies **and** the
-  ``public_export_generation`` it was built from, as JSON, so the full
+  ``public_export_generation`` and package format version it was built from, as JSON, so the full
   ``BigInteger`` range round-trips exactly;
 - a cached file is served only when the digest matches *and* the recorded
-  generation equals the problem row's current one, read fresh from PostgreSQL on
+  format version matches this writer and generation equals the problem row's
+  current one, read fresh from PostgreSQL on
   the request. That read is what lets every replica detect its own stale copy
   with no cross-replica invalidation at all;
 - publishing is atomic: the ZIP is built under a temporary name in the same
@@ -59,6 +60,8 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import anyio
+
+from shared.services.problem_package.constants import FORMAT_VERSION
 
 #: Subdirectory of ``NOCA_WEB_PUBLIC_PROBLEM_PACK_PATH`` holding these archives.
 #: A sibling of the whole-set archives that setting already stores, so the two
@@ -138,6 +141,8 @@ def _read_sidecar(archive_path: Path) -> tuple[str, int] | None:
         return None
     if not isinstance(payload, dict):
         return None
+    if payload.get("format_version") != FORMAT_VERSION:
+        return None
     digest = payload.get("sha256")
     generation = payload.get("generation")
     if not isinstance(digest, str) or len(digest) != 64:
@@ -162,7 +167,7 @@ def _cache_hit(archive_path: Path, generation: int) -> bool:
 
 def _write_sidecar(temp_path: Path, generation: int) -> None:
     """Write the built file's digest and generation beside it."""
-    payload = {"sha256": _sha256_of(temp_path), "generation": generation}
+    payload = {"sha256": _sha256_of(temp_path), "generation": generation, "format_version": FORMAT_VERSION}
     _sidecar_path(temp_path).write_text(json.dumps(payload), encoding="ascii")
 
 

@@ -128,6 +128,27 @@ def test_declared_editorial_is_verified_and_read(tmp_path: Path) -> None:
     assert package.editorial == editorial
 
 
+def test_declared_editorial_with_external_links_and_images_is_preserved_byte_for_byte(tmp_path: Path) -> None:
+    editorial = '[Guide](https://example.org/g?a=1&b=%20#f)\n\n![Graph](https://example.org/g.png "T")\n'
+    digest = hashlib.sha256(editorial.encode("utf-8")).hexdigest()
+    members = minimal_members(**{"editorial.md": editorial})
+    metadata = minimal_metadata(editorial={"member": "editorial.md", "sha256": digest})
+
+    package = read(write_zip(tmp_path / "editorial-links.zip", members, metadata=metadata))
+
+    assert package.editorial == editorial
+
+
+def test_editorial_with_a_bare_email_address_is_rejected_by_the_package_reader(tmp_path: Path) -> None:
+    editorial = "Contact me@example.org\n"
+    digest = hashlib.sha256(editorial.encode("utf-8")).hexdigest()
+    members = minimal_members(**{"editorial.md": editorial})
+    metadata = minimal_metadata(editorial={"member": "editorial.md", "sha256": digest})
+
+    with pytest.raises(PackageError, match="Invalid editorial.md"):
+        read(write_zip(tmp_path / "editorial-email.zip", members, metadata=metadata))
+
+
 def test_blank_declared_editorial_normalizes_to_absent(tmp_path: Path) -> None:
     editorial = "  \n"
     members = minimal_members(**{"editorial.md": editorial})
@@ -162,10 +183,10 @@ def test_invalid_editorial_declarations_are_rejected(tmp_path: Path, declaration
     ("content", "message"),
     [
         (b"\xff", "not valid UTF-8"),
-        ("[external](https://example.com)\n", "Invalid editorial.md"),
+        ("[relative](/solution)\n", "Invalid editorial.md"),
     ],
 )
-def test_editorial_uses_statement_content_restrictions(
+def test_editorial_requires_absolute_http_destinations(
     tmp_path: Path,
     content: bytes | str,
     message: str,
@@ -321,7 +342,7 @@ def test_absent_format_version_means_one(tmp_path: Path) -> None:
     )
 
 
-@pytest.mark.parametrize("version", [0, 5, 99])
+@pytest.mark.parametrize("version", [0, 6, 99])
 def test_unsupported_format_version_fails_before_other_metadata(tmp_path: Path, version: int) -> None:
     # The title is absent too; the version error must win, proving the check runs
     # before any other field is interpreted.
@@ -609,7 +630,7 @@ def test_mixed_flat_and_directory_layouts_are_rejected(tmp_path: Path) -> None:
 def test_out_and_sol_for_the_same_ordinal_are_rejected(tmp_path: Path) -> None:
     members = {"statement.md": MINIMAL_STATEMENT, "in/001.in": "1\n", "out/001.out": "1\n", "out/001.sol": "2\n"}
 
-    with pytest.raises(PackageError, match="both provide the out stream"):
+    with pytest.raises(PackageError, match="both provide the output stream"):
         read(write_zip(tmp_path / "p.zip", members, metadata=minimal_metadata()))
 
 
@@ -821,8 +842,8 @@ def test_public_profile_carries_only_the_contestant_bundle(tmp_path: Path) -> No
     assert "statement.md" in names
     assert "editorial.md" not in names
     # Only the one public case (and its explanation) survives.
-    assert {"in/001.in", "out/001.out", "explanation/001.txt"} <= names
-    assert not any(name.startswith(("in/002", "out/002", "in/003", "out/003")) for name in names)
+    assert {"in/0001.in", "out/0001.out", "explanation/0001.txt"} <= names
+    assert not any(name.startswith(("in/0002", "out/0002", "in/0003", "out/0003")) for name in names)
 
 
 def test_export_fails_loudly_when_a_stored_file_is_missing(tmp_path: Path) -> None:
@@ -1027,3 +1048,13 @@ def _payload(path: Path | None, text: str | None) -> bytes:
     if path is not None:
         return path.read_bytes()
     return (text or "").encode("utf-8")
+
+
+def test_editorial_accepts_external_http_links_and_images(tmp_path: Path) -> None:
+    from shared.services.problem_package.content import read_markdown_editorial
+
+    path = tmp_path / "editorial.md"
+    text = "[Guide](https://example.org/g)\n\n![Graph](https://example.org/g.png)\n"
+    path.write_text(text, encoding="utf-8")
+
+    assert read_markdown_editorial(path) == text

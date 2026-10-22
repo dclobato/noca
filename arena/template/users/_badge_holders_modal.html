@@ -1,0 +1,51 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  The one badge holders modal shared by every badge on a profile page. It
+  ships empty: arena-badge-holders.js fetches the clicked badge's
+  holders.json on every open and fills it with textContent only.
+#}
+<div class="modal fade"
+     id="arena-badge-holders-modal"
+     tabindex="-1"
+     aria-labelledby="arena-badge-holders-title"
+     aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 class="modal-title fs-5"
+                    id="arena-badge-holders-title"
+                    data-badge-title>Badge</h2>
+                <button type="button"
+                        class="btn-close"
+                        data-bs-dismiss="modal"
+                        aria-label="Close"></button>
+            </div>
+            <div class="modal-body arena-badge-holders-body">
+                {# Native 256x256 on large screens, avatar-sized on small ones (CSS). #}
+                <img alt=""
+                     class="arena-badge-holders-image"
+                     width="256"
+                     height="256"
+                     hidden
+                     data-badge-image>
+                <div class="arena-badge-holders-content">
+                    <p class="arena-badge-holders-requirement" data-badge-description></p>
+                    <p class="arena-badge-holders-share" hidden data-badge-share></p>
+                    <p class="arena-empty-state" role="status" data-badge-status>Loading…</p>
+                    <section hidden data-badge-holders-section>
+                        <h3 class="arena-card-title h6">Some of the holders</h3>
+                        <ul class="arena-badge-holders" data-badge-holders>
+                        </ul>
+                    </section>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+<script src="{{ request.url_for('arena_static_js', path='arena-badge-holders.js') }}?v={{ app_version }}"
+        defer></script>

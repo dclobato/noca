@@ -36,7 +36,10 @@
   const discardTypedRows = () => {
     ["tc-add-rows", "si-add-rows"].forEach((id) => {
       const container = document.getElementById(id);
-      if (container) container.replaceChildren();
+      if (container) {
+        if (window.NocaTestcaseExplanations) window.NocaTestcaseExplanations.dispose(container);
+        container.replaceChildren();
+      }
     });
   };
 

@@ -144,12 +144,32 @@ subdirectory of `NOCA_WEB_PUBLIC_PROBLEM_PACK_PATH`, so one setting backs both p
 Web now **refuses to start** in production without it, since a missing cache would otherwise surface
 as a `503` to a contestant mid-contest rather than as a failed deploy.
 
+### Test-case explanations
+
+Web and Arena use one statement-feature editor per test-case explanation,
+including each unsaved row. The shared adapter owns initialization, form-scoped
+synchronization, visibility refresh, and disposal; input/output remain plain
+text. Previews start closed and use the shared Markdown pipeline in local-only
+mode. The server rejects external references and raw HTML atomically at every
+case-save and package-import boundary. Code examples stay literal. Empty and
+absent ZIP explanations both mean `None`; neither replaces an existing
+explanation. Explicitly clearing the inline field still clears it. Existing
+stored content is not migrated. Sample interactions retain their own policy.
+
 ### Editorials
 
 Both problem tables also carry an optional `editorial` text column. It stores
 the editor-only official explanation and solution guide as Markdown. Arena and
-Web edit it through the shared problem-definition editor and apply the same
-content restrictions and preview pipeline as Markdown statements; participant
+Web edit it through the shared problem-definition editor with the same preview
+pipeline as statements but a different content policy: statements allow no links
+or images, whereas editorials (`validate_editorial_content`) allow absolute
+HTTP(S) links and external images, reject raw HTML, relative or non-HTTP(S)
+destinations, and bare GFM autolinks that break the policy (`ftp://` or
+credential-bearing URLs, and e-mail addresses, which the browser would render as
+`mailto:` links; image alt text, code, existing link text, and escaped or
+entity-encoded literal text are exempt). Trailing prose punctuation is excluded
+from bare URL destinations, matching the browser renderer. Validation never
+fetches remote content. Participant
 pages and public package bundles do not expose it. Arena additionally carries
 `arena_problems.editorial_release_policy` (`ArenaEditorialReleasePolicy`:
 `never` / `always` / `after_ac`, NOT NULL, default `never`), set from the same
@@ -188,14 +208,16 @@ files directly from the appropriate domain subdirectory.
 Problem **packages** — the import/export ZIP both domains speak — are owned end to end by
 `shared/services/problem_package/`, which is the single place every format decision is made:
 integer coercion, null semantics, string widths, UTF-8, image resolution, archive safety, and the
-export field set. The format is at **version 4**. Since version 2 a package carries the stored
+export field set. The format is at **version 5**. Since version 2 a package carries the stored
 `validator_type` explicitly rather than leaving it to be inferred from validator presence; version 3
 made `language_limits[].time_limit_ms` a per-run limit, and version 4 added the optional
-`collection` key. Versions 2 and 3 are still read, and so is version 1 (and a package with no
+`collection` key. Version 5 relaxes test-case discovery and uses four-digit
+minimum case/explanation export padding, while storage keeps three digits.
+Versions 2, 3, and 4 are still read, and so is version 1 (and a package with no
 version key at all), with the strategy derived from `custom_validator` presence, which is the only
 thing such a package says. A `checker` package is refused centrally in the shared parser rather
-than by each importer, and only version 4 is written — so a `full` export refuses an interactive
-problem with no validator source, which version 4 cannot express.
+than by each importer, and only version 5 is written — so a `full` export refuses an interactive
+problem with no validator source, which version 5 cannot express.
 
 Editorials extend version 2 additively. `problem.json.editorial` names
 `editorial.md` and carries that member's SHA-256 digest. The editorial stays out
@@ -539,3 +561,9 @@ module at once. The sample Caddyfile re-applies a subset of the same headers at
 the edge with set-only-if-absent semantics as defense in depth, and strips
 `Server` and `Via` so the origin stack is not named to clients; see
 [CONFIG.md](CONFIG.md) for the two Caddy operator pitfalls involved.
+
+
+Public problem and sample ZIP cache sidecars record the package format version
+alongside the digest and problem generation. Whole problem-set cache sidecars
+record the format version and digest as JSON. Older sidecars rebuild in place,
+so a deployment of v5 cannot keep serving the previous export naming policy.

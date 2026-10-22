@@ -21,6 +21,7 @@ from sqlalchemy.orm import Mapped, relationship
 from arena.database import ArenaBase
 from shared.db_schema.arena import arena_problem_set_problems as arena_problem_set_problems_table
 from shared.db_schema.arena import arena_problem_sets as arena_problem_sets_table
+from shared.enumerations import ArenaProblemSetLanguageMode
 
 if TYPE_CHECKING:
     from arena.models.arena_classes import ArenaClass
@@ -44,6 +45,8 @@ class ArenaProblemSet(ArenaBase):
             frozen; ``None`` means the set carries no frozen counts.
         closure_generation: How many times the set was reopened; part of the
             identity of each closure.
+        language_mode: ``ALL`` (every active language) or ``SELECTED`` (only the
+            languages in ``arena_problem_set_languages``).
         created_at: Record creation timestamp.
         updated_at: Record last-update timestamp.
         arena_class: Back-reference to the owning ArenaClass.
@@ -61,6 +64,7 @@ class ArenaProblemSet(ArenaBase):
     membership_frozen_at: Mapped[datetime | None]
     verdict_counts_frozen_at: Mapped[datetime | None]
     closure_generation: Mapped[int]
+    language_mode: Mapped[ArenaProblemSetLanguageMode]
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]
 

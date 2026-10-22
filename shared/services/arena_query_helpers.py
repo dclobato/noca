@@ -70,25 +70,29 @@ def is_excluded_from_problem_rating(user_id: str, owner_id: str | None) -> bool:
     return user_id == owner_id
 
 
-def active_arena_judgment_subquery() -> Subquery:
+def active_arena_judgment_subquery(submission_ids: Select[Any] | None = None) -> Subquery:
     """Return the most-recent non-superseded judgment timestamp per submission.
 
     The result is a subquery selecting ``submission_id`` and ``max_created_at``,
     intended to be joined back against ``arena_submission_judgments`` on
     ``(submission_id, created_at)`` to pick the active judgment row.
 
+    Args:
+        submission_ids: Select of the submission ids to consider, or None for
+            every submission. The maximum is per submission, so a scope never
+            changes the row a kept submission gets; name one whenever the caller
+            has a scope, so the aggregate does not run over the whole table.
+
     Returns:
         Subquery: Subquery with ``submission_id`` and ``max_created_at`` columns.
     """
-    return (
-        select(
-            arena_submission_judgments.c.submission_id,
-            func.max(arena_submission_judgments.c.created_at).label("max_created_at"),
-        )
-        .where(arena_submission_judgments.c.status != _SUPERSEDED)
-        .group_by(arena_submission_judgments.c.submission_id)
-        .subquery()
-    )
+    statement = select(
+        arena_submission_judgments.c.submission_id,
+        func.max(arena_submission_judgments.c.created_at).label("max_created_at"),
+    ).where(arena_submission_judgments.c.status != _SUPERSEDED)
+    if submission_ids is not None:
+        statement = statement.where(arena_submission_judgments.c.submission_id.in_(submission_ids))
+    return statement.group_by(arena_submission_judgments.c.submission_id).subquery()
 
 
 def single_active_arena_judgment_subquery(submission_ids: Select[Any] | None = None) -> Subquery:

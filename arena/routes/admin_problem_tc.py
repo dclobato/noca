@@ -48,22 +48,6 @@ from shared.tc_zip import MAX_INLINE_TESTCASE_BYTES, build_single_testcase_zip, 
 router = APIRouter(prefix="/admin", tags=["arena-admin"])
 
 
-def _clean_explanation(raw: str) -> tuple[str | None, str | None]:
-    """Normalize a submitted explanation value.
-
-    Args:
-        raw: Raw form value.
-
-    Returns:
-        tuple[str | None, str | None]: ``(value, error_message)``. ``value`` is
-        the stripped text or ``None`` when blank; ``error_message`` is always
-        ``None`` (the explanation length is unbounded) and kept for a stable
-        call-site signature.
-    """
-    text = raw.strip()
-    return (text or None), None
-
-
 def _html(response: Any) -> HTMLResponse:
     """Cast a TemplateResponse to HTMLResponse for type-checker satisfaction."""
     return cast(HTMLResponse, response)
@@ -112,6 +96,20 @@ async def admin_problem_tc_edit(
     tc = await admin_problem_tc_service.get_testcase(session, tc_id, problem_id=problem.id)
     if tc is None:
         raise HTTPException(status_code=404, detail="Test case not found")
+    return await _render_testcase_form(request, problem, tc, current_user)
+
+
+async def _render_testcase_form(
+    request: Request,
+    problem: ArenaProblem,
+    tc: ArenaTestCase,
+    current_user: ArenaUser,
+    *,
+    submitted: dict[str, str | bool] | None = None,
+    errors: list[str] | None = None,
+) -> HTMLResponse:
+    """Render the existing case or echo the rejected form without changing it."""
+    problem_id = problem.id
     templates = request.app.state.arena_templates
 
     in_size = tc.input_size_bytes or 0
@@ -120,7 +118,7 @@ async def admin_problem_tc_edit(
 
     input_content = ""
     output_content = ""
-    if not offline:
+    if submitted is None and not offline:
         input_content, output_content = await anyio.to_thread.run_sync(
             read_testcase_full, problem.id, tc.ordinal, settings.PROBLEM_TESTCASE_DIR
         )
@@ -142,7 +140,9 @@ async def admin_problem_tc_edit(
                 "replace_url": str(
                     request.url_for("arena_admin_problem_tc_replace", problem_id=problem_id, tc_id=tc.id)
                 ),
-                "form": {
+                "form": submitted
+                if submitted is not None
+                else {
                     "input_content": input_content,
                     "output_content": output_content,
                     "explanation": tc.explanation or "",
@@ -153,7 +153,9 @@ async def admin_problem_tc_edit(
                     anchor=f"tc-{tc.id}",
                 ),
                 "current_user": current_user,
+                "errors": errors or [],
             },
+            status_code=422 if errors else 200,
         )
     )
 
@@ -180,10 +182,29 @@ async def admin_problem_tc_update(
     tc = await admin_problem_tc_service.get_testcase(session, tc_id, problem_id=problem.id)
     if tc is None:
         raise HTTPException(status_code=404, detail="Test case not found")
-    explanation_value, exp_error = _clean_explanation(explanation)
+    interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
+    content = CaseContent(
+        input_bytes=input_content.encode(),
+        output_bytes=None if interactive else output_content.encode(),
+        explanation=explanation.strip() or None,
+        is_sample=not interactive and is_sample,
+        states_metadata=True,
+    )
+    exp_error = "; ".join(content.explanation_errors)
     if exp_error:
-        flash(exp_error, FlashCategory.DANGER)
-        return RedirectResponse(url=edit_url, status_code=303)
+        return await _render_testcase_form(
+            request,
+            problem,
+            tc,
+            current_user,
+            submitted={
+                "input_content": input_content,
+                "output_content": output_content,
+                "explanation": explanation,
+                "is_sample": is_sample,
+            },
+            errors=[exp_error],
+        )
     unsupported = unsupported_strategy_message(problem.validator_type)
     if unsupported is not None:
         flash(unsupported, FlashCategory.DANGER)
@@ -200,26 +221,34 @@ async def admin_problem_tc_update(
         advisories = await apply_case_action(
             session,
             problem,
-            PendingTestCaseOps(
-                replacements={
-                    tc_id: CaseContent(
-                        input_bytes=input_content.encode("utf-8"),
-                        output_bytes=None if interactive else output_content.encode("utf-8"),
-                        explanation=explanation_value,
-                        is_sample=not interactive and is_sample,
-                        # This form states both: an unchecked box makes the case
-                        # secret and an emptied box clears the explanation. A
-                        # replacement archive states neither and keeps them.
-                        states_metadata=True,
-                    )
-                }
-            ),
+            PendingTestCaseOps(replacements={tc_id: content}),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
         flash_output_limit_advisories(flash, advisories)
-    except (ValueError, ProblemVanished) as exc:
-        flash(str(exc) or "Problem not found.", FlashCategory.DANGER)
-        return RedirectResponse(url=edit_url, status_code=303)
+    except ProblemVanished:
+        flash("Problem not found.", FlashCategory.DANGER)
+        return RedirectResponse(url=request.url_for("arena_admin_problem_list"), status_code=303)
+    except ValueError as exc:
+        # A failed staged commit rolls back and expires ORM attributes. Reload
+        # explicitly before rendering; expired lazy reads cannot run in Jinja.
+        await session.refresh(current_user)
+        problem = await _get_problem_or_403(problem_id, current_user, session)
+        tc = await admin_problem_tc_service.get_testcase(session, tc_id, problem_id=problem_id)
+        if tc is None:
+            raise HTTPException(status_code=404, detail="Test case not found") from exc
+        return await _render_testcase_form(
+            request,
+            problem,
+            tc,
+            current_user,
+            submitted={
+                "input_content": input_content,
+                "output_content": output_content,
+                "explanation": explanation,
+                "is_sample": is_sample,
+            },
+            errors=[str(exc) or "Problem not found."],
+        )
     flash(f"Test case #{ordinal} updated.", FlashCategory.SUCCESS)
     return RedirectResponse(url=editor_url(edit_url, anchor=f"tc-{tc_id}"), status_code=303)
 
@@ -325,7 +354,7 @@ async def admin_problem_tc_replace(
     current_user: ArenaUser = Depends(require_arena_problem_editor),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Replace a single test case from an uploaded single-case ZIP (no size cap)."""
+    """Replace a single test case from an uploaded single-case ZIP (shared archive ceilings apply)."""
     problem = await _get_problem_or_403(problem_id, current_user, session)
     tc = await admin_problem_tc_service.get_testcase(session, tc_id, problem_id=problem.id)
     if tc is None:
@@ -365,6 +394,8 @@ async def admin_problem_tc_replace(
     except (ValueError, ProblemVanished) as exc:
         flash(str(exc) or "Problem not found.", FlashCategory.DANGER)
         return _tab_redirect(request, problem_id, tc_id)
+    for warning in single.warnings:
+        flash(warning.message, FlashCategory.WARNING)
     flash(f"Test case #{ordinal} replaced.", FlashCategory.SUCCESS)
     return _tab_redirect(request, problem_id, tc_id)
 

@@ -60,6 +60,7 @@ from shared.enumerations import (
     Verdict,
 )
 from tests.arena.conftest import install_arena_templates, mount_arena_base_routes
+from tests.notification_contract import assert_notification_contract, notification_rows
 from web.models.language import Language
 
 TEST_JWT_SECRET = "test-secret-key-for-batch-feedback-tests!!"
@@ -415,6 +416,8 @@ async def test_post_saves_changed_feedback_notifies_once(session: AsyncSession) 
     assert resp.status_code == 303
     assert await get_teacher_feedback_text(session, sub_id) == "Check your loop bounds."
     assert await _notification_count(session, user_id=student.id) == 1
+    for row in await notification_rows(session, user_id=student.id, kind=ArenaNotificationKind.TEACHER_FEEDBACK_POSTED):
+        assert_notification_contract(row, submission_id=sub_id)
 
 
 @pytest.mark.asyncio

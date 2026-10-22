@@ -240,3 +240,24 @@ test("a reading without groups hides the chart and explains why", () => {
     graph.update(payload(few));
     assert.match(nodes["[data-similarity-graph-empty]"].textContent, /Fewer than two problems/);
 });
+
+test("compact report graph reconstructs evidence links using the current template", () => {
+    const { graph, nodes, chart, open } = setup();
+    const Matrix = require("../../shared/static/js/noca-similarity-matrix.js");
+    // The graph's window is supplied when it is created; use a fresh instance.
+    const root = Object.assign(makeElement("div"), { ownerDocument: global.document,
+        querySelector: (selector) => nodes[selector] });
+    const compact = Graph.create(root, { formatScore: Matrix.formatScore, win: {
+        NocaSimilarityMatrix: Matrix, echarts: {}, NocaECharts: {
+            tokens: () => TOKENS, create: () => ({ render: (draw) => draw(chart), dispose() {} }),
+        },
+    } });
+    const data = payload();
+    data.reading.pair_url_template = "/pair/{problem}/{low}/{high}?threshold=0.8&page=2";
+    data.reading.groups.forEach((group) => group.edges.forEach((edge) =>
+        edge.evidence.forEach((evidence) => { delete evidence.url; })));
+    compact.update(data);
+    open();
+    chart.handlers.click.forEach((fn) => fn({ dataType: "edge", data: { id: "0" } }));
+    assert.match(text(nodes["[data-similarity-graph-detail]"]), /\/pair\/p1\/a\/b\?threshold=0\.8&page=2/);
+});

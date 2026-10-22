@@ -30,6 +30,7 @@ from fastapi_flash import setup_flash
 from arena.config import settings
 from arena.image_upload_limits import ARENA_LOGO_MAX_FILE_SIZE
 from arena.services.admin_user_service import ARENA_ROLE_DISPLAY
+from arena.services.notification_links import notification_row_url
 from arena.services.ranking_medals import arena_medal_band
 from arena.services.session_service import get_session_started_at
 from arena.services.user_timezone_service import (
@@ -245,6 +246,7 @@ def register_arena_template_globals(templates: Jinja2Templates, *, app_version: 
     globals_["format_compact_duration"] = format_compact_duration
     globals_["arena_user_timezone_name"] = timezone_name_for_user
     globals_["arena_medal_band"] = arena_medal_band
+    globals_["arena_notification_url"] = notification_row_url
     globals_["arena_role_labels"] = ARENA_ROLE_DISPLAY
     globals_["verdict_badge_classes"] = VERDICT_BADGE_CLASSES
     globals_["verdict_labels"] = VERDICT_LABELS

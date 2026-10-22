@@ -49,7 +49,9 @@
     editor = window.NocaStatementEditor.create();
     editorialEditor = window.NocaStatementEditor.create({
       textareaId: 'editorial-md-editor',
-      changeEventName: 'noca:problem-editorial-changed'
+      changeEventName: 'noca:problem-editorial-changed',
+      allowLinks: true,
+      allowImages: true
     });
 
     // Initial state

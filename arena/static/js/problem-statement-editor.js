@@ -23,7 +23,9 @@
     var statementEditor = window.NocaStatementEditor.create();
     var editorialEditor = window.NocaStatementEditor.create({
       textareaId: 'editorial-md-editor',
-      changeEventName: 'noca:problem-editorial-changed'
+      changeEventName: 'noca:problem-editorial-changed',
+      allowLinks: true,
+      allowImages: true
     });
 
     var form = document.getElementById('edit-form');

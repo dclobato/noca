@@ -22,6 +22,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shared.enumerations import ProblemValidatorType
+from shared.services.problem_package.constants import FORMAT_VERSION
 from tests.web._web_templates import web_templates
 from web.config import settings
 from web.models.contest import Contest
@@ -140,8 +141,8 @@ async def test_archive_carries_full_packages_with_secret_cases_and_editorials(
     names = _zip_names(dest)
     assert "index.json" in names
     # Secret (non-sample) cases must be present, unlike the public profile.
-    assert "problems/001-A/in/002.in" in names
-    assert "problems/001-A/out/002.out" in names
+    assert "problems/001-A/in/0002.in" in names
+    assert "problems/001-A/out/0002.out" in names
     assert "problems/001-A/statement.md" in names
     assert "problems/001-A/editorial.md" in names
     assert "problems/001-A/problem.json" in names
@@ -197,7 +198,7 @@ async def test_interactive_problem_without_validator_source_still_exports(
     )
 
     names = _zip_names(dest)
-    assert "problems/001-A/in/001.in" in names
+    assert "problems/001-A/in/0001.in" in names
     assert "problems/001-A/problem.json" in names
 
 
@@ -378,7 +379,7 @@ async def test_cache_builds_once_and_reuses_verified_archive(
     assert builds == 1
     assert first.read_bytes() == b"zip-bytes"
     sidecar = tmp_path / "problem-set-stopped-contest.zip.sha256"
-    assert sidecar.read_text(encoding="ascii") == hashlib.sha256(b"zip-bytes").hexdigest()
+    assert json.loads(sidecar.read_text(encoding="ascii"))["sha256"] == hashlib.sha256(b"zip-bytes").hexdigest()
 
 
 @pytest.mark.asyncio
@@ -522,3 +523,20 @@ async def test_discard_cached_archive_tolerates_a_missing_entry(
     await discard_cached_archive(tmp_path, stopped_contest)
 
     assert not cached_archive_path(tmp_path, stopped_contest).exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_package_format_change_invalidates_problem_set_cache(
+    tmp_path: Path,
+    stopped_contest: Contest,
+    legacy: bool,
+) -> None:
+    """Old plain-digest sidecars and earlier package formats rebuild in place."""
+    path = await ensure_cached_archive(tmp_path, stopped_contest, await _fake_builder(b"old"))
+    digest = hashlib.sha256(b"old").hexdigest()
+    content = digest if legacy else json.dumps({"sha256": digest, "format_version": FORMAT_VERSION - 1})
+    path.with_suffix(".zip.sha256").write_text(content, encoding="ascii")
+    rebuilt = await ensure_cached_archive(tmp_path, stopped_contest, await _fake_builder(b"new"))
+    assert rebuilt == path
+    assert rebuilt.read_bytes() == b"new"

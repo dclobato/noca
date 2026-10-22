@@ -520,6 +520,32 @@ is the validator's responsibility.**
   queries, measure elapsed time yourself, and exit `2` (`TLE`) when the contestant exceeds it.
   The example in §3 does exactly this with a query cap.
 
+### The relay cost per round trip
+
+The two processes don't share a pipe. The judge relays every line between them through Docker,
+so each round trip (the validator sends a line, and the contestant answers) carries a fixed
+infrastructure cost on top of the time both programs spend computing. A validator that measures
+elapsed time counts this cost against the contestant. Size each case by its **number of round
+trips**, not only by its algorithmic work.
+
+These figures come from the development host (12-core x86_64, Docker 29.8.2) in October 2026.
+They're an order of magnitude, not a promise, and production hardware and load differ:
+
+| Interactive judgments running at once | Relay cost per round trip |
+| --- | --- |
+| 1 | about 0.22 ms |
+| 2 | about 0.27 ms |
+| 4 | about 0.53 ms |
+
+They come from a ping-pong benchmark that echoes short lines without isolate. In a real
+judgment with isolate, a case of about 3,450 round trips took about 1 s of wall time in total.
+
+When you choose a time budget, assume about 0.5 ms per round trip so the judgment survives other
+interactive judgments running concurrently. Keep the relay share well below the budget, for
+example under a quarter of it. A 30 s budget then fits about 15,000 round trips. A protocol
+that needs much more than that has to give the contestant a larger budget or exchange fewer,
+longer messages.
+
 ### Limit metadata available to the validator
 
 The validator process always receives the submitted language and the effective

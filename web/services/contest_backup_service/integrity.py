@@ -38,6 +38,7 @@ from shared.db_schema import (
     verdict_overrides,
 )
 from shared.enumerations import ALL_CONTEST_ROLES, ProblemValidatorType
+from shared.services.problem_package.testcase_names import testcase_member_names
 
 from .models import (
     ContestBackupError,
@@ -224,12 +225,12 @@ def _validate_problem_children(
         ordinal = positive_int(test_case.get("ordinal"), "test-case ordinal")
         if ordinal in test_case_ordinals:
             raise ContestBackupError(f"Duplicate test-case ordinal {ordinal} for problem {problem_id!r}.")
-        require_member(archive_index, f"{directory}/in/{ordinal:03d}.in")
+        require_member(archive_index, f"{directory}/{testcase_member_names(ordinal, 3).input}")
         # Expected output is required by the *strategy*, not by whether a
         # validator row happens to hold active source: an interactive problem
         # whose source was removed still has input-only cases.
         if strategy is ProblemValidatorType.STANDARD:
-            require_member(archive_index, f"{directory}/out/{ordinal:03d}.out")
+            require_member(archive_index, f"{directory}/{testcase_member_names(ordinal, 3).output}")
         test_case_by_id[test_case_id] = (test_case, problem_id)
         test_case_ordinals.add(ordinal)
 

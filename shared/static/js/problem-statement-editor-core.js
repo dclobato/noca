@@ -32,13 +32,17 @@
    */
   function enhancePreview(preview) {
     if (!preview || !window.NocaMarkdown) return;
-    window.NocaMarkdown.enhance(preview);
+    return window.NocaMarkdown.enhance(preview);
   }
 
   function StatementEditor(mde, textarea, changeEventName) {
     this.mde = mde;
     this.textarea = textarea;
+    this.form = textarea ? textarea.form : null;
     this.changeEventName = changeEventName;
+    this.disposed = false;
+    this.timers = new Set();
+    this.cleanups = [];
   }
 
   var DEFAULT_TABLE_MARKDOWN = [
@@ -145,6 +149,34 @@
     };
   }
 
+  /** Release only this instance and restore its original textarea/source. */
+  StatementEditor.prototype.destroy = function () {
+    if (this.disposed) return;
+    this.syncToTextarea();
+    this.disposed = true;
+    this.timers.forEach(window.clearTimeout);
+    this.timers.clear();
+    this.cleanups.forEach(function (cleanup) { cleanup(); });
+    this.cleanups = [];
+    if (this.mde) {
+      // CodeMirror registers cm.save on the original form. Its toTextArea()
+      // skips removal once a detached textarea no longer has a .form.
+      if (this.form) this.form.removeEventListener('submit', this.mde.codemirror.save);
+      this.mde.cleanup();
+      this.mde.toTextArea();
+    }
+    this.mde = null;
+  };
+
+  StatementEditor.prototype.schedule = function (callback, delay) {
+    var editor = this;
+    var timer = window.setTimeout(function () {
+      editor.timers.delete(timer);
+      if (!editor.disposed) callback();
+    }, delay || 0);
+    this.timers.add(timer);
+  };
+
   StatementEditor.prototype.value = function () {
     if (this.mde) return this.mde.value();
     return this.textarea ? this.textarea.value : '';
@@ -190,6 +222,9 @@
       cm.setOption('readOnly', 'nocursor');
       cm.getWrapperElement().classList.add('noca-editor-disabled');
     }
+    this.mde.gui.toolbar.querySelectorAll('button:not(.no-disable)').forEach(function (button) {
+      button.disabled = !enabled;
+    });
   };
 
   /**
@@ -200,16 +235,21 @@
    * such as the announcement board. The gate lives here so the toolbar and the
    * server-side rule cannot disagree about which button exists.
    *
+   * Images follow the same rule independently (`allowImages`): only the
+   * editorial, whose validator accepts absolute HTTP(S) image destinations.
+   *
    * @param {boolean} allowLinks Whether to offer EasyMDE's link action.
+   * @param {boolean} allowImages Whether to offer EasyMDE's image action.
    * @returns {Array} EasyMDE toolbar definition.
    */
-  function buildToolbar(allowLinks) {
+  function buildToolbar(allowLinks, allowImages) {
     var toolbar = [
       'bold', 'italic', 'heading', '|',
       'quote', 'unordered-list', 'ordered-list', '|',
       'code', 'horizontal-rule'
     ];
     if (allowLinks) toolbar.push('link');
+    if (allowImages) toolbar.push('image');
     return toolbar.concat([
       '|',
       tableButton(), alignmentButton('left'), alignmentButton('center'),
@@ -218,45 +258,75 @@
     ]);
   }
 
-  // EasyMDE — restricted toolbar (text + formatting only; no image, link opt-in)
+  // EasyMDE — restricted toolbar (text + formatting only; link and image are opt-in)
   function create(options) {
     options = options || {};
     var textareaId = options.textareaId || 'stmt-md-editor';
     var changeEventName = options.changeEventName === undefined
       ? 'noca:problem-statement-changed'
       : options.changeEventName;
-    var textarea = document.getElementById(textareaId);
+    var textarea = options.textarea || document.getElementById(textareaId);
     if (!textarea || typeof EasyMDE === 'undefined') {
       return new StatementEditor(null, textarea, changeEventName);
     }
 
+    // CodeMirror normally wraps form.submit for every textarea. Restoring an
+    // out-of-order disposed editor would otherwise resurrect an older wrapper.
+    // These consumers synchronize explicitly and retain normal submit events.
+    var form = options.scopedForm ? textarea.form : null;
+    var originalSubmit = form ? form.submit : null;
     var mde = new EasyMDE({
       element: textarea,
       autoDownloadFontAwesome: false,
       forceSync: true,
+      autofocus: textarea.autofocus,
       indentWithTabs: false,
-      toolbar: buildToolbar(options.allowLinks === true),
+      toolbar: buildToolbar(options.allowLinks === true, options.allowImages === true),
       spellChecker: false,
       status: ['lines', 'words', 'cursor'],
       tabSize: 4,
       autosave: { enabled: false },
       previewRender: function (plainText, preview) {
-        // Prefer the shared pipeline so the preview matches published output
-        // exactly. It needs Marked on the page; a form that has not loaded it
-        // falls back to EasyMDE's bundled parser rather than previewing blank.
-        var html = window.NocaMarkdown && typeof marked !== 'undefined'
-          ? window.NocaMarkdown.toHtml(plainText)
-          : this.parent.markdown(
+        if (editor && editor.disposed) return '';
+        if (options.ready && !options.ready()) {
+          options.onFailure();
+          return '';
+        }
+        var html;
+        try {
+          html = window.NocaMarkdown && typeof marked !== 'undefined'
+            ? window.NocaMarkdown.toHtml(plainText, {
+              editorial: options.allowImages === true, localOnly: options.localOnly === true
+            })
+            : this.parent.markdown(
             window.NocaMarkdownDirectives
               ? window.NocaMarkdownDirectives.prepareMarkdown(plainText)
               : plainText
           );
-        setTimeout(function () { enhancePreview(preview); }, 0);
+        } catch (error) {
+          if (!options.onFailure) throw error;
+          options.onFailure();
+          return '';
+        }
+        if (editor) editor.schedule(function () {
+          if (!preview.isConnected || !preview.getClientRects().length) return;
+          Promise.resolve().then(function () {
+            if (!editor.disposed && preview.isConnected) return enhancePreview(preview);
+          }).catch(function () {
+            if (!editor.disposed && options.onFailure) options.onFailure();
+          });
+        }, 20);
         return html;
       }
     });
 
+    if (form) form.submit = originalSubmit;
     var editor = new StatementEditor(mde, textarea, changeEventName);
+    // EasyMDE toolbar actions and shortcuts use CodeMirror's programmatic
+    // replacement API, which can otherwise modify a read-only document.
+    mde.codemirror.on('beforeChange', function (cm, change) {
+      if (cm.getOption('readOnly') && change.origin !== 'setValue') change.cancel();
+    });
     mde.codemirror.on('change', function () {
       // `forceSync` updates the hidden form control before this later listener.
       // Surface the change so required-field validity does not retain its
@@ -270,12 +340,14 @@
     // when its pane is shown; harmless on pages that have no tab strip.
     var tabs = document.getElementById('problem-edit-tabs');
     if (tabs) {
-      tabs.addEventListener('shown.bs.tab', function () { editor.refresh(); });
+      var refresh = function () { editor.refresh(); };
+      tabs.addEventListener('shown.bs.tab', refresh);
+      editor.cleanups.push(function () { tabs.removeEventListener('shown.bs.tab', refresh); });
     }
     // Also re-measure once after layout settles, for the case where the editor's
     // own pane is the one open on load.
-    window.setTimeout(function () { editor.refresh(); }, 0);
-    if (textarea.disabled) editor.setEnabled(false);
+    editor.schedule(function () { editor.refresh(); });
+    if (textarea.disabled || textarea.readOnly) editor.setEnabled(false);
     return editor;
   }
 

@@ -104,7 +104,7 @@ fresh browser context that it closes afterwards. It relaunches Chromium if the
 browser disconnects. For each job, the worker:
 
 1. Loads the job and builds the page from the named template in
-   `renderer/templates/` (`document` for flowing Markdown, `cover` for a title
+   `renderer/templates/` (`document` for flowing Markdown with optional structured heading and metadata, `cover` for a title
    page, `problem` for one contest problem, `contest_report` for contest
    analytics, `contest_records` for administrative clarification and
    submission lists, `submission_evolution` for Arena's attempt-by-attempt
@@ -135,7 +135,14 @@ browser disconnects. For each job, the worker:
 
 `noca-markdown.js` auto-renders `[data-noca-markdown]` containers but discards
 the promise, so a printer couldn't tell when Mermaid and KaTeX finished. The
-print templates therefore omit that attribute. `renderer/static/print.js` owns
+print templates therefore omit that attribute. A container carrying
+`data-noca-markdown-context="editorial"` (the Arena editorial PDF, via `data.markdown_context`)
+has each external image replaced, before it reaches the live DOM, by the text
+`External image: <alt> — <source URL>` with a clickable source link (and a labelled link for an
+enclosing image link), so no external request is attempted. `RENDER_TEMPLATE_VERSION` was bumped
+to 5 so cached editorial PDFs are rebuilt. Linked-image references retain their
+source URL at the original image position and list the enclosing destination
+separately. `renderer/static/print.js` owns
 the containers instead: it renders each one separately, so an author's
 unclosed code fence in a statement can't swallow the samples after it, through
 the module's public

@@ -97,3 +97,25 @@ test("scaleNote explains median 1.0 and absent median", () => {
     assert.match(M.scaleNote("no_data", null), /median is unavailable/);
     assert.match(M.scaleNote("contrast", 0.5), /0\.50/);
 });
+
+test("compact rows preserve display order, canonical links, zero and boundary presentation", () => {
+    const M = setup();
+    const participants = [{ user_id: "z", name: "Ana" }, { user_id: "a", name: "Bia" }, people[2]];
+    const table = M.buildProblemMatrix(global.document, {
+        participants, medianScore: 0.5, caption: "Compact",
+        pairUrlTemplate: "/p/{problem}/{low}/{high}?back_search=a%26b&threshold=0.9",
+        problemId: "p/one",
+        cells: [[1, 0, 0.885, 0.2, { score: 0.8849557522123894, bucket: 2 }], [2, 0, 0, 0]],
+    });
+    const links = find(table, (node) => node.tag === "a");
+    assert.equal(links[0].textContent, "0.88");
+    assert.equal(links[0].getAttribute("href"), "/p/p%2Fone/a/z?back_search=a%26b&threshold=0.9");
+    assert.equal(links[1].textContent, "0.00");
+    assert.equal(find(table, (node) => node.className === "noca-sim-cell noca-sim-cell--i2").length, 1);
+    assert.equal(find(table, (node) => node.className === "noca-sim-cell noca-sim-cell--none").length, 1);
+    const aggregate = M.buildAggregateMatrix(global.document, {
+        participants, caption: "Aggregate", aggregate: [[1, 0, 0, 2, []]], selectedCount: 2,
+    });
+    assert.equal(find(aggregate, (node) => node.textContent === "0/2").length, 1);
+    assert.equal(find(aggregate, (node) => node.className === "noca-sim-cell noca-sim-cell--none").length, 2);
+});

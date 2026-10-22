@@ -42,6 +42,7 @@ from arena.routes.admin_collections import router as arena_admin_collections_rou
 from arena.routes.admin_dashboard_lockouts import router as arena_admin_dashboard_lockouts_router
 from arena.routes.announcements import router as arena_announcements_router
 from arena.routes.auth_common import AUTH_RATE_LIMITER, SIGNUP_RATE_LIMITER, SIGNUP_REQUEST_RATE_LIMITER
+from arena.routes.badges import router as arena_badges_router
 from arena.routes.help import router as arena_help_router
 from arena.routes.presence import router as arena_presence_router
 from arena.routes.problem_collections import router as arena_problem_collections_router
@@ -107,10 +108,11 @@ def install_arena_templates(app: FastAPI, *, app_version: str = "test") -> Jinja
 
 
 def mount_arena_base_routes(app: FastAPI) -> None:
-    """Mount the static routes and presence router that ``_base.html`` always resolves.
+    """Mount the routes that ``_base.html`` and the shared profile partials always resolve.
 
     Feature routers stay the caller's business; this is only the floor every
-    page extending ``_base.html`` needs in order to render at all.
+    page extending ``_base.html`` needs in order to render at all, plus the
+    targets of partials shared by several pages.
 
     Args:
         app: Application to mount the base routes on.
@@ -139,6 +141,9 @@ def mount_arena_base_routes(app: FastAPI) -> None:
     # Help navigation and similarity report screens resolve the restricted guide.
     # Mount the real router so tests exercise production routes, not URL stubs.
     app.include_router(arena_help_router)
+    # The shared badge grid (owner, public and admin profiles) points every earned
+    # badge at its holders.json feed, so that router is floor for any profile render.
+    app.include_router(arena_badges_router)
 
 
 @pytest.fixture

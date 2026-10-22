@@ -71,13 +71,14 @@ notices. See [the route behavior](ROUTES.md#announcements-arenaroutesannouncemen
 | `request.url_for('arena_collection_index')` | `/collections` | Public collection index; no query params. Cards link to `arena_problem_list` with `?collection=<slug>` |
 | `request.url_for('arena_problem_detail', arena_number=N)` | `/problems/{N}` | Query: `back_page`, `back_search`, `back_sort_by`, `back_category_slugs`, `back_language`, `back_collection_slug` (scalar; restored as `?collection=` on the way back to the list) |
 | `request.url_for('arena_problem_print', arena_number=N)` | `/problems/{N}/print` | Inline A4 PDF from the renderer (Arena header, metadata, statement, samples, limits); requires auth |
-| `request.url_for('arena_problem_editorial_view', arena_number=N)` | `/problems/{N}/editorial` | Standalone Markdown editorial viewer, opened in a new tab from the detail page; requires auth; 404 unless the problem has an editorial and its `editorial_release_policy` gate passes (`always`, or `after_ac` with the current user already AC'd) |
+| `request.url_for('arena_problem_editorial_view', arena_number=N)` | `/problems/{N}/editorial` | Standalone Markdown editorial viewer with problem number/title, plain author and optional affiliation, collection, categories, and a Print PDF action, opened in a new tab from the detail page; requires auth; 404 unless the problem has an editorial and its `editorial_release_policy` gate passes (`always`, or `after_ac` with the current user already AC'd) Editorial Markdown may link to and embed external HTTP(S) images; this document relaxes `img-src` and loads images with `referrerpolicy="no-referrer"`. |
+| `request.url_for('arena_problem_editorial_print', arena_number=N)` | `/problems/{N}/editorial/print` | Inline editorial PDF through the renderer; same access and release gates as the viewer, with the problem export rate limit. |
 | `request.url_for('arena_problem_rating_history_public', arena_number=N)` | `/problems/{N}/rating-history` | Returns JSON `{history:[…]}`; requires auth despite the endpoint name |
 | `request.url_for('arena_problem_statistics', arena_number=N)` | `/problems/{N}/statistics` | Per-problem statistics page |
 | `request.url_for('arena_problem_statistics_data', arena_number=N)` | `/problems/{N}/statistics.json` | Returns the precomputed statistics payload, or `{}`. Solver names are re-resolved through the age shield, so a shielded solver is named by their handle and carries no `profile_url` |
 | `request.url_for('arena_problem_sample_testcases_zip', arena_number=N)` | `/problems/{N}/sample-testcases.zip` | Returns `application/zip` download of the sample (non-secret) test cases (Layout A); requires auth |
 | `request.url_for('arena_problem_export', arena_number=N)` | `/problems/{N}/export` | Returns `application/zip` download of the public problem package (not importable) |
-| `request.url_for('arena_problem_submit', arena_number=N)` | `/problems/{N}/submit` | POST only; requires auth; form fields `language_id`, `source_code`, and `problem_set_id` (ties the submission to a problem set so its teacher can see it; omitted = private). Normally optional, offered as an opt-in checkbox; on a disabled or retired problem the detail page sends it as a fixed hidden field, because the service accepts no submission without it A `problem_set_id` naming a set whose membership is already frozen is refused. |
+| `request.url_for('arena_problem_submit', arena_number=N)` | `/problems/{N}/submit` | POST only; requires auth; form fields `language_id`, `source_code`, and `problem_set_id` (ties the submission to a problem set so its teacher can see it; omitted = private). Normally optional, offered as an opt-in checkbox; on a disabled or retired problem the detail page sends it as a fixed hidden field, because the service accepts no submission without it A `problem_set_id` naming a set whose membership is already frozen, or whose language policy excludes `language_id`, is refused. |
 | `request.url_for('arena_problem_problem_set_add', arena_number=N)` | `/problems/{N}/problem-sets` | POST only; exact `ARENA_JUDGE` role and teacher-owned eligible set required; form field `problem_set_id`, with optional problem-list return-state fields |
 | `request.url_for('arena_problem_toggle_favorite', arena_number=N)` | `/problems/{N}/favorite` | POST only; requires auth; returns `{"is_favorite": bool}`; guests get 401 |
 | `request.url_for('arena_problem_request_removal', arena_number=N)` | `/problems/{N}/request-removal` | POST only; requires auth; owner without edit rights only; notifies all ARENA_ADMINs |
@@ -117,6 +118,13 @@ Brazilian origins include the user's UF and local state-flag URL when available.
 | `POST /arena/notifications/read-all` | `arena_notifications_mark_all_read` | — | `notifications.py` |
 | `POST /arena/notifications/{notification_id}/read` | `arena_notification_mark_read` | `notification_id=` | `notifications.py` |
 
+Notification destinations are not stored URLs: `arena/services/notification_links.py`
+derives them with `request.url_for` from each kind's route name and `context`
+keys (for example `arena_submission_detail(submission_id)` or
+`arena_user_profile` with `tab=badges`). Templates call the
+`arena_notification_url(request, notif)` global; never build a notification link
+inline.
+
 ## Presence Routes (`arena/routes/presence.py`)
 
 | Hardcoded path | Endpoint name | Path params | File |
@@ -143,7 +151,7 @@ hand. In templates, append the `nav_params` or `back_params` mapping with
 | `request.url_for('arena_classes_registered')` | `/classes/registered` | Registered classes; query: `search`, `sort`, `direction`, `page` |
 | `request.url_for('arena_classes_open')` | `/classes/open` | Open for registration; query: `search`, `teacher_id`, `sort`, `direction`, `page` |
 | `request.url_for('arena_classes_manage')` | `/classes/manage` | Manage classes (judges/admins only); query: `search`, `sort`, `direction`, `page` |
-| `request.url_for('arena_class_manage', class_id=ID)` | `/classes/{ID}/manage` | Teacher/admin class management page; query: `tab` (`details`\|`board`\|`students`\|`problem-sets`), the active tab's `page`, `sort`, `direction` (the `board` tab takes `page` only), and `back_*`. Build tab URLs with `class_manage_url()` |
+| `request.url_for('arena_class_manage', class_id=ID)` | `/classes/{ID}/manage` | Teacher/admin class management page with a persistent class details panel above the tabs; query: `tab` (`students`\|`problem-sets`\|`board`; default `students`, including missing, unknown, or former `details` values), the active tab's `page`, `sort`, `direction` (the `board` tab takes `page` only), and `back_*`. Build tab URLs with `class_manage_url()` |
 | `request.url_for('arena_class_new')` | `/classes/new` | Judge/admin create form |
 | `request.url_for('arena_class_create')` | `/classes/new` | POST only |
 | `request.url_for('arena_class_teacher_autocomplete')` | `/classes/teachers/autocomplete` | Authenticated JSON endpoint; query: `q`. Admins see all judges; regular users see affiliation-matching judges. |
@@ -167,6 +175,7 @@ hand. In templates, append the `nav_params` or `back_params` mapping with
 | `request.url_for('arena_class_problem_set_problem_add', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/problems` | POST only; form fields: repeated `problem_refs`, optional legacy `problem_ref` |
 | `request.url_for('arena_class_problem_set_problem_remove', class_id=ID, set_id=SID, problem_id=PID)` | `/classes/{ID}/problem-sets/{SID}/problems/{PID}/remove` | POST only |
 | `request.url_for('arena_class_problem_set_update_schedule', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/schedule` | POST only; form fields: `description`, `starts_on`, `deadline` (all optional; dates use datetime-local format). Changed dates must not be in the past; an expired form deadline cannot undo reopening. |
+| `request.url_for('arena_class_problem_set_update_languages', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/languages` | POST only, teacher/admin; form fields: `language_mode` (`ALL`/`SELECTED`), repeated `language_ids`. Refused while the set is closed. |
 | `request.url_for('arena_class_problem_set_reopen', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/reopen` | POST only, admin only; form fields: `deadline` (datetime-local), `reason` Also discards the set's similarity run and pairs. |
 | `request.url_for('arena_class_problem_set_stop_now', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/stop-now` | POST only; no form fields |
 | `request.url_for('arena_class_problem_set_delete', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/delete` | POST only; form also sends `password`, `page`, `sort`, `direction`, `back_*` Removes the set's similarity run and pairs with it. |
@@ -176,8 +185,8 @@ hand. In templates, append the `nav_params` or `back_params` mapping with
 | `request.url_for('arena_class_problem_set_report_student_evolution', class_id=ID, set_id=SID, user_id=UID, problem_id=PID)` | `/classes/{ID}/problem-sets/{SID}/report/student/{UID}/problems/{PID}/evolution` | Teacher/admin view of one student's attempts at one set problem, oldest first, with the full source of each and the diff against the previous evaluated attempt. 404 unless the set belongs to the class and contains the problem. Each attempt is anchored as `#attempt-{submission_id}`; same optional return query params as the student drill-down |
 | `request.url_for('arena_class_problem_set_report_student_evolution_print', class_id=ID, set_id=SID, user_id=UID, problem_id=PID)` | `/classes/{ID}/problem-sets/{SID}/report/student/{UID}/problems/{PID}/evolution/print` | Teacher/admin; inline A4 PDF of the evolution page from the renderer; `503` when rendering is unavailable |
 | `request.url_for('arena_class_problem_set_similarity', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/similarity` | Teacher/admin similarity report of a closed set (force graph of the groups in a modal opened from the Graph section); optional `problems`, `threshold`, `n` and the class navigation context. 404 unless the set belongs to the class and its deadline elapsed. Linked from the problem set report; the page itself fetches the `.../similarity/data` URL it receives in `data-data-url` and keeps the navigation context on every request and history entry |
-| `request.url_for('arena_class_problem_set_similarity_data', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/similarity/data` | JSON aggregate, groups and per-problem matrices for the same optional parameters; no source code |
-| `request.url_for('arena_class_problem_set_similarity_problem', class_id=ID, set_id=SID, problem_id=PID)` | `/classes/{ID}/problem-sets/{SID}/similarity/problems/{PID}` | JSON matrix and statistics of one available problem |
+| `request.url_for('arena_class_problem_set_similarity_data', class_id=ID, set_id=SID)` | `/classes/{ID}/problem-sets/{SID}/similarity/data` | Compact indexed JSON aggregate, groups and per-problem matrices with one pair URL template for the same optional parameters; no source code |
+| `request.url_for('arena_class_problem_set_similarity_problem', class_id=ID, set_id=SID, problem_id=PID)` | `/classes/{ID}/problem-sets/{SID}/similarity/problems/{PID}` | Compact JSON matrix and statistics of one available problem; includes participants and pair URL template and serializes only that matrix |
 | `request.url_for('arena_class_problem_set_similarity_pair', class_id=ID, set_id=SID, problem_id=PID, user_low=LOW, user_high=HIGH)` | `/classes/{ID}/problem-sets/{SID}/similarity/problems/{PID}/pairs/{LOW}/{HIGH}` | Two stored witnesses side by side; `LOW < HIGH` in plain string order. Same optional reading parameters, carried onto detail links as `back_context=similarity_pair`, `sim_peer`, `sim_problems`, `sim_threshold`, `sim_n` |
 | `request.url_for('arena_class_problem_set_batch_feedback', class_id=ID, set_id=SID, problem_id=PID)` | `/classes/{ID}/problem-sets/{SID}/problems/{PID}/batch-feedback` | Teacher/admin batch-feedback page for one problem; optional return query params `page`, `sort`, `direction`, `back_*` |
 | `request.url_for('arena_class_problem_set_batch_feedback_submit', class_id=ID, set_id=SID, problem_id=PID)` | `/classes/{ID}/problem-sets/{SID}/problems/{PID}/batch-feedback` | POST only; form fields: `feedback__{submission_id}` per entry |
@@ -276,6 +285,19 @@ non-enumerable.
 | `GET /profile/{user_id}/rating-history.json` | `arena_user_profile_rating_history_public` | `user_id=` | `user_public_profile.py` |
 | `GET /profile/{user_id}/submission-heatmap.json` | `arena_user_profile_submission_heatmap_public` | `user_id=` | `user_public_profile.py` |
 | `GET /profile/{user_id}/statistics.json` | `arena_user_profile_statistics_public` | `user_id=` | `user_public_profile.py` |
+
+## Badge Holders Routes (`arena/routes/badges.py`)
+
+`users/_badges_grid.html` puts `arena_badge_holders(badge_key=user_badge.badge.value)` in the
+`data-badge-holders-url` of every earned badge's button, so the owner profile
+(`arena_user_profile`, Badges tab), the public profile (`arena_user_profile_public`) and the
+admin user profile all open the shared holders modal. The JSON builds each holder's
+`profile_url` with `arena_user_profile_public(user_id=...)`, which re-checks visibility on the
+click, and `avatar_url` with `arena_user_avatar_by_id(user_id=...)`.
+
+| Hardcoded path | Endpoint name | Path params | File |
+|---|---|---|---|
+| `GET /badges/{badge_key}/holders.json` | `arena_badge_holders` | `badge_key=` (`ArenaBadge` value) | `badges.py` |
 
 ## User Security Routes (`arena/routes/user_security.py`)
 
@@ -391,7 +413,7 @@ GET routes: `arena/routes/admin_users.py` · POST routes: `arena/routes/admin_us
 | `GET /admin/problems/new` | `arena_admin_problem_new_choose` | Optional query: list-return state | `admin_problem_new.py` |
 | `GET /admin/problems/new/{validator_type}` | `arena_admin_problem_new` | `validator_type=`; optional query: list-return state, `tab=` | `admin_problems.py` |
 | `POST /admin/problems/new/{validator_type}` | `arena_admin_problem_create` | `validator_type=`; form `active_tab`. Definition only; HTML 422 on invalid fields, otherwise redirects to judgment | `admin_problem_save.py` |
-| `GET /admin/problems/{problem_id}/edit` | `arena_admin_problem_edit` | `problem_id=`, optional query: list-return state, `tab=`; renders draft-deletion blockers and the retirement confirmation | `admin_problems.py` |
+| `GET /admin/problems/{problem_id}/edit` | `arena_admin_problem_edit` | `problem_id=`, optional query: list-return state, `tab=`; renders draft-deletion blockers and the retirement confirmation | `admin_problems.py` Editorial pane offers link/image insertion; the document relaxes `img-src`. |
 | `POST /admin/problems/{problem_id}/edit` | `arena_admin_problem_update` | `problem_id=`; form `active_tab`, required `save_action` (`keep_editing`/`enable`/`disable`). Saves the definition and targets the publication state atomically; HTML 422 opens the first invalid field or reports a failed enablement gate | `admin_problem_save.py` |
 | `POST /admin/problems/{problem_id}/toggle-enabled` | `arena_admin_problem_toggle_enabled` | `problem_id=`, Query: `page`, `per_page`, `search`, `sort_by`, `owner_id`, `category_slugs`, `language`, `enabled`, `editorial` | `admin_problems.py` |
 | `POST /admin/problems/{problem_id}/set-enabled` | `arena_admin_problem_set_enabled` | `problem_id=`, Form: `save_action`, `next_url` | `admin_problems.py` |
@@ -444,17 +466,17 @@ update and package import use the same check; move and sample-toggle routes do n
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
 | `GET /admin/problems/{problem_id}/judgment` | `arena_admin_problem_judgment` | `problem_id=` | `admin_problem_judgment.py` |
-| `GET\|POST /admin/problems/{problem_id}/judgment/test-cases` | `arena_admin_problem_judgment_cases` / `..._cases_save` | `problem_id=`; invalid inline rows return retained HTML (422) | `admin_problem_judgment.py` |
+| `GET\|POST /admin/problems/{problem_id}/judgment/test-cases` | `arena_admin_problem_judgment_cases` / `..._cases_save` | `problem_id=`; invalid inline rows, including explanation-only drafts and disallowed references, return retained HTML (422) with sparse indices | `admin_problem_judgment.py` |
 | `POST /admin/problems/{problem_id}/judgment/test-cases/upload` | `arena_admin_problem_judgment_case_upload` | `problem_id=` | `admin_problem_judgment.py` |
 | `POST /admin/problems/{problem_id}/judgment/test-cases/bulk` | `arena_admin_problem_judgment_cases_replace_all` | `problem_id=` | `admin_problem_judgment.py` |
 | `POST /admin/problems/{problem_id}/judgment/test-cases/{tc_id}/toggle-sample` | `arena_admin_problem_judgment_case_toggle_sample` | `problem_id=`, `tc_id=` | `admin_problem_judgment.py` |
 | `POST /admin/problems/{problem_id}/judgment/test-cases/{tc_id}/replace` | `arena_admin_problem_judgment_case_replace` | `problem_id=`, `tc_id=` | `admin_problem_judgment.py` |
 | `POST /admin/problems/{problem_id}/judgment/test-cases/{tc_id}/delete` | `arena_admin_problem_judgment_case_delete` | `problem_id=`, `tc_id=` | `admin_problem_judgment.py` |
 | `GET /admin/problems/{problem_id}/judgment/validator` | `arena_admin_problem_judgment_validator` | `problem_id=` | `admin_problem_judgment.py` |
-| `GET\|POST /admin/problems/{problem_id}/judgment/interactions` | `arena_admin_problem_judgment_interactions` / `..._interactions_save` | `problem_id=`; invalid inline rows return retained HTML (422) | `admin_problem_judgment.py` |
+| `GET\|POST /admin/problems/{problem_id}/judgment/interactions` | `arena_admin_problem_judgment_interactions` / `..._interactions_save` | `problem_id=`; invalid inline rows, including explanation-only drafts and disallowed references, return retained HTML (422) with sparse indices | `admin_problem_judgment.py` |
 | `POST /admin/problems/{problem_id}/judgment/interactions/{si_id}/delete` | `arena_admin_problem_judgment_interaction_delete` | `problem_id=`, `si_id=` | `admin_problem_judgment.py` |
 | `GET /admin/problems/{problem_id}/testcases/{tc_id}/edit` | `arena_admin_problem_tc_edit` | `problem_id=`, `tc_id=`; Back/Cancel return to `#tc-{tc_id}` on judgment data | `admin_problem_tc.py` |
-| `POST /admin/problems/{problem_id}/testcases/{tc_id}/edit` | `arena_admin_problem_tc_update` | `problem_id=`, `tc_id=` | `admin_problem_tc.py` |
+| `POST /admin/problems/{problem_id}/testcases/{tc_id}/edit` | `arena_admin_problem_tc_update` | `problem_id=`, `tc_id=`; local-only explanation errors return retained HTML (422) | `admin_problem_tc.py` |
 | `POST /admin/problems/{problem_id}/testcases/{tc_id}/move` | `arena_admin_problem_tc_move` | `problem_id=`, `tc_id=`, Query: `new_ordinal` | `admin_problem_tc.py` |
 | `GET /admin/problems/{problem_id}/testcases/{tc_id}/download` | `arena_admin_problem_tc_download` | `problem_id=`, `tc_id=` | `admin_problem_tc.py` |
 | `POST /admin/problems/{problem_id}/testcases/{tc_id}/replace` | `arena_admin_problem_tc_replace` | `problem_id=`, `tc_id=` | `admin_problem_tc.py` (deprecated) |
@@ -471,3 +493,39 @@ update and package import use the same check; move and sample-toggle routes do n
 | `GET /admin/problems/{problem_id}/interactions/{si_id}/edit` | `arena_admin_problem_interaction_edit` | `problem_id=`, `si_id=` |
 | `POST /admin/problems/{problem_id}/interactions/{si_id}/edit` | `arena_admin_problem_interaction_update` | `problem_id=`, `si_id=` |
 | `POST /admin/problems/{problem_id}/interactions/{si_id}/move` | `arena_admin_problem_interaction_move` | `problem_id=`, `si_id=`, Query: `new_ordinal` |
+
+## Similarity report transport
+
+The similarity data and single-problem routes use the
+[compact similarity report JSON contract](ROUTES.md#compact-similarity-report-json).
+The template owns the route and complete query; substitute its path placeholders
+with URL-encoded problem and canonical low/high participant UUIDs. Participant
+indices refer to the response's display order, not UUID sort order.
+
+
+### Test-case archive imports (version 5)
+
+Problem packages declaring version 5 and bare test-case ZIPs share discovery,
+pairing, validation, source association, and warnings. Inputs accept `in/` or
+`input/`; outputs accept `out/`, `output/`, `sol/`, or `solution/`. Arbitrary
+matching direct-child names are supported. Flat `.in`/`.out`, `.sol`, or `.ans` pairs
+remain accepted at the root and are also accepted directly in `test/` or
+`tests/`. Mixed flat/separate-directory layouts and competing streams fail.
+
+Numeric keys sort first by value, followed by normalized named keys in
+code-point order. Samples and numeric explanations attach to source identities
+before contiguous renumbering. Missing sample references and ambiguous numeric
+metadata fail the whole import; unmatched files and orphan explanations warn
+through HTML flashes. Single-case uploads require exactly one usable case and
+retain the existing `input.txt`/`output.txt` representation.
+
+V5 exports use four-digit minimum case/explanation padding. Persistent storage
+and contest backups retain three-digit minimum padding; backup restore remains
+manifest-driven. Full packages declaring versions 1–4 keep legacy rules.
+
+
+Test-case ZIP uploads, including single-case replacement, enforce 256 MiB
+compressed, 64 MiB per expanded file, and 512 MiB expanded total. Upload help
+states these ceilings separately from the inline editing gate. Parser warnings
+are shown after the mutation succeeds. A relaxed single-case archive can also
+carry `explanation.txt`; competing explanation representations fail.

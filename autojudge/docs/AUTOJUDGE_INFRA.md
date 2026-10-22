@@ -348,6 +348,24 @@ test-case input written to the validator does not — and the two retained stder
 streams are independently excerpt-capped. The watchdog and the output-limit counter
 both apply per case.
 
+`DockerExecEndpoint` (`autojudge/docker_interactive_endpoint.py`) drives each
+attached exec socket from the event loop. The socket is non-blocking and uses
+`loop.sock_recv` and `loop.sock_sendall`. Each read takes up to 64 KiB and may
+carry several Docker stream frames, which an incremental decoder splits into
+stdout and stderr. The decoder drops empty frames and discards a truncated frame
+at EOF. The reader yields to the loop after every read, so a peer that never
+stops writing can't starve the pumps, the output-limit counter, or the watchdog.
+Only Docker API calls (exec create, start, and inspect, and the container kill)
+use the shared `docker-sdk` executor. The earlier design ran every read and
+write on that executor, which cost several hundred microseconds per round trip
+and serialized concurrent interactive judgments.
+
+A TLS (`https://`) or SSH daemon gives docker-py a socket-like object that
+asyncio can't drive. For those, the endpoint keeps blocking I/O on the executor,
+with one call per read or write, through the same decoder. This exception is
+deliberate. The default `unix://` and plain `tcp://` transports always use the
+event-loop path.
+
 Because every byte the two sides exchange is relayed through the bridge, both
 stdout streams are recorded together as one ordered, line-split `transcript` (the
 two former per-side stdout excerpts are gone). The test-case input fed to the

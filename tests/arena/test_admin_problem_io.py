@@ -269,10 +269,10 @@ async def test_validator_package_import_is_pending_and_disabled(session: AsyncSe
     )
     with zipfile.ZipFile(io.BytesIO(exported)) as archive:
         assert archive.read("validator/validator.py") == b"print('ready')\n"
-        assert archive.read("in/001.in") == b"example\n"
+        assert archive.read("in/0001.in") == b"example\n"
         # An interactive problem has no expected output to ship, even if a stale
         # legacy .out file is still present on disk.
-        assert "out/001.out" not in archive.namelist()
+        assert "out/0001.out" not in archive.namelist()
 
     reimported = (
         await _import_zip(
@@ -370,8 +370,8 @@ async def test_export_round_trips_metadata(session: AsyncSession) -> None:
     assert meta["license"] == "CC BY-SA 4.0"
     assert meta["categories"] == ["Graphs"]  # list of strings
     assert "statement.md" in archive.namelist()
-    assert "in/001.in" in archive.namelist()
-    assert "out/002.out" in archive.namelist()
+    assert "in/0001.in" in archive.namelist()
+    assert "out/0002.out" in archive.namelist()
 
 
 @pytest.mark.asyncio
@@ -480,8 +480,8 @@ async def test_import_export_round_trips_explanations(session: AsyncSession) -> 
     assert problem is not None
     export = _export_zip(problem, author.nome, arena_settings.PROBLEM_TESTCASE_DIR)
     out_archive = zipfile.ZipFile(io.BytesIO(export))
-    assert out_archive.read("explanation/001.txt").decode("utf-8") == "because one"
-    assert "explanation/002.txt" not in out_archive.namelist()
+    assert out_archive.read("explanation/0001.txt").decode("utf-8") == "because one"
+    assert "explanation/0002.txt" not in out_archive.namelist()
 
 
 @pytest.mark.asyncio

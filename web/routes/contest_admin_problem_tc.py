@@ -45,6 +45,7 @@ from web.routes.contest_admin_problem_helpers import (
     build_testcase_row_views,
 )
 from web.routes.contest_admin_problem_judgment_urls import judgment_page_url
+from web.routes.contest_admin_problem_tc_pages import render_test_case_form
 from web.services.problem_case_actions import ProblemVanished, apply_case_action
 from web.services.problem_service import (
     get_problem_in_contest,
@@ -62,22 +63,6 @@ def _inline_size_error(tc_in: str, tc_out: str) -> str | None:
     if oversized == "output":
         return f"Output exceeds the {limit_kb} KB inline-edit limit; edit this case offline via download/replace."
     return None
-
-
-def _clean_explanation(raw: str) -> tuple[str | None, str | None]:
-    """Normalize a submitted explanation value.
-
-    Args:
-        raw: Raw form value.
-
-    Returns:
-        tuple[str | None, str | None]: ``(value, error_message)``. ``value`` is
-        the stripped text or ``None`` when blank; ``error_message`` is always
-        ``None`` (the explanation length is unbounded) and kept for a stable
-        call-site signature.
-    """
-    text = raw.strip()
-    return (text or None), None
 
 
 def _testcase_edit_return_url(request: Request, slug: str, problem_id: str, tc_id: str) -> str:
@@ -133,21 +118,13 @@ async def edit_test_case(
     tc_out: str = Form(""),
     explanation: str = Form(""),
     is_sample: str | None = Form(None),
-) -> RedirectResponse:
+) -> Response:
     edit_url = judgment_page_url(request, ctx.contest.login_slug, problem_id)
     if not _is_edit_allowed(ctx.contest):
         flash("Contest is not editable.", FlashCategory.DANGER)
         return _redirect(edit_url)
 
-    explanation_value, exp_error = _clean_explanation(explanation)
-    if exp_error:
-        flash(exp_error, FlashCategory.DANGER)
-        return _redirect(edit_url)
-
     size_error = _inline_size_error(tc_in, tc_out)
-    if size_error:
-        flash(size_error, FlashCategory.DANGER)
-        return _redirect(edit_url)
 
     problem = await get_problem_in_contest(ctx.session, ctx.contest, problem_id)
     if problem is None:
@@ -164,23 +141,29 @@ async def edit_test_case(
         flash(unsupported, FlashCategory.DANGER)
         return _redirect(edit_url)
     interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
-    # An inline edit and an offline ZIP replace are the same operation on the same
-    # row, so they take the same path: the case is replaced in place, in staging.
-    # They differ in one respect the plan needs told: this form *states* the
-    # sample flag and the explanation, so an unchecked box makes the case secret
-    # and an emptied box clears the text. An archive states neither.
-    ops = PendingTestCaseOps(
-        replacements={
-            tc_id: CaseContent(
-                input_bytes=tc_in.encode(),
-                output_bytes=None if interactive else tc_out.encode(),
-                explanation=explanation_value,
-                is_sample=not interactive and is_sample is not None,
-                states_metadata=True,
-            )
-        },
-        sample_toggles=frozenset(),
+    content = CaseContent(
+        input_bytes=tc_in.encode(),
+        output_bytes=None if interactive else tc_out.encode(),
+        explanation=explanation.strip() or None,
+        is_sample=not interactive and is_sample is not None,
+        states_metadata=True,
     )
+    exp_error = "; ".join(content.explanation_errors)
+    if errors := [error for error in (exp_error, size_error) if error]:
+        return await render_test_case_form(
+            request,
+            problem_id,
+            tc_id,
+            ctx,
+            submitted={
+                "tc_in": tc_in,
+                "tc_out": tc_out,
+                "explanation": explanation,
+                "is_sample": is_sample is not None,
+            },
+            errors=errors,
+        )
+    ops = PendingTestCaseOps(replacements={tc_id: content})
     try:
         advisories = await apply_case_action(ctx.session, problem, ops, testcase_dir=settings.PROBLEM_TESTCASE_DIR)
         flash_output_limit_advisories(flash, advisories)
@@ -330,7 +313,7 @@ async def replace_test_case(
     ctx: ContestAdminContext = Depends(get_contest_admin_context),
     zip_file: UploadFile = File(...),
 ) -> RedirectResponse:
-    """Replace a single test case from a single-case ZIP upload (no size cap)."""
+    """Replace a single test case from a single-case ZIP upload (shared archive ceilings apply)."""
     # Every outcome returns to the Test cases tab, success or failure: this
     # endpoint is no longer reachable from the editor, and an operator who reaches
     # it directly should still land on the list it changed -- or did not.
@@ -383,6 +366,8 @@ async def replace_test_case(
         # lock. A stated refusal, not a 500.
         flash(str(exc), FlashCategory.DANGER)
         return _redirect(tc_edit_url)
+    for warning in single.warnings:
+        flash(warning.message, FlashCategory.WARNING)
     flash(f"Test case #{ordinal} replaced.", FlashCategory.SUCCESS)
     return _redirect(tc_edit_url)
 

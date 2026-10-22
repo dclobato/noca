@@ -237,17 +237,36 @@ async def test_editorial_is_saved_and_blank_clears_it(
 
 
 @pytest.mark.asyncio
+async def test_editorial_keeps_external_links_and_images_verbatim(
+    client: AsyncClient,
+    session: AsyncSession,
+    upcoming_contest: Contest,  # noqa: F811
+) -> None:
+    """Links and images are stored as authored; a bare e-mail address is refused atomically."""
+    problem = await _make_problem(session, upcoming_contest)
+    editorial = '[Guide](https://example.org/g?a=1&b=2)\n\n![Graph](https://example.org/g.png "T")\n'
+
+    saved = await client.post(_edit_url(problem.id), data=_base_form() | {"editorial": editorial})
+    rejected = await client.post(_edit_url(problem.id), data=_base_form() | {"editorial": "Write to me@example.org"})
+
+    assert saved.status_code == 303
+    assert rejected.status_code == 422
+    assert rejected.headers["X-NOCA-External-Images"] == "1"
+    assert (await _reload(session, problem.id)).editorial == editorial
+
+
+@pytest.mark.asyncio
 async def test_invalid_editorial_reopens_its_tab_without_persisting(
     client: AsyncClient,
     session: AsyncSession,
     upcoming_contest: Contest,  # noqa: F811
 ) -> None:
-    """Editorial Markdown has the same content restrictions as the statement."""
+    """Editorial Markdown must use absolute HTTP(S) destinations."""
     problem = await _make_problem(session, upcoming_contest)
 
     response = await client.post(
         _edit_url(problem.id),
-        data=_base_form() | {"editorial": "[external](https://example.com)"},
+        data=_base_form() | {"editorial": "[relative](/solution)"},
     )
 
     assert response.status_code == 422

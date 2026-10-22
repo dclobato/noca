@@ -1,20 +1,31 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""Tests for aiassistant.db.queries — focused on get_problem_data."""
+"""Tests for aiassistant.db.queries — problem data, locale and notification producers."""
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import date
+from typing import Any
 
 import pytest
 
-from aiassistant.db.queries import ProblemData, get_problem_data, get_user_prefered_language
+from aiassistant.db.queries import (
+    ProblemData,
+    SubmissionForReview,
+    get_problem_data,
+    get_user_prefered_language,
+    store_ai_review_completed_notification,
+    store_ai_review_failed_notification,
+    store_ai_review_stale_notification,
+)
 from shared.db_schema import arena_problems, arena_users
-from shared.enumerations import ArenaRole, ProblemValidatorType
+from shared.enumerations import ArenaNotificationKind, ArenaRole, ProblemValidatorType
+from tests.notification_contract import assert_notification_contract, notification_rows
 
 
 async def _insert_user(conn: object, user_id: str) -> None:
@@ -227,3 +238,57 @@ async def test_get_problem_data_returns_image_without_caption(engine: object) ->
     assert result.image_base64 == "d29ybGQ="
     assert result.image_mime == "image/jpeg"
     assert result.image_caption is None
+
+
+def _submission_for_review(submission_id: str, user_id: str) -> SubmissionForReview:
+    """Return the submission metadata the notification producers read."""
+    return SubmissionForReview(
+        submission_id=submission_id,
+        source_code="print(1)",
+        user_id=user_id,
+        user_email=None,
+        problem_id="qry-notif-problem",
+        problem_number=7,
+        problem_title="Notification Problem",
+        language_id="python",
+        already_reviewed=False,
+    )
+
+
+_AI_PRODUCERS: list[tuple[str, ArenaNotificationKind, Callable[[Any, SubmissionForReview], Awaitable[None]]]] = [
+    ("completed", ArenaNotificationKind.AI_REVIEW_COMPLETED, store_ai_review_completed_notification),
+    ("stale", ArenaNotificationKind.AI_REVIEW_FAILED, store_ai_review_stale_notification),
+    (
+        "failed-user-key",
+        ArenaNotificationKind.AI_REVIEW_FAILED,
+        lambda conn, sub: store_ai_review_failed_notification(conn, sub, is_user_key=True),
+    ),
+    (
+        "failed-platform-key",
+        ArenaNotificationKind.AI_REVIEW_FAILED,
+        lambda conn, sub: store_ai_review_failed_notification(conn, sub, is_user_key=False),
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("label", "kind", "produce"), _AI_PRODUCERS, ids=[case[0] for case in _AI_PRODUCERS])
+async def test_ai_review_notifications_record_context_not_a_url(
+    engine: object,
+    label: str,
+    kind: ArenaNotificationKind,
+    produce: Callable[[Any, SubmissionForReview], Awaitable[None]],
+) -> None:
+    """Every AI review notification path records ``submission_id`` and no ``target_url``."""
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+    db_engine: AsyncEngine = engine  # type: ignore[assignment]
+    user_id = f"qry-notif-{label}"
+    submission_id = f"qry-sub-{label}"
+    async with db_engine.begin() as conn:
+        await _insert_user(conn, user_id)
+        await produce(conn, _submission_for_review(submission_id, user_id))
+        rows = await notification_rows(conn, user_id=user_id, kind=kind)
+
+    assert len(rows) == 1
+    assert_notification_contract(rows[0], submission_id=submission_id)

@@ -88,6 +88,10 @@ sqlite3.register_converter("DATETIME", lambda s: datetime.fromisoformat(s.decode
 _REAL_DB_FIXTURES = {"engine", "session"}
 _REAL_VALKEY_FIXTURES = {"valkey_client", "sync_valkey_client"}
 
+# Parallel CI workers can delay DNS resolution when a test opens many connections.
+_VALKEY_CONNECT_TIMEOUT = 5.0
+_VALKEY_OPERATION_TIMEOUT = 10.0
+
 
 def pytest_sessionstart(session: pytest.Session) -> None:
     """Flush the test Valkey database before any test starts.
@@ -101,7 +105,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     client = sync_valkey.Valkey.from_url(
         settings.valkey_url,
         decode_responses=True,
-        socket_connect_timeout=0.5,
+        socket_connect_timeout=_VALKEY_CONNECT_TIMEOUT,
         socket_timeout=5.0,
     )
     try:
@@ -384,13 +388,13 @@ async def valkey_client():
     pool = aivalkey.ConnectionPool.from_url(
         settings.valkey_url,
         decode_responses=True,
-        socket_connect_timeout=0.5,
+        socket_connect_timeout=_VALKEY_CONNECT_TIMEOUT,
         socket_timeout=5.0,
     )
     client = aivalkey.Valkey.from_pool(pool)
     try:
-        await asyncio.wait_for(client.ping(), timeout=1.0)
-        await asyncio.wait_for(client.flushdb(), timeout=1.0)
+        await asyncio.wait_for(client.ping(), timeout=_VALKEY_OPERATION_TIMEOUT)
+        await asyncio.wait_for(client.flushdb(), timeout=_VALKEY_OPERATION_TIMEOUT)
     except (ResponseError, TimeoutError, OSError, Exception) as exc:
         await client.aclose()
         await pool.aclose()
@@ -398,7 +402,7 @@ async def valkey_client():
     try:
         yield client
     finally:
-        await asyncio.wait_for(client.flushdb(), timeout=1.0)
+        await asyncio.wait_for(client.flushdb(), timeout=_VALKEY_OPERATION_TIMEOUT)
         await client.aclose()
         await pool.aclose()
 
@@ -416,7 +420,7 @@ def sync_valkey_client():
     client = sync_valkey.Valkey.from_url(
         settings.valkey_url,
         decode_responses=True,
-        socket_connect_timeout=0.5,
+        socket_connect_timeout=_VALKEY_CONNECT_TIMEOUT,
         socket_timeout=5.0,
     )
     try:

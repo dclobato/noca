@@ -406,7 +406,6 @@ async def store_ai_review_completed_notification(
             f"Your AI review for problem {submission.problem_number} - "
             f"{submission.problem_title} is ready. View the feedback."
         ),
-        target_url=f"/submissions/{submission.submission_id}",
         source_ref=submission.submission_id,
         context={
             "submission_id": submission.submission_id,
@@ -440,7 +439,6 @@ async def store_ai_review_stale_notification(
             f"{submission.problem_title} did not complete in time. Your credit was "
             f"refunded — you can request the review again."
         ),
-        target_url=f"/submissions/{submission.submission_id}",
         source_ref=submission.submission_id,
         context={
             "submission_id": submission.submission_id,
@@ -511,7 +509,6 @@ async def store_ai_review_failed_notification(
         notification_kind=ArenaNotificationKind.AI_REVIEW_FAILED,
         title=title,
         message=message,
-        target_url=f"/submissions/{submission.submission_id}",
         source_ref=submission.submission_id,
         context={
             "submission_id": submission.submission_id,

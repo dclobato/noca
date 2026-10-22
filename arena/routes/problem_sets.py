@@ -41,6 +41,7 @@ from arena.services import (
     arena_problem_set_service,
     arena_problem_set_snapshot_service,
 )
+from arena.services.arena_problem_set_language_service import is_problem_set_closed, manage_language_context
 from arena.services.arena_problem_set_service import (
     ArenaProblemSetNotFoundError,
     ArenaProblemSetPermissionError,
@@ -201,6 +202,7 @@ async def class_problem_set_manage(
     started = problem_set.starts_on is None or problem_set.starts_on <= now
     not_closed = problem_set.deadline is None or problem_set.deadline > now
     is_accepting = started and not_closed
+    language_policy = await manage_language_context(session, set_id)
     return html(
         templates.TemplateResponse(
             request,
@@ -212,7 +214,8 @@ async def class_problem_set_manage(
                 "problem_rows": problem_rows,
                 "non_ac_counts": non_ac_counts,
                 "is_accepting": is_accepting,
-                "is_closed": problem_set.membership_frozen_at is not None or not not_closed,
+                "is_closed": is_problem_set_closed(problem_set, now),
+                "language_policy": language_policy,
                 "back_url": problem_set_list_url(
                     request,
                     class_id=class_id,

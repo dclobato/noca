@@ -10,6 +10,18 @@
 {% extends "_base.html" %}
 {% block body %}
     <main class="noca-print-document">
-        <div class="noca-markdown noca-print-markdown">{{ markdown }}</div>
+        {% if data.heading %}
+            <h1>{{ data.heading }}</h1>
+            <div class="mb-4">
+                {% for item in data.metadata %}
+                    <p class="mb-1">
+                        <strong>{{ item.label }}:</strong> {{ item.value }}
+                    </p>
+                {% endfor %}
+            </div>
+        {% endif %}
+        {% if data.content_heading %}<h2>{{ data.content_heading }}</h2>{% endif %}
+        <div class="noca-markdown noca-print-markdown"
+             {% if data.markdown_context %}data-noca-markdown-context="{{ data.markdown_context }}"{% endif %}>{{ markdown }}</div>
     </main>
 {% endblock body %}

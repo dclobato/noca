@@ -15,16 +15,15 @@ strings for the client to insert as text, never as HTML.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
+from math import ceil
 from typing import Any
 
 from arena.services.similarity_report.models import ReportScope, SimilarityReport
 from arena.services.similarity_report.parameters import reading_query_params
 from shared.services.similarity_reading import ComparisonState, SimilarityReading
-
-PairUrl = Callable[[str, str, str], str]
-"""Build the pair URL from ``(problem_id, user_low, user_high)``."""
+from shared.services.similarity_reading.types import ProblemCell, ProblemReading
 
 
 def serialize_scope(scope: ReportScope) -> dict[str, Any]:
@@ -85,57 +84,81 @@ def _earlier(low: str, high: str, times: dict[str, datetime]) -> str:
     return "low" if first < second else "high"
 
 
-def _serialize_reading(
-    reading: SimilarityReading, names: dict[str, str], pair_url: PairUrl, times: dict[str, datetime]
-) -> dict[str, Any]:
-    parameters = reading.parameters
-    problems = []
-    for problem in reading.problems:
-        cells = [
-            {
-                "low": cell.participant_low,
-                "high": cell.participant_high,
-                "state": cell.state.value,
-                "score": cell.score,
-                "intensity": cell.intensity,
-                "url": pair_url(problem.problem_id, cell.participant_low, cell.participant_high)
-                if cell.state is ComparisonState.COMPARED
-                else None,
-            }
-            for cell in problem.cells
-        ]
-        problems.append(
-            {
-                "problem_id": problem.problem_id,
-                "available": problem.available,
-                "selected": problem.selected,
-                "median_score": problem.median_score,
-                "typical_size_bytes": problem.typical_size_bytes,
-                "scale_state": problem.scale_state.value,
-                "cells": cells,
-            }
-        )
+def _serialize_cell(cell: ProblemCell, indices: dict[str, int]) -> list[Any]:
+    """Pack a compared cell, preserving the old JS text and colour at boundaries."""
+    assert cell.score is not None
+    score, intensity = round(cell.score, 4), round(cell.intensity, 4)
+    row: list[Any] = [indices[cell.participant_low], indices[cell.participant_high], score, intensity]
+    # JS toFixed chooses the larger integer on a tie, unlike Python's format.
+    # Compare exact binary floats so double rounding cannot change visible text.
+    quantum = Decimal("0.01")
+    original_text = Decimal.from_float(cell.score).quantize(quantum, rounding=ROUND_HALF_UP)
+    rounded_text = Decimal.from_float(score).quantize(quantum, rounding=ROUND_HALF_UP)
+    overrides: dict[str, float | int] = {}
+    if original_text != rounded_text:
+        overrides["score"] = cell.score
+    original_bucket = ceil(min(max(cell.intensity, 0), 1) * 5)
+    if original_bucket != ceil(min(max(intensity, 0), 1) * 5):
+        overrides["bucket"] = original_bucket
+    if overrides:
+        row.append(overrides)
+    return row
+
+
+def _serialize_problem(problem: ProblemReading, indices: dict[str, int]) -> dict[str, Any]:
+    """Pack one matrix using the reading's participant display indices."""
     return {
-        "parameters": {
-            "problems": list(parameters.selected_problems),
-            "threshold": parameters.threshold,
-            "n_mode": parameters.minimum_problems_mode.value,
-            "n_requested": parameters.minimum_problems_requested,
-            "n": parameters.minimum_problems,
-            "groups_applicable": parameters.groups_applicable,
-            "query": dict(reading_query_params(parameters)),
-        },
-        "participants": [{"user_id": user_id, "name": names.get(user_id, "")} for user_id in reading.participants],
+        "problem_id": problem.problem_id,
+        "available": problem.available,
+        "selected": problem.selected,
+        "median_score": problem.median_score,
+        "typical_size_bytes": problem.typical_size_bytes,
+        "scale_state": problem.scale_state.value,
+        "cells": [_serialize_cell(cell, indices) for cell in problem.cells if cell.state is ComparisonState.COMPARED],
+    }
+
+
+def _parameters(reading: SimilarityReading) -> dict[str, Any]:
+    """Serialize effective parameters without changing their precision or meaning."""
+    parameters = reading.parameters
+    return {
+        "problems": list(parameters.selected_problems),
+        "threshold": parameters.threshold,
+        "n_mode": parameters.minimum_problems_mode.value,
+        "n_requested": parameters.minimum_problems_requested,
+        "n": parameters.minimum_problems,
+        "groups_applicable": parameters.groups_applicable,
+        "query": dict(reading_query_params(parameters)),
+    }
+
+
+def _participants(reading: SimilarityReading, names: dict[str, str]) -> list[dict[str, str]]:
+    """Return the index table in the server's participant display order."""
+    return [{"user_id": user_id, "name": names.get(user_id, "")} for user_id in reading.participants]
+
+
+def _serialize_reading(
+    reading: SimilarityReading,
+    names: dict[str, str],
+    pair_url_template: str,
+    times: dict[str, datetime],
+    problem_indices: dict[str, int],
+) -> dict[str, Any]:
+    indices = {user_id: index for index, user_id in enumerate(reading.participants)}
+    return {
+        "pair_url_template": pair_url_template,
+        "parameters": _parameters(reading),
+        "participants": _participants(reading, names),
         "aggregate": [
-            {
-                "low": pair.participant_low,
-                "high": pair.participant_high,
-                "state": pair.state.value,
-                "count": pair.count,
-                "compared_problems": pair.compared_problems,
-                "matched_problems": list(pair.matched_problems),
-            }
+            [
+                indices[pair.participant_low],
+                indices[pair.participant_high],
+                pair.count,
+                pair.compared_problems,
+                [problem_indices[problem_id] for problem_id in pair.matched_problems],
+            ]
             for pair in reading.aggregate
+            if pair.state is ComparisonState.COMPARED
         ],
         "groups": [
             {
@@ -150,7 +173,6 @@ def _serialize_reading(
                                 "problem_id": item.problem_id,
                                 "score": item.score,
                                 "earlier": _earlier(item.submission_low, item.submission_high, times),
-                                "url": pair_url(item.problem_id, edge.participant_low, edge.participant_high),
                             }
                             for item in edge.evidence
                         ],
@@ -160,16 +182,16 @@ def _serialize_reading(
             }
             for group in reading.groups
         ],
-        "problem_readings": problems,
+        "problem_readings": [_serialize_problem(problem, indices) for problem in reading.problems],
     }
 
 
-def serialize_report(report: SimilarityReport, pair_url: PairUrl) -> dict[str, Any]:
+def serialize_report(report: SimilarityReport, pair_url_template: str) -> dict[str, Any]:
     """Serialize a report for the JSON contract.
 
     Args:
         report: The report for one request.
-        pair_url: Builds the pair URL of a compared cell or support edge.
+        pair_url_template: Server URL with ``{problem}``, ``{low}``, and ``{high}`` placeholders.
 
     Returns:
         A JSON-ready mapping. ``reading`` is ``None`` unless the report is
@@ -179,6 +201,45 @@ def serialize_report(report: SimilarityReport, pair_url: PairUrl) -> dict[str, A
     payload["reading"] = (
         None
         if report.reading is None
-        else _serialize_reading(report.reading, report.names, pair_url, report.submission_times)
+        else _serialize_reading(
+            report.reading,
+            report.names,
+            pair_url_template,
+            report.submission_times,
+            {item["problem_id"]: index for index, item in enumerate(payload["problems"])},
+        )
     )
     return payload
+
+
+def serialize_problem_report(
+    report: SimilarityReport, problem_id: str, pair_url_template: str
+) -> dict[str, Any] | None:
+    """Serialize only one available matrix, or return None for an absent problem.
+
+    Args:
+        report: Authorized report with the same roster used by the full report.
+        problem_id: Requested live problem, whether selected or not.
+        pair_url_template: Server-owned pair route and canonical query.
+
+    Returns:
+        The single-problem contract, or None when no matrix is available.
+    """
+    reading = report.reading
+    if reading is None:
+        return None
+    problem = next((item for item in reading.problems if item.problem_id == problem_id and item.available), None)
+    if problem is None:
+        return None
+    scope = serialize_scope(report.scope)
+    indices = {user_id: index for index, user_id in enumerate(reading.participants)}
+    return {
+        "set_id": scope["set_id"],
+        "state": scope["state"],
+        "analysis": scope["analysis"],
+        "parameters": _parameters(reading),
+        "participants": _participants(reading, report.names),
+        "pair_url_template": pair_url_template,
+        "problem": next(item for item in scope["problems"] if item["problem_id"] == problem_id),
+        "reading": _serialize_problem(problem, indices),
+    }

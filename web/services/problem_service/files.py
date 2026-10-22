@@ -13,6 +13,7 @@ from base64 import b64decode
 from pathlib import Path
 
 from shared.enumerations import ProblemValidatorType
+from shared.problem_statement_markdown import validate_editorial_content as validate_editorial_content  # noqa: F401
 from shared.problem_statement_markdown import validate_md_content as validate_md_content  # noqa: F401
 from shared.services.custom_validator import PackagedValidator, current_validator_source
 from shared.services.problem_image import export_image_filename
@@ -291,6 +292,7 @@ def build_problem_export(
     profile: PackageProfile,
     language_limits: dict[str, ProblemLanguageLimit] | None = None,
     require_importable: bool = True,
+    testcase_width: int = 4,
 ) -> Path:
     """Write a contest problem package to ``destination`` and return that path.
 
@@ -298,6 +300,7 @@ def build_problem_export(
         profile: ``"full"`` for an importable admin package, ``"public"`` for the
             contestant-facing statement bundle, which carries no ``problem.json``.
         language_limits: Required for the ``full`` profile, which exports them.
+        testcase_width: Minimum archive member padding; backups pass 3.
         require_importable: Whether a ``full`` package must be re-importable.
             Only archive exporters whose package is a convenience artifact —
             the contest backup exporter and the public problem-set exporter —
@@ -310,4 +313,10 @@ def build_problem_export(
     if profile == "full" and language_limits is None:
         raise ValueError("language_limits is required for the full export profile.")
     package = problem_to_package(problem, testcase_dir, statement_dir, language_limits or {})
-    return build_package(package, destination, profile=profile, require_importable=require_importable)
+    return build_package(
+        package,
+        destination,
+        profile=profile,
+        require_importable=require_importable,
+        testcase_width=testcase_width,
+    )

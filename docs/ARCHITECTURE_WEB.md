@@ -281,7 +281,7 @@ Finished contests whose problem set has been released (`is_past` and
 `release_problem_set_after_end`) expose their complete problem materials to
 **anonymous** callers:
 `GET /problem-set/{slug}.zip` (listed in Web's public auth allowlist) streams one
-ZIP with an `index.json` manifest plus each problem's full version-4 package
+ZIP with an `index.json` manifest plus each problem's full version-5 package
 spliced under `problems/{ordinal:03d}-{label}/`. Because the packages are built
 with `require_importable=False`, a contest holding an interactive problem whose
 validator source was removed still exports. The package-merge step lives in
@@ -498,3 +498,19 @@ Scoreboard keys include phase, policy, and the shared result generation. Frozen
 and released-final entries expire after 5 s and receive result invalidations.
 HTMX swaps the full dynamic region every 30 s while running and 60 s after an
 unreleased end, preserving the site filter outside it. Final release stops polling.
+
+
+Public problem and sample ZIP cache sidecars record the package format version
+alongside the digest and problem generation. Whole problem-set cache sidecars
+record the format version and digest as JSON. Older sidecars rebuild in place,
+so a deployment of v5 cannot keep serving the previous export naming policy.
+
+### Test-case explanation authoring
+
+Judgment-data pending rows and individual case forms use the shared
+statement-feature EasyMDE editor. Each explanation has independent source,
+preview, cursor, and undo history. Input/output fields remain plain text.
+The local-only explanation policy is enforced before the complete action saves;
+422 responses retain submitted source and sparse indices. Large cases retain
+the offline ZIP workflow. Public samples keep their existing visibility and
+rendering rules; interactive case explanations remain notes for judges.

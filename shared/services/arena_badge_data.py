@@ -19,11 +19,12 @@ derive and ``arena_badge_writer`` owns every statement against the ledger.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Join, Row, and_, select, update
+from sqlalchemy import ColumnElement, Join, Row, Select, and_, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,11 +36,24 @@ from shared.db_schema.arena import arena_submissions as _submissions
 from shared.db_schema.arena import arena_users as _users
 from shared.db_schema.arena.arena_badge_cycle_state import BADGE_CYCLE_STATE_ID
 from shared.enumerations import JudgmentStatus, Verdict
-from shared.services.arena_query_helpers import active_arena_judgment_subquery
+from shared.services.arena_query_helpers import active_arena_judgment_subquery, single_active_arena_judgment_subquery
 from shared.services.user_timezone import timezone_name_for_country
 
 # One row of a user's submission history: (created_at, submission_id, final_verdict).
 PairHistory = dict[tuple[str, str], list[tuple[datetime, str, str | None]]]
+
+# Bound on one IN list of users or problems, far below asyncpg's 32,767 parameters.
+LIST_CHUNK = 1000
+
+
+def chunked(values: list[str]) -> list[list[str]]:
+    """Split ``values`` into lists of at most :data:`LIST_CHUNK`."""
+    return [values[start : start + LIST_CHUNK] for start in range(0, len(values), LIST_CHUNK)]
+
+
+def fits_one_chunk(values: Collection[str]) -> bool:
+    """Return whether ``values`` can be bound as one IN list of at most :data:`LIST_CHUNK`."""
+    return len(values) <= LIST_CHUNK
 
 
 @dataclass(frozen=True)
@@ -97,30 +111,9 @@ def ac_join(active: Subquery) -> Join:
     )
 
 
-async def fetch_all_ac_metrics(session: AsyncSession) -> list[Row[Any]]:
-    """Return every AC with its problem, submitter, metrics, and identity.
-
-    One query over all Accepted history, grouped by the caller. Used by the
-    CLEAN_CODE reconciliation, which must rank each problem's whole solver
-    population rather than only the users touched this cycle -- and then pick a
-    representative submission per qualifier, which is why the rows carry
-    ``submission_id`` and ``created_at`` rather than the metrics alone.
-    """
-    active = active_arena_judgment_subquery()
-    return list(
-        (
-            await session.execute(
-                select(
-                    _submissions.c.problem_id,
-                    _submissions.c.user_id,
-                    _submissions.c.id.label("submission_id"),
-                    _submissions.c.created_at,
-                    _judgments.c.max_wall_time_ms,
-                    _judgments.c.max_memory_kb,
-                ).select_from(ac_join(active))
-            )
-        ).all()
-    )
+def user_submissions(user_ids: Collection[str]) -> Select[tuple[str]]:
+    """Return a select of the ids of ``user_ids``' submissions, to scope a judgment subquery."""
+    return select(_submissions.c.id).where(_submissions.c.user_id.in_(list(user_ids)))
 
 
 async def fetch_ac_events(
@@ -214,48 +207,95 @@ async def fetch_recent_non_ac_submissions(
 
 
 async def load_pair_history(session: AsyncSession, events: list[AcEvent]) -> PairHistory:
-    """Load active-judged submission history for each (user, problem) in the batch."""
-    user_ids = {e.user_id for e in events}
-    problem_ids = {e.problem_id for e in events}
+    """Load active-judged submission history for each (user, problem) in the batch.
+
+    Each submission appears once, with the verdict of its single active judgment:
+    the newest non-superseded one, the judgment id breaking a ``created_at`` tie
+    (``single_active_arena_judgment_subquery``, the selection SYNTAX_SLAYER uses).
+    Joining back on ``max(created_at)`` instead returned one row per tied judgment,
+    superseded ones included, in no defined order, so BUG_KILLER and TRIMMER
+    (``prior[-1]``) varied between runs and NEVER_GIVE_UP and BIT_SCRUBBER counted
+    tied rows (#324). A submission with no non-superseded judgment is not part of
+    the history; an unfinished current judgment contributes no verdict.
+
+    The scope is a CTE so the user and problem lists are bound once, for both the
+    judgment window and the outer select. Users are read in chunks of
+    :data:`LIST_CHUNK`, and the problem list narrows the scope only while it fits
+    one chunk; past that the user's other pairs are read and dropped here, so no
+    statement binds more than two chunks (#322). Each pair's rows come back in
+    ``(created_at, id)`` order.
+    """
     pairs = {(e.user_id, e.problem_id) for e in events}
-    active = active_arena_judgment_subquery()
-    rows = (
-        await session.execute(
-            select(
-                _submissions.c.user_id,
-                _submissions.c.problem_id,
-                _submissions.c.id,
-                _submissions.c.created_at,
-                _judgments.c.final_verdict,
-            )
-            .select_from(
-                _submissions.join(active, active.c.submission_id == _submissions.c.id).join(
-                    _judgments,
-                    and_(
-                        _judgments.c.submission_id == _submissions.c.id,
-                        _judgments.c.created_at == active.c.max_created_at,
-                    ),
-                )
-            )
-            .where(_submissions.c.user_id.in_(user_ids), _submissions.c.problem_id.in_(problem_ids))
-            .order_by(_submissions.c.created_at, _submissions.c.id)
-        )
-    ).all()
+    problem_ids = sorted({problem_id for _, problem_id in pairs})
+    narrow = fits_one_chunk(problem_ids)
     history: PairHistory = defaultdict(list)
-    for row in rows:
-        key = (row.user_id, row.problem_id)
-        if key in pairs:
-            history[key].append((as_utc(row.created_at), row.id, row.final_verdict))
+    for chunk in chunked(sorted({user_id for user_id, _ in pairs})):
+        criteria = [_submissions.c.user_id.in_(chunk)]
+        if narrow:
+            criteria.append(_submissions.c.problem_id.in_(problem_ids))
+        scope = (
+            select(_submissions.c.id, _submissions.c.user_id, _submissions.c.problem_id, _submissions.c.created_at)
+            .where(*criteria)
+            .cte("pair_scope")
+        )
+        judgment = single_active_arena_judgment_subquery(select(scope.c.id))
+        rows = (
+            await session.execute(
+                select(scope.c.user_id, scope.c.problem_id, scope.c.id, scope.c.created_at, judgment.c.final_verdict)
+                .select_from(scope.join(judgment, judgment.c.submission_id == scope.c.id))
+                .order_by(scope.c.created_at, scope.c.id)
+            )
+        ).all()
+        for row in rows:
+            key = (row.user_id, row.problem_id)
+            if key in pairs:
+                history[key].append((as_utc(row.created_at), row.id, row.final_verdict))
     return history
+
+
+def first_ac_anchor_select(*criteria: ColumnElement[bool]) -> Subquery:
+    """Return the earliest still-Accepted submission per ``(user, problem)`` as a subquery.
+
+    The rows are ``ac_join``'s -- each submission's newest non-superseded
+    judgments, DONE and AC, with no ``finished_at`` filter -- ranked by the
+    canonical ``(created_at, id)`` within each pair, and only the first is kept.
+    A submission with tied AC judgments appears twice in ``ac_join`` but is the
+    same anchor either way. ``criteria`` filter the submissions before ranking;
+    since the ranking is per pair, a filter on the user or the problem never
+    changes the anchor of a pair it keeps.
+
+    Returns:
+        Subquery with ``user_id``, ``problem_id`` and ``submission_id``.
+    """
+    active = active_arena_judgment_subquery()
+    ranked = (
+        select(
+            _submissions.c.user_id,
+            _submissions.c.problem_id,
+            _submissions.c.id.label("submission_id"),
+            func.row_number()
+            .over(
+                partition_by=(_submissions.c.user_id, _submissions.c.problem_id),
+                order_by=(_submissions.c.created_at, _submissions.c.id),
+            )
+            .label("place"),
+        )
+        .select_from(ac_join(active))
+        .where(*criteria)
+        .subquery()
+    )
+    return select(ranked.c.user_id, ranked.c.problem_id, ranked.c.submission_id).where(ranked.c.place == 1).subquery()
 
 
 async def load_first_ac_submissions(session: AsyncSession, pairs: set[tuple[str, str]]) -> dict[tuple[str, str], str]:
     """Return the earliest still-Accepted submission for each ``(user, problem)`` pair.
 
-    The rules that read ``arena_problem_solvers`` -- problem counts, FIRST_SOLVER,
+    The rules that read ``arena_problem_solvers`` -- FIRST_SOLVER, FULL_CLEAR
     and ROCK_CRACKER -- know *that* a user solved a problem but not with which
     submission, because that table stores only ``solved_at``. This resolves the
-    anchor for them in one batch query rather than one lookup per pair.
+    anchor for them in one batch query rather than one lookup per pair, through
+    :func:`first_ac_anchor_select`, so one row per pair comes back rather than
+    every AC of it.
 
     Ordering is the canonical ``(created_at, id)``, so the anchor matches the one
     the per-submission evaluator would have chosen for the same pair.
@@ -269,24 +309,16 @@ async def load_first_ac_submissions(session: AsyncSession, pairs: set[tuple[str,
     """
     if not pairs:
         return {}
-    active = active_arena_judgment_subquery()
-    rows = (
-        await session.execute(
-            select(_submissions.c.user_id, _submissions.c.problem_id, _submissions.c.id)
-            .select_from(ac_join(active))
-            .where(
-                _submissions.c.user_id.in_({user_id for user_id, _ in pairs}),
-                _submissions.c.problem_id.in_({problem_id for _, problem_id in pairs}),
-            )
-            .order_by(_submissions.c.created_at, _submissions.c.id)
-        )
-    ).all()
-    first: dict[tuple[str, str], str] = {}
-    for user_id, problem_id, submission_id in rows:
-        key = (user_id, problem_id)
-        if key in pairs and key not in first:
-            first[key] = submission_id
-    return first
+    anchor = first_ac_anchor_select(
+        _submissions.c.user_id.in_({user_id for user_id, _ in pairs}),
+        _submissions.c.problem_id.in_({problem_id for _, problem_id in pairs}),
+    )
+    rows = (await session.execute(select(anchor.c.user_id, anchor.c.problem_id, anchor.c.submission_id))).all()
+    return {
+        (user_id, problem_id): submission_id
+        for user_id, problem_id, submission_id in rows
+        if (user_id, problem_id) in pairs
+    }
 
 
 async def load_state_for_update(session: AsyncSession, now: datetime) -> Row[Any] | None:

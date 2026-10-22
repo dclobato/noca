@@ -940,7 +940,6 @@ async def arena_submission_teacher_feedback_submit(
         notification_kind=ArenaNotificationKind.TEACHER_FEEDBACK_POSTED,
         title="Teacher feedback",
         message=(f"Your teacher left feedback on your submission for problem {problem_number} - {problem_title}."),
-        target_url=f"/submissions/{submission_id}",
         source_ref=f"{submission_id}:{int(feedback_at.timestamp() * 1_000_000)}",
         context={"submission_id": submission_id},
     )

@@ -26,10 +26,10 @@ def _read(relative: str) -> str:
 def test_core_offers_the_link_action_only_behind_allow_links() -> None:
     script = _read("shared/static/js/problem-statement-editor-core.js")
 
-    assert "function buildToolbar(allowLinks)" in script
+    assert "function buildToolbar(allowLinks, allowImages)" in script
     assert "if (allowLinks) toolbar.push('link');" in script
-    assert "toolbar: buildToolbar(options.allowLinks === true)" in script
-    assert "'image'" not in script
+    assert "if (allowImages) toolbar.push('image');" in script
+    assert "toolbar: buildToolbar(options.allowLinks === true, options.allowImages === true)" in script
 
 
 def test_announcement_glue_mounts_the_core_with_links_on_the_shared_textarea() -> None:

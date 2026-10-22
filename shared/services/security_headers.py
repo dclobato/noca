@@ -11,7 +11,29 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from starlette.datastructures import MutableHeaders
+from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+#: Internal response header a route sets (via :func:`allow_external_images`) to
+#: widen ``img-src`` for that one document. The middleware consumes it, so it
+#: never reaches the client.
+EXTERNAL_IMAGES_MARKER = "X-NOCA-External-Images"
+
+
+def allow_external_images[ResponseT: Response](response: ResponseT) -> ResponseT:
+    """Let one HTML response load images from any HTTP(S) host.
+
+    Used only by documents that render editorial Markdown, where authors may
+    embed external images. Every other directive keeps its normal value.
+
+    Args:
+        response: Response to mark.
+
+    Returns:
+        The same response, for chaining.
+    """
+    response.headers[EXTERNAL_IMAGES_MARKER] = "1"
+    return response
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +75,9 @@ class SecurityHeadersMiddleware:
 
 def apply_security_headers(headers: MutableHeaders, *, settings: SecurityHeaderSettings) -> None:
     """Apply shared security headers to a mutable response-header mapping."""
+    external_images = headers.get(EXTERNAL_IMAGES_MARKER) is not None
+    if external_images:
+        del headers[EXTERNAL_IMAGES_MARKER]
     _setdefault_header(headers, "X-Content-Type-Options", "nosniff")
     _setdefault_header(headers, "Referrer-Policy", "strict-origin-when-cross-origin")
     _setdefault_header(headers, "X-Frame-Options", "SAMEORIGIN")
@@ -67,7 +92,7 @@ def apply_security_headers(headers: MutableHeaders, *, settings: SecurityHeaderS
         _setdefault_header(headers, "Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 
     csp_header = "Content-Security-Policy-Report-Only" if settings.csp_report_only else "Content-Security-Policy"
-    _setdefault_header(headers, csp_header, _build_csp())
+    _setdefault_header(headers, csp_header, _build_csp(external_images=external_images))
 
 
 def _setdefault_header(headers: MutableHeaders, name: str, value: str) -> None:
@@ -76,15 +101,20 @@ def _setdefault_header(headers: MutableHeaders, name: str, value: str) -> None:
         headers[name] = value
 
 
-def _build_csp() -> str:
-    """Return a CSP compatible with current self-hosted and inline template assets."""
+def _build_csp(*, external_images: bool = False) -> str:
+    """Return a CSP compatible with current self-hosted and inline template assets.
+
+    Args:
+        external_images: Also allow ``http:`` and ``https:`` images.
+    """
+    img_src = "img-src 'self' data: blob:" + (" http: https:" if external_images else "")
     return "; ".join(
         [
             "default-src 'self'",
             "base-uri 'self'",
             "object-src 'self'",
             "frame-ancestors 'self'",
-            "img-src 'self' data: blob:",
+            img_src,
             "font-src 'self' data:",
             "style-src 'self' 'unsafe-inline'",
             # Cloudflare injects its Web Analytics/RUM beacon at the edge: the script

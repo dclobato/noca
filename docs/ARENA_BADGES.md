@@ -73,6 +73,8 @@ worker.
   non-accepted verdicts on the same problem within 90 seconds.
 - **This Is the Way** Image filename: `thisistheway.png`. Description: Solve 15
   different problems in a row without a non-accepted submission.
+  When one submission has two finished judgments at the same moment, they count
+  in the order of their judgment ids.
 - **Rock Cracker** Image filename: `rockcracker.png`. Description: Solve a
   problem whose solve rate is below 20%. See [Dynamic
   badges](#dynamic-badges).
@@ -80,6 +82,88 @@ worker.
   on-time solver for a problem in a problem set after the deadline passes.
 - **Trimmer** Image filename: `trimmer.png`. Description: Get an accepted
   submission immediately after a presentation error on the same problem.
+- **Early Riser** Image filename: `earlyriser.png`. Description: Get an accepted submission from 05:00 (inclusive) to 07:00 (exclusive) local time.
+- **Syntax Slayer** Image filename: `syntaxslayer.png`. Description: Get an accepted submission immediately after a compilation error on the same problem.
+- **Marathon** Image filename: `marathon.png`. Description: Solve 5 different problems on the same local calendar day.
+- **Strike 100** Image filename: `strike100.png`. Description: Solve problems on 100 consecutive days.
+- **Strike 365** Image filename: `strike365.png`. Description: Solve problems on 365 consecutive days.
+- **50 Problems** Image filename: `50problems.png`. Description: Solve 50 different problems.
+- **250 Problems** Image filename: `250problems.png`. Description: Solve 250 different problems.
+- **1000 Problems** Image filename: `1000problems.png`. Description: Solve 1000 different problems.
+- **Never Surrender** Image filename: `neversurrender.png`. Description: Get an accepted submission after at least 10 wrong-answer verdicts on that problem, consecutive or not.
+- **Polyglot** Image filename: `polyglot.png`. Description: Get accepted submissions in 5 different language ids, on any problems.
+- **Santa's Helper** Image filename: `santashelper.png`. Description: Get an accepted submission on 25 December, any year, in local time.
+- **New Year Coder** Image filename: `newyearcoder.png`. Description: Get an accepted submission on 1 January, any year, in local time.
+- **Photo Finish** Image filename: `photofinish.png`. Description: Solve a problem through a problem set less than 10 minutes before its deadline.
+- **Early Bird** Image filename: `earlybird.png`. Description: Solve a problem through a problem set within 24 hours of its opening.
+- **Hat Trick** Image filename: `hattrick.png`. Description: Solve 3 different problems within a 24-hour window.
+- **Comeback** Image filename: `comeback.png`. Description: Get an accepted submission at least 720 hours after your previous submission.
+- **Flawless** Image filename: `flawless.png`. Description: Solve every problem of a problem set, with every attempt on those problems accepted.
+- **Lone Wolf** Image filename: `lonewolf.png`. Description: Be the only active class member to solve a problem through a problem set.
+- **Explorer** Image filename: `explorer.png`. Description: Solve problems that cover at least 5 different categories.
+- **Full House** Image filename: `fullhouse.png`. Description: Solve problems that cover every non-empty category.
+
+## Previous attempts on a problem
+
+One Shot, Bug Killer, Trimmer, Bit Scrubber, and Never Give Up judge an
+accepted submission by your earlier submissions on the same problem, in
+`(created_at, id)` order. Each earlier submission counts once, with the verdict
+of its single active judgment: the newest judgment that isn't superseded, with
+the judgment id breaking a tie on `created_at`.
+
+- A rejudge that produced two judgments at the same instant counts as one
+  attempt, not two, so it can't add a wrong answer to Never Give Up, and a
+  superseded time-limit verdict doesn't grant Bit Scrubber.
+- A submission with no judgment that isn't superseded isn't an earlier attempt.
+- While the current judgment is still running, the submission has no verdict,
+  so an older runtime or presentation error on it doesn't grant Bug Killer or
+  Trimmer.
+
+This rule was fixed in issue #324. Before it, tied judgments made Bug Killer and
+Trimmer depend on the order the database returned rows. The effort badges below
+follow their own, separate history contract.
+
+## Effort badges
+
+The 20 badges above from Early Riser to Full House share one contract. They
+are derived from each user's complete submission history by
+`shared/services/arena_badge_rules_effort.py`, which loads that history once
+(`arena_badge_attempts.py`, including attempts with no result) and runs the pure
+rules in `arena_badge_rules_effort_low.py`, `arena_badge_rules_effort_medium.py`
+and `arena_badge_rules_lists.py`. On the full reconciliation pass, Explorer,
+Full House, Lone Wolf and Flawless are derived in SQL by
+`arena_badge_population_lists.py` and `arena_badge_population_sets.py` under the
+same contract, so nothing changes for you.
+
+- **AC and order.** AC is the current judgment. Times use `created_at` (the
+  send time), and ties break on submission id.
+- **Local time.** Early Riser, Santa's Helper, New Year Coder and Marathon use
+  the user's *current* timezone (`user_timezone.py`, UTC fallback), so a
+  location change can grant or revoke them. Hat Trick and Comeback measure
+  elapsed time (24 h and 720 h, both inclusive).
+- **History, not events.** Disabled problems and languages keep counting.
+  Passing time never revokes: a finished Strike, Marathon day, window or
+  holiday stays earned.
+- **Problem sets.** Photo Finish, Early Bird, Lone Wolf and Flawless need the
+  user to be an ACTIVE member of the set's class now; empty sets award nothing.
+  Photo Finish needs `deadline - 10 min < created_at < deadline` (and
+  `created_at >= starts_on` when set); Early Bird needs
+  `starts_on <= created_at < starts_on + 24 h` (and `<= deadline` when set).
+  Flawless requires *every* attempt of the user on the set's current problems
+  to be AC, through any set or the catalogue; a pending attempt blocks it.
+  Lone Wolf compares only set-linked ACs of currently active members.
+- **Categories.** Explorer and Full House use the current taxonomy. Full House
+  covers every category with at least one problem (disabled included); with no
+  non-empty category nobody earns it.
+- **Anchors.** The AC that first completes the requirement. Problems badges
+  order problems by their first AC `(created_at, id)`; Strike badges anchor to
+  the first AC of the day the run reached the length; Flawless reuses the Full
+  Clear completion selection (`completing_problem`, by `solved_at`), so both
+  badges anchor on the same problem.
+- **Reconciliation.** Only the full pass revokes or re-anchors (keeping
+  `awarded_at`); the incremental pass grants only. Applying the new badges to
+  history needs no data migration: the first full reconciliation after deploy
+  derives them. Migration `202610140001` only extends the PostgreSQL enum.
 
 ## Which submission earned a badge
 
@@ -103,7 +187,8 @@ user submissions. A public profile links only to the problem and never exposes
 the submission or its source code.
 
 The one earned badge without a provenance link is a public view of a badge whose
-problem is disabled. The badge otherwise renders normally.
+problem is disabled. The badge otherwise renders normally. Separately from provenance, every
+earned badge opens its holders modal; see [Who else holds a badge](#who-else-holds-a-badge).
 
 Badges fall into four shapes, and each names something different:
 
@@ -149,6 +234,46 @@ anchor every pass instead of shuffling rows:
   `(solved_at, problem_id)`.
 - Clean Code takes the cleanest, as described above.
 
+## Who else holds a badge
+
+On every profile that shows earned badges — your own, someone's public profile, and the admin
+user profile — clicking the image or the name of an earned badge opens a modal, without
+leaving the page. Locked badges stay `???` and open nothing, and the provenance link (awarding
+submission or problem) stays where it was. You don't need to hold a badge to open it.
+
+The modal shows the badge's image, name and requirement from `ARENA_BADGE_METADATA` — the
+same catalogue the profiles use, not a second copy of the rules — and up to 200 holders as
+avatars, under "Some of the holders". Each avatar opens that holder's public profile. The
+modal ships empty: every time it opens, `arena-badge-holders.js` fetches
+`/badges/<badge>/holders.json`, and the server decides who is in it. The script renders
+names with `textContent` only and drops a late response for a badge you've already closed.
+
+- **Who appears.** Only holders whose public profile you could open: active, opted in to a
+  public profile, visible in the ranking, and not age-shielded (an unknown birth date counts
+  as shielded). That's `can_view_public_profile`, applied in SQL *before* the draw and the
+  limit, so a hidden holder never takes a place. An Arena administrator draws from every
+  holder instead, private and shielded ones included.
+- **How common.** Above the avatars, the modal states which share of active accounts holds the
+  badge. It counts *every* holder, hidden ones included, over active accounts, and every viewer
+  sees the same figure. It's one aggregate — never a count or a list — so it publishes nothing
+  about anyone. Inactive holders still count, so the figure is capped at 100%.
+- **Which 200.** A uniform random draw, in random order, made again every time the modal opens and
+  never cached (`Cache-Control: private, no-store`). Two opens can still coincide by chance.
+  There's no holder count, no pagination and no re-roll button.
+- **Names.** The modal shows no names. The name in each avatar's tooltip and alternative text
+  is the one `resolve_display_identity` allows — your username unless you're an adult who chose
+  to publish your full name — for administrators too.
+- **Changes.** A privacy change applies from the next time the modal opens. A link already on screen
+  leads to the profile route, which checks again and answers 404 if the profile is no longer
+  public.
+
+The draw is a single `ORDER BY random() LIMIT 200` over the joined rows, which PostgreSQL runs
+as a bounded top-N sort. There's no index on `arena_user_badges.badge`: for a regular viewer
+the planner filters `arena_users` first and probes the existing
+`uq_arena_user_badges_user_badge (user_id, badge)` index per user. On the development data set
+(792 badge rows) the query runs in under a millisecond. Revisit with a new `EXPLAIN ANALYZE`
+before adding an index; the table is bounded by users × badges.
+
 ## Badges are reconciled, not accumulated
 
 The badge set reflects the situation as of the last full reconciliation. Each
@@ -173,6 +298,22 @@ problem, and that stays.
 A re-anchored row keeps its `awarded_at` and its row identity, because
 eligibility was never interrupted. A revoked and later re-earned badge is a new
 row with a new `awarded_at`.
+
+Each cycle groups newly inserted badges into one unread notification per
+user, in the same transaction as the awards. A single conquest produces
+**Badge earned**, with the name and labeled requirement. Multiple conquests
+produce **Badges earned**, with the count and all names. The link opens the
+owner's profile on the Badges tab. Notifications are inserted in bounded
+batches, rather than one database round trip per award.
+
+This applies to incremental and full passes, including retroactive grants
+from new rules: a deploy that awards 20 historical badges to one user consumes
+only one topbar notification slot. Re-earning a revoked badge notifies again,
+grouped with any other conquests in that cycle. Re-anchoring, revocation, and
+repeated cycles over an existing award create no notifications. Badges already
+held when this behavior is deployed do not receive retrospective notifications,
+even if an old notification is deleted. Notifications remain as historical
+messages if a badge is revoked.
 
 Only the **full** pass reconciles. The cheaper incremental pass is bounded by a
 watermark and sees a subset of history, so it may only insert; revoking from a

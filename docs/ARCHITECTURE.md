@@ -232,6 +232,12 @@ resurrected from missing queue state.
   Valkey, Python, or Node.js runtime (default internal port 8080)
 - No Python imports between modules; all communication goes through infrastructure
 
+Web and Arena share the test-case explanation editor and its local-only
+Markdown validator. Each pending case owns an independent editor, synchronized
+through its own form control. Saves and package imports validate explanations
+before changing case data; previews and PDFs reuse the shared Markdown pipeline.
+See [shared architecture](ARCHITECTURE_SHARED.md#test-case-explanations).
+
 ## 3. uv workspace and package layout
 
 The repository root is a non-package uv workspace defined by `pyproject.toml`.

@@ -7,8 +7,8 @@ on the other. Every format decision (integer coercion, null semantics, string le
 image resolution, archive safety, export field sets) is made there exactly once; a domain
 importer only decides what its own schema can store.
 
-This document is the canonical reference for **format version 4**, and for reading
-the version 1, 2, and 3 packages this build still accepts. The UI on the import pages is
+This document is the canonical reference for **format version 5**, and for reading
+the version 1, 2, 3, and 4 packages this build still accepts. The UI on the import pages is
 rendered from `shared/template/_partials/problem_package_format.html`, the downloadable sample ZIP
 is built by `shared/services/sample_problem_package.py`, and
 `scripts/validate_problem_package.py` checks a package offline with the same reader.
@@ -31,7 +31,7 @@ A package is written in one of two profiles, and they are **not** interchangeabl
 
 | Profile | Contains | Importable |
 | --- | --- | --- |
-| `full` | `problem.json` with every version-4 key, statement, optional editorial, image, **all** test cases with explanations, sample interactions, validator source | **Yes** |
+| `full` | `problem.json` with every version-5 key, statement, optional editorial, image, **all** test cases with explanations, sample interactions, validator source | **Yes** |
 | `public` | statement, image, **public** test cases with their explanations, sample interactions | **No** |
 
 The `public` profile is a **contestant-facing statement bundle**. It deliberately carries no
@@ -46,18 +46,32 @@ from the admin export routes.
 ## Format version
 
 ```json
-{ "format_version": 4 }
+{ "format_version": 5 }
 ```
 
-Every package written by this build carries `format_version: 4`. On import:
+Every package written by this build carries `format_version: 5`. On import:
 
 - an **absent** key means version 1, the format that predates the key;
-- explicit `1`, `2`, `3`, and `4` are all accepted;
+- explicit `1`, `2`, `3`, `4`, and `5` are all accepted;
 - **any other value** fails *before* any other metadata is interpreted, with a message naming the
   supported versions.
 
 Checking the version first is deliberate: interpreting half of a package's metadata under
 assumptions the package never agreed to is worse than refusing it.
+
+### What version 5 changes
+
+Version 5 relaxes test-case names and directories, defines numeric-first
+ordering and source-based numeric metadata associations, and writes test-case
+and explanation members with four-digit minimum padding. No other metadata
+schema changes. Full imports use the declared version throughout preflight and
+reading; versions 1–4 keep their original behavior.
+
+Persistent test-case files keep three-digit minimum padding. Contest backups
+also keep their existing member names and backup versions 7/8. Restore reads
+exact members from manifest ordinals and does not discover or reorder cases.
+Three-digit padding already represents ordinal 1000 as `1000`; four-digit
+exports provide uniform names without requiring a storage migration.
 
 ### What version 4 changes
 
@@ -118,7 +132,7 @@ The version the package declares is what decides how it is read.
 ### Version 2 consistency rules
 
 Starting with version 2, packages state the strategy *and* carry the validator
-declaration, so the two can disagree. These rules also apply to versions 3 and 4.
+declaration, so the two can disagree. These rules also apply to versions 3, 4, and 5.
 A package where they disagree is refused before anything is persisted:
 
 | Rule | Checked by |
@@ -136,9 +150,9 @@ lands with it.
 
 ### Exporting
 
-Only version 4 is written. A `full` export refuses two problems it cannot represent:
+Only version 5 is written. A `full` export refuses two problems it cannot represent:
 
-- an **interactive problem with no validator source** — version 4 cannot express it, and writing it
+- an **interactive problem with no validator source** — version 5 cannot express it, and writing it
   anyway would produce an archive this build's own reader rejects. Upload a validator source and
   export again;
 - a **`checker` problem**, which this build cannot represent at all.
@@ -183,15 +197,15 @@ live at the root or in one of the reserved subfolders `in/`, `out/`, `explanatio
 │   ├── 001.explain      (optional)
 │   └── ...
 ├── in/
-│   ├── 001.in
-│   ├── 002.in
+│   ├── 0001.in
+│   ├── 0002.in
 │   └── ...
 ├── out/
-│   ├── 001.out
-│   ├── 002.out
+│   ├── 0001.out
+│   ├── 0002.out
 │   └── ...
 └── explanation/         (optional)
-    ├── 001.txt
+    ├── 0001.txt
     └── ...
 ```
 
@@ -210,26 +224,34 @@ live at the root or in one of the reserved subfolders `in/`, `out/`, `explanatio
 │   ├── 001.explain                 (optional)
 │   └── ...
 ├── in/
-│   ├── 001.in
-│   ├── 002.in
+│   ├── 0001.in
+│   ├── 0002.in
 │   └── ...
 ├── out/
-│   ├── 001.out
-│   ├── 002.out
+│   ├── 0001.out
+│   ├── 0002.out
 │   └── ...
 └── explanation/                    (optional)
-    ├── 001.txt
+    ├── 0001.txt
     └── ...
 ```
 
-### Flat test-case layout
+### Accepted import layouts
 
-A flat layout is accepted on import — `001.in` / `001.out` (or `001.sol`) directly at the package
-root. Exports always use the directory layout.
+V5 accepts separate input directories `in/` or `input/` and output directories
+`out/`, `output/`, `sol/`, or `solution/`. Direct children can have arbitrary
+names, with or without extensions. For example, `input/A.in` pairs with
+`solution/A.sol`, and `input/data.txt` pairs with `output/data.txt`.
 
-**A package must not mix the two.** An archive holding both `001.in` and `in/002.in` is refused:
-the two layouts share one ordinal space, and quietly picking one loses whichever cases were
-written in the other.
+Flat layouts accept a nonempty basename plus `.in` and `.out`, `.sol`, or `.ans` at
+the ZIP root or directly inside `test/` or `tests/`. Root-level numeric files
+remain supported. Flat locations share a key space; disjoint keys may coexist.
+Do not mix flat locations with separate input/output directories. Do not add
+an enclosing wrapper directory or nested groups.
+
+`.ans` is accepted as an output extension alongside `.out` and `.sol`, in v5 packages and bare
+uploads only; versions 1–4 keep `.out` and `.sol`. Exports use canonical `in/0001.in` and
+`out/0001.out` members, with four-digit minimum padding. Versions 1–4 retain their original numeric layouts and rules.
 
 ## Archive safety
 
@@ -240,8 +262,8 @@ Nothing is written to disk until the whole archive has been accepted. The reader
 - **encrypted** entries;
 - compression methods other than *stored* and *deflate*;
 - members that collide exactly, case-insensitively, or after Unicode NFC normalization;
-- two files claiming the same logical test-case stream (`out/001.out` and `out/001.sol`, or
-  `001.in` and `in/001.in`);
+- two files claiming the same logical test-case stream (`out/0001.out` and `out/0001.sol`, or `out/0001.out` and `out/0001.ans` in v5, or
+  `0001.in` and `in/0001.in`);
 - mixed flat and directory layouts.
 
 `__MACOSX/` entries and `.DS_Store` files are dropped with a warning. Unrecognized but *safe*
@@ -263,10 +285,17 @@ members are ignored, so a newer producer's extra files do not make a package unr
 | Illustration image | 2 MiB |
 | Validator source | 256 KiB |
 | Test cases | 1000 |
-| Test-case ordinal | 1..1000 |
+| Local test-case ordinal | 1..1000; v5 source numeric identities are not bounded by this range |
 
-The compressed ceiling is enforced **while the upload streams**, so an oversized package is
-refused without ever having been buffered whole.
+The archive ceilings apply to full problem packages, bare bulk uploads, and
+single-case ZIP replacement. A member may expand to at most 64 MiB, the archive
+to 512 MiB total, and the compressed ZIP may be at most 256 MiB. The 10 KiB
+inline editing gate is separate: offline editing bypasses that gate, while ZIP
+uploads still enforce these archive ceilings. Applying these ceilings to bare
+uploads replaces their previous uncapped behavior.
+
+Full problem-package uploads enforce the compressed ceiling while streaming.
+Bare test-case routes check the buffered ZIP before parsing its contents.
 
 There is deliberately **no compression-ratio ceiling**. The per-member and aggregate uncompressed
 caps already bound extraction, and legitimate test-case data is often repetitive enough to exceed
@@ -275,13 +304,13 @@ any ratio a decompression bomb would.
 ## `problem.json` fields
 
 `problem.json` is a single JSON object at the package root. A `full` export writes **every**
-version-4 key, including keys the exporting domain cannot store — as `null`, `false`, or `{}`
+version-5 key, including keys the exporting domain cannot store — as `null`, `false`, or `{}`
 rather than omitted, so a consumer never has to guess whether absence means "unset" or
 "unsupported by the producer".
 
 ```json
 {
-  "format_version": 4,
+  "format_version": 5,
   "validator_type": "standard",
   "title": "A + B",
   "author": "John Doe",
@@ -320,7 +349,7 @@ rather than omitted, so a consumer never has to guess whether absence means "uns
   },
   "sha256": {
     "statement.md": "…64 hex chars…",
-    "in/001.in": "…"
+    "in/0001.in": "…"
   }
 }
 ```
@@ -329,7 +358,7 @@ rather than omitted, so a consumer never has to guess whether absence means "uns
 
 | Field | Type | Required | Default when absent | Description |
 | --- | --- | --- | --- | --- |
-| `format_version` | integer | no | `1` | Must be `1`, `2`, `3`, or `4` when present. New exports write `4`. |
+| `format_version` | integer | no | `1` | Must be `1`, `2`, `3`, `4`, or `5` when present. New exports write `5`. |
 | `validator_type` | `"standard"`\|`"interactive"` | **yes on v2–v4** | derived on v1 | The validation strategy. Required in versions 2, 3, and 4; derived from `custom_validator` presence in version 1, where the key is ignored if present. `"checker"` parses but is rejected as unsupported. |
 | `title` | string | **yes** | — | Non-empty after trim. Max **256** characters. |
 | `author` | string \| null | no | `null` | Free-text authorship, max **256**. On Arena, absent means the importing user is recorded as both owner and author. |
@@ -385,6 +414,12 @@ Unique, **strictly ascending** ordinals in the package's *own* (source) ordinal 
 against the set of cases the package actually carries **before** the contiguous remap, then
 applied as the imported cases' `is_sample` flag.
 
+References stay numerical and identify source keys by integer value. Named
+cases cannot be selected through this field. A reference to a missing or
+unmatched case fails the entire import. In a mixed archive containing both
+`001` and `1`, a numeric reference to 1 is ambiguous and also fails. References
+never mean the final sorted positions.
+
 This is what makes the `explanation/` folder meaningful: explanations render next to sample cases,
 so a package with no public cases shows a contestant no worked examples at all.
 
@@ -408,7 +443,13 @@ Markdown:
 The `member` value must be exactly `editorial.md`. The digest covers the exact
 raw bytes stored in that member. Updated readers reject a missing declared
 member, a digest mismatch, invalid UTF-8, content larger than 512 KiB, or
-Markdown that violates the statement restrictions. An `editorial.md` member
+Markdown that violates the **editorial** policy: raw HTML is refused, and every link or image
+destination must be an absolute `http://` or `https://` URL with a host and no credentials
+(relative, protocol-relative, fragment-only, `javascript:`, `data:`, `mailto:`, `ftp:` and similar
+destinations are rejected; code spans and fences stay literal). External images are references:
+no image bytes are packed or fetched. The package version is unchanged, but older importers keep the
+statement-style validator and reject editorials containing links or images, so export a full
+package before downgrading. An `editorial.md` member
 without an `editorial` declaration is ignored with an `undeclared_editorial`
 warning. This preserves compatibility with older or third-party packages that
 used that safe filename for unrelated content without silently importing it.
@@ -458,7 +499,7 @@ and rates fine, and simply shows no anchor word.
 ### `sha256`
 
 ```json
-"sha256": { "statement.md": "…", "in/001.in": "…", "out/001.out": "…" }
+"sha256": { "statement.md": "…", "in/0001.in": "…", "out/0001.out": "…" }
 ```
 
 Lowercase 64-character hex digests over the **exact raw bytes stored in each ZIP member**,
@@ -502,34 +543,49 @@ importer is told which ones in a `disallowed_language_limits` warning.
 
 ### File naming
 
-Matched case-insensitively:
+V5 recognizes directory aliases and stream extensions case-insensitively and
+normalizes matching keys with Unicode NFC followed by casefolding. In separate
+directories, remove one final `.in` from inputs or `.out`/`.sol`/`.ans` from
+outputs. Other suffixes remain part of the name. Flat files require and remove
+the stream extension. Only direct children are recognized.
 
-- Directory layout: `^(in|out)/0*([1-9]\d{0,3})(\.in|\.out|\.sol)?$`
-- Flat layout: `^0*([1-9]\d{0,3})\.(in|out|sol)$`
+A positive numeric key matches ASCII `[0-9]+` with a value of at least 1.
+When all case keys are numeric, leading zeros are equivalent: `001.in` pairs
+with `1.out`. When any named key is present, pairing uses literal normalized
+keys, so `001` and `1` are distinct. For example, `in/01.in` and `out/1.out`
+pair in a numeric-only archive. Adding `in/sample.in` and `out/sample.out`
+selects literal mode for the whole archive: the numeric files no longer pair,
+produce unmatched-file warnings, and only `sample` is retained. Ignored
+interactive outputs do not affect this choice. Multiple candidates for one required stream and key fail the
+entire upload, with the conflicting archive paths in the error.
 
-Rules:
-
-- Leading zeros are stripped, so `001.in` and `1.in` name the same ordinal.
-- `.out` and `.sol` are interchangeable — but **not both for the same ordinal**.
-- The patterns accept four digits and the reader **separately rejects any ordinal outside
-  1..1000**, so a package holding ordinals `1` and `5000` fails loudly instead of quietly
-  importing two cases.
-- Maximum 1000 test cases.
+Source numbers above 1000 are valid in v5. The limit counts retained cases:
+up to 1000 matched pairs, or 1000 inputs for an interactive problem. Archive
+member and size ceilings still apply to unmatched files.
 
 ### Pairing and ordering
 
-- Inputs and outputs pair by ordinal; unpaired ordinals on either side are an error naming them.
-- The pairing rule does **not** apply to an interactive problem: its cases are input-only, and
-  output files are ignored with a warning.
-- Ordinals are **remapped contiguously from 1**, regardless of gaps in source filenames.
+Pair equal keys before assigning local ordinals. Numeric keys sort first by
+integer value; equal numeric values that remain distinct in mixed archives
+break ties by normalized code-point order. Named keys follow in code-point
+order: `teste1`, `teste10`, `teste2`. Sorting is locale-independent and
+does not depend on ZIP member order, aliases, or output extensions.
 
-```
-in/001.in   out/001.out
-in/002.in   out/002.out
-in/007.in   out/007.sol       ← .sol accepted
-in/010.in   out/010.out
-                              ↑ remap to 1, 2, 3, 4 on import
-```
+Assign contiguous local ordinals from 1 after resolving source metadata.
+Unmatched and misplaced files produce warnings; an archive with no usable
+cases fails. Interactive problems retain inputs only and warn about ignored
+outputs. Ignored outputs do not alter input pairing or order.
+
+Versions 1–4 retain numeric source ordering, leading-zero equivalence, the
+source ordinal range 1..1000, and hard errors for unmatched sides. Bare
+bulk and single-case ZIP uploads use v5 rules directly.
+
+Single-case replacement requires exactly one usable case. One pair plus
+unmatched files succeeds with warnings; multiple cases fail. Existing
+`input.txt`, `output.txt`, and `explanation.txt` archives remain supported.
+A relaxed single-case layout may also carry `explanation.txt`; it must not
+compete with a numbered explanation. Duplicate or competing representations
+fail. Warnings appear through the existing HTML flash-message flow.
 
 ### Content rules
 
@@ -548,7 +604,8 @@ in/010.in   out/010.out
 <NOCA_PROBLEM_TESTCASE_DIR>/<contest|arena>/<problem_id>/NNN.out
 ```
 
-`NNN` is `ordinal:03d`. Files are staged next to their final location and promoted with a
+`NNN` is `ordinal:03d`; persisted files keep three-digit minimum padding.
+Files are staged next to their final location and promoted with a
 same-filesystem rename before the transaction commits; see
 [SHARED_SERVICES.md](SHARED_SERVICES.md) for the journal that makes a crash between those two
 steps recoverable.
@@ -565,14 +622,24 @@ on the problem page, so an explanation for a secret case is stored but never sho
 
 ```
 explanation/
-├── 001.txt    ← optional UTF-8 text for source ordinal 1
+├── 0001.txt    ← optional UTF-8 text for source ordinal 1
 └── ...
 ```
 
 - Regex: `^explanation/0*([1-9]\d{0,3})\.txt$` (case-insensitive).
-- Matched by source ordinal, then remapped with its case.
+- Matched by numeric source identity before renumbering, then remapped with its
+  case. Named cases have no named explanation scheme. Ambiguous numeric source
+  references in mixed archives fail; orphan explanations produce warnings.
 - UTF-8 only, max 512 KiB.
-- Whitespace-only explanations become `null`.
+- Test-case explanations accept local Markdown, math, Mermaid, tables, and
+  NOCA directives. Links, images, raw HTML, reference definitions, and bare
+  URL/e-mail autolinks are rejected; code spans and fences remain literal.
+  Older packages containing these disallowed features now fail import with an
+  explanation-specific error. The format version and filenames do not change.
+- Whitespace-only explanations become `null`. In single-case ZIP replacements,
+  empty and absent `explanation.txt` both leave the stored explanation unchanged;
+  clearing the inline field explicitly removes it. Sample-interaction
+  explanations retain their separate content policy.
 - An explanation with no matching test case is dropped with an `orphan_explanation` warning.
 
 ## Statement
@@ -630,8 +697,8 @@ the lifecycle and protocol.
 validator/
 └── validator.py     ← UTF-8 validator source
 in/
-├── 001.in           ← inputs only; no out/ directory
-└── 002.in
+├── 0001.in           ← inputs only; no out/ directory
+└── 0002.in
 ```
 
 ```json
@@ -793,7 +860,7 @@ languages named in `language_limits`. Those are decided at import.
 
 | Constant | Value | Defined in |
 | --- | --- | --- |
-| `FORMAT_VERSION` | 4 | `shared/services/problem_package/constants.py` |
+| `FORMAT_VERSION` | 5 | `shared/services/problem_package/constants.py` |
 | `MAX_UPLOAD_BYTES` | 256 MiB | `shared/services/problem_package/constants.py` |
 | `MAX_ARCHIVE_MEMBERS` | 10 000 | `shared/services/problem_package/constants.py` |
 | `MAX_MEMBER_UNCOMPRESSED_BYTES` | 64 MiB | `shared/services/problem_package/constants.py` |
@@ -820,16 +887,16 @@ noca-sample-problem-a-plus-b.zip
 ├── problem.json
 ├── statement.md
 ├── editorial.md
-├── in/001.in    out/001.out    explanation/001.txt   ← public
-├── in/002.in    out/002.out
-└── in/003.in    out/003.out
+├── in/0001.in    out/0001.out    explanation/0001.txt   ← public
+├── in/0002.in    out/0002.out
+└── in/0003.in    out/0003.out
 ```
 
 `problem.json` (abridged — a real export also carries the `sha256` map):
 
 ```json
 {
-  "format_version": 4,
+  "format_version": 5,
   "validator_type": "standard",
   "title": "A + B",
   "author": "John Doe",
@@ -874,7 +941,7 @@ A single line with two integers, `a` and `b`, separated by a space.
 A single line with the value of `a + b`.
 ````
 
-`in/001.in` is `1 2`, `out/001.out` is `3`, and `explanation/001.txt` reads *"The two numbers on
+`in/0001.in` is `1 2`, `out/0001.out` is `3`, and `explanation/0001.txt` reads *"The two numbers on
 the input line are added together."* This is exactly what `build_sample_problem_package()` writes
 and the import pages serve.
 
@@ -885,13 +952,13 @@ my-contest-problem.zip
 ├── problem.json
 ├── statement.pdf
 ├── image.png
-├── in/001.in
-└── out/001.out
+├── in/0001.in
+└── out/0001.out
 ```
 
 ```json
 {
-  "format_version": 4,
+  "format_version": 5,
   "validator_type": "standard",
   "title": "Geometry Maze",
   "author": "Jane Doe",
@@ -924,13 +991,13 @@ number-guessing.zip
 ├── validator/validator.py
 ├── interaction/001.interaction
 ├── interaction/001.explain
-├── in/001.in       ← the round the validator plays; no out/ directory
-└── in/002.in
+├── in/0001.in       ← the round the validator plays; no out/ directory
+└── in/0002.in
 ```
 
 ```json
 {
-  "format_version": 4,
+  "format_version": 5,
   "validator_type": "interactive",
   "title": "Number Guessing",
   "author": "Jane Doe",
@@ -972,7 +1039,7 @@ for _ in range(budget):
 sys.exit(2)                          # out of queries -> TLE
 ```
 
-`in/001.in` is `42 50` (secret 42, 50 queries); `in/002.in` is `999999 20`. The judge runs the
+`in/0001.in` is `42 50` (secret 42, 50 queries); `in/0002.in` is `999999 20`. The judge runs the
 validator once per case, in order, feeding it that case's line before the contestant says
 anything. The submission is Accepted only if every round ends with exit `0`.
 
@@ -982,11 +1049,17 @@ anything. The submission is Accepted only if every round ends with exit `0`.
 flat-problem.zip
 ├── problem.json
 ├── statement.md
-├── 001.in
-├── 001.out
-├── 002.in
-└── 002.sol       ← .sol accepted as .out
+├── 0001.in
+├── 0001.out
+├── 0002.in
+└── 0002.sol       ← .sol and .ans accepted as .out
 ```
 
-This parses identically to the directory-layout version. Adding an `in/003.in` to it would be
+This parses identically to the directory-layout version. Adding an `in/0003.in` to it would be
 refused as a mixed layout.
+
+
+Public problem and sample ZIP cache sidecars record the package format version
+alongside the digest and problem generation. Whole problem-set cache sidecars
+record the format version and digest as JSON. Older sidecars rebuild in place,
+so a deployment of v5 cannot keep serving the previous export naming policy.

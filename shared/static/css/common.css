@@ -169,6 +169,11 @@ code:not(pre code) {
    specificity and won on source order, so the preview kept EasyMDE's borders and
    `::: table-border off` had no visible effect there. Contributing the host's own
    class breaks the tie for every rule in this block at once. */
+:is(.noca-markdown, .editor-preview) img {
+  max-width: 100%;
+  height: auto;
+}
+
 :is(.noca-markdown, .editor-preview) table:not(:first-child) {
     margin-top: var(--noca-space-lg);
 }
@@ -891,4 +896,23 @@ a.card.noca-validator-choice-card:focus-visible .noca-validator-choice-action .m
     flex-wrap: wrap;
     gap: 0.5rem;
     margin-top: 0.5rem;
+}
+
+/* Each explanation stays inside its row, including on narrow admin pages. */
+.noca-explanation-editor {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.noca-explanation-editor .CodeMirror {
+  min-height: 6rem;
+  height: auto;
+}
+
+.noca-explanation-editor .editor-toolbar {
+  white-space: normal;
+}
+
+.noca-explanation-editor .editor-preview {
+  overflow: auto;
 }

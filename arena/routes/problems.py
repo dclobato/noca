@@ -58,6 +58,7 @@ from arena.services import (
     problem_stats_service,
     problem_tc_export_service,
 )
+from arena.services.arena_problem_set_language_service import submission_language_choices
 from arena.services.arena_problem_set_service import (
     AcceptingSetInfo,
     problem_accepting_set_for_user,
@@ -71,7 +72,6 @@ from arena.services.submission_service import (
     create_arena_submission,
 )
 from arena.services.user_timezone_service import format_user_datetime
-from shared.db_schema import languages as languages_table
 from shared.db_schema.arena import arena_submissions
 from shared.enumerations import (
     ArenaEditorialReleasePolicy,
@@ -82,7 +82,6 @@ from shared.enumerations import (
     StatementLanguage,
 )
 from shared.http_params import DbId
-from shared.language_registry import ace_mode_for_language_id, default_stub_for_language_id
 from shared.services.arena_difficulty_display import difficulty_display
 from shared.services.arena_notification_service import create_arena_notification
 from shared.services.problem_export_cache import SAMPLE_CASES_SUFFIX, ensure_cached_export, export_cache_dir
@@ -417,15 +416,6 @@ async def arena_problem_detail(
     # An interactive problem's public examples are conversations, not test cases.
     sample_interactions = await admin_problem_interaction_service.list_interactions(session, problem.id)
 
-    lang_result = await session.execute(
-        select(languages_table)
-        .where(languages_table.c.active == True)  # noqa: E712
-        .order_by(languages_table.c.name)
-    )
-    active_languages = lang_result.mappings().all()
-    ace_modes = {row["id"]: ace_mode_for_language_id(row["id"]) for row in active_languages}
-    language_stubs = {row["id"]: default_stub_for_language_id(row["id"]) for row in active_languages}
-
     solved_at: datetime | None = None
     tried_at: datetime | None = None
     relative_solved: str | None = None
@@ -442,6 +432,10 @@ async def arena_problem_detail(
         problem_id=problem.id,
         user_id=current_user.id,
         now=now,
+    )
+    # Flags each active language with the policy of the set this form ties to.
+    language_choices = await submission_language_choices(
+        session, problem_set_id=accepting_set.set_id if accepting_set else None
     )
     problem_set_assignments = await arena_problem_assignment_service.get_problem_assignment_overview(
         session,
@@ -569,9 +563,7 @@ async def arena_problem_detail(
                 "author_info": author_info,
                 "sample_test_cases": sample_test_cases,
                 "sample_interactions": sample_interactions,
-                "active_languages": active_languages,
-                "ace_modes": ace_modes,
-                "language_stubs": language_stubs,
+                "language_choices": language_choices,
                 "solved_at": solved_at,
                 "tried_at": tried_at,
                 "relative_solved": relative_solved,
@@ -1021,7 +1013,6 @@ async def arena_problem_request_removal(
     admin_rows = await session.execute(select(ArenaUser).where(ArenaUser.role == ArenaRole.ARENA_ADMIN))
     admins = admin_rows.scalars().all()
 
-    edit_url = str(request.url_for("arena_admin_problem_edit", problem_id=problem.id))
     source_ref = f"problem-removal-request:{problem.id}:{current_user.id}"
     for admin in admins:
         await create_arena_notification(
@@ -1030,8 +1021,8 @@ async def arena_problem_request_removal(
             notification_kind=ArenaNotificationKind.PROBLEM_REMOVAL_REQUEST,
             title="Problem removal requested",
             message=(f'{current_user.nome} requested removal of problem "#{problem.arena_number} — {problem.title}".'),
-            target_url=edit_url,
             source_ref=source_ref,
+            context={"problem_id": problem.id},
         )
 
     await session.commit()

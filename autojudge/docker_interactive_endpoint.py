@@ -4,7 +4,15 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""Docker SDK bidirectional exec-socket adapter for the interactive bridge."""
+"""Docker SDK bidirectional exec-socket adapter for the interactive bridge.
+
+Every relayed protocol line crosses this adapter twice per round trip, so the
+stream I/O runs on the event loop rather than the shared Docker SDK executor:
+handing each read and write to a pool thread used to cost several hundred
+microseconds per round trip and serialized concurrent interactive judgments.
+Docker API calls (exec create/start/inspect, container kill) stay on the
+executor because they are blocking HTTP requests, not stream I/O.
+"""
 
 from __future__ import annotations
 
@@ -16,9 +24,62 @@ from typing import Any
 
 import docker
 
+# One read takes whatever the daemon has buffered, up to this size, and may
+# carry several frames; it matches the bridge pump's own read size.
+_READ_CHUNK_BYTES = 65_536
+_FRAME_HEADER_BYTES = 8
+_STDERR_STREAM = 2
+
+
+class _DockerFrameDecoder:
+    """Incrementally split Docker's multiplexed stream into ``(stream, payload)`` frames.
+
+    Each frame is an eight-byte header (stream type, three padding bytes, and a
+    big-endian payload size) followed by the payload. Reads may split a header
+    or payload, or carry several frames, so bytes are buffered until a frame is
+    complete. Zero-length frames are dropped because the endpoint queues use
+    ``b""`` as their EOF sentinel. Bytes still buffered at EOF are an incomplete
+    frame and are never emitted.
+    """
+
+    def __init__(self) -> None:
+        self._buffer = bytearray()
+
+    @property
+    def buffered_bytes(self) -> int:
+        """Return how many bytes of an incomplete frame are still buffered."""
+        return len(self._buffer)
+
+    def feed(self, data: bytes) -> list[tuple[int, bytes]]:
+        """Append ``data`` and return every frame it completes, in stream order."""
+        buffer = self._buffer
+        buffer += data
+        frames: list[tuple[int, bytes]] = []
+        cursor = 0
+        while len(buffer) - cursor >= _FRAME_HEADER_BYTES:
+            size = int.from_bytes(buffer[cursor + 4 : cursor + _FRAME_HEADER_BYTES], "big")
+            end = cursor + _FRAME_HEADER_BYTES + size
+            if len(buffer) < end:
+                break
+            if size:
+                frames.append((buffer[cursor], bytes(buffer[cursor + _FRAME_HEADER_BYTES : end])))
+            cursor = end
+        # Compact once per read rather than once per frame.
+        if cursor:
+            del buffer[:cursor]
+        return frames
+
 
 class DockerExecEndpoint:
-    """Expose one attached Docker exec as an `InteractiveEndpoint`."""
+    """Expose one attached Docker exec as an `InteractiveEndpoint`.
+
+    A plain ``socket.socket`` (``unix://`` and plain ``tcp://`` daemons) is
+    switched to non-blocking mode and driven by the event loop. docker-py hands
+    back other socket-like objects for TLS (``ssl.SSLSocket``) and SSH daemons,
+    which asyncio's socket API cannot drive; those keep blocking I/O on the
+    executor, one call per read or write, through the same frame decoder. That
+    fallback is a deliberate, approved exception for non-default transports.
+    """
 
     def __init__(
         self,
@@ -39,6 +100,10 @@ class DockerExecEndpoint:
         self._socket_owner = socket_owner
         self._socket = raw_socket
         self._executor = executor
+        self._native = type(raw_socket) is socket.socket
+        if self._native:
+            raw_socket.setblocking(False)
+        self._pending_write: asyncio.Task[None] | None = None
         self._stdout: asyncio.Queue[bytes] = asyncio.Queue()
         self._stderr: asyncio.Queue[bytes] = asyncio.Queue()
         self._stdout_remainder = b""
@@ -91,21 +156,26 @@ class DockerExecEndpoint:
 
     async def _read_frames(self) -> None:
         """Demultiplex Docker's eight-byte stream headers into async queues."""
-        loop = asyncio.get_running_loop()
+        decoder = _DockerFrameDecoder()
         try:
-            while True:
-                header = await loop.run_in_executor(self._executor, self._recv_exact, 8)
-                if not header:
-                    break
-                size = int.from_bytes(header[4:8], "big")
-                payload = await loop.run_in_executor(self._executor, self._recv_exact, size)
-                if len(payload) != size:
-                    break
-                await (self._stderr if header[0] == 2 else self._stdout).put(payload)
+            while data := await self._recv_chunk():
+                for stream, payload in decoder.feed(data):
+                    (self._stderr if stream == _STDERR_STREAM else self._stdout).put_nowait(payload)
+                # `sock_recv` returns without suspending while data is already
+                # readable, so a peer that never stops writing would otherwise
+                # starve the pumps, the output-limit counter and the watchdog.
+                await asyncio.sleep(0)
         finally:
             self._close_transport()
-            await self._stdout.put(b"")
-            await self._stderr.put(b"")
+            self._stdout.put_nowait(b"")
+            self._stderr.put_nowait(b"")
+
+    async def _recv_chunk(self) -> bytes:
+        """Return the next bytes from the attached stream, or ``b""`` at EOF."""
+        loop = asyncio.get_running_loop()
+        if self._native:
+            return await loop.sock_recv(self._socket, _READ_CHUNK_BYTES)
+        return await loop.run_in_executor(self._executor, self._socket.recv, _READ_CHUNK_BYTES)
 
     def _close_transport(self) -> None:
         """Close the attached exec's HTTP response and socket in a fixed order.
@@ -115,23 +185,24 @@ class DockerExecEndpoint:
         arbitrary order and Python 3.14's response cleanup can flush an
         already-closed file. Closing the response first tears the chain down
         top-down: response, buffered reader, SocketIO, then the descriptor.
+
+        On the event-loop path the descriptor's selector registrations are
+        dropped before it closes, so none outlives it, and a write still waiting
+        on backpressure is cancelled; `write_stdin` reports it as a broken pipe.
+        Calling this again is harmless.
         """
+        if self._native and (fd := self._socket.fileno()) != -1:
+            loop = asyncio.get_running_loop()
+            loop.remove_reader(fd)
+            loop.remove_writer(fd)
+        if self._pending_write is not None:
+            self._pending_write.cancel()
         response = getattr(self._socket_owner, "_response", None)
         if response is not None:
             with suppress(Exception):
                 response.close()
         with suppress(OSError):
             self._socket.close()
-
-    def _recv_exact(self, size: int) -> bytes:
-        """Read exactly `size` socket bytes, returning partial data at EOF."""
-        chunks = bytearray()
-        while len(chunks) < size:
-            chunk = self._socket.recv(size - len(chunks))
-            if not chunk:
-                break
-            chunks.extend(chunk)
-        return bytes(chunks)
 
     async def read_stdout(self, size: int) -> bytes:
         """Read the next stdout frame, bounded to the requested size."""
@@ -164,8 +235,28 @@ class DockerExecEndpoint:
         return payload[:size], payload[size:]
 
     async def write_stdin(self, data: bytes) -> None:
-        """Write protocol bytes to the attached exec stdin."""
-        await asyncio.get_running_loop().run_in_executor(self._executor, self._socket.sendall, data)
+        """Write protocol bytes to the attached exec stdin.
+
+        Raises:
+            OSError: The stream is closed or broken. A write cut short by the
+                transport closing raises `BrokenPipeError`, as a blocking
+                ``sendall`` on a closed socket would.
+        """
+        loop = asyncio.get_running_loop()
+        if not self._native:
+            await loop.run_in_executor(self._executor, self._socket.sendall, data)
+            return
+        write = asyncio.create_task(loop.sock_sendall(self._socket, data))
+        self._pending_write = write
+        try:
+            await write
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise
+            raise BrokenPipeError("attached exec stream closed during write") from None
+        finally:
+            self._pending_write = None
 
     async def close_stdin(self) -> None:
         """Half-close the attached socket's write direction."""

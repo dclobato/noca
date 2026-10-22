@@ -28,6 +28,7 @@ dependencies = [
     "email-validator==2.3.0",
     "fastapi==0.136.3",
     "fastapi_flash @ git+https://github.com/dclobato/fastapi_flash.git@v0.1.0",
+    "markdown-it-py==3.0.0",
     "markdown_sanitize @ git+https://github.com/dclobato/markdown_sanitize.git@v2.0.0",
     "pillow==12.2.0",
     "puremagic==2.2.0",

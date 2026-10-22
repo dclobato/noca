@@ -39,8 +39,7 @@ from shared.services.testcase_pending_ops import (
     case_content_from_single_archive,
     case_contents_from_bulk_archive,
     first_oversized_submitted_case,
-    parse_inline_added_cases,
-    submitted_case_rows,
+    parse_inline_case_submission,
 )
 from shared.tc_zip import MAX_INLINE_TESTCASE_BYTES, parse_single_testcase_zip
 from web.config import settings
@@ -106,8 +105,15 @@ async def problem_judgment_cases_save(
 
     interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
     form = await request.form()
-    submitted = submitted_case_rows(form)
-    added = parse_inline_added_cases(form, interactive=interactive)
+    submitted, added = parse_inline_case_submission(form, interactive=interactive)
+    if any(row.error for row in submitted):
+        return await _render_rejected_cases(
+            request,
+            ctx,
+            problem_id,
+            submitted,
+            "Correct the highlighted test case and save again.",
+        )
     if not added:
         return await _render_rejected_cases(
             request,
@@ -173,11 +179,13 @@ async def problem_judgment_case_upload(
 
     interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
     added: list[CaseContent] = []
+    archive_warnings: list[str] = []
     for position, upload in enumerate(tc_add_zip, start=1):
         if not upload.filename:
             continue
         try:
             single = parse_single_testcase_zip(await upload.read(), require_output=not interactive)
+            archive_warnings.extend(warning.message for warning in single.warnings)
         except ValueError as exc:
             flash(f"Test case ZIP #{position}: {exc}", FlashCategory.DANGER)
             return _redirect(page_url)
@@ -204,6 +212,8 @@ async def problem_judgment_case_upload(
         flash(str(exc), FlashCategory.DANGER)
         return _redirect(page_url)
 
+    for message in archive_warnings:
+        flash(message, FlashCategory.WARNING)
     flash(f"{len(added)} test case(s) added from ZIP.", FlashCategory.SUCCESS)
     return _redirect(page_url)
 
@@ -247,6 +257,8 @@ async def problem_judgment_cases_replace_all(
         flash(str(exc), FlashCategory.DANGER)
         return _redirect(page_url)
 
+    for warning in parsed.warnings:
+        flash(warning.message, FlashCategory.WARNING)
     flash(f"Test cases replaced: {len(cases)} case(s) imported.", FlashCategory.SUCCESS)
     return _redirect(page_url)
 
@@ -361,6 +373,8 @@ async def problem_judgment_case_replace(
         flash(str(exc), FlashCategory.DANGER)
         return _redirect(page_url)
 
+    for warning in single.warnings:
+        flash(warning.message, FlashCategory.WARNING)
     flash(f"Test case #{ordinal} replaced.", FlashCategory.SUCCESS)
     return _redirect(editor_url(page_url, anchor=f"tc-{tc_id}"))
 

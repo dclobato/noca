@@ -43,7 +43,7 @@ from web.models.language import Language
 from web.models.problem import Problem
 from web.routes.contest_admin_problem_edit_render import build_editor_context
 from web.routes.contest_admin_problem_helpers import (
-    _html,
+    _editor_html,
     _is_edit_allowed,
     _is_limits_edit_allowed,
     _redirect,
@@ -64,6 +64,7 @@ from web.services.problem_service import (
     problem_fallback_limits,
     submitted_language_limits,
     upsert_language_limits,
+    validate_editorial_content,
     validate_md_content,
 )
 
@@ -105,7 +106,7 @@ async def edit_problem_form(
         problem,
         active_tab=requested,
     )
-    return _html(templates.TemplateResponse(request, "admin/problems/edit.html", context))
+    return _editor_html(templates.TemplateResponse(request, "admin/problems/edit.html", context))
 
 
 @router.post("/{problem_id}/edit", response_class=HTMLResponse, response_model=None, name="edit_problem_submit")
@@ -249,7 +250,7 @@ async def edit_problem_submit(
         errors.append("Invalid statement source.")
 
     if editorial.strip():
-        editorial_errors = validate_md_content(editorial)
+        editorial_errors = validate_editorial_content(editorial)
         if editorial_errors:
             _add_field_error(
                 errors,
@@ -294,7 +295,7 @@ async def edit_problem_submit(
             # browser cannot re-attach it after a rejection.
             reselect_uploads=("the problem illustration",) if image and image.filename else (),
         )
-        return _html(templates.TemplateResponse(request, "admin/problems/edit.html", context, status_code=422))
+        return _editor_html(templates.TemplateResponse(request, "admin/problems/edit.html", context, status_code=422))
 
     assert tlms is not None
     assert mlkb is not None
@@ -461,7 +462,7 @@ async def _save_limits_only(
     templates = request.app.state.templates
     if errors:
         context = await build_editor_context(request, ctx, problem, active_tab=TAB_LIMITS, errors=errors)
-        return _html(templates.TemplateResponse(request, "admin/problems/edit.html", context, status_code=422))
+        return _editor_html(templates.TemplateResponse(request, "admin/problems/edit.html", context, status_code=422))
 
     before_fallback = problem_fallback_limits(problem)
     lang_limits = submitted_language_limits(languages, form, existing_limits)

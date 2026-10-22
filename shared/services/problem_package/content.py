@@ -14,7 +14,11 @@ from pathlib import Path
 from pypdf import PdfReader
 from pypdf.errors import DependencyError, EmptyFileError, PdfReadError
 
-from shared.problem_statement_markdown import validate_md_content
+from shared.problem_statement_markdown import (
+    validate_editorial_content,
+    validate_explanation_content,
+    validate_md_content,
+)
 from shared.services.problem_image import EXT_TO_MIME
 from shared.services.problem_package.constants import (
     MAX_EDITORIAL_BYTES,
@@ -49,7 +53,7 @@ def read_markdown_statement(path: Path) -> PackageStatement:
 
 
 def read_markdown_editorial(path: Path) -> str:
-    """Validate and decode ``editorial.md`` with the statement Markdown policy."""
+    """Validate and decode ``editorial.md`` with the editorial policy (external HTTP(S) links and images)."""
     size = path.stat().st_size
     if size > MAX_EDITORIAL_BYTES:
         raise PackageError(f"editorial.md is {size} bytes; the limit is {MAX_EDITORIAL_BYTES}.")
@@ -57,7 +61,7 @@ def read_markdown_editorial(path: Path) -> str:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
         raise PackageError(f"Invalid editorial.md: not valid UTF-8 ({exc}).") from exc
-    errors = validate_md_content(text)
+    errors = validate_editorial_content(text)
     if errors:
         raise PackageError(f"Invalid editorial.md: {'; '.join(errors)}")
     return text
@@ -96,21 +100,24 @@ def read_pdf_statement(path: Path) -> PackageStatement:
     return PackageStatement(kind="pdf", path=path, text=None)
 
 
-def read_explanation(path: Path, ordinal: int) -> str | None:
+def read_explanation(path: Path, ordinal: int | str, *, member: str | None = None) -> str | None:
     """Decode one ``explanation/NNN.txt`` member.
 
     Raises:
         PackageError: If the file is oversized or not valid UTF-8.
     """
+    identity = f" ({member})" if member is not None else ""
     size = path.stat().st_size
     if size > MAX_EXPLANATION_BYTES:
         raise PackageError(
-            f"Explanation for test case {ordinal} is {size} bytes; the limit is {MAX_EXPLANATION_BYTES}."
+            f"Explanation for test case {ordinal} is {size} bytes; the limit is {MAX_EXPLANATION_BYTES}.{identity}"
         )
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
-        raise PackageError(f"Explanation for test case {ordinal} is not valid UTF-8.") from exc
+        raise PackageError(f"Explanation for test case {ordinal} is not valid UTF-8.{identity}") from exc
+    if errors := validate_explanation_content(text):
+        raise PackageError(f"Explanation for test case {ordinal}{identity}: {'; '.join(errors)}")
     return text.strip() or None
 
 

@@ -40,6 +40,7 @@ from shared.services.problem_package.constants import (
 )
 from shared.services.problem_package.errors import PackageError
 from shared.services.problem_package.model import PackageLanguageLimit, ProblemPackage
+from shared.services.problem_package.testcase_names import testcase_member_names
 from shared.services.sample_interactions import build_interaction_files
 
 PackageProfile = Literal["full", "public"]
@@ -53,6 +54,7 @@ def build_package(
     *,
     profile: PackageProfile,
     require_importable: bool = True,
+    testcase_width: int = 4,
 ) -> Path:
     """Write ``package`` to ``destination`` and return that path.
 
@@ -61,6 +63,7 @@ def build_package(
         destination: Path to write the archive to.
         profile: ``"full"`` for an importable package, ``"public"`` for the
             contestant-facing statement bundle.
+        testcase_width: Minimum archive member padding; backups pass 3.
         require_importable: Whether a ``full`` package must satisfy the current
             rules that make it re-importable. Only the contest backup exporter
             and the public problem-set exporter pass ``False``; see
@@ -80,7 +83,7 @@ def build_package(
     with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         _write_statement(archive, package, digests)
         _write_image(archive, package, digests)
-        _write_test_cases(archive, package, digests, profile=profile)
+        _write_test_cases(archive, package, digests, profile=profile, width=testcase_width)
         _write_interactions(archive, package, digests)
         if profile == "full":
             editorial_digest = _write_editorial(archive, package)
@@ -161,14 +164,16 @@ def _write_test_cases(
     digests: dict[str, str],
     *,
     profile: PackageProfile,
+    width: int,
 ) -> None:
     """Write test-case members, restricted to public cases for a public bundle."""
     for case in package.test_cases:
         if profile == "public" and not case.is_sample:
             continue
+        names = testcase_member_names(case.ordinal, width)
         _write_file(
             archive,
-            f"in/{case.ordinal:03d}.in",
+            names.input,
             case.input_path,
             digests,
             what=f"test case {case.ordinal} input",
@@ -178,13 +183,13 @@ def _write_test_cases(
         if case.output_path is not None:
             _write_file(
                 archive,
-                f"out/{case.ordinal:03d}.out",
+                names.output,
                 case.output_path,
                 digests,
                 what=f"test case {case.ordinal} output",
             )
         if case.explanation:
-            _write_bytes(archive, f"explanation/{case.ordinal:03d}.txt", case.explanation.encode("utf-8"), digests)
+            _write_bytes(archive, names.explanation, case.explanation.encode("utf-8"), digests)
 
 
 def _write_interactions(archive: zipfile.ZipFile, package: ProblemPackage, digests: dict[str, str]) -> None:

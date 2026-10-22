@@ -55,6 +55,7 @@ from shared.services.sample_interactions import (
     transcript_line_count,
     transcript_preview,
 )
+from shared.services.security_headers import allow_external_images
 from shared.services.testcase_view import TestCaseRowView
 
 ALLOWED_PER_PAGE = [10, 25, 50, 100, 500]
@@ -675,8 +676,8 @@ def render_problem_form(
             request.url_for("arena_admin_problem_rating_history", problem_id=problem.id)
         )
     templates = request.app.state.arena_templates
-    return html_response(
-        templates.TemplateResponse(request, "admin/problem_form.html", context, status_code=status_code)
+    return allow_external_images(
+        html_response(templates.TemplateResponse(request, "admin/problem_form.html", context, status_code=status_code))
     )
 
 

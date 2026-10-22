@@ -35,6 +35,7 @@ from shared.db_schema import (
     test_cases as test_cases_t,
 )
 from shared.profiling_limits import ceil_div
+from shared.services.problem_package.testcase_names import testcase_member_names
 from shared.services.testcase_files import save_testcase_files
 from web.services.category_service import get_or_create_categories
 from web.services.problem_service.files import save_md_statement, save_problem_statement
@@ -108,8 +109,8 @@ async def _restore_test_cases(
             [build_insert_values(test_cases_t, test_case, overrides={"id": new_id, "problem_id": problem_id})],
         )
         ordinal = int(test_case["ordinal"])
-        input_name = f"{directory}/in/{ordinal:03d}.in"
-        output_name = f"{directory}/out/{ordinal:03d}.out"
+        input_name = f"{directory}/{testcase_member_names(ordinal, 3).input}"
+        output_name = f"{directory}/{testcase_member_names(ordinal, 3).output}"
         in_bytes = await anyio.to_thread.run_sync(read_member_bytes, zip_path, archive_index, input_name)
         out_bytes = (
             await anyio.to_thread.run_sync(read_member_bytes, zip_path, archive_index, output_name)

@@ -284,10 +284,16 @@ async def test_a_malformed_interaction_is_retained_beside_its_error(session: Asy
 
 
 @pytest.mark.asyncio
-async def test_uploading_single_case_archives_applies_immediately(session: AsyncSession) -> None:
+@pytest.mark.parametrize("layout", ["legacy", "aliases", "tests"])
+async def test_uploading_single_case_archives_applies_immediately(session: AsyncSession, layout: str) -> None:
     client, judge_id = await _client(session, "arena-judgment-upload@test.example")
     problem_id = await _make_problem(session, judge_id, cases=0)
-    archive = _zip({"input.txt": b"z-in\n", "output.txt": b"z-out\n"})
+    members = {"input.txt": b"z-in\n", "output.txt": b"z-out\n"}
+    if layout == "aliases":
+        members = {"input/Example": b"z-in\n", "solution/Example": b"z-out\n"}
+    elif layout == "tests":
+        members = {"test/Example.in": b"z-in\n", "test/Example.sol": b"z-out\n", "test/Unused.in": b"unused"}
+    archive = _zip(members)
 
     async with client:
         response = await client.post(
@@ -301,10 +307,16 @@ async def test_uploading_single_case_archives_applies_immediately(session: Async
 
 
 @pytest.mark.asyncio
-async def test_replacing_all_cases_applies_immediately(session: AsyncSession) -> None:
+@pytest.mark.parametrize("layout", ["legacy", "aliases", "tests"])
+async def test_replacing_all_cases_applies_immediately(session: AsyncSession, layout: str) -> None:
     client, judge_id = await _client(session, "arena-judgment-bulk@test.example")
     problem_id = await _make_problem(session, judge_id)
-    archive = _zip({"001.in": b"only-in\n", "001.out": b"only-out\n"})
+    members = {"001.in": b"only-in\n", "001.out": b"only-out\n"}
+    if layout == "aliases":
+        members = {"input/Example": b"only-in\n", "solution/Example": b"only-out\n"}
+    elif layout == "tests":
+        members = {"tests/Example.in": b"only-in\n", "tests/Example.sol": b"only-out\n"}
+    archive = _zip(members)
 
     async with client:
         response = await client.post(
@@ -318,7 +330,12 @@ async def test_replacing_all_cases_applies_immediately(session: AsyncSession) ->
 
 
 @pytest.mark.asyncio
-async def test_an_unreadable_archive_changes_nothing(session: AsyncSession) -> None:
+@pytest.mark.parametrize(
+    "archive",
+    [b"not a zip", _zip({"A.in": b"a", "A.out": b"b", "A.sol": b"c"})],
+    ids=["invalid-zip", "ambiguous-stream"],
+)
+async def test_an_unreadable_archive_changes_nothing(session: AsyncSession, archive: bytes) -> None:
     client, judge_id = await _client(session, "arena-judgment-badzip@test.example")
     problem_id = await _make_problem(session, judge_id)
     before = _on_disk(problem_id)
@@ -326,7 +343,7 @@ async def test_an_unreadable_archive_changes_nothing(session: AsyncSession) -> N
     async with client:
         response = await client.post(
             _page(problem_id) + "/bulk",
-            files={"tc_bulk_zip": ("all.zip", b"not a zip", "application/zip")},
+            files={"tc_bulk_zip": ("all.zip", archive, "application/zip")},
         )
 
     assert response.status_code == 303
@@ -342,7 +359,7 @@ async def test_replace_all_warns_from_the_final_output_sizes(session: AsyncSessi
     problem = await _reload(session, problem_id)
     problem.output_limit_in_bytes = len(b"new-output")
     await session.commit()
-    archive = _zip({"001.in": b"new-input", "001.out": b"new-output"})
+    archive = _zip({"test/Named.in": b"new-input", "test/Named.out": b"new-output", "test/Unused.in": b"unused"})
 
     async with client:
         response = await client.post(
@@ -353,6 +370,7 @@ async def test_replace_all_warns_from_the_final_output_sizes(session: AsyncSessi
 
     assert response.status_code == 303
     assert "may receive OLE" in rendered.text
+    assert "Files without matching output" in rendered.text
 
 
 @pytest.mark.asyncio
@@ -386,15 +404,25 @@ async def test_deleting_a_case_renumbers_the_survivors(session: AsyncSession) ->
 
 
 @pytest.mark.asyncio
-async def test_replacing_one_case_keeps_the_others(session: AsyncSession) -> None:
+@pytest.mark.parametrize("layout", ["legacy", "aliases", "tests"])
+@pytest.mark.parametrize("retained_route", [False, True])
+async def test_replacing_one_case_keeps_the_others(session: AsyncSession, layout: str, retained_route: bool) -> None:
     client, judge_id = await _client(session, "arena-judgment-replace@test.example")
     problem_id = await _make_problem(session, judge_id)
     second_id = (await _cases(session, problem_id))[1].id
-    archive = _zip({"input.txt": b"new-in\n", "output.txt": b"new-out\n"})
+    members = {"input.txt": b"new-in\n", "output.txt": b"new-out\n"}
+    if layout == "aliases":
+        members = {"input/Example": b"new-in\n", "solution/Example": b"new-out\n"}
+    elif layout == "tests":
+        members = {"test/Example.in": b"new-in\n", "test/Example.sol": b"new-out\n", "test/Unused.in": b"unused"}
+    archive = _zip(members)
 
+    url = _page(problem_id) + f"/{second_id}/replace"
+    if retained_route:
+        url = url.replace("/judgment/test-cases/", "/testcases/")
     async with client:
         response = await client.post(
-            _page(problem_id) + f"/{second_id}/replace",
+            url,
             files={"zip_file": ("case.zip", archive, "application/zip")},
         )
 

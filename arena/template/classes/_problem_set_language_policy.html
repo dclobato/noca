@@ -1,0 +1,81 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{# Language policy of a problem set. Expects problem_set, class_detail, language_policy,
+   is_closed and nav_params in the context. #}
+{% from "_macros.html" import render_icon with context %}
+<section class="arena-problem-set-schedule"
+         aria-labelledby="problem-set-languages-heading">
+    <h2 class="arena-problem-set-section-title"
+        id="problem-set-languages-heading">Languages</h2>
+    <p class="arena-problem-set-section-copy">
+        Choose which languages students may use when submitting to this problem set.
+        Changes apply only to new submissions.
+    </p>
+    <form method="post"
+          action="{{ request.url_for('arena_class_problem_set_update_languages', class_id=class_detail.class_id, set_id=problem_set.id) }}"
+          data-language-policy-form>
+        {% with fields=nav_params %}
+            {% include "classes/_nav_context_fields.html" %}
+        {% endwith %}
+        <fieldset {% if is_closed %}disabled{% endif %}>
+            <legend class="visually-hidden">Accepted languages</legend>
+            <div class="form-check">
+                <input class="form-check-input"
+                       type="radio"
+                       name="language_mode"
+                       id="language-mode-all"
+                       value="ALL"
+                       data-language-mode
+                       {% if language_policy.mode.value == 'ALL' %}checked{% endif %}>
+                <label class="form-check-label" for="language-mode-all">
+                    All languages
+                    <span class="form-text d-block mt-0">Includes languages enabled on the platform later.</span>
+                </label>
+            </div>
+            <div class="form-check mb-2">
+                <input class="form-check-input"
+                       type="radio"
+                       name="language_mode"
+                       id="language-mode-selected"
+                       value="SELECTED"
+                       data-language-mode
+                       {% if language_policy.mode.value == 'SELECTED' %}checked{% endif %}>
+                <label class="form-check-label" for="language-mode-selected">Selected languages</label>
+            </div>
+            <div class="row row-cols-1 row-cols-sm-2 row-cols-lg-4 g-1 ms-3 mb-3"
+                 data-language-choices>
+                {% for row in language_policy.rows %}
+                    <div class="col">
+                        <div class="form-check">
+                            <input class="form-check-input"
+                                   type="checkbox"
+                                   name="language_ids"
+                                   id="language-{{ row.id }}"
+                                   value="{{ row.id }}"
+                                   {% if row.selected %}checked{% endif %}>
+                            <label class="form-check-label" for="language-{{ row.id }}">
+                                {{ row.name }}
+                                {% if not row.active %}
+                                    <span class="badge text-bg-secondary"
+                                          title="Disabled on the platform; students cannot use it until it is enabled again">inactive</span>
+                                {% endif %}
+                            </label>
+                        </div>
+                    </div>
+                {% endfor %}
+            </div>
+            <button type="submit" class="btn btn-primary btn-sm">
+                {{ render_icon(icon="save") }}
+                Save languages
+            </button>
+        </fieldset>
+        {% if is_closed %}
+            <p class="form-text mb-0 mt-2">Language settings are read-only while the problem set is closed.</p>
+        {% endif %}
+    </form>
+</section>

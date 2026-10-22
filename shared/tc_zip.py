@@ -11,13 +11,11 @@ pairing rules, ordinal checks, and normalization implementation in
 ``shared.services.problem_package.testcase_archive``. This module preserves the
 historical public imports and owns only the separate single-case ZIP helpers.
 
-Supports two ZIP layouts:
-
-* **Directory layout** — ``in/001.in`` / ``out/001.out`` (or ``out/001.sol``)
-* **Flat layout** — ``001.in`` / ``001.out`` (or ``001.sol``)
-
-Leading zeros in filenames are stripped so ``001.in`` and ``1.in`` refer to the
-same ordinal.  Ordinals are remapped contiguously starting at 1 in the output.
+V5 discovery accepts arbitrary paired names in input/output alias directories,
+flat root members, and direct children of ``test/`` or ``tests/``. Numeric keys
+sort first by value, then named keys by normalized Unicode code point. Numeric
+source metadata follows its case before contiguous local numbering. Full problem
+packages declaring versions 1–4 retain the legacy rules in the shared reader.
 
 **Line-ending contract**: test case content is treated as UTF-8 text with Unix
 line endings (LF only). ``normalize_testcase_bytes`` and
@@ -30,15 +28,25 @@ from __future__ import annotations
 
 import io
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
+from shared.services.problem_package.archive_safety import validate_archive
+from shared.services.problem_package.errors import (
+    WARN_IGNORED_INTERACTIVE_OUTPUT,
+    WARN_UNRECOGNIZED_MEMBER,
+    PackageWarning,
+)
 from shared.services.problem_package.testcase_archive import (
     ParsedTestCases,
+    classify_testcase_member,
     decode_testcase_explanation,
     normalize_testcase_bytes,
     normalize_testcase_text,
-    parse_testcases_zip,
+    parse_testcases_archive,
+)
+from shared.services.problem_package.testcase_archive import (
+    parse_testcases_zip as parse_testcases_zip,
 )
 
 __all__ = [
@@ -88,18 +96,27 @@ class SingleTestCase:
     input_bytes: bytes
     output_bytes: bytes | None
     explanation: str | None = None
+    warnings: list[PackageWarning] = field(default_factory=list)
 
 
 _SINGLE_TC_NAMES = {"input.txt": "input", "output.txt": "output", "explanation.txt": "explanation"}
 
 
 def parse_single_testcase_zip(zip_bytes: bytes, *, require_output: bool = True) -> SingleTestCase:
-    """Parse a single-case ZIP with ``input.txt`` / ``output.txt`` entries.
+    """Parse one usable case and translate corrupt ZIP members to import errors."""
+    try:
+        return _parse_single_testcase_zip(zip_bytes, require_output=require_output)
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"Invalid ZIP file: {exc}") from exc
 
-    Entry names are matched case-insensitively. ``input.txt`` is always required
-    and ``output.txt`` is required unless the problem is interactive;
-    ``explanation.txt`` is optional. Content bytes are normalized to LF. There is
-    no size cap — this is the supported offline path for large test cases.
+
+def _parse_single_testcase_zip(zip_bytes: bytes, *, require_output: bool = True) -> SingleTestCase:
+    """Parse a relaxed single-case ZIP or the legacy input.txt/output.txt layout.
+
+    Legacy entry names are matched case-insensitively. A relaxed layout must
+    resolve to exactly one usable case. Either layout accepts ``explanation.txt``;
+    it must not compete with a numbered explanation. Content bytes are normalized to LF. There is
+    no inline editing cap; the shared archive ceilings still apply.
 
     Args:
         zip_bytes: Raw bytes of the uploaded ZIP file.
@@ -112,41 +129,68 @@ def parse_single_testcase_zip(zip_bytes: bytes, *, require_output: bool = True) 
     Raises:
         ValueError: If the bytes are not a valid ZIP, if a required entry is
             missing, if a side is not valid UTF-8, or if the explanation is not
-            valid UTF-8 or exceeds the character limit.
+            valid UTF-8.
     """
     try:
         archive = zipfile.ZipFile(io.BytesIO(zip_bytes))
     except zipfile.BadZipFile as exc:
         raise ValueError("Invalid ZIP file.") from exc
 
-    found: dict[str, bytes] = {}
-    for name in archive.namelist():
-        key = _SINGLE_TC_NAMES.get(name.rsplit("/", 1)[-1].lower())
-        if key is not None and key not in found:
-            found[key] = archive.read(name)
+    with archive:
+        names, warnings = validate_archive(archive)
+        found: dict[str, str] = {}
+        for name in names:
+            key = _SINGLE_TC_NAMES.get(name.rsplit("/", 1)[-1].lower())
+            if key is not None and classify_testcase_member(name) is None:
+                if key in found:
+                    raise ValueError(f"Members {found[key]!r} and {name!r} both provide {key}.txt.")
+                found[key] = name
+        if "input" not in found and "output" not in found:
+            explanation_name = found.get("explanation")
+            case_names = [name for name in names if name != explanation_name]
+            parsed = parse_testcases_archive(archive, case_names, require_output=require_output)
+            if len(parsed.pairs) != 1:
+                raise ValueError("Single-case ZIP must contain exactly one usable test case.")
+            input_bytes, output_bytes = parsed.pairs[1]
+            explanation = parsed.explanations.get(1)
+            if explanation_name is not None:
+                if parsed.explanations:
+                    raise ValueError(
+                        f"Single-case ZIP has competing explanations: {explanation_name!r} "
+                        "and a numbered explanation member."
+                    )
+                explanation = decode_testcase_explanation(archive.read(explanation_name), 1).strip() or None
+            return SingleTestCase(input_bytes, output_bytes, explanation, warnings + parsed.warnings)
 
-    if "input" not in found:
-        raise ValueError("Single-case ZIP must contain input.txt.")
-    if require_output and "output" not in found:
-        raise ValueError("Single-case ZIP must contain output.txt.")
-
-    sides = ("input", "output") if require_output else ("input",)
-    for side in sides:
-        try:
-            found[side].decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise ValueError(f"{side}.txt is not valid UTF-8 text.") from exc
-
-    explanation: str | None = None
-    if "explanation" in found:
-        text = decode_testcase_explanation(found["explanation"], 1)
-        explanation = text.strip() or None
-
-    return SingleTestCase(
-        input_bytes=normalize_testcase_bytes(found["input"]),
-        output_bytes=normalize_testcase_bytes(found["output"]) if require_output else None,
-        explanation=explanation,
-    )
+        # A legacy representation and a relaxed representation must not compete.
+        for name in names:
+            if name not in found.values() and classify_testcase_member(name) is not None:
+                raise ValueError(f"Single-case ZIP mixes input.txt/output.txt with competing member {name!r}.")
+        if "input" not in found:
+            raise ValueError("Single-case ZIP must contain input.txt.")
+        if require_output and "output" not in found:
+            raise ValueError("Single-case ZIP must contain output.txt.")
+        for name in names:
+            if name not in found.values():
+                warnings.append(PackageWarning(WARN_UNRECOGNIZED_MEMBER, f"Unrecognized member {name!r} was ignored."))
+        sides: dict[str, bytes] = {}
+        for side in ("input", "output") if require_output else ("input",):
+            data = archive.read(found[side])
+            try:
+                data.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"{side}.txt is not valid UTF-8 text.") from exc
+            sides[side] = normalize_testcase_bytes(data)
+        if not require_output and "output" in found:
+            warnings.append(
+                PackageWarning(
+                    WARN_IGNORED_INTERACTIVE_OUTPUT, "Expected-output files were ignored for this interactive problem."
+                )
+            )
+        explanation = None
+        if "explanation" in found:
+            explanation = decode_testcase_explanation(archive.read(found["explanation"]), 1).strip() or None
+        return SingleTestCase(sides["input"], sides.get("output"), explanation, warnings)
 
 
 def build_single_testcase_zip(input_bytes: bytes, output_bytes: bytes | None, explanation: str | None) -> bytes:

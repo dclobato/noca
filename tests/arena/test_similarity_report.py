@@ -427,9 +427,10 @@ async def test_default_reading_groups_the_recurring_pair(session: AsyncSession) 
     assert names == {scene.ana.id: "Ana", scene.bia.id: "Bia", scene.caio.id: "Caio"}
     edge = reading["groups"][0]["edges"][0]
     assert edge["count"] == 2 and len(edge["evidence"]) == 2
-    states = {(item["low"], item["high"]): item for item in reading["aggregate"]}
+    ids = [person["user_id"] for person in reading["participants"]]
+    states = {(ids[item[0]], ids[item[1]]): item for item in reading["aggregate"]}
     low, high = sorted((scene.ana.id, scene.caio.id))
-    assert states[(low, high)]["count"] == 0 and states[(low, high)]["state"] == "compared"
+    assert states[(low, high)][2] == 0 and states[(low, high)][3] == 2
 
 
 async def test_json_carries_no_source_and_no_submission_identifier(session: AsyncSession) -> None:
@@ -528,7 +529,8 @@ async def test_active_members_without_submissions_are_in_the_matrix(session: Asy
 
     assert silent.id in {item["user_id"] for item in reading["participants"]}
     cells = reading["problem_readings"][0]["cells"]
-    assert any(cell["state"] == "no_comparison" and silent.id in (cell["low"], cell["high"]) for cell in cells)
+    silent_index = next(i for i, person in enumerate(reading["participants"]) if person["user_id"] == silent.id)
+    assert cells and all(silent_index not in cell[:2] for cell in cells)
 
 
 async def test_median_and_typical_size_use_every_eligible_attempt(session: AsyncSession) -> None:

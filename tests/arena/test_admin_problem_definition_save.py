@@ -292,6 +292,24 @@ async def test_editorial_is_saved_and_blank_clears_it(session: AsyncSession) -> 
 
 
 @pytest.mark.asyncio
+async def test_editorial_keeps_external_links_and_images_verbatim(session: AsyncSession) -> None:
+    """Links and images are stored as authored; a bare e-mail address is refused atomically."""
+    client, judge_id = await _client(session, "arena-definition-editorial-links@test.example")
+    problem_id = await _make_problem(session, judge_id)
+    editorial = '[Guide](https://example.org/g?a=1&b=2)\n\n![Graph](https://example.org/g.png "T")\n'
+
+    async with client:
+        saved = await client.post(_page(problem_id), data=_base_form() | {"editorial": editorial})
+        rejected = await client.post(_page(problem_id), data=_base_form() | {"editorial": "Write to me@example.org"})
+
+    assert saved.status_code == 303
+    assert rejected.status_code == 422
+    assert rejected.headers["X-NOCA-External-Images"] == "1"
+    assert "Write to me@example.org" in rejected.text
+    assert (await _reload(session, problem_id)).editorial == editorial
+
+
+@pytest.mark.asyncio
 async def test_editorial_release_policy_is_saved_and_defaults_to_never(session: AsyncSession) -> None:
     """The release policy is stored with the rest of the definition and defaults to Never."""
     client, judge_id = await _client(session, "arena-definition-editorial-policy@test.example")
@@ -398,14 +416,14 @@ async def test_invalid_editorial_release_policy_reopens_its_tab(session: AsyncSe
 
 @pytest.mark.asyncio
 async def test_invalid_editorial_reopens_its_tab(session: AsyncSession) -> None:
-    """Editorial Markdown uses the statement sanitizer and reports beside its editor."""
+    """Editorial Markdown with a non-HTTP(S) destination reports beside its editor."""
     client, judge_id = await _client(session, "arena-definition-editorial-invalid@test.example")
     problem_id = await _make_problem(session, judge_id)
 
     async with client:
         response = await client.post(
             _page(problem_id),
-            data=_base_form() | {"editorial": "[external](https://example.com)"},
+            data=_base_form() | {"editorial": "[relative](/solution)"},
         )
 
     assert response.status_code == 422

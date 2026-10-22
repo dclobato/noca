@@ -4,6 +4,55 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [24.2.0] - 2026-10-22
+
+### Features
+
+- **arena:** Add 20 low- and medium-effort gamification badges (#309)
+- **arena:** Notify users of badge awards in grouped batches
+- **arena:** Show which users hold a badge (#317)
+- **arena:** Open badge holders in a modal instead of a page (#317)
+- **arena:** Limit the languages a problem set accepts
+- **arena:** Derive notification links from kind and context (#320)
+- **notifications:** Record destination context instead of URLs (#320)
+- **arena:** Keep class details visible above management tabs
+- **arena:** Add editorial metadata and renderer PDF export
+- **scripts:** Add badge reconciliation benchmark and baseline (#321)
+- **problem-package:** Support relaxed v5 testcase archives
+- **editorial:** Allow external HTTP(S) links and images in problem editorials (#326)
+- **testcases:** Add independent Markdown explanation editors
+- **scripts:** Explain every page of the full badge pass on its own connection (#322)
+- **problem-package:** Accept .ans as an output extension
+- **arena:** Allow resubmitting from AC submissions
+
+### Bug Fixes
+
+- **shared:** Make the per-AC badge history deterministic on tied judgments
+- **editorial:** Keep linked text in PDF image replacement, reject GFM e-mail autolinks; add tests and docs (#326)
+- **editorial:** Validate every bare GFM autolink; skip image alt text and URL-embedded e-mails (#326)
+- **editorial:** Complete validation and acceptance coverage (#326)
+
+### UI & Design
+
+- **arena:** Show the badge at full size in the holders modal (#317)
+- **web:** Format testcase templates for CI (#326)
+
+### Performance
+
+- **autojudge:** Drive interactive exec sockets from the event loop (#256)
+- **arena:** Shrink similarity report payloads
+- **shared:** Make the per-AC walk linear and batch the streak queries (#322)
+- **shared:** Derive the full-pass population badges in SQL (#322)
+- **shared:** Apply the full badge pass in batches of users (#322)
+- **shared:** Feed the per-user badge families from one streamed history read (#322)
+- **shared:** Join FLAWLESS clean problems and record delivery 2 results (#322)
+
+### Refactoring
+
+- **shared:** Scope the badge writer and batch re-anchors (#322)
+
+
+
 ## [24.1.0] - 2026-10-14
 
 ### Features
