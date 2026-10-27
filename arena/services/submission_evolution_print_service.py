@@ -185,7 +185,7 @@ async def ensure_evolution_pdf(
         The immutable, integrity-checked cached PDF path.
 
     Raises:
-        EvolutionPrintError: On a queue outage, rendering failure, or timeout.
+        EvolutionPrintError: On absent/unknown renderers, a queue outage, rendering failure, or timeout.
     """
     try:
         return await ensure_render_pdf(runtime, spool, spec, ttl_seconds=ttl_seconds, label="solution evolution PDF")

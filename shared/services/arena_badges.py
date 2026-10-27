@@ -57,8 +57,13 @@ from shared.services.arena_badge_data import (
     as_utc,
     fetch_ac_events,
     fetch_recent_non_ac_submissions,
+)
+from shared.services.arena_badge_pass_state import (
+    finish_full_pass,
+    finish_incremental,
+    is_full_pass_due,
     load_state_for_update,
-    save_state,
+    lock_cycle_transaction,
 )
 from shared.services.arena_badge_reconcile import per_user_badges, reconcile_full_pass
 from shared.services.arena_badge_rules import award_full_clear
@@ -68,9 +73,16 @@ from shared.services.arena_badge_rules_rock_cracker import reconcile_rock_cracke
 from shared.services.arena_badge_rules_sets import award_almost_late, award_first_to_hand_in
 from shared.services.arena_badge_writer import BadgeAwards, apply_badge_awards
 
-__all__ = ["PerAcAccumulator", "compute_badge_awards", "per_ac_awards"]
+__all__ = ["BADGE_RULES_VERSION", "PerAcAccumulator", "compute_badge_awards", "per_ac_awards"]
 
 _LOGGER = logging.getLogger(__name__)
+
+#: Compatibility version of everything a pending full pass depends on (#323).
+#: A paged pass resumes only when this is unchanged, so bump it by hand -- code
+#: review enforces it, nothing else -- whenever any of these change: a derivation
+#: rule, threshold, time zone or anchor selection; the population SQL; the
+#: schema or contents of a staged table; or the order of pages or the cursor.
+BADGE_RULES_VERSION = 1
 
 
 async def compute_badge_awards(
@@ -81,7 +93,12 @@ async def compute_badge_awards(
     lookback_seconds: int = 600,
     now: datetime | None = None,
 ) -> int:
-    """Evaluate submissions and reconcile the badge ledger. Caller commits.
+    """Evaluate submissions and reconcile the badge ledger in one transaction. Caller commits.
+
+    The cycle lock is held for the caller's transaction, so this waits for any
+    other badge cycle, including one committing pages. A full pass here is
+    complete when the caller commits, so it supersedes any pending paged pass.
+    An incremental pass leaves the watermark alone while such a pass is pending.
 
     Args:
         session: Active async session.
@@ -100,34 +117,31 @@ async def compute_badge_awards(
         Number of badge rows newly inserted this cycle.
     """
     now = now or datetime.now(UTC)
+    await lock_cycle_transaction(session)
     state = await load_state_for_update(session, now)
     watermark = as_utc(state.last_processed_at) if state is not None and state.last_processed_at is not None else None
 
     if full_reconcile is None:
-        last_reconciled = state.last_reconciled_at if state is not None else None
-        full_reconcile = (
-            last_reconciled is None or (now - as_utc(last_reconciled)).total_seconds() >= reconcile_interval_seconds
-        )
+        full_reconcile = is_full_pass_due(state, now, reconcile_interval_seconds)
 
     if full_reconcile:
-        result = await reconcile_full_pass(session, now=now)
-        counts, batch_max = result.counts, result.last_finished_at
+        counts = (await reconcile_full_pass(session, now=now)).counts
+        await finish_full_pass(session, state, now)
     else:
         events = await fetch_ac_events(session, False, watermark, lookback_seconds)
         non_ac_events = await fetch_recent_non_ac_submissions(session, False, watermark, lookback_seconds)
         desired = await _incremental_badges(session, events, non_ac_events, now=now)
         counts = await apply_badge_awards(session, desired, full_reconcile=False)
-        batch_max = max([e.finished_at for e in events] + [e.finished_at for e in non_ac_events], default=None)
+        newest = max([e.finished_at for e in events] + [e.finished_at for e in non_ac_events], default=None)
+        await finish_incremental(session, state, now, newest)
     _LOGGER.info(
-        "Badge %s pass: %d awarded, %d re-anchored, %d revoked",
+        "Badge %s pass: %d awarded, %d re-anchored, %d revoked, %d users notified",
         "full-reconcile" if full_reconcile else "incremental",
         counts.inserted,
         counts.reanchored,
         counts.revoked,
+        counts.notified,
     )
-
-    candidates = [ts for ts in (watermark, batch_max) if ts is not None]
-    await save_state(session, now, max(candidates) if candidates else None, full_reconcile)
     return counts.inserted
 
 

@@ -158,6 +158,7 @@ def highlightjs_language_for_language_id(language_id: str) -> str:
         "scala": "scala",
         "ocaml": "ocaml",
         "php": "php",
+        "harbour": "plaintext",
     }
     return mapping.get(language_id, "plaintext")
 
@@ -191,6 +192,7 @@ def ace_mode_for_language_id(language_id: str) -> str:
         "scala": "scala",
         "ocaml": "ocaml",
         "php": "php",
+        "harbour": "text",
     }
     return mapping.get(language_id, "text")
 

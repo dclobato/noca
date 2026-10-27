@@ -15,18 +15,16 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import HTTPException
+from fastapi_flash import FlashCategory, FlashDep
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_problems import ArenaProblem
 from arena.models.arena_users import ArenaUser
-from arena.services import (
-    admin_problem_interaction_service,
-    admin_problem_service,
-    admin_problem_tc_service,
-)
+from arena.services import admin_problem_service
+from arena.services.problem_auto_disable import judgment_data_error
 from shared.db_schema import languages as languages_table
-from shared.enumerations import ArenaRole, ProblemValidatorType
+from shared.enumerations import ArenaRole
 
 
 async def get_problem_or_403(
@@ -77,13 +75,24 @@ async def problem_enablement_error(
     """
     if problem.retired_at is not None:
         return "Retired problems must be restored before they can be enabled."
-    error = await admin_problem_tc_service.judgeability_error_for(session, problem)
-    if error is None and problem.validator_type is ProblemValidatorType.INTERACTIVE:
-        error = await admin_problem_interaction_service.interactive_testcase_error(
-            session,
-            problem.id,
-        )
-    return error
+    return await judgment_data_error(session, problem)
+
+
+def flash_auto_disabled(flash: FlashDep, problem: ArenaProblem, reason: str | None) -> None:
+    """Tell the author a judgment-data change disabled their problem.
+
+    Args:
+        flash: Flash-message sink.
+        problem: The problem that was changed.
+        reason: What :func:`disable_if_unjudgeable` returned; nothing is said for ``None``.
+    """
+    if reason is None:
+        return
+    flash(
+        f"Problem #{problem.arena_number} was disabled: {reason} "
+        "Use Save and enable once its judgment data is complete.",
+        FlashCategory.WARNING,
+    )
 
 
 async def validator_languages(session: AsyncSession) -> list[Any]:

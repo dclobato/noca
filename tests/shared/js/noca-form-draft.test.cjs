@@ -153,6 +153,9 @@ const same = (a, b) => assert.equal(JSON.stringify(a), JSON.stringify(b));
 
 const OWNER = "abc123";
 const KEY = "noca:form-draft:abc123:arena-problem-definition:p1";
+// Drafts expire, so fixtures that must survive loading are dated now.
+const RECENT = new Date().toISOString();
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 // Serialization: files, disabled, ignored, and unchecked boxes are skipped;
 // hidden inputs and checked boxes are kept, in document order.
@@ -199,7 +202,7 @@ const KEY = "noca:form-draft:abc123:arena-problem-definition:p1";
 {
   const h = makeHarness({ owner: OWNER, draftKey: "arena-problem-definition:p1" });
   control(h.form, { name: "title", value: "A" });
-  h.store.set(KEY, JSON.stringify({ v: 1, savedAt: "2026-08-30T10:00:00Z", fields: [["title", "A"]] }));
+  h.store.set(KEY, JSON.stringify({ v: 1, savedAt: RECENT, fields: [["title", "A"]] }));
   h.load();
   assert.equal(h.notice(), null, "an equal draft raises no notice");
   assert.ok(h.store.has(KEY), "an equal draft is kept for a later 422 re-render");
@@ -214,7 +217,7 @@ const KEY = "noca:form-draft:abc123:arena-problem-definition:p1";
   h.document.addEventListener("input", (e) => events.push(e.target.name));
   let restored = null;
   h.form.addEventListener("noca:form-draft-restored", (e) => { restored = e.detail; });
-  h.store.set(KEY, JSON.stringify({ v: 1, savedAt: "2026-08-30T10:00:00Z", fields: [["title", "B"], ["ids", "p"], ["ids", "q"]], meta: { cats: 1 } }));
+  h.store.set(KEY, JSON.stringify({ v: 1, savedAt: RECENT, fields: [["title", "B"], ["ids", "p"], ["ids", "q"]], meta: { cats: 1 } }));
   h.load();
   const notice = h.notice();
   assert.ok(notice, "a differing draft is offered");
@@ -258,6 +261,27 @@ const KEY = "noca:form-draft:abc123:arena-problem-definition:p1";
   h.load();
   title.value = "B"; h.input(title); h.runTimers();
   assert.equal(h.store.size, 0, "no owner, no draft");
+}
+
+// Age: a draft older than two weeks is purged on any page load, of any owner
+// and even without a session; a younger one, or one whose age is unreadable,
+// is kept.
+{
+  const old = new Date(Date.now() - 15 * DAY_MS).toISOString();
+  const young = new Date(Date.now() - 13 * DAY_MS).toISOString();
+  const h = makeHarness({});
+  h.store.set("noca:form-draft:abc123:arena-problem-definition:old", JSON.stringify({ v: 1, savedAt: old, fields: [] }));
+  h.store.set("noca:form-draft:abc123:arena-problem-definition:young", JSON.stringify({ v: 1, savedAt: young, fields: [] }));
+  h.store.set("noca:form-draft:abc123:arena-problem-definition:undated", JSON.stringify({ v: 1, savedAt: "x", fields: [] }));
+  h.store.set("noca:form-draft:abc123:arena-problem-definition:broken", "{");
+  h.store.set("noca-theme", "dark");
+  const api = h.load();
+  assert.equal(api.MAX_AGE_MS, 14 * DAY_MS);
+  assert.equal(h.store.has("noca:form-draft:abc123:arena-problem-definition:old"), false, "an expired draft is purged");
+  assert.ok(h.store.has("noca:form-draft:abc123:arena-problem-definition:young"), "a young draft is kept");
+  assert.ok(h.store.has("noca:form-draft:abc123:arena-problem-definition:undated"), "an unreadable age is kept");
+  assert.ok(h.store.has("noca:form-draft:abc123:arena-problem-definition:broken"));
+  assert.equal(h.store.get("noca-theme"), "dark", "non-draft keys are untouched");
 }
 
 // A storage failure warns once and never blocks.

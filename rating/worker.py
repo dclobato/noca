@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -241,7 +241,7 @@ async def run_rating_worker() -> None:
                 run_immediately=settings.COMPUTE_RATINGS_ON_STARTUP,
             ),
             run_badge_assignment_loop(
-                session_factory=session_factory,
+                engine=engine,
                 interval_seconds=settings.BADGE_INTERVAL,
                 stop_event=stop_event,
                 logger=logger,

@@ -2,6 +2,32 @@
 
 > For `url_for()` endpoint names and path parameters, see [URL_FOR_REFERENCE.md](URL_FOR_REFERENCE.md).
 
+## PDF rendering errors
+
+Browser navigation explicitly accepting `text/html` receives a branded HTML
+`503` page with the heading **PDF temporarily unavailable**, a safe message,
+and a **Try again** link to the current URL. Non-HTML clients and AJAX
+requests keep the JSON `{"detail": ...}` response, even when AJAX accepts
+HTML. Worker, queue, timeout, and spool failures retain `Retry-After: 5`;
+unconfigured rendering returns `503` without that header.
+
+A valid cached PDF is served without consulting renderer presence or Valkey.
+On a cache miss, the shared waiter checks the existing renderer live markers
+before creating or enqueuing a job. If none is active, generation is refused
+immediately. If presence is unknown because the lookup fails or times out,
+generation is also refused, with a generic infrastructure message rather
+than a claim that no worker exists. Both refusals use the same `503` HTML/JSON
+contract and `Retry-After: 5` above. The lookup has a one-second cap within
+the existing `min(NOCA_RENDER_JOB_TTL_SECONDS, 30)` request budget. A worker
+can disappear afterwards, so the normal bounded render wait still applies.
+
+This contract applies to `contest_reports_pdf`
+(`/c/{slug}/reports/pdf`), `export_clarifications_pdf`
+(`/c/{slug}/admin/export/clarifications.pdf`), and `export_submissions_pdf`
+(`/c/{slug}/admin/export/submissions.pdf`). The page uses the existing Web
+text-only backend-error template. The asynchronous booklet status/flash
+flow remains unchanged.
+
 ## Static assets
 
 Web exposes module-specific assets and shared assets through separate named
@@ -31,7 +57,7 @@ three fixed bands.
 | Method | URL | Description |
 |--------|-----|-------------|
 | `GET` | `/favicon.ico` | Returns app's favicon with public cache headers. |
-| `GET` | `/` | Public gateway page. When the newest Web announcement is younger than `GATEWAY_ANNOUNCEMENT_WINDOW` (30 days), a banner below the heading names it with its UTC publish date, a "Read more" link to its detail page and an "All announcements" link (#271); an older one is not shown. Lists running, upcoming, and (capped to the `PAST_CONTESTS_PREVIEW_LIMIT` most recent) past contests, each with a link to its login page. Past contests whose problem set has been released after the contest ended also link to their public problem-set archive. A "View all" link to `/contests/past` appears whenever more past contests exist than the preview cap. No authentication required. |
+| `GET` | `/` | Public gateway page. When the newest Web announcement is younger than `GATEWAY_ANNOUNCEMENT_WINDOW` (30 days), a banner below the heading names it with its UTC publish date, a "Read more" link to its detail page and an "All announcements" link (#271); an older one is not shown. Lists running, upcoming, and (capped to the `PAST_CONTESTS_PREVIEW_LIMIT` most recent) past contests, each with a link to its login page. Upcoming contests are ordered by start time ascending, then login slug ascending. Past contests whose problem set has been released after the contest ended also link to their public problem-set archive. A "View all" link to `/contests/past` appears whenever more past contests exist than the preview cap. No authentication required. |
 | `GET` | `/contests` | Alias for `/`, same `contests_list` handler and template. No authentication required. |
 | `GET` | `/contests/past` | Public page listing every past contest, most recently ended first, with no cap. Same card layout and problem-set link as `/`. No authentication required. |
 
@@ -450,8 +476,8 @@ and `contest_runs_events.py`.
 
 | Method | URL | Allowed | Description |
 |--------|-----|---------|-------------|
-| `GET` | `/c/{slug}/runs/` | ua, a, j, t | Full page. TEAM sees a submission form while the contest is running, plus their own submissions. Non-TEAM sees all contest submissions. `filter_problem_id` narrows the SQL query. Verdict filters apply to judges/admins, and the team filter requires privilege. TEAM requests ignore forged verdict/team filters. During full silence, submissions after `stop_answers_after` expose uniform pending status and empty verdict attributes; earlier submissions continue to receive results. Final release reveals every result. `sort_by` orders Time or Problem in SQL and defaults to newest first. The optional `queued_submission` query parameter identifies the success flash for a new submission; the page dismisses that flash after its final-verdict event or after five seconds. Loads `htmx.min.js`, `refresh-timer.js`, and `runs-sse.js` while live updates are available. |
-| `GET` | `/c/{slug}/runs/list` | ua, a, j, t | HTMX partial. Applies the same server-side filters, submission-time visibility, sanitized HTML attributes, and ordering as the full page, then returns `#runs-list-wrapper`. Filter changes trigger this endpoint, and live refreshes retain the active query parameters. |
+| `GET` | `/c/{slug}/runs/` | ua, a, j, t | Full page. TEAM sees a submission form while the contest is running, plus their own submissions. Non-TEAM sees all contest submissions. `filter_problem_id` narrows the SQL query. Verdict filters apply to judges/admins, and the team filter requires privilege. TEAM requests ignore forged verdict/team filters. During full silence, submissions after `stop_answers_after` expose uniform pending status and empty verdict attributes; earlier submissions continue to receive results. Final release reveals every result. `sort_by` orders Time or Problem in SQL and defaults to newest first. The optional `queued_submission` query parameter identifies the success flash for a new submission; the page dismisses that flash after its final-verdict event or after five seconds. Loads `htmx.min.js`, `refresh-timer.js`, and `runs-sse.js` while live updates are available. For ua, a, and j only, a **Reaper** column shows how many times the reaper requeued the run's newest judgment (largest dispatch `requeue_count`; provisional while running; "Not available" without dispatch history), with a footer saying it counts only reaper recovery; the counts are computed server-side for those roles only, in one aggregate query, so a TEAM request never runs it ([rule](../../docs/JUDGE_DIAGNOSTICS.md#reaper-requeues-in-the-submission-lists)). |
+| `GET` | `/c/{slug}/runs/list` | ua, a, j, t | HTMX partial. Applies the same server-side filters, submission-time visibility, sanitized HTML attributes, and ordering as the full page, then returns `#runs-list-wrapper`. Filter changes trigger this endpoint, and live refreshes retain the active query parameters. Carries the same ua/a/j-only **Reaper** column and footer as the full page. |
 | `GET` | `/c/{slug}/runs/language-info` | ua, a, j, t | HTMX partial. Returns compile and run command info for `?language_id=`. Used by the submission form language dropdown. Returns empty fragment for unknown/empty language_id. |
 | `GET` | `/c/{slug}/runs/events` | ua, a, j, t | SSE stream (`text/event-stream`). **Concurrent-connection capped** (`web:sse`, `NOCA_WEB_SSE_*`): the client IP may hold `NOCA_WEB_SSE_MAX_PER_IP` open Web streams and the actor `NOCA_WEB_SSE_MAX_PER_USER` across IPs; the next one gets `429` + `Retry-After`. The request session is closed before streaming. Subscribes to verdict events and emits contest-scoped payloads plus heartbeat pings. Live-visibility payloads include the submission ID so the page can associate a verdict with the queued-submission flash. Frozen-scoreboard payloads remain fully redacted. Clients trigger an HTMX refresh of the runs list on each message. Also consumed by `/c/{slug}/problems/` for a TEAM viewer of a running contest (`problems-sse.js`): every message there triggers an HTMX refresh of the problem card grid, and a card whose `data-viewer-status` newly reads `solved` after that refresh fires a confetti celebration — the payload itself is never trusted for this, only the server-rendered status after the swap, so a scoreboard freeze cannot leak or fake a solve. Implemented in `contest_runs_events.py`. |
 | `POST` | `/c/{slug}/runs/submit` | t | Submit a solution. Form fields: `problem_id`, `language_id`, `source_file` (multipart). Validates: contest running, non-empty selections, problem belongs to contest, language is active, non-empty file, file size within `contest.max_problem_file_size_bytes` (0 = unlimited). Computes SHA-256 for duplicate detection. On duplicate flashes "Duplicated submission" (danger). On success creates `Submission` + `SubmissionJudgment` (QUEUED), commits, and asks Valkey runtime to enqueue `JudgeJob`. If Valkey is temporarily unavailable, enqueue is buffered in-memory and replayed after reconnect. Redirects to `GET /runs?queued_submission={submission_id}` (303) with a success flash. Implemented in `contest_runs_review.py`. |
@@ -934,6 +960,27 @@ stderr excerpts (the effective-limits table is kept), followed by a link to
 `GET /c/{slug}/submissions/{submission_id}/validator-source`
 (`submission_validator_source_download`), which serves the active validator source
 to uberadmins, admins, and judges — the same audience that may see test results.
+
+The same page shows the judgment's diagnostics history (#340, #347) for
+interactive and standard problems alike, above the attempts or the test-case
+results: queue time and duration of the current attempt (the dispatch holding
+the judgment's claim; "Not available" when that attempt has no recorded
+dispatch), total time since the judgment was created, the slowest case's
+contestant wall time, and every dispatch with its worker, timestamps (UTC),
+state, and recorded progress. Interactive-only measures read "Not applicable"
+on a standard judgment. The judgment shown is the newest one a rejudge has not
+superseded, so an internal failure keeps its history. Two HTML fragments back
+the section, both limited to uberadmins, admins, and judges (`403` otherwise)
+and both `404` for a submission of another contest or a dispatch that does not
+belong to that judgment:
+
+- `GET /c/{slug}/submissions/{submission_id}/diagnostics/summary`
+  (`submission_diagnostics_summary`) re-renders the summary for **Refresh**. It
+  replaces only the summary, so it says the conversation on the page was loaded
+  with the page and asks for a reload instead of claiming it is shown below.
+- `GET /c/{slug}/submissions/{submission_id}/diagnostics/dispatches/{dispatch_id}/cases?page=N`
+  (`submission_diagnostics_cases`) returns 50 case attempts per page, loaded on
+  demand with htmx; it never reads transcripts.
 
 ---
 

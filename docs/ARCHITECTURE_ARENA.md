@@ -211,8 +211,8 @@ they are populated deliberately afterwards, so no existing filter or saved link
 changed meaning on the day the feature landed.
 
 The two axes also differ in how much they carry. A category has a badge color;
-a collection is deliberately just a name and a slug, because a collection names
-one thing and does not need to be told apart at a glance in a row of pills.
+a collection carries reference metadata (website, Markdown description and an
+optional uploaded logo) rather than a badge color.
 
 What they do share -- slug normalization and its stop-word list, the
 128-character caps -- lives in `arena/services/taxonomy_validation.py`, so a
@@ -226,9 +226,10 @@ styles.
 Browsing has two entry points. `/problems` is the catalogue, with a
 single-select collection filter beside the category checkboxes. `/collections`
 is a public index of cards -- one per collection plus an "All collections" card
--- and each card links back into `/problems?collection=<slug>`. The scoped view
+-- and each card links into `/problems/c/{slug}`. Legacy query scope redirects
+with 302 and preserved filters. The scoped view
 is deliberately the same catalogue page rather than a second listing, so search,
-sort, language, pagination, and the category filter keep working inside a scope
+sort, language, judge type, pagination, and the category filter keep working inside a scope
 with no duplicated code. An unknown `collection` slug is a 404 on the public
 list: rendering an empty catalogue under no name would be indistinguishable from
 a collection that genuinely has no problems.
@@ -1234,3 +1235,76 @@ The local-only explanation policy is enforced before the complete action saves;
 422 responses retain submitted source and sparse indices. Large cases retain
 the offline ZIP workflow. Public samples keep their existing visibility and
 rendering rules; interactive case explanations remain notes for judges.
+
+## Collection identity and scoped problem browsing
+
+`ArenaCollection` retains one nullable membership per problem and SET NULL on
+collection deletion. Reference metadata adds a website, Markdown description,
+and processed logo fields to the existing low-churn table. Both full and
+thumbnail payloads are deferred with raiseload; headers read derived `has_logo`
+and `updated_at`, and the public UUID-keyed image endpoint explicitly selects the
+payload. `has_logo` reads the already loaded MIME column; the database enforces
+matching payload/MIME nullability. This needs no session hooks or refresh query.
+The single additive migration `202610230002` adds reference fields and the
+pairing CHECK with native PostgreSQL DDL, preserving collection identities and
+problem memberships without rebuilding the parent table. Legacy descriptions
+stay empty until their next metadata save. CRLF/CR descriptions normalize to LF
+before trimming, length validation, and storage.
+
+The public catalogue at `/problems/c/{slug}` shares its list template and query
+implementation with `/problems`. The path fixes collection scope; the global
+catalogue remains unscoped. Legacy collection query links redirect with 302,
+preserving supported filters and repeated categories. The collection index
+emits the new paths. New descriptions use the existing editorial Markdown
+validator/editor/rendering pipeline, including response-scoped external-image
+CSP support. The public collection heading is plain text; a separate accessible
+external-link icon opens its reference website. The collection page keeps its
+All collections return and does not add an All problems shortcut. Logo mutations
+reuse the affiliation crop interaction and shared image processing without
+requiring a metadata save.
+The admin collection list opens complete creation through Add and editing only
+through the pencil. The collection name and non-interactive row cells open the
+read-only collection detail. It shows logo, URL, and problem count, and retains
+only the removal modal. Browser journey coverage starts from that list and
+follows real form redirects back to management.
+The collection index shows a revisioned logo or generic fallback, the enabled
+count beside the name in English, and shared-pipeline Markdown below, limited
+to three displayed lines after rendering. The global
+problem list omits collection selection and the collection column; collection
+scope comes from dedicated navigation. The collection name shown on a problem's
+detail page links to that collection's dedicated page. The old collection query remains a
+redirect for existing links, and unused collection-choice/enrichment queries
+are removed from the global catalogue path.
+
+The problems parent router composes catalogue, detail, and download routers and
+keeps its existing request ceiling. Canonical and contextual detail share one
+implementation. The global gate and normal problem access run before checking
+current collection membership. Stale paths return a canonical 302 preserving
+query state and editor prefill. An existing origin collection remains the
+back/adjacency scope through `back_collection_slug`; abandoning an unknown
+collection resets the originating page to 1. Canonical detail URLs and assignment
+POSTs also revalidate legacy scope before generating Back, neighbour, and form
+state, so deleting the origin between requests cannot leave a stale Back link.
+Only exact collection landing paths and exact UUID logo paths are public;
+trailing/extra logo paths and trailing collection paths require authentication.
+No contextual submission, favorite, editorial, or print routes are introduced.
+
+Catalogue list and adjacency use the same predicates and deterministic ordering
+through `problem_catalogue_query`. `problem_adjacency_service` uses two bounded
+number-index lookups for numeric sorts without search, and one aggregate search
+statement for numeric sorts with search. Nonnumeric sorts union filtered IDs
+with the anchor before windowing, with only the needed display joins. Rating,
+solver, and favorite sorts outer-join the rating row; solver order and the
+public **User Solves** count use its cached `solved_users`, matching the AC-rate
+numerator, and favorite order and the **Favorites** count use its cached
+`favorite_users`. Missing/zero counts display a dash and sort as zero. The
+counts refresh with the rating cycle (daily by default, longer if delayed); the
+viewer's personal solved marker and favorite heart remain live.
+Only relevance sorting joins the search ranking columns. An accessible disabled,
+retired, or
+filtered-out current problem stays an anchor, while every neighbour remains
+inside the enabled, filtered list. No path loads the catalogue into Python.
+`problem_list_back_state` preserves search, category, language, judge type, sort,
+and page across contextual Back/Previous/Next and
+add-to-set returns. Canonical links without context remain canonical; historical
+query-context detail links retain their existing semantics.

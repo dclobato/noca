@@ -44,23 +44,25 @@
 })(typeof window !== "undefined" ? window : null, function (comboListbox) {
   "use strict";
 
-  // Every term needs three letters or digits, mirroring the server: a shorter
-  // term cannot be answered from a trigram index, so the endpoint declines it
-  // rather than serving it by sequential scan. Sending it anyway would only
-  // trade a hint for an empty result the author would read as "nothing found".
+  // Mirrors the server: a query is searched once some word -- or, failing
+  // that, the text as typed -- has three letters or digits. That is what a
+  // trigram index can answer; shorter words ("de" in "Maratona de") only
+  // narrow what it found, and "CC BY-" is searched as one contiguous run. A
+  // query with neither is declined by the endpoint rather than served by
+  // sequential scan, and sending it would only trade a hint for an empty
+  // result the author would read as "nothing found".
   var MIN_TERM_LENGTH = 3;
   var WORD_CHARACTER = /[\p{L}\p{Nd}]/gu;
   var DEBOUNCE_MS = 250;
 
-  /** @param {string} query Trimmed query text. */
+  /**
+   * A word with three letters or digits gives the whole text three as well, so
+   * counting them across the text decides both cases.
+   *
+   * @param {string} query Trimmed query text.
+   */
   function isSearchable(query) {
-    var terms = query.split(/\s+/).filter(Boolean);
-    return (
-      terms.length > 0 &&
-      terms.every(function (term) {
-        return (term.match(WORD_CHARACTER) || []).length >= MIN_TERM_LENGTH;
-      })
-    );
+    return (query.match(WORD_CHARACTER) || []).length >= MIN_TERM_LENGTH;
   }
 
   /**
@@ -82,7 +84,7 @@
       isSearchable: isSearchable,
       tooShortMessage: function (query) {
         if (!query) return null;
-        return "Type at least " + MIN_TERM_LENGTH + " letters or digits per word.";
+        return "Type at least " + MIN_TERM_LENGTH + " letters or digits.";
       },
       debounceMs: typeof deps.debounceMs === "number" ? deps.debounceMs : DEBOUNCE_MS,
       optionIdPrefix: (input.id || "suggestion") + "-option",

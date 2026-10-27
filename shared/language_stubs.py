@@ -278,6 +278,25 @@ _DEFAULT_STUBS: dict[str, str] = {
         "    echo $line;\n"
         "}\n"
     ),
+    # ACCEPT and INPUT read the keyboard, not piped stdin, and ? prints its line break
+    # first and pads numbers, so the stub teaches the judge-linked Noca* helpers instead.
+    "harbour": (
+        "// ACCEPT, INPUT and ? do not work with the judge. Use these instead:\n"
+        "//   NocaReadLine()   next line, or NIL at end of input\n"
+        "//   NocaReadToken()  next whitespace-separated word, or NIL\n"
+        "//   NocaReadNum()    next word as a number, or NIL\n"
+        "//   NocaWrite( ... ) / NocaWriteLn( ... )  values separated by spaces\n"
+        "\n"
+        "PROCEDURE Main()\n"
+        "\n"
+        "   LOCAL cLine\n"
+        "\n"
+        "   DO WHILE ( cLine := NocaReadLine() ) != NIL\n"
+        "      NocaWriteLn( cLine )\n"
+        "   ENDDO\n"
+        "\n"
+        "   RETURN\n"
+    ),
 }
 
 

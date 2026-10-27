@@ -56,6 +56,7 @@ async def test_create_collection_normalizes_slug(session: AsyncSession) -> None:
         session,
         name="  Maratona SBC  ",
         slug="Maratona de Programação da SBC",
+        description="Collection reference.",
     )
 
     assert collection.name == "Maratona SBC"
@@ -65,7 +66,9 @@ async def test_create_collection_normalizes_slug(session: AsyncSession) -> None:
 
 @pytest.mark.asyncio
 async def test_create_collection_rejects_invalid_and_duplicate_values(session: AsyncSession) -> None:
-    await admin_collection_service.create_collection(session, name="InterIF", slug="interif")
+    await admin_collection_service.create_collection(
+        session, description="Collection reference.", name="InterIF", slug="interif"
+    )
 
     cases = [
         {"name": "", "slug": "blank-name"},
@@ -75,14 +78,18 @@ async def test_create_collection_rejects_invalid_and_duplicate_values(session: A
     ]
     for data in cases:
         with pytest.raises(ValueError):
-            await admin_collection_service.create_collection(session, **data)
+            await admin_collection_service.create_collection(session, description="Collection reference.", **data)
 
 
 @pytest.mark.asyncio
 async def test_list_collections_includes_problem_counts(session: AsyncSession) -> None:
     author = await _author(session)
-    collection = await admin_collection_service.create_collection(session, name="ICPC", slug="icpc")
-    await admin_collection_service.create_collection(session, name="Empty", slug="empty")
+    collection = await admin_collection_service.create_collection(
+        session, description="Collection reference.", name="ICPC", slug="icpc"
+    )
+    await admin_collection_service.create_collection(
+        session, description="Collection reference.", name="Empty", slug="empty"
+    )
     problem = await _problem(session, author, number=1, title="Shortest Path")
     problem.collection_id = collection.id
     await session.flush()
@@ -96,7 +103,9 @@ async def test_list_collections_includes_problem_counts(session: AsyncSession) -
 
 @pytest.mark.asyncio
 async def test_get_collection_by_slug_normalizes_and_misses_cleanly(session: AsyncSession) -> None:
-    await admin_collection_service.create_collection(session, name="InterIF", slug="interif")
+    await admin_collection_service.create_collection(
+        session, description="Collection reference.", name="InterIF", slug="interif"
+    )
 
     found = await admin_collection_service.get_collection_by_slug(session, "  InterIF  ")
     assert found is not None
@@ -110,7 +119,9 @@ async def test_get_collection_by_slug_normalizes_and_misses_cleanly(session: Asy
 @pytest.mark.asyncio
 async def test_delete_collection_unfiles_problems_and_keeps_them(session: AsyncSession) -> None:
     author = await _author(session)
-    collection = await admin_collection_service.create_collection(session, name="Maratona SBC", slug="maratona-sbc")
+    collection = await admin_collection_service.create_collection(
+        session, description="Collection reference.", name="Maratona SBC", slug="maratona-sbc"
+    )
     problem = await _problem(session, author, number=1, title="Prime")
     problem.collection_id = collection.id
     await session.flush()

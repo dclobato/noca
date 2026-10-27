@@ -1,0 +1,37 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+<header class="arena-ranking-header">
+    <div class="d-flex align-items-center gap-3 flex-grow-1 overflow-hidden">
+        {% if identity_logo %}
+            <img src="{{ identity_logo }}"
+                 width="128"
+                 height="128"
+                 class="rounded object-fit-contain flex-shrink-0 {% if identity_compact_logo %}arena-collection-identity-logo{% endif %}"
+                 alt="">
+        {% else %}
+            <span class="arena-ranking-logo-placeholder" aria-hidden="true">{{ render_icon(icon=identity_icon) }}</span>
+        {% endif %}
+        <div class="arena-ranking-heading">
+            <h1 id="{{ identity_heading_id }}" class="text-break">
+                {{ identity_name }}
+                {% if identity_url %}
+                    <a href="{{ identity_url }}"
+                       class="btn arena-icon-button btn-sm"
+                       target="_blank"
+                       rel="noopener noreferrer"
+                       title="Open reference website"
+                       aria-label="Open reference website">{{ render_icon(icon="open_in_new") }}</a>
+                {% endif %}
+            </h1>
+            {% if identity_subtitle %}<p>{{ identity_subtitle }}</p>{% endif %}
+        </div>
+    </div>
+    <a href="{{ identity_back_url }}" class="arena-ranking-back-link">
+        {{ render_icon(icon="arrow_back") }} {{ identity_back_label }}
+    </a>
+</header>

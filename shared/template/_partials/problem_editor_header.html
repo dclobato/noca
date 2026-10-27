@@ -32,6 +32,11 @@
         <input type="hidden"
                name="next_url"
                value="{{ header.state_form_return_url }}">
+        {% if header.state_form_done_url %}
+            <input type="hidden"
+                   name="done_url"
+                   value="{{ header.state_form_done_url }}">
+        {% endif %}
     </form>
 {% endif %}
 <div class="d-flex flex-wrap column-gap-3 row-gap-1 align-items-baseline mb-3">

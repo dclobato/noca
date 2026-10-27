@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Select, String, and_, cast, func, select
+from sqlalchemy import ColumnElement, Select, String, and_, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.services.pagination_service import Pagination, PaginationParams, clamp_page
@@ -91,6 +91,7 @@ def build_arena_submission_query(
     date_to_utc: datetime | None = None,
     sort_dir: str = "desc",
     include_user: bool = False,
+    include_judgment_id: bool = False,
 ) -> Select[Any]:
     """Build a configurable Arena submission list query.
 
@@ -101,6 +102,9 @@ def build_arena_submission_query(
     ``arena_users.c.avatar_revision`` (index 16) after
     all existing columns so existing positional unpacking in callers that use
     ``include_user=False`` remains unchanged.
+    When ``include_judgment_id=True``, appends the active judgment's id, labelled
+    ``active_judgment_id``, after every other column: index 17 with
+    ``include_user=True``, index 14 without. Read it by label.
 
     Args:
         user_id: When set, restricts results to this Arena user's submissions.
@@ -121,6 +125,8 @@ def build_arena_submission_query(
         date_to_utc: Exclusive UTC upper bound for ``created_at``.
         sort_dir: ``"asc"`` for oldest first; any other value gives newest first.
         include_user: When ``True``, joins ``arena_users`` and appends nome, id and avatar_revision.
+        include_judgment_id: When ``True``, appends the active judgment id as ``active_judgment_id``
+            (``None`` for a submission without a judgment).
 
     Returns:
         Select: SQLAlchemy select statement ready for count or paginated execution.
@@ -157,7 +163,7 @@ def build_arena_submission_query(
         )
     )
 
-    columns = [
+    columns: list[ColumnElement[Any]] = [
         arena_submissions.c.id,  # 0
         arena_problems.c.id,  # 1
         arena_problems.c.arena_number,  # 2
@@ -182,6 +188,9 @@ def build_arena_submission_query(
         columns.append(arena_users.c.nome)  # 14
         columns.append(arena_users.c.id)  # 15
         columns.append(arena_users.c.avatar_revision)  # 16
+
+    if include_judgment_id:
+        columns.append(arena_submission_judgments.c.id.label("active_judgment_id"))  # last
 
     stmt = select(*columns).select_from(from_clause)
 

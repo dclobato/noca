@@ -25,6 +25,8 @@ When a non-public path lacks a valid session the gate raises
 ``HX-Redirect`` for HTMX requests, or a plain 401 for API clients.
 """
 
+import re
+
 from fastapi import HTTPException, Request
 
 from arena.routes.root import FAVICON_ASSETS
@@ -58,6 +60,10 @@ def _is_public_arena_path(path: str) -> bool:
     Returns:
         bool: ``True`` for allowlisted public paths, ``False`` otherwise.
     """
+    if re.fullmatch(r"/problems/c/[^/]+", path):
+        return True
+    if re.fullmatch(r"/collections/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/logo", path):
+        return True
     if path in _PUBLIC_EXACT:
         return True
     return any(path == prefix or path.startswith(prefix + "/") for prefix in _PUBLIC_PREFIXES)

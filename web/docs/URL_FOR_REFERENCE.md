@@ -3,6 +3,32 @@
 Quick lookup for writing new templates or debugging `url_for` calls.
 All names are stable — changing a route's path no longer breaks templates.
 
+## PDF rendering errors
+
+Browser navigation explicitly accepting `text/html` receives a branded HTML
+`503` page with the heading **PDF temporarily unavailable**, a safe message,
+and a **Try again** link to the current URL. Non-HTML clients and AJAX
+requests keep the JSON `{"detail": ...}` response, even when AJAX accepts
+HTML. Worker, queue, timeout, and spool failures retain `Retry-After: 5`;
+unconfigured rendering returns `503` without that header.
+
+A valid cached PDF is served without consulting renderer presence or Valkey.
+On a cache miss, the shared waiter checks the existing renderer live markers
+before creating or enqueuing a job. If none is active, generation is refused
+immediately. If presence is unknown because the lookup fails or times out,
+generation is also refused, with a generic infrastructure message rather
+than a claim that no worker exists. Both refusals use the same `503` HTML/JSON
+contract and `Retry-After: 5` above. The lookup has a one-second cap within
+the existing `min(NOCA_RENDER_JOB_TTL_SECONDS, 30)` request budget. A worker
+can disappear afterwards, so the normal bounded render wait still applies.
+
+This contract applies to `contest_reports_pdf`
+(`/c/{slug}/reports/pdf`), `export_clarifications_pdf`
+(`/c/{slug}/admin/export/clarifications.pdf`), and `export_submissions_pdf`
+(`/c/{slug}/admin/export/submissions.pdf`). The page uses the existing Web
+text-only backend-error template. The asynchronous booklet status/flash
+flow remains unchanged.
+
 ## Static Assets
 
 | `url_for` call | Generated path | Mount name |
@@ -31,6 +57,9 @@ parameters.
 | `request.url_for('medal', band='<band>')` | `/assets/medal/<band>` | `medal` |
 
 ## Public / Auth Routes (`auth.py`, `root.py`, `problem_set.py`)
+
+The `/` and `/contests` gateway pages list upcoming contests by start time,
+earliest first, with login slug ascending to break ties.
 
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
@@ -176,6 +205,8 @@ pending data follow the Runs visibility rule. URL names and paths are unchanged.
 | `GET /c/{slug}/submissions/{submission_id}/test-cases/{test_case_id}/download` | `submission_test_case_download` | `slug=`, `submission_id=`, `test_case_id=` | `contest_submissions_files.py` |
 | `GET /c/{slug}/submissions/{submission_id}/validator-source` | `submission_validator_source_download` | `slug=`, `submission_id=` | `contest_submissions_files.py` |
 | `GET /c/{slug}/submissions/{submission_id}/test-cases/{test_case_id}/detail` | `submission_tc_detail` | `slug=`, `submission_id=`, `test_case_id=` | `contest_submissions_files.py` |
+| `GET /c/{slug}/submissions/{submission_id}/diagnostics/summary` | `submission_diagnostics_summary` | `slug=`, `submission_id=` | `contest_submissions_diagnostics.py` (HTML fragment; interactive and standard problems) |
+| `GET /c/{slug}/submissions/{submission_id}/diagnostics/dispatches/{dispatch_id}/cases` | `submission_diagnostics_cases` | `slug=`, `submission_id=`, `dispatch_id=`; query `page` | `contest_submissions_diagnostics.py` (HTML fragment; interactive and standard problems) |
 
 ## Contest Clarification Routes (`contest_clarifications.py`)
 

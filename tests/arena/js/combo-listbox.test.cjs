@@ -323,23 +323,31 @@ async function testShortTermDefersWithHint() {
     },
   });
 
-  // The server declines a term with fewer than three letters or digits, since
-  // no branch can answer it without a sequential scan. The client must not
-  // send it, and must say why rather than showing an empty result.
-  for (const query of ["2024 L", "2024 Lo", "ga", "---", "²²²"]) {
+  // The server declines a query with fewer than three letters or digits in
+  // all, since no branch can answer it without a sequential scan. The client
+  // must not send it, and must say why rather than showing an empty result.
+  for (const query of ["ga", "a b", "ga --", "---", "²²²"]) {
     harness.input.value = query;
     harness.input.fire("input");
     await settle(10);
     assert.deepStrictEqual(requested, [], `"${query}" must not be requested`);
     assert.ok(combo.isOpen(), `"${query}" must explain itself rather than close silently`);
-    assert.deepStrictEqual(optionTexts(harness.listbox), ["Type at least 3 letters or digits per word."]);
+    assert.deepStrictEqual(optionTexts(harness.listbox), ["Type at least 3 letters or digits."]);
   }
 
-  // The moment every term qualifies, the search runs.
-  harness.input.value = "2024 Loc";
+  // A short word beside a longer one, or short words that reach three letters
+  // together ("CC BY-"), are searched: the server narrows or matches them
+  // contiguously.
+  harness.input.value = "Maratona de";
   harness.input.fire("input");
   await settle(10);
-  assert.deepStrictEqual(requested, ["/admin/problems/suggestions?field=source&q=2024+Loc"]);
+  harness.input.value = "CC BY-";
+  harness.input.fire("input");
+  await settle(10);
+  assert.deepStrictEqual(requested, [
+    "/admin/problems/suggestions?field=source&q=Maratona+de",
+    "/admin/problems/suggestions?field=source&q=CC+BY-",
+  ]);
 
   // An emptied field closes rather than nagging.
   harness.input.value = "";

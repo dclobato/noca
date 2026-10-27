@@ -17,7 +17,8 @@ from typing import Any
 import pytest
 
 from scripts.badge_bench import snapshot
-from scripts.badge_bench.compare import compare_runs
+from scripts.badge_bench.cli import main as cli_main
+from scripts.badge_bench.compare import classify_approved_watermark, compare_runs
 
 Run = dict[str, Any]
 
@@ -176,3 +177,88 @@ def test_snapshot_round_trip(tmp_path: Path) -> None:
     loaded = snapshot.load(path)
     assert loaded["before_digest"] == run["before_digest"]
     assert compare_runs(loaded, run)["equal"]
+
+
+# The approved watermark change (#323): a reference before it, a candidate after it.
+_NOW = "2026-09-30T00:00:00+00:00"
+_NEWEST_SEEN = "2026-09-29T18:00:00+00:00"  # the old rule's watermark: the newest finished_at the pass saw
+
+
+def _pair(prior: str | None, candidate_watermark: str) -> tuple[Run, Run, dict[str, Any]]:
+    reference, candidate = _run(("a1", "a2", "a3")), _run(("z1", "z2", "z3"))
+    for run in (reference, candidate):
+        run["before"]["cycle_state"][0]["last_processed_at"] = prior
+        run["before_digest"] = snapshot.digest(run["before"])
+    reference["after"]["cycle_state"][0]["last_processed_at"] = max(filter(None, (prior, _NEWEST_SEEN)))
+    candidate["after"]["cycle_state"][0]["last_processed_at"] = candidate_watermark
+    candidate["meta"] = {"now": _NOW}
+    return reference, candidate, compare_runs(reference, candidate)
+
+
+def test_the_approved_watermark_change_is_classified_without_hiding_the_raw_difference() -> None:
+    reference, candidate, raw = _pair(None, _NOW)
+    assert not raw["equal"] and raw["counts"] == {"cycle_state": 1}, "the raw comparison stays exact"
+    verdict = classify_approved_watermark(reference, candidate, raw)
+    assert verdict["equal_except_approved_watermark"]
+    assert (verdict["cycle_state_fields"], verdict["candidate_follows_rule"]) == (["last_processed_at"], True)
+    assert (verdict["reference_watermark"], verdict["expected_candidate_watermark"]) == (_NEWEST_SEEN, _NOW)
+
+
+def test_a_higher_prior_watermark_is_kept_by_the_approved_rule() -> None:
+    prior = "2026-10-05T00:00:00+00:00"  # later than the pass start: monotonic, so it stays
+    reference, candidate, raw = _pair(prior, prior)
+    assert raw["equal"], "both rules keep the higher prior: no difference at all"
+    _, wrong, raw_wrong = _pair(prior, _NOW)
+    verdict = classify_approved_watermark(reference, wrong, raw_wrong)
+    assert not verdict["candidate_follows_rule"] and not verdict["equal_except_approved_watermark"]
+
+
+def _ledger_too(run: Run) -> None:
+    run["after"]["badges"][2]["submission_id"] = "s-other"
+
+
+def _reconciled_too(run: Run) -> None:
+    run["after"]["cycle_state"][0]["last_reconciled_at"] = "2026-09-29T00:00:00+00:00"
+
+
+@pytest.mark.parametrize(
+    ("candidate_watermark", "mutate", "reason"),
+    [
+        ("2026-09-29T23:00:00+00:00", None, "the candidate's value isn't the approved rule's"),
+        (_NOW, _ledger_too, "another category differs"),
+        (_NOW, _reconciled_too, "another cycle-state field differs"),
+    ],
+)
+def test_anything_beyond_the_approved_watermark_is_not_excused(
+    candidate_watermark: str, mutate: Callable[[Run], None] | None, reason: str
+) -> None:
+    reference, candidate, _ = _pair(None, candidate_watermark)
+    if mutate is not None:
+        mutate(candidate)
+    raw = compare_runs(reference, candidate)
+    verdict = classify_approved_watermark(reference, candidate, raw)
+    assert not raw["equal"] and not verdict["equal_except_approved_watermark"], reason
+
+
+def test_different_starting_states_are_never_excused() -> None:
+    reference, candidate, _ = _pair(None, _NOW)
+    candidate["before_digest"] = "another"
+    raw = compare_runs(reference, candidate)
+    verdict = classify_approved_watermark(reference, candidate, raw)
+    assert verdict["other_categories"] == ["initial_state"] and not verdict["equal_except_approved_watermark"]
+
+
+def test_the_compare_command_accepts_the_approved_change_only_when_asked(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reference, candidate, _ = _pair(None, _NOW)
+    paths = []
+    for name, run in (("ref", reference), ("cand", candidate)):
+        path = tmp_path / f"{name}.snapshot.json.gz"
+        snapshot.save(path, run["before"], run["after"], run.get("meta", {"now": _NOW}))
+        paths.append(str(path))
+    base = ["--admin-dsn", "postgresql://bench@localhost:5432/postgres", "compare", *paths]
+    assert cli_main(base) == 1, "the exact comparison is unchanged"
+    assert cli_main([*base, "--approved-watermark-change"]) == 0
+    printed = capsys.readouterr().out
+    assert '"equal": false' in printed and '"equal_except_approved_watermark": true' in printed

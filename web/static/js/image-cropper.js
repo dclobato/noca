@@ -1,5 +1,5 @@
 // NOCA -- Next Online Contest Administrator
-// Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+// Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -143,7 +143,7 @@
             const canvas = cropper.getCroppedCanvas(canvasConfig);
 
             // Determine format and quality
-            const mimeType = originalFileType || 'image/jpeg';
+            const mimeType = originalFileType || 'image/png';
             let quality = undefined;
 
             if (mimeType === 'image/jpeg' || mimeType === 'image/webp') {

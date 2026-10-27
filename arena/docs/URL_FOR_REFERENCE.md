@@ -3,6 +3,35 @@
 Quick lookup for writing new Arena templates or debugging `url_for` calls.
 All names are stable — changing a route's path no longer breaks templates.
 
+## PDF rendering errors
+
+Browser navigation explicitly accepting `text/html` receives a branded HTML
+`503` page with the heading **PDF temporarily unavailable**, a safe message,
+and a **Try again** link to the current URL. Non-HTML clients and AJAX
+requests keep the JSON `{"detail": ...}` response, even when AJAX accepts
+HTML. Worker, queue, timeout, and spool failures retain `Retry-After: 5`;
+unconfigured rendering returns `503` without that header.
+
+A valid cached PDF is served without consulting renderer presence or Valkey.
+On a cache miss, the shared waiter checks the existing renderer live markers
+before creating or enqueuing a job. If none is active, generation is refused
+immediately. If presence is unknown because the lookup fails or times out,
+generation is also refused, with a generic infrastructure message rather
+than a claim that no worker exists. Both refusals use the same `503` HTML/JSON
+contract and `Retry-After: 5` above. The lookup has a one-second cap within
+the existing `min(NOCA_RENDER_JOB_TTL_SECONDS, 30)` request budget. A worker
+can disappear afterwards, so the normal bounded render wait still applies.
+
+This contract applies to `arena_problem_print`
+(`/problems/{arena_number}/print`), `arena_problem_editorial_print`
+(`/problems/{arena_number}/editorial/print`),
+`arena_class_problem_set_report_print`
+(`/classes/{class_id}/problem-sets/{set_id}/report/print`), and
+`arena_class_problem_set_report_student_evolution_print`
+(`/classes/{class_id}/problem-sets/{set_id}/report/student/{user_id}/problems/{problem_id}/evolution/print`).
+The page reuses the existing 5xx capybara (`500.webp`), because the PDF
+service is temporarily unavailable rather than the requested page missing.
+
 ## Static Assets
 
 | `url_for` call | Generated path | Mount name |
@@ -65,11 +94,27 @@ notices. See [the route behavior](ROUTES.md#announcements-arenaroutesannouncemen
 
 ## Problem routes (`arena/routes/problems.py`, `arena/routes/problem_editorial.py`, `arena/routes/problem_problem_sets.py`)
 
+**User Solves** and `solvers_asc` / `solvers_desc` use the last rating cycle's
+`solved_users`, also used for the AC-rate numerator, on both the global and
+collection lists and their Previous/Next navigation. Counts normally refresh
+daily (`NOCA_RATING_INTERVAL`); worker delays can make them older. A missing
+rating row or cached zero displays a dash and sorts as zero, with number
+ascending as the solver-sort tie-breaker. Positive counts do not require the
+minimum difficulty display threshold. The **Favorites** column and
+`favorites_asc` / `favorites_desc` likewise use the last cycle's cached
+`favorite_users` (owner included), including in Previous/Next navigation and
+on `/admin/problems`; a missing rating row or zero displays a dash and sorts as
+zero. The personal **Solved?** marker and the viewer's favorite heart remain
+live.
+
 | `url_for` call | Generated path | Notes |
 |---|---|---|
-| `request.url_for('arena_problem_list')` | `/problems` | Query: `search`, `sort_by` (`relevance`, `number_asc`, `number_desc`, `title_asc`, `title_desc`, `solvers_asc`, `solvers_desc`, `rating_asc`, `rating_desc`), `category_slugs`, `collection` (one slug; ANDs with the category OR-set, 404 when unknown), `language`, `page`; omitted sort defaults to relevance while searching and number ascending otherwise |
-| `request.url_for('arena_collection_index')` | `/collections` | Public collection index; no query params. Cards link to `arena_problem_list` with `?collection=<slug>` |
-| `request.url_for('arena_problem_detail', arena_number=N)` | `/problems/{N}` | Query: `back_page`, `back_search`, `back_sort_by`, `back_category_slugs`, `back_language`, `back_collection_slug` (scalar; restored as `?collection=` on the way back to the list) |
+| `request.url_for('arena_problem_list')` | `/problems` | Query: `search`, `sort_by` (`relevance`, `number_asc`, `number_desc`, `title_asc`, `title_desc`, `solvers_asc`, `solvers_desc`, `favorites_asc`, `favorites_desc`, `rating_asc`, `rating_desc`), `category_slugs`, `collection` (one slug; nonblank legacy scope 302 to collection path preserving supported filters and repeated categories, 404 when unknown), `language`, `judge_type` (`standard`/`interactive`/`checker`; any other value means all judge types), `page`; omitted sort defaults to relevance while searching and number ascending otherwise |
+| `request.url_for('arena_collection_index')` | `/collections` | Public collection index; no query params. Cards show logo/fallback, name with enabled count in English, and rendered Markdown preview limited visually to three lines; link to `arena_collection_problem_list` with a path slug |
+| `request.url_for('arena_collection_problem_list', slug=S)` | `/problems/c/{S}` | Public collection catalogue; fixed path scope; same search/category/language/judge-type/sort/page fields as global list. Unknown slug: 404. |
+| `request.url_for('arena_collection_problem_detail', slug=S, arena_number=N)` | `/problems/c/{S}/{N}` | Protected detail; same `back_*` filters including `back_judge_type` and explicit number sorting during search; ignores conflicting query collection scope. Readable out-of-list anchors retain filtered neighbours. Stale membership: canonical 302 after auth/access, preserving query state and the existing origin collection via `back_collection_slug`; unknown collection scope resets `back_page` to 1. The Back link appends `#<problem_id>` (the internal UUID) to highlight the problem row on return to the list. |
+| `request.url_for('arena_collection_logo', collection_id=ID)` | `/collections/{ID}/logo` | Public processed image, stable UUID key; append `?v=<updated_at>` in HTML. Missing collection/logo: 404; ETag/304 supported. |
+| `request.url_for('arena_problem_detail', arena_number=N)` | `/problems/{N}` | Query: `back_page`, `back_search`, `back_sort_by`, `back_category_slugs`, `back_language`, `back_collection_slug` (scalar; restored as `?collection=` on the way back to the list), `back_judge_type` (restored as `?judge_type=`; also keeps the prev/next arrows inside that judge type) The displayed collection name links to `/problems/c/{slug}`. The Back link appends `#<problem_id>` (the internal UUID) to highlight the problem row on return to the list. |
 | `request.url_for('arena_problem_print', arena_number=N)` | `/problems/{N}/print` | Inline A4 PDF from the renderer (Arena header, metadata, statement, samples, limits); requires auth |
 | `request.url_for('arena_problem_editorial_view', arena_number=N)` | `/problems/{N}/editorial` | Standalone Markdown editorial viewer with problem number/title, plain author and optional affiliation, collection, categories, and a Print PDF action, opened in a new tab from the detail page; requires auth; 404 unless the problem has an editorial and its `editorial_release_policy` gate passes (`always`, or `after_ac` with the current user already AC'd) Editorial Markdown may link to and embed external HTTP(S) images; this document relaxes `img-src` and loads images with `referrerpolicy="no-referrer"`. |
 | `request.url_for('arena_problem_editorial_print', arena_number=N)` | `/problems/{N}/editorial/print` | Inline editorial PDF through the renderer; same access and release gates as the viewer, with the problem export rate limit. |
@@ -79,7 +124,7 @@ notices. See [the route behavior](ROUTES.md#announcements-arenaroutesannouncemen
 | `request.url_for('arena_problem_sample_testcases_zip', arena_number=N)` | `/problems/{N}/sample-testcases.zip` | Returns `application/zip` download of the sample (non-secret) test cases (Layout A); requires auth |
 | `request.url_for('arena_problem_export', arena_number=N)` | `/problems/{N}/export` | Returns `application/zip` download of the public problem package (not importable) |
 | `request.url_for('arena_problem_submit', arena_number=N)` | `/problems/{N}/submit` | POST only; requires auth; form fields `language_id`, `source_code`, and `problem_set_id` (ties the submission to a problem set so its teacher can see it; omitted = private). Normally optional, offered as an opt-in checkbox; on a disabled or retired problem the detail page sends it as a fixed hidden field, because the service accepts no submission without it A `problem_set_id` naming a set whose membership is already frozen, or whose language policy excludes `language_id`, is refused. |
-| `request.url_for('arena_problem_problem_set_add', arena_number=N)` | `/problems/{N}/problem-sets` | POST only; exact `ARENA_JUDGE` role and teacher-owned eligible set required; form field `problem_set_id`, with optional problem-list return-state fields |
+| `request.url_for('arena_problem_problem_set_add', arena_number=N)` | `/problems/{N}/problem-sets` | POST only; exact `ARENA_JUDGE` role and teacher-owned eligible set required; form field `problem_set_id`, optional `back_page`, `back_search`, `back_sort_by`, repeatable `back_category_slugs`, `back_collection_slug`, `back_language`, `back_judge_type`, and `back_collection_path`; contextual or canonical success/error return (303); both modes validate collection scope and discard unknown slugs with page reset to 1 |
 | `request.url_for('arena_problem_toggle_favorite', arena_number=N)` | `/problems/{N}/favorite` | POST only; requires auth; returns `{"is_favorite": bool}`; guests get 401 |
 | `request.url_for('arena_problem_request_removal', arena_number=N)` | `/problems/{N}/request-removal` | POST only; requires auth; owner without edit rights only; notifies all ARENA_ADMINs |
 
@@ -102,6 +147,8 @@ Brazilian origins include the user's UF and local state-flag URL when available.
 
 | `url_for` call | Generated path | Notes |
 |---|---|---|
+| `request.url_for('arena_submission_diagnostics_summary', submission_id=ID)` | `/submissions/{ID}/diagnostics/summary` | `ARENA_ADMIN` only (`require_arena_admin`); HTML fragment re-rendering the diagnostics summary of the active judgment, interactive or standard; `404` for an unjudged submission |
+| `request.url_for('arena_submission_diagnostics_cases', submission_id=ID, dispatch_id=DID)` | `/submissions/{ID}/diagnostics/dispatches/{DID}/cases` | `ARENA_ADMIN` only; HTML fragment with 50 case attempts per page (`?page=N`); `404` when the dispatch does not belong to the submission's active judgment |
 | `request.url_for('arena_submission_detail', submission_id=ID)` | `/submissions/{ID}` | Requires auth; direct access is owner-only unless `ARENA_ADMIN`, while an authorized class-report drill-down may add `back_context=student_report` (or `student_evolution` from the evolution page, or `similarity_pair` with `sim_peer` and the `sim_*` reading from the similarity pair screen, which is revalidated against the stored pair), `back_class_id`, `back_set_id`, and `back_user_id` to show the report return link. Those query values are navigation-only and checked against the persisted submission. The class navigation context (`page`, `sort`, `direction`, `back_*` list state) may be appended too and is carried onto the return link and through the feedback forms. Participant and teacher views suppress internal judge diagnostics and show a safe repair message for held judgments; admins retain raw operator detail. The owner confirms AI review requests in a balance-preview modal and sees pending, batch-queued, or completed review states for non-AC submissions |
 | `request.url_for('arena_submission_source_download', submission_id=ID)` | `/submissions/{ID}/source` | Downloads the raw source code as a UTF-8 attachment. Uses the same owner/admin authorization as the detail page; authorized class-report viewers must forward `back_context`, `back_class_id`, `back_set_id`, and `back_user_id` |
 | `request.url_for('arena_submission_request_ai_review', submission_id=ID)` | `/submissions/{ID}/request-ai-review` | POST only; owner-only (no admin bypass); idempotent (a pending submission is never re-enqueued); capped per user by `NOCA_ARENA_AI_REVIEW_RATE_LIMIT_*` (danger flash + 303 over budget); form field `mode` (`batch` default, `online`; unknown → `batch`; ignored with a personal key); requires `ai_api_key` or enough `ai_backend_credits` for the mode (1 batch, `NOCA_ARENA_AI_ONLINE_REVIEW_CREDIT_COST` online); creates an `arena_ai_review_requests` row and consumes the mode's credits when using the platform key |
@@ -389,11 +436,12 @@ GET routes: `arena/routes/admin_users.py` · POST routes: `arena/routes/admin_us
 
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
-| `GET /admin/collections` | `arena_admin_collection_list` | — | `admin_collections.py` |
+| `GET /admin/collections` | `arena_admin_collection_list` | Row/name open read-only collection detail; Add opens the create form and only the pencil opens editing; logo, reference URL, and problem count visible | `admin_collections.py` |
 | `GET /admin/collections/new` | `arena_admin_collection_new` | — | `admin_collections.py` |
-| `POST /admin/collections/new` | `arena_admin_collection_create` | — | `admin_collections.py` |
-| `GET /admin/collections/{collection_id}/edit` | `arena_admin_collection_edit` | `collection_id=` | `admin_collections.py` |
-| `POST /admin/collections/{collection_id}/edit` | `arena_admin_collection_update` | `collection_id=` | `admin_collections.py` |
+| `POST /admin/collections/new` | `arena_admin_collection_create` | Form `name`, `slug`, required `description`, optional `url`; invalid fields: retained HTML 422 | `admin_collections.py` |
+| `GET /admin/collections/{collection_id}/edit` | `arena_admin_collection_edit` | `collection_id=`, optional `page`, `per_page`, `search`; linked by the pencil action only | `admin_collections.py` |
+| `POST /admin/collections/{collection_id}/edit` | `arena_admin_collection_update` | Same metadata form and 422 behavior, plus existing list-return fields | `admin_collections.py` |
+| `POST /admin/collections/{collection_id}/logo` | `arena_admin_collection_logo` | `collection_id=`; multipart `foto_cropada` or `remove_logo=1`; admin-only JSON result with revisioned `logo_url`; no description required | `collection_logos.py` |
 | `POST /admin/collections/{collection_id}/delete` | `arena_admin_collection_delete` | `collection_id=` | `admin_collections.py` |
 
 ## Arena Admin – Announcement Management Routes (`arena/routes/admin_announcements.py`)
@@ -409,21 +457,21 @@ GET routes: `arena/routes/admin_users.py` · POST routes: `arena/routes/admin_us
 
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
-| `GET /admin/problems` | `arena_admin_problem_list` | Query: `search`, `sort_by` (`relevance`, `number_asc`, `number_desc`, `title_asc`, `title_desc`, `rating_asc`, `rating_desc`), `owner_id`, `category_slugs`, `language`, `status` (`enabled`/`disabled`/`retired`, any other value means all statuses; the legacy `enabled=1|0` is still accepted), `editorial` (`none`/`never`/`always`/`after_ac`, any other value means all), `per_page`, `page`; omitted sort defaults to relevance while searching and number ascending otherwise | `admin_problems.py` |
+| `GET /admin/problems` | `arena_admin_problem_list` | Query: `search`, `sort_by` (`relevance`, `number_asc`, `number_desc`, `title_asc`, `title_desc`, `rating_asc`, `rating_desc`), `owner_id`, `category_slugs`, `language`, `status` (`enabled`/`disabled`/`retired`, any other value means all statuses; the legacy `enabled=1|0` is still accepted), `editorial` (`none`/`never`/`always`/`after_ac`, any other value means all), `judge_type` (`standard`/`interactive`/`checker`, any other value means all), `per_page`, `page`; omitted sort defaults to relevance while searching and number ascending otherwise | `admin_problems.py` |
 | `GET /admin/problems/new` | `arena_admin_problem_new_choose` | Optional query: list-return state | `admin_problem_new.py` |
 | `GET /admin/problems/new/{validator_type}` | `arena_admin_problem_new` | `validator_type=`; optional query: list-return state, `tab=` | `admin_problems.py` |
-| `POST /admin/problems/new/{validator_type}` | `arena_admin_problem_create` | `validator_type=`; form `active_tab`. Definition only; HTML 422 on invalid fields, otherwise redirects to judgment | `admin_problem_save.py` |
+| `POST /admin/problems/new/{validator_type}` | `arena_admin_problem_create` | `validator_type=`; form `active_tab`. Definition only; HTML 422 on invalid fields, otherwise redirects to judgment with the list-return state as its query | `admin_problem_save.py` |
 | `GET /admin/problems/{problem_id}/edit` | `arena_admin_problem_edit` | `problem_id=`, optional query: list-return state, `tab=`; renders draft-deletion blockers and the retirement confirmation | `admin_problems.py` Editorial pane offers link/image insertion; the document relaxes `img-src`. |
 | `POST /admin/problems/{problem_id}/edit` | `arena_admin_problem_update` | `problem_id=`; form `active_tab`, required `save_action` (`keep_editing`/`enable`/`disable`). Saves the definition and targets the publication state atomically; HTML 422 opens the first invalid field or reports a failed enablement gate | `admin_problem_save.py` |
-| `POST /admin/problems/{problem_id}/toggle-enabled` | `arena_admin_problem_toggle_enabled` | `problem_id=`, Query: `page`, `per_page`, `search`, `sort_by`, `owner_id`, `category_slugs`, `language`, `enabled`, `editorial` | `admin_problems.py` |
-| `POST /admin/problems/{problem_id}/set-enabled` | `arena_admin_problem_set_enabled` | `problem_id=`, Form: `save_action`, `next_url` | `admin_problems.py` |
+| `POST /admin/problems/{problem_id}/toggle-enabled` | `arena_admin_problem_toggle_enabled` | `problem_id=`, Query: `page`, `per_page`, `search`, `sort_by`, `owner_id`, `category_slugs`, `language`, `enabled`, `editorial`, `judge_type` | `admin_problems.py` |
+| `POST /admin/problems/{problem_id}/set-enabled` | `arena_admin_problem_set_enabled` | `problem_id=`, Form: `save_action`, `next_url`, optional `done_url` | `admin_problems.py` |
 | `POST /admin/problems/{problem_id}/delete` | `arena_admin_problem_delete` | `problem_id=`, Form: `password`, list-return state; dependency conflicts redirect to the blocker inventory | `admin_problems.py` |
 | `POST /admin/problems/{problem_id}/retire` | `arena_admin_problem_retire` | `problem_id=`; editor-owner/admin; submitted after the editor confirms retirement consequences | `admin_problem_lifecycle.py` |
 | `POST /admin/problems/{problem_id}/unretire` | `arena_admin_problem_unretire` | `problem_id=`; Arena admin only | `admin_problem_lifecycle.py` |
 | `GET /admin/problems/{problem_id}/purge` | `arena_admin_problem_purge_preview` | `problem_id=`; Arena admin only | `admin_problem_lifecycle.py` |
 | `POST /admin/problems/{problem_id}/purge` | `arena_admin_problem_purge` | `problem_id=`; form `password`, `confirmation_number`, `confirmation_token`, `reason`; Arena admin only | `admin_problem_lifecycle.py` Removes the problem's similarity pairs. |
 | `POST /admin/problems/{problem_id}/rejudge-all` | `arena_admin_problem_rejudge_all` | `problem_id=`, Form: `password`, optional safe local `next_url` | `admin_problems.py` |
-| `GET /admin/problems/suggestions` | `arena_admin_problem_suggestions` | Required query: `field` (`author`, `license`, or `source`), literal `q` (3–256 characters) whose whitespace-separated terms are matched independently as substrings, each needing three letters or digits (a shorter term is declined, not scanned for); admins see all problems, while editors see enabled problems plus their own disabled drafts | `admin_problem_api.py` |
+| `GET /admin/problems/suggestions` | `arena_admin_problem_suggestions` | Required query: `field` (`author`, `license`, or `source`), literal `q` (3–256 characters) whose whitespace-separated terms are matched independently as substrings; shorter-than-three-letter terms only narrow the longer ones, a query of short terms only is matched contiguously, and a query with fewer than three letters or digits in all is declined, not scanned for; admins see all problems, while editors see enabled problems plus their own disabled drafts | `admin_problem_api.py` |
 | `POST /admin/problems/detect-language` | `arena_admin_problem_detect_language` | JSON body: `statement`, `title` | `admin_problem_api.py` |
 
 ## Arena Admin – Problem Import/Export Routes (`arena/routes/admin_problem_io.py`)

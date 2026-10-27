@@ -23,11 +23,14 @@ from arena.database import get_db
 from arena.dependencies.admin import require_arena_admin
 from arena.models.arena_problems import ArenaCollection
 from arena.models.arena_users import ArenaUser
+from arena.routes.collection_form_view import collection_form_response
+from arena.routes.collection_logos import admin_router as logo_router
 from arena.services import admin_collection_service
 from arena.services.pagination_service import parse_page
 from shared.services.admin_audit import record_admin_action
 
 router = APIRouter(prefix="/admin", tags=["arena-admin"])
+router.include_router(logo_router)
 
 _ALLOWED_PER_PAGE = [10, 25, 50, 100]
 _DEFAULT_PER_PAGE = 25
@@ -131,22 +134,12 @@ async def admin_collection_list(
 async def admin_collection_new(
     request: Request,
     flash: FlashDep,
+    session: AsyncSession = Depends(get_db),
     admin: ArenaUser = Depends(require_arena_admin),
 ) -> Response:
     """Render the create-collection form."""
-    templates = request.app.state.arena_templates
-    return _html(
-        templates.TemplateResponse(
-            request,
-            "admin/collection_form.html",
-            {
-                "mode": "create",
-                "collection": None,
-                "form": {"name": "", "slug": ""},
-                "back_url": str(request.url_for("arena_admin_collection_list")),
-                "current_user": admin,
-            },
-        )
+    return await collection_form_response(
+        request, session, admin, back_url=str(request.url_for("arena_admin_collection_list"))
     )
 
 
@@ -156,16 +149,26 @@ async def admin_collection_create(
     flash: FlashDep,
     name: str = Form(""),
     slug: str = Form(""),
+    description: str = Form(""),
+    url: str = Form(""),
     admin: ArenaUser = Depends(require_arena_admin),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
     """Create an Arena collection from submitted form data."""
     list_url = str(request.url_for("arena_admin_collection_list"))
     try:
-        collection = await admin_collection_service.create_collection(session, name=name, slug=slug)
-    except ValueError as exc:
-        flash(str(exc), FlashCategory.DANGER)
-        return RedirectResponse(url=list_url, status_code=303)
+        collection = await admin_collection_service.create_collection(
+            session, name=name, slug=slug, description=description, url=url
+        )
+    except admin_collection_service.CollectionValidationError as exc:
+        return await collection_form_response(
+            request,
+            session,
+            admin,
+            form={"name": name, "slug": slug, "url": url, "description": description},
+            errors={exc.field: str(exc)},
+            back_url=list_url,
+        )
     await session.commit()
     flash(f"Collection {collection.name} created.", FlashCategory.SUCCESS)
     return RedirectResponse(
@@ -187,24 +190,15 @@ async def admin_collection_edit(
 ) -> Response:
     """Render the edit-collection form."""
     collection = await _get_collection_or_404(collection_id, session)
-    problem_count = await admin_collection_service.get_problem_count(session, collection.id)
-    templates = request.app.state.arena_templates
-    return _html(
-        templates.TemplateResponse(
-            request,
-            "admin/collection_form.html",
-            {
-                "mode": "edit",
-                "collection": collection,
-                "problem_count": problem_count,
-                "form": {"name": collection.name, "slug": collection.slug},
-                "back_url": _collection_list_url(request, page=page, per_page=per_page, search=search),
-                "page": page,
-                "per_page": per_page,
-                "search": search,
-                "current_user": admin,
-            },
-        )
+    return await collection_form_response(
+        request,
+        session,
+        admin,
+        collection=collection,
+        back_url=_collection_list_url(request, page=page, per_page=per_page, search=search),
+        page=page,
+        per_page=per_page,
+        search=search,
     )
 
 
@@ -215,6 +209,8 @@ async def admin_collection_update(
     flash: FlashDep,
     name: str = Form(""),
     slug: str = Form(""),
+    description: str = Form(""),
+    url: str = Form(""),
     page: str = Form("1"),
     per_page: str = Form("25"),
     search: str = Form(""),
@@ -225,10 +221,22 @@ async def admin_collection_update(
     collection = await _get_collection_or_404(collection_id, session)
     list_url = _collection_list_url(request, page=page, per_page=per_page, search=search)
     try:
-        await admin_collection_service.update_collection(session, collection, name=name, slug=slug)
-    except ValueError as exc:
-        flash(str(exc), FlashCategory.DANGER)
-        return RedirectResponse(url=list_url, status_code=303)
+        await admin_collection_service.update_collection(
+            session, collection, name=name, slug=slug, description=description, url=url
+        )
+    except admin_collection_service.CollectionValidationError as exc:
+        return await collection_form_response(
+            request,
+            session,
+            admin,
+            collection=collection,
+            form={"name": name, "slug": slug, "url": url, "description": description},
+            errors={exc.field: str(exc)},
+            back_url=list_url,
+            page=page,
+            per_page=per_page,
+            search=search,
+        )
     await session.commit()
     flash(f"Collection {collection.name} updated.", FlashCategory.SUCCESS)
     return RedirectResponse(

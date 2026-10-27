@@ -10,6 +10,12 @@
 {% block title_suffix %}— {{ 'New Collection' if mode == 'create' else 'Edit Collection' }}{% endblock %}
 {% block nav_admin_dashboard %}active{% endblock %}
 {% block nav_admin_collections %}active{% endblock %}
+{% block extra_head %}
+    {% for asset in ['cropper.min.css', 'easymde.min.css', 'fontawesome-all.min.css', 'katex.min.css'] %}
+        <link rel="stylesheet"
+              href="{{ request.url_for('static_vendor', path=asset) }}">
+    {% endfor %}
+{% endblock %}
 {% block content %}
     <div class="container-fluid px-3 py-3">
         <div class="arena-card mb-3">
@@ -36,9 +42,36 @@
                     </button>
                 {% endif %}
             </div>
+            {% if mode == 'edit' %}
+                {% set collection_logo_url = (request.url_for('arena_collection_logo', collection_id=collection.id) ~ '?v=' ~ collection.updated_at.isoformat()) if collection.has_logo else '' %}
+                <div class="d-flex align-items-center gap-3 mb-4">
+                    {% if collection.has_logo %}
+                        <img src="{{ collection_logo_url }}"
+                             alt="Collection logo"
+                             width="64"
+                             height="64"
+                             class="rounded object-fit-contain"
+                             data-identity-logo-thumb="{{ collection.id }}">
+                    {% else %}
+                        <span data-identity-logo-thumb="{{ collection.id }}" class="d-none"></span>
+                    {% endif %}
+                    <button type="button"
+                            class="btn btn-outline-secondary btn-sm"
+                            data-identity-logo-button
+                            data-identity-id="{{ collection.id }}"
+                            data-identity-name="{{ collection.name }}"
+                            data-logo-url="{{ collection_logo_url }}"
+                            data-save-url="{{ request.url_for('arena_admin_collection_logo', collection_id=collection.id) }}">
+                        {{ render_icon(icon="add_photo_alternate") }} Manage logo
+                    </button>
+                    <span class="form-text">Logo changes save separately. Square crop preview is shown before saving.</span>
+                </div>
+            {% endif %}
             <form method="post"
                   action="{{ request.url_for("arena_admin_collection_create") if mode == 'create' else request.url_for('arena_admin_collection_update', collection_id=collection.id) }}"
-                  data-taxonomy-form>
+                  data-taxonomy-form
+                  id="collection-form">
+                <input type="hidden" name="search" value="{{ search }}">
                 {% if mode == 'edit' %}
                     <input type="hidden" name="page" value="{{ page }}">
                     <input type="hidden" name="per_page" value="{{ per_page }}">
@@ -49,23 +82,67 @@
                         <input type="text"
                                class="form-control"
                                id="collection_name"
+                               {% if errors.name %}aria-invalid="true" aria-describedby="collection-name-error"{% endif %}
                                data-taxonomy-name-input
                                name="name"
                                value="{{ form.name }}"
                                maxlength="128"
                                required>
+                        {% if errors.name %}
+                            <div class="invalid-feedback d-block" id="collection-name-error">{{ errors.name }}</div>
+                        {% endif %}
                     </div>
                     <div class="col-12 col-md-6">
                         <label class="form-label" for="collection_slug">Slug</label>
                         <input type="text"
                                class="form-control"
                                id="collection_slug"
+                               {% if errors.slug %}aria-invalid="true" aria-describedby="collection-slug-error"{% endif %}
                                data-taxonomy-slug-input
                                name="slug"
                                value="{{ form.slug }}"
                                maxlength="128"
                                pattern="[a-z0-9]+(-[a-z0-9]+)*"
                                required>
+                        {% if errors.slug %}
+                            <div class="invalid-feedback d-block" id="collection-slug-error">{{ errors.slug }}</div>
+                        {% endif %}
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label" for="collection_url">Reference website (optional)</label>
+                        <input type="url"
+                               class="form-control"
+                               id="collection_url"
+                               name="url"
+                               value="{{ form.url }}"
+                               maxlength="500"
+                               placeholder="https://…"
+                               {% if errors.url %}aria-invalid="true" aria-describedby="collection-url-error"{% endif %}>
+                        {% if errors.url %}<div class="invalid-feedback d-block" id="collection-url-error">{{ errors.url }}</div>{% endif %}
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label" for="collection-description-editor">Description (Markdown)</label>
+                        <textarea class="form-control"
+                                  id="collection-description-editor"
+                                  name="description"
+                                  rows="8"
+                                  data-maxlength-codepoints="20000"
+                                  required
+                                  aria-required="true"
+                                  {% if errors.description %}aria-invalid="true" aria-describedby="collection-description-error"{% endif %}>{{ form.description | e }}</textarea>
+                        {% if errors.description %}
+                            <div class="invalid-feedback d-block"
+                                 id="collection-description-error"
+                                 data-client-revalidatable="{{ 'true' if description_error_revalidatable else 'false' }}">
+                                {{ errors.description }}
+                            </div>
+                        {% endif %}
+                        <div id="collection-description-client-error"
+                             class="invalid-feedback"
+                             role="alert"></div>
+                        <p class="form-text">
+                            Required, up to 20,000 characters. Links and external HTTP(S) images are supported; HTML is not.
+                        </p>
                     </div>
                     {% if mode == 'edit' %}
                         <div class="col-12 d-flex align-items-end">
@@ -120,8 +197,19 @@
             </div>
         </div>
     {% endif %}
+    {% if mode == 'edit' %}
+        {% with logo_title="Collection logo" %}
+            {% include "_identity_logo_modal.html" %}
+        {% endwith %}
+    {% endif %}
 {% endblock %}
 {% block extra_script %}
+    {% for asset in ['marked.min.js', 'purify.min.js', 'katex.min.js', 'auto-render.min.js', 'mermaid.tiny.min.js', 'easymde.min.js', 'cropper.min.js'] %}
+        <script src="{{ request.url_for('static_vendor', path=asset) }}"></script>
+    {% endfor %}
+    <script src="{{ request.url_for('static_shared_js', path='problem-statement-editor-core.js') }}?v={{ app_version }}"></script>
+    <script src="{{ request.url_for('arena_static_js', path='collection-form.js') }}?v={{ app_version }}"></script>
+    <script src="{{ request.url_for('arena_static_js', path='identity-logo.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('static_shared_js', path='slugify.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('arena_static_js', path='taxonomy-slug.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('arena_static_js', path='admin-taxonomy-form.js') }}?v={{ app_version }}"></script>

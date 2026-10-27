@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -66,32 +67,46 @@ def read_pages(path: Path) -> dict[str, Any]:
 def evaluate(folded: dict[str, Any], outcome: str) -> dict[str, Any]:
     """Total the child's per-page verdicts.
 
-    A page's verdict is its prepared plan's gate; a page without one fails. The
-    run is complete only if the child ended ``ok`` with no error record and every
-    page, in order, was explained; it passes only if it is complete and no page
-    failed.
+    A page's verdict is its prepared gate, which the child gives only to a page
+    captured completely with every read unit passing; a page without one fails.
+    The run is complete only if the child ended ``ok`` with no error record and
+    every page, in order, was explained; it passes only if it is complete and no
+    page failed.
 
     Args:
         folded: The child's stream, from :func:`read_pages`.
         outcome: The supervised child's outcome (``ok``, ``error``, ``timeout``...).
     """
     pages = []
+    keys = ("index", "first_user", "last_user", "users", "page_rows", "records", "capture", "units")
     for page in folded["pages"]:
         prepared = page.get("prepared") or {}
         verdict = prepared.get("gate") or "fail"
-        record = {key: page.get(key) for key in ("index", "first_user", "last_user", "users", "page_rows")}
+        record = {key: page.get(key) for key in keys}
         pages.append(record | {"gate": verdict, "prepared": prepared, "literal": page.get("literal")})
     expected = (folded["meta"] or {}).get("pages")
     explained = [p["index"] for p in pages] == list(range(len(pages))) and expected == len(pages)
     complete = outcome == "ok" and folded["error"] is None and folded["done"] and explained
     failing = [page["index"] for page in pages if page["gate"] != "pass"]
+    units = [unit for page in pages for unit in page["units"] or ()]
+    statements: dict[str, Counter[str]] = {}
+    for unit in units:
+        statements.setdefault(unit["prepared"]["statement"], Counter())[unit["prepared"]["regime"]] += 1
+    regimes = {str(unit["prepared"]["regime"]) for unit in units} or {
+        str((page["prepared"] or {}).get("regime")) for page in pages
+    }
     return {
         "complete": complete,
         "partial": not complete,
         "pages_expected": expected,
         "pages_explained": len(pages),
         "pages_failing": failing,
-        "regimes": sorted({str((page["prepared"] or {}).get("regime")) for page in pages}),
+        "pages_refused": [page["index"] for page in pages if (page["capture"] or {}).get("status") != "complete"],
+        "units": dict(Counter(unit["kind"] for unit in units)),
+        "units_failing": sum(unit["prepared"]["gate"] != "pass" for unit in units),
+        "statements": {name: dict(counts) for name, counts in sorted(statements.items())},
+        "metadata_batches": sum((page["capture"] or {}).get("metadata_batches", 0) for page in pages),
+        "regimes": sorted(regimes),
         "gate": "pass" if complete and not failing else "fail",
         "rounding_allowance_per_loop": ROUNDING,
         "pages": pages,

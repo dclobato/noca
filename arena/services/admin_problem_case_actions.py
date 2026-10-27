@@ -14,12 +14,14 @@ this replaces committed their rows first and wrote the files afterwards.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_problems import ArenaProblem
 from arena.services.admin_problem_tc_pending import apply_materialized_cases, load_current_cases
+from arena.services.problem_auto_disable import disable_if_unjudgeable
 from arena.services.problem_output_limit_advisory import assess_problem_output_limits
 from shared.enumerations import ProblemValidatorType
 from shared.services.judgment_case_action import stage_case_action
@@ -33,14 +35,30 @@ class ProblemVanished(RuntimeError):
     """The problem was deleted between loading it and locking its row."""
 
 
+@dataclass(frozen=True, slots=True)
+class CaseActionOutcome:
+    """What a committed test-case action left behind for the author to hear about.
+
+    Attributes:
+        advisories: Output-limit advisories for the committed final case set.
+        disabled_reason: Why the action disabled an enabled problem, or ``None``.
+    """
+
+    advisories: tuple[OutputLimitAdvisory, ...]
+    disabled_reason: str | None = None
+
+
 async def apply_case_action(
     session: AsyncSession,
     problem: ArenaProblem,
     ops: PendingTestCaseOps,
     *,
     testcase_dir: Path,
-) -> tuple[OutputLimitAdvisory, ...]:
+) -> CaseActionOutcome:
     """Apply one test-case action to rows and files in a single transaction.
+
+    An enabled problem the action leaves unjudgeable is disabled in the same
+    transaction, so it never stays published without usable judgment data.
 
     The cases are read *after* the row lock, never before: planning against a
     snapshot taken earlier is how two concurrent actions come to stage
@@ -53,7 +71,8 @@ async def apply_case_action(
         testcase_dir: The Arena test-case root.
 
     Returns:
-        tuple[OutputLimitAdvisory, ...]: Advisories for the committed final case set.
+        CaseActionOutcome: Advisories for the committed final case set, and why
+        the problem was disabled if it was.
 
     Raises:
         ProblemVanished: If the row disappeared before the lock was taken.
@@ -80,6 +99,7 @@ async def apply_case_action(
             problem,
             output_sizes=[case.output_size_bytes for case in materialized],
         )
+        disabled_reason = await disable_if_unjudgeable(session, problem)
     except BaseException:
         # `BaseException`, not `Exception`: AnyIO cancellation is a `BaseException`,
         # and a cancelled request that skipped this would leave a complete staging
@@ -87,4 +107,4 @@ async def apply_case_action(
         await abandon_swap(session, swap)
         raise
     await commit_with_edit_swap(session, swap)
-    return advisories
+    return CaseActionOutcome(advisories=advisories, disabled_reason=disabled_reason)

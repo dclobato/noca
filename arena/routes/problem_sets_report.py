@@ -50,6 +50,7 @@ from arena.services.problem_set_report_print_service import (
 from arena.services.user_timezone_service import format_user_datetime
 from shared.db_schema.arena import arena_users
 from shared.enumerations import VERDICT_BADGE_CLASSES
+from shared.pdf_errors import PdfUnavailableError
 from shared.services.render_spool import RenderSpool
 
 logger = logging.getLogger(__name__)
@@ -181,7 +182,7 @@ async def class_problem_set_report_print(
     except ArenaProblemSetPermissionError as exc:
         raise HTTPException(status_code=403, detail="Forbidden") from exc
     if settings.SPOOL_DIR is None:
-        raise HTTPException(status_code=503, detail="PDF rendering is not configured.")
+        raise PdfUnavailableError(detail="PDF rendering is not configured.")
 
     spec = build_report_print_spec(
         report_data,
@@ -201,12 +202,11 @@ async def class_problem_set_report_print(
         )
     except ProblemSetReportPrintError as exc:
         logger.warning("Arena problem set report PDF unavailable: %s", exc)
-        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "5"}) from exc
+        raise PdfUnavailableError(detail=str(exc), headers={"Retry-After": "5"}) from exc
     except OSError:
         # A missing or unwritable spool mount lands here; the viewer only sees a generic 503.
         logger.exception("Arena problem set report PDF failed on the spool (NOCA_SPOOL_DIR=%s)", settings.SPOOL_DIR)
-        raise HTTPException(
-            status_code=503,
+        raise PdfUnavailableError(
             detail="The problem set report PDF is temporarily unavailable.",
             headers={"Retry-After": "5"},
         ) from None

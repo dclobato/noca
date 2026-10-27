@@ -475,8 +475,8 @@ async def test_problem_list_uses_page_scoped_enrichment_queries(
     )
 
     # Five: count, page, then one bounded IN-query per enrichment (categories,
-    # collections, test-case counts). The interactive marker adds none of its
-    # own -- it comes from the page query's validator_type column.
+    # collections, test-case counts). The interactive marker and the cached
+    # favorite count add none of their own -- both come from the page query.
     assert len(sql_statements) == 5
     count_sql, page_sql, category_sql, collection_sql, test_case_sql = [
         statement.lower() for statement in sql_statements
@@ -496,6 +496,8 @@ async def test_problem_list_uses_page_scoped_enrichment_queries(
     # Page-scoped, not one query per row: the collection lookup must batch too.
     assert " in (" in collection_sql
     assert " in (" in test_case_sql
+    assert "favorite_users" in page_sql
+    assert "arena_problem_favorites" not in count_sql
 
     item = pagination.items[0]
     assert item.difficulty.value is None

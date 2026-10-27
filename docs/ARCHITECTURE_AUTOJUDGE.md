@@ -24,6 +24,33 @@ reconciliation of non-terminal jobs missing from the queue (recovering jobs lost
 between a producer's DB commit and its follow-up enqueue), zombie container
 cleanup, and worker heartbeat health monitoring.
 
+Submissions and solution tests renew their inflight timestamp and lock before
+every case attempt, in both judge modes, through one attempt-token-fenced Lua
+operation (`refresh_job_progress`). The reaper therefore measures inactivity
+for these executions, rather than the total duration of the test suite.
+Renewal stops with execution progress; a process heartbeat cannot keep an
+abandoned evaluation alive. Profiling and validator-candidate jobs retain their
+dispatch-based recovery deadline. The standard judge renews from
+`autojudge/standard_case_attempts.py`, the case step shared by the Contest,
+Arena, and solution-test loops, which also owns the single retry after a
+recoverable sandbox failure and the container swap it needs. See the
+[recovery boundary](../autojudge/docs/AUTOJUDGE_INFRA.md#recovery-boundary-reconciler-vs-reaper)
+for configuration and ownership details.
+
+Every submission and solution-test dispatch also keeps a diagnostics history in
+two shared tables. Right after a pipeline claims its owner,
+`autojudge/db/_judge_diagnostics.py` opens one `judge_dispatches` row under a
+row lock on the attempt's claim, with the judge mode taken from the problem's
+`validator_type`; `dispatch_job` closes it by attempt token after the job's
+terminal write. Case rows go to `judge_case_attempts`, inside the transaction
+that records each case result, or alone and claim-fenced when a case has no
+result row. The interactive bridge supplies traffic counters and phase timings
+from `autojudge/interactive_metrics.py`; the standard judge supplies the real
+repetition count. The reaper stamps `requeued_at` on the job hash, and
+`dispatch_job` reads it once to record the dispatch's queue time. See the
+[judge diagnostics history](JUDGE_DIAGNOSTICS.md) for each measure and its
+retention.
+
 Arena infrastructure failures do not become contestant verdicts. Compilation,
 Docker, pool, database, and unexpected worker failures abort the current attempt
 while its queue ownership remains available to the stale-job reaper. The Arena

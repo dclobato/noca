@@ -20,6 +20,8 @@ from arena.services.pagination_service import Pagination, clamp_page
 from arena.services.submission_list_service import build_arena_submission_query
 from shared.enumerations import JudgmentStatus
 from shared.queue_schema import ArenaSubmissionJob
+from shared.services.judge_diagnostics_model import NOT_AVAILABLE_REQUEUES, ReaperRequeueSummary
+from shared.services.judge_diagnostics_view import load_reaper_requeue_counts
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,8 @@ class AdminSubmissionListRow:
         has_ai_review: ``True`` when a completed AI review row exists.
         avatar_revision: Cache-busting revision of the user's effective avatar,
             appended as ``?v=`` to the avatar URL so a list page hits the browser cache.
+        judgment_id: The active judgment's id, or ``None`` when the submission has none.
+        reaper_requeues: Reaper requeue count of the active judgment (#348).
     """
 
     submission_id: str
@@ -56,6 +60,8 @@ class AdminSubmissionListRow:
     submit_to_ai: bool
     has_ai_review: bool
     avatar_revision: int
+    judgment_id: str | None = None
+    reaper_requeues: ReaperRequeueSummary = NOT_AVAILABLE_REQUEUES
 
 
 _ALLOWED_PER_PAGE: set[int] = {10, 25, 50, 100, 500}
@@ -80,7 +86,9 @@ async def list_submissions_paginated(
     """Return a paginated list of all Arena submissions with optional filters.
 
     Delegates to ``build_arena_submission_query`` with ``include_user=True`` so
-    user columns appear at indices 14 (nome) and 15 (user id).
+    user columns appear at indices 14 (nome) and 15 (user id), and with
+    ``include_judgment_id=True`` so one aggregate query loads the page's reaper
+    requeue counts (#348).
 
     Args:
         session: Active async database session.
@@ -111,6 +119,7 @@ async def list_submissions_paginated(
         date_to_utc=date_to_utc,
         sort_dir=sort_dir,
         include_user=True,
+        include_judgment_id=True,
     )
 
     count_stmt = select(func.count()).select_from(base.order_by(None).subquery())
@@ -118,6 +127,11 @@ async def list_submissions_paginated(
 
     effective_page = clamp_page(page, total=total, per_page=per_page)
     rows = (await session.execute(base.limit(per_page).offset((effective_page - 1) * per_page))).all()
+    requeues = await load_reaper_requeue_counts(
+        session,
+        domain="arena",
+        judgments={row.active_judgment_id: row[9] for row in rows if row.active_judgment_id is not None},
+    )
 
     items = [
         AdminSubmissionListRow(
@@ -134,6 +148,10 @@ async def list_submissions_paginated(
             submit_to_ai=row[11],
             has_ai_review=row[12] is not None,
             avatar_revision=row[16],
+            judgment_id=row.active_judgment_id,
+            reaper_requeues=requeues.get(row.active_judgment_id, NOT_AVAILABLE_REQUEUES)
+            if row.active_judgment_id is not None
+            else NOT_AVAILABLE_REQUEUES,
         )
         for row in rows
     ]

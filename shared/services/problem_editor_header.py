@@ -102,6 +102,9 @@ class ProblemEditorHeaderView:
         state_form_url: Post target for the form the header renders itself. Empty
             when the actions submit a form the page already owns.
         state_form_return_url: Safe local path that form returns to.
+        state_form_done_url: Safe local path a *successful* state change leaves
+            for, or empty to return to ``state_form_return_url`` either way. A
+            refused change still returns there, where it can be fixed.
         back_url: Where Back goes, or empty to omit it.
         back_label: What Back reads.
         links: Trailing group -- the other door, module extras, downloads.
@@ -117,6 +120,7 @@ class ProblemEditorHeaderView:
     actions: tuple[EditorAction, ...] = ()
     state_form_url: str = ""
     state_form_return_url: str = ""
+    state_form_done_url: str = ""
     back_url: str = ""
     back_label: str = "Back"
     links: tuple[EditorLink, ...] = ()

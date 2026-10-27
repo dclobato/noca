@@ -20,7 +20,7 @@
  * Drafts are keyed `noca:form-draft:{owner}:{KEY}` and are only ever offered to
  * the account that wrote them. Nothing is cleared on the browser's submit
  * event -- that is exactly the Save that then bounces -- so only the server's
- * confirmation, an explicit Discard, or a logout removes a draft.
+ * confirmation, an explicit Discard, a logout, or age removes a draft.
  */
 (function () {
   'use strict';
@@ -28,6 +28,9 @@
   var KEY_PREFIX = 'noca:form-draft:';
   var DEBOUNCE_MS = 1000;
   var BYPASS_RESET_MS = 5000;
+  // A draft nobody came back to within two weeks -- an abandoned edit, a
+  // problem since deleted -- is no longer a recovery anyone is waiting for.
+  var MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
   var COLLECT_EVENT = 'noca:form-draft-collect';
   var RESTORED_EVENT = 'noca:form-draft-restored';
 
@@ -59,6 +62,16 @@
     var mine = KEY_PREFIX + owner + ':';
     draftKeys().forEach(function (key) {
       if (key.indexOf(mine) !== 0) storageRemove(key);
+    });
+  }
+
+  // A draft whose age cannot be read is left alone: it may be recent, and its
+  // own form drops it on load if it is malformed.
+  function purgeExpired(now) {
+    draftKeys().forEach(function (key) {
+      var savedAt;
+      try { savedAt = Date.parse(JSON.parse(storageGet(key)).savedAt); } catch (_error) { return; }
+      if (!isNaN(savedAt) && now - savedAt > MAX_AGE_MS) storageRemove(key);
     });
   }
 
@@ -348,6 +361,7 @@
     var ownerEl = document.querySelector('[data-noca-draft-owner]');
     var owner = ownerEl ? ownerEl.getAttribute('data-noca-draft-owner') : '';
     var confirmedEl = document.querySelector('[data-noca-draft-confirmed]');
+    purgeExpired(Date.now());
     if (owner) {
       purgeOtherOwners(owner);
       if (confirmedEl) {
@@ -364,6 +378,7 @@
 
   window.NocaFormDraft = Object.freeze({
     KEY_PREFIX: KEY_PREFIX,
+    MAX_AGE_MS: MAX_AGE_MS,
     serialize: serialize,
     clearAll: clearAll,
     storageKey: storageKey

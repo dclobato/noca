@@ -156,7 +156,10 @@ PER_ROW_HELPERS = frozenset({"as_utc", "timezone_name", "timezone_name_for_count
 # population statement; the pages come after it returns, so its time is the
 # staging phase and the rest of ``reconcile_full_pass`` is the page phase. A tree
 # without the function (the #321 reference ``4d31f19a``) is simply not marked.
-PHASE_MARKERS: tuple[tuple[str, str], ...] = (("shared.services.arena_badge_population", "build_pass_population"),)
+PHASE_MARKERS: tuple[tuple[str, str], ...] = (
+    ("shared.services.arena_badge_population", "build_pass_population"),
+    ("shared.services.arena_badge_read_ranges", "stage_read_ranges"),
+)
 
 
 def _is_stage(name: str, function: Callable[..., Any]) -> bool:
@@ -249,6 +252,7 @@ class SqlStats:
     failures: list[dict[str, Any]] = field(default_factory=list)
     by_fingerprint: dict[str, dict[str, Any]] = field(default_factory=dict)
     on_failure: Callable[[dict[str, Any]], None] | None = None
+    on_statement: Callable[[int], None] | None = None  # the largest parameter count of each statement
     first_statement_at: float | None = None
 
     def attach(self, sync_engine: Any) -> None:
@@ -301,6 +305,8 @@ class SqlStats:
             entry["max_seconds"] = elapsed
             if self.capture:
                 entry["capture"] = {"sql": statement, "params": _jsonable(list(parameters or ()))}
+        if self.on_statement is not None:
+            self.on_statement(largest)
         if largest > self.max_params:
             self.max_params = largest
             self.max_params_at = {"fingerprint": key, "stage": stage}

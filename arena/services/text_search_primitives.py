@@ -28,9 +28,9 @@ LIKE_ESCAPE = "\\"
 # Per-term substring matching is one ILIKE per term, so an unbounded term count
 # would let a single query build an unbounded predicate.
 MAX_SUBSTRING_TERMS = 8
-# pg_trgm needs three consecutive word characters to extract a trigram from an
-# unanchored ``%pattern%``, so a shorter term can only be answered by reading
-# every row.
+# pg_trgm needs three word characters to extract a trigram from an unanchored
+# ``%pattern%``, so a shorter term alone could only be answered by reading
+# every row; it is only ever applied on top of an index-served condition.
 MIN_TRIGRAM_TERM_LENGTH = 3
 
 # These tokens have PostgreSQL websearch semantics even when they occur in
@@ -114,21 +114,53 @@ def term_has_indexable_trigram(term: str) -> bool:
     return word_characters >= MIN_TRIGRAM_TERM_LENGTH
 
 
-def query_is_trigram_searchable(query: str) -> bool:
-    """Return whether every term of a query can be answered from a trigram index.
-
-    Every term must qualify, not merely one: the terms are AND-ed, so a term that
-    cannot be index-matched would have to be evaluated by reading the rows the
-    other terms selected.
+def split_terms_by_indexability(query: str) -> tuple[list[str], list[str]]:
+    """Split a query's substring terms into index-served and short ones.
 
     Args:
         query: Raw user-supplied search text.
 
     Returns:
-        True when the query has at least one term and all of them qualify.
+        ``(indexable, short)``: the terms that carry a trigram, and the rest,
+        each in the order typed.
     """
-    terms = substring_terms(query)
-    return bool(terms) and all(term_has_indexable_trigram(term) for term in terms)
+    indexable: list[str] = []
+    short: list[str] = []
+    for term in substring_terms(query):
+        (indexable if term_has_indexable_trigram(term) else short).append(term)
+    return indexable, short
+
+
+def contiguous_query(query: str) -> str:
+    """Return the query's terms rejoined by single spaces, for whole-text matching.
+
+    Args:
+        query: Raw user-supplied search text.
+
+    Returns:
+        The terms ``substring_terms`` keeps, joined by one space each.
+    """
+    return " ".join(substring_terms(query))
+
+
+def query_is_trigram_searchable(query: str) -> bool:
+    """Return whether a query can be answered from a trigram index.
+
+    Short terms do not have to qualify on their own: they are checked only
+    against the rows an index-served condition already selected, never by
+    reading the table. So a query qualifies when at least one term carries a
+    trigram (``"Maratona de"``), or, failing that, when the whole text matched
+    contiguously does (``"CC BY-"``, whose terms are two word characters each).
+    A term with a trigram gives the contiguous query one too, so the contiguous
+    test alone decides both cases.
+
+    Args:
+        query: Raw user-supplied search text.
+
+    Returns:
+        True when the contiguous query carries a trigram.
+    """
+    return term_has_indexable_trigram(contiguous_query(query))
 
 
 def uses_websearch_syntax(query: str) -> bool:

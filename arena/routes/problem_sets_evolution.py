@@ -42,6 +42,7 @@ from arena.services.submission_evolution_print_service import (
 from arena.services.user_timezone_service import format_user_datetime
 from shared.db_schema.arena import arena_users
 from shared.enumerations import VERDICT_BADGE_CLASSES
+from shared.pdf_errors import PdfUnavailableError
 from shared.services.render_spool import RenderSpool
 
 logger = logging.getLogger(__name__)
@@ -239,7 +240,7 @@ async def class_problem_set_report_student_evolution_print(
         return loaded
     viewer, class_detail, student_name, evolution = loaded
     if settings.SPOOL_DIR is None:
-        raise HTTPException(status_code=503, detail="PDF rendering is not configured.")
+        raise PdfUnavailableError(detail="PDF rendering is not configured.")
 
     spec = build_evolution_print_spec(
         evolution,
@@ -260,12 +261,11 @@ async def class_problem_set_report_student_evolution_print(
         )
     except EvolutionPrintError as exc:
         logger.warning("Arena solution evolution PDF unavailable: %s", exc)
-        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "5"}) from exc
+        raise PdfUnavailableError(detail=str(exc), headers={"Retry-After": "5"}) from exc
     except OSError:
         # A missing or unwritable spool mount lands here; the viewer only sees a generic 503.
         logger.exception("Arena solution evolution PDF failed on the spool (NOCA_SPOOL_DIR=%s)", settings.SPOOL_DIR)
-        raise HTTPException(
-            status_code=503,
+        raise PdfUnavailableError(
             detail="The solution evolution PDF is temporarily unavailable.",
             headers={"Retry-After": "5"},
         ) from None

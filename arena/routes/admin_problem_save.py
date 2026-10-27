@@ -13,6 +13,8 @@ judgment-data pages and never ride this form's Save.
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi_flash import FlashCategory, FlashDep
@@ -146,6 +148,7 @@ async def admin_problem_create(
     return_language: str = Form(""),
     return_status: str = Form(""),
     return_editorial: str = Form(""),
+    return_judge_type: str = Form(""),
     image: UploadFile = File(None),
     image_caption: str = Form(""),
     notes: str = Form(""),
@@ -181,6 +184,7 @@ async def admin_problem_create(
         language=return_language,
         status=return_status,
         editorial=return_editorial,
+        judge_type=return_judge_type,
     )
     state = return_state(
         page=return_page,
@@ -193,6 +197,7 @@ async def admin_problem_create(
         language=return_language,
         status=return_status,
         editorial=return_editorial,
+        judge_type=return_judge_type,
     )
     form = form_fields(
         title=title,
@@ -355,9 +360,14 @@ async def admin_problem_create(
     if safe_next:
         return RedirectResponse(url=safe_next, status_code=303)
     # An interactive problem cannot be judged at all until a validator compiles, so
-    # creation lands on that page; everything else starts at its test cases.
+    # creation lands on that page; everything else starts at its test cases. The
+    # form posts to a bare URL, so the list-return state rides in the body and must
+    # be rebuilt into the query the judgment pages carry forward.
+    # ``back_url`` is the list URL here (a ``next`` returned above) and keeps only
+    # non-default state, so a plain create still lands on a clean URL.
+    list_query = urlsplit(back_url).query
     return RedirectResponse(
-        url=judgment_page_url(request, problem.id, "validator" if interactive else "test-cases"),
+        url=judgment_page_url(request, problem.id, "validator" if interactive else "test-cases", query=list_query),
         status_code=303,
     )
 
@@ -391,6 +401,7 @@ async def admin_problem_update(
     return_language: str = Form(""),
     return_status: str = Form(""),
     return_editorial: str = Form(""),
+    return_judge_type: str = Form(""),
     next_url: str = Form(""),
     clear_image: bool = Form(False),
     image: UploadFile = File(None),
@@ -419,7 +430,7 @@ async def admin_problem_update(
     if not await lock_problem_row(session, "arena", problem.id):
         raise HTTPException(status_code=404, detail="Problem not found")
     safe_next = safe_next_path(next_url)
-    back_url = problem_list_url(
+    back_url = safe_next or problem_list_url(
         request,
         page=return_page,
         per_page=return_per_page,
@@ -431,6 +442,7 @@ async def admin_problem_update(
         language=return_language,
         status=return_status,
         editorial=return_editorial,
+        judge_type=return_judge_type,
         anchor=problem.id,
     )
     state = return_state(
@@ -444,6 +456,7 @@ async def admin_problem_update(
         language=return_language,
         status=return_status,
         editorial=return_editorial,
+        judge_type=return_judge_type,
     )
     form = form_fields(
         title=title,
@@ -656,6 +669,7 @@ async def admin_problem_update(
             language=return_language,
             status=return_status,
             editorial=return_editorial,
+            judge_type=return_judge_type,
             next_url=safe_next,
         )
         flash(f"Problem #{problem.arena_number} saved.", FlashCategory.SUCCESS)

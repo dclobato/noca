@@ -237,7 +237,10 @@ async def get_active_contests_grouped(session: AsyncSession) -> ContestDashboard
             (contest for contest in contests if contest.is_running),
             key=lambda contest: (contest.remaining_time_seconds, contest.end_time, contest.login_slug),
         ),
-        upcoming_contests=[contest for contest in contests if contest.upcoming],
+        upcoming_contests=sorted(
+            (contest for contest in contests if contest.upcoming),
+            key=lambda contest: (contest.start_time, contest.login_slug),
+        ),
     )
 
 

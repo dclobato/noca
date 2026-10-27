@@ -63,7 +63,7 @@ BadgeAwards = dict[tuple[str, ArenaBadge], str]
 # build one statement with tens of thousands of bind parameters.
 _CHUNK = 1000
 
-__all__ = ["BadgeAwards", "BadgeWriteCounts", "apply_badge_awards"]
+__all__ = ["BadgeAwards", "BadgeWriteCounts", "add_counts", "apply_badge_awards"]
 
 
 @dataclass(frozen=True)
@@ -74,11 +74,24 @@ class BadgeWriteCounts:
         inserted: Badge rows newly written.
         reanchored: Surviving rows whose awarding submission changed.
         revoked: Rows deleted because nothing earns them any more.
+        notified: Users sent a ``BADGE_AWARDED`` notification, one per user with
+            an inserted row.
     """
 
     inserted: int = 0
     reanchored: int = 0
     revoked: int = 0
+    notified: int = 0
+
+
+def add_counts(left: BadgeWriteCounts, right: BadgeWriteCounts) -> BadgeWriteCounts:
+    """Return the field-wise sum of two write counts."""
+    return BadgeWriteCounts(
+        inserted=left.inserted + right.inserted,
+        reanchored=left.reanchored + right.reanchored,
+        revoked=left.revoked + right.revoked,
+        notified=left.notified + right.notified,
+    )
 
 
 def _dialect_name(session: AsyncSession) -> str:
@@ -143,28 +156,29 @@ async def apply_badge_awards(
             ``desired`` must belong to the scope.
 
     Returns:
-        Counts of the rows inserted, re-anchored and revoked.
+        Counts of the rows inserted, re-anchored and revoked, and of the users notified.
 
     Raises:
         ValueError: When ``desired`` names a user outside ``scope_user_ids``.
     """
     if not full_reconcile:
         current = await load_current_badges(session, {user_id for user_id, _ in desired})
-        return BadgeWriteCounts(inserted=await _insert_missing(session, desired, current))
+        inserted, notified = await _insert_missing(session, desired, current)
+        return BadgeWriteCounts(inserted=inserted, notified=notified)
     if scope_user_ids is not None:
         scope = set(scope_user_ids)
         outside = {user_id for user_id, _ in desired} - scope
         if outside:
             raise ValueError(f"desired names {len(outside)} user(s) outside the scope")
     current = await load_current_badges(session, scope_user_ids)
-    inserted = await _insert_missing(session, desired, current)
+    inserted, notified = await _insert_missing(session, desired, current)
     reanchored = await _reanchor(session, desired, current)
     revoked = await _revoke(session, desired, current)
-    return BadgeWriteCounts(inserted=inserted, reanchored=reanchored, revoked=revoked)
+    return BadgeWriteCounts(inserted=inserted, reanchored=reanchored, revoked=revoked, notified=notified)
 
 
-async def _insert_missing(session: AsyncSession, desired: BadgeAwards, current: BadgeAwards) -> int:
-    """Insert every desired badge the ledger does not hold yet."""
+async def _insert_missing(session: AsyncSession, desired: BadgeAwards, current: BadgeAwards) -> tuple[int, int]:
+    """Insert every desired badge the ledger does not hold yet; return the rows and users notified."""
     rows = [
         {
             "id": _new_uuid(),
@@ -177,7 +191,7 @@ async def _insert_missing(session: AsyncSession, desired: BadgeAwards, current: 
         if (user_id, badge) not in current
     ]
     if not rows:
-        return 0
+        return 0, 0
     insert = sqlite_insert if _dialect_name(session) == "sqlite" else pg_insert
     inserted: list[Row[Any]] = []
     for start in range(0, len(rows), _CHUNK):
@@ -195,7 +209,7 @@ async def _insert_missing(session: AsyncSession, desired: BadgeAwards, current: 
     for award in inserted:
         by_user[award.user_id].append((award.id, award.badge))
     await _notify_awards(session, by_user)
-    return len(inserted)
+    return len(inserted), len(by_user)
 
 
 async def _notify_awards(session: AsyncSession, by_user: dict[str, list[tuple[str, ArenaBadge]]]) -> None:

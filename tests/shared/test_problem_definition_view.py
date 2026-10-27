@@ -31,8 +31,10 @@ from shared.services.problem_definition_view import (
     TAB_LIMITS,
     TAB_METADATA,
     TAB_STATEMENT,
+    judge_type_filter_options,
     label_for_strategy,
     resolve_tab,
+    safe_validator_type,
 )
 
 _ALL = frozenset(ALL_TABS)
@@ -111,3 +113,24 @@ def test_shared_partials_resolve_no_module_route_names() -> None:
         # Strip the Jinja comment blocks first: they explain the rule and name it.
         markup = re.sub(r"\{#.*?#\}", "", (root / name).read_text(encoding="utf-8"), flags=re.S)
         assert "url_for" not in markup, name
+
+
+@pytest.mark.parametrize("strategy", list(ProblemValidatorType))
+def test_safe_validator_type_accepts_every_strategy(strategy: ProblemValidatorType) -> None:
+    """Each stored value, even whitespace-padded, parses to its strategy."""
+    assert safe_validator_type(strategy.value) is strategy
+    assert safe_validator_type(f"  {strategy.value} ") is strategy
+
+
+@pytest.mark.parametrize("raw", [None, "", "   ", "klingon", "Interactive", "STANDARD", "output_checker"])
+def test_safe_validator_type_treats_garbage_as_no_filter(raw: str | None) -> None:
+    """Blank, unknown, and wrong-case values mean "all judge types", never an error."""
+    assert safe_validator_type(raw) is None
+
+
+def test_judge_type_filter_options_reuse_the_strategy_labels() -> None:
+    """The filter offers every strategy, in enum order, under the editor badge's labels."""
+    assert judge_type_filter_options() == [
+        (strategy.value, label_for_strategy(strategy)) for strategy in ProblemValidatorType
+    ]
+    assert [value for value, _ in judge_type_filter_options()] == ["standard", "interactive", "checker"]

@@ -131,11 +131,18 @@ The historical replay format intentionally excludes these operational assets.
 - Solution-test runs and their case results
 - Problem-limit change batches and their operational re-judging state
 - Per-team clarification read markers (`clarification_reads`)
+- The judge diagnostics history (`judge_dispatches` and
+  `judge_case_attempts`), for both judge modes
 
 The read markers are excluded deliberately rather than by omission. They are
 per-team UI state, not contest content, and their absence means "unread" — the
 safe default for a restored contest, where every announcement it carries should
 show as new to the restored teams.
+
+The diagnostics history is operational data about how the judge ran, not
+contest content. A restored judgment keeps its test results (and, if
+interactive, its attempt records and transcript), and has no dispatch rows,
+like any judgment recorded before the history existed.
 
 ## Versioning
 

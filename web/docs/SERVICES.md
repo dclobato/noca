@@ -639,6 +639,8 @@ Main entrypoints:
   names its resolution ("to the second") because it is the one place the
   scoreboard reads finer than the whole minutes shown everywhere else.
 - `get_active_contests_grouped(session) -> ContestDashboardGroups`
+  groups active contests by lifecycle state and sorts upcoming contests by
+  `(start_time, login_slug)` ascending, earliest start first.
 - `sort_past_contests_recent_first(contests) -> list[Contest]` — pure helper sorting `ContestDashboardGroups.past_contests` by `(end_time, login_slug)` descending; used by the `/` and `/contests/past` gateway pages to preview and paginate past contests most-recently-ended first
 - `validate_contest_metadata_update(contest, *, metadata, site_names=None) -> ContestMetadataResult`
 - `update_contest_metadata(session, contest, actor, *, metadata, site_names, language_ids) -> ContestMetadataResult`
@@ -1765,8 +1767,12 @@ continue across pages with repeated headers and intact rows.
 
 The `/reports/pdf` route releases its database transaction before calling
 `shared.services.render_pdf.ensure_render_pdf`. The helper reuses cached PDFs,
+checks renderer live markers before creating a job on a cache miss,
 deduplicates pending jobs, and caps the HTTP wait at 30 seconds without removing
-the queue marker on timeout. A later request can retrieve the completed result.
+the queue marker on timeout. Confirmed absence and unknown presence both
+refuse generation before spool/queue writes; unknown presence reports a
+generic infrastructure error. The one-second lookup cap is inside that
+30-second budget. A later request can retrieve the completed result.
 Changes to report content, site scope, or chart markers change the render hash.
 The page uses **Generate PDF** to open the result in a new tab.
 
@@ -1796,9 +1802,12 @@ read **Not applicable**. A4 landscape tables repeat their headers on each page.
 
 The admin export routes authorize before querying and release their database
 transactions before calling the shared bounded PDF waiter. They reuse the
-content-addressed cache and return private inline PDFs. The timestamp printed
-on the document is its actual rendering time in UTC, so identical record
-snapshots can reuse a cached PDF without changing hashes on every request.
+content-addressed cache and return private inline PDFs. A cache miss checks
+renderer presence before creating/enqueuing work, with a one-second lookup
+cap inside the existing request budget. Absent or unknown presence refuses
+generation using the existing PDF 503 response; cached PDFs need no worker.
+The timestamp printed on the document is its actual rendering time in UTC,
+so identical record snapshots can reuse a cached PDF without changing hashes on every request.
 The reports include the platform footer and page numbers.
 
 ---

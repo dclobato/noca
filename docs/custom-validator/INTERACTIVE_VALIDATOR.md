@@ -604,6 +604,14 @@ interaction, the validator's own work included. A case whose budget
 be stopped before the validator decides. Keep that budget well below the
 watchdog. A retried internal failure gets a fresh watchdog budget.
 
+Whole-evaluation recovery is separate from this case watchdog. Interactive
+evaluations renew their queue activity and owned lock at case-attempt
+boundaries, so a long suite can continue while cases advance. Startup requires
+the reaper inactivity window to exceed the watchdog plus its 30-second outer
+grace; the default window is 10 minutes. See the
+[recovery boundary](../../autojudge/docs/AUTOJUDGE_INFRA.md#recovery-boundary-reconciler-vs-reaper)
+for preparation, persistence, and lock-sizing requirements.
+
 Each autojudge publishes its watchdog in its worker presence. The validator page
 in both Contest and Arena shows the **lowest value among the currently live
 judges**. That is a snapshot: a job can land on any of them, and the strictest
@@ -716,6 +724,43 @@ interactive rows — ordinary case rows simply leave them NULL, since they never
 run against a validator. Solution-test diagnostics are visible only to the
 Contest administrators and judges authorized to access that solution-test run.
 
+### Diagnostics history
+
+The attempt records above keep one conversation; the diagnostics history keeps
+timing and traffic for every case and every dispatch, without protocol text.
+The [judge diagnostics history](../JUDGE_DIAGNOSTICS.md) describes the shared
+contract for both judge modes: dispatch rows, states, ownership, measures, and
+retention. This section covers what is specific to interactive judgments, whose
+dispatches carry `judge_mode = 'interactive'`.
+
+Each case attempt row of an interactive dispatch records:
+
+- `duration_ms`: the worker-observed span from before acquiring the container
+  pair until the result is finalized.
+- The phases inside that span: `acquire_ms` (pool acquisition and artifact
+  copy, zero when the pair is reused), `setup_ms` (run reset, isolate init, and
+  process start), `conversation_ms` (the bridge relay), and `finalize_ms`
+  (reading isolate metadata).
+- `wall_time_ms` and `memory_kb` of one contestant run, as isolate measured
+  them. Wall time is not the case duration.
+- `crash_reason` and `watchdog_stalled_side`, next to the `verdict`.
+- `user_lines`, `validator_lines`, `user_bytes`, and `validator_bytes`, counted
+  by the bridge for every relayed byte, independently of the transcript cap.
+  The test-case input sent to the validator is not counted.
+
+Attempt 2 is the retry after an unclean validator exit. When the validator fails
+twice, the case loop notes `validator_failure` on the still-open dispatch, and
+the close turns it into `interrupted` with that reason.
+
+A line is newline-terminated protocol text, plus a final unterminated line at
+EOF. It is not a query: the bridge doesn't know the protocol, so NOCA records no
+query count.
+
+Case rows are written in the transaction that already records the attempt, so
+the history adds no commit and no write per message. Recording attempt 1 of a
+new case still clears the previous case's transcript; it never deletes case
+rows.
+
 ### Visibility and validator source
 
 Web Contest submission diagnostics are visible only to Uberadmins, contest
@@ -727,6 +772,22 @@ authorized teacher viewing the submission through its class-report context.
 Other Arena users and unrelated contestants cannot access them. Operators can
 inspect persisted attempts and service logs through operational access; this
 contract does not introduce an operator-facing application role or page.
+
+The diagnostics history (dispatches and case attempts) has a narrower audience
+on Arena. The Contest review page shows it to the same Uberadmins, contest
+admins, and judges. The Arena detail page shows it to Arena admins only: owners
+and teachers keep the attempt and transcript view above, but not the history.
+Both pages read it from the judgment the page shows, including one that ended
+in an internal failure, and both fragment routes check the role themselves, so
+hiding the section is not the only guard. The section reads the measures as
+described in the [judge diagnostics history](../JUDGE_DIAGNOSTICS.md#measures):
+queue time and duration per dispatch, with the current attempt identified by
+the judgment's claim token rather than by the newest row (a successor that
+crashed before recording its dispatch has no row, so its measures read "Not
+available" and no older dispatch is credited with the result), "unknown" for an
+end never observed, "Not available" for a missing value, completed cases without
+a started count, and timestamps with their zone (UTC in Contest, the viewer's
+zone in Arena). The same section appears for standard problems.
 
 Validator-source access is separate. Authorized problem managers can download
 the current active source from the problem's Judgment data editor, on its validator page. Authorized Web Contest staff

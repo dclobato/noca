@@ -22,10 +22,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from arena.database import get_db
 from arena.dependencies.admin import require_arena_problem_editor
 from arena.models.arena_users import ArenaUser
-from arena.routes.admin_problem_common import get_problem_or_403
+from arena.routes.admin_problem_common import flash_auto_disabled, get_problem_or_403
 from arena.routes.admin_problem_judgment_urls import judgment_page_url
 from arena.services import admin_problem_interaction_service
 from arena.services.admin_problem_validator_service import stage_validator_source
+from arena.services.problem_auto_disable import disable_if_unjudgeable
 from shared.language_configs import default_extension_for_language
 from shared.language_registry import highlightjs_language_for_language_id
 from shared.services.custom_validator import current_validator_source, remove_validator, status_view
@@ -182,9 +183,11 @@ async def arena_admin_problem_validator_remove(
     remove_validator(problem.custom_validator)
     await session.delete(problem.custom_validator)
     await bump_public_export_generation(session, "arena", problem.id)
+    disabled_reason = await disable_if_unjudgeable(session, problem)
     await session.commit()
 
     flash("Custom validator removed.", FlashCategory.SUCCESS)
+    flash_auto_disabled(flash, problem, disabled_reason)
     if affected:
         flash(
             f"{affected} sample interaction(s) were "

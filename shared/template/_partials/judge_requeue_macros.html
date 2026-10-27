@@ -1,0 +1,42 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  Reaper requeue column of the admin submission lists (#348).
+  reaper_requeue_cell expects a ReaperRequeueSummary
+  (shared.services.judge_diagnostics_model), or none, which prints "Not available".
+  The rule is documented in docs/JUDGE_DIAGNOSTICS.md.
+#}
+{% macro reaper_requeue_header() -%}
+    <span title="Reaper requeues: how many times the reaper recovered this judgment and put it back in the queue">Reaper</span>
+{%- endmacro %}
+{% macro reaper_requeue_cell(summary) -%}
+    {% if summary is none or summary.count is none %}
+        <span class="text-body-secondary"
+              title="Not available: this judgment has no dispatch history">Not available</span>
+    {% else %}
+        {% if summary.count > 0 %}
+            <span class="badge text-bg-warning"
+                  title="Requeued {{ summary.count }} time(s) by the reaper">{{ summary.count }}</span>
+        {% else %}
+            <span title="Never requeued by the reaper">0</span>
+        {% endif %}
+        {% if summary.provisional %}
+            <span class="small text-body-secondary"
+                  title="Still running: the count may grow, and lags by one while a requeued job waits in the queue">provisional</span>
+        {% endif %}
+    {% endif %}
+{%- endmacro %}
+{% macro reaper_requeue_footer(arena=false) -%}
+    {% set arena_note = ", nor the operational retries of judgments held after infrastructure failures" if arena else "" %}
+    <p class="small text-body-secondary mt-2 mb-0">
+        <strong>Reaper</strong> counts only the times the reaper recovered the shown judgment from a
+        stalled or dead worker and put it back in the queue. It is not a test-case retry, a new
+        submission, or a rejudge{{ arena_note }}. While a judgment is still running the value is
+        provisional, and it can lag by one while a requeued job waits in the queue. "Not available"
+        means the judgment has no dispatch history.
+    </p>
+{%- endmacro %}

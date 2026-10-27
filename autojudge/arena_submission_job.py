@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -8,11 +8,11 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from functools import partial
 
 import docker
 import valkey.asyncio as aiovalkey
@@ -27,10 +27,10 @@ from autojudge.db import DatabaseAccess, QueuedArenaSubmission
 from autojudge.metrics import SUBMISSION_DURATION_SECONDS, TEST_CASES_RUN_TOTAL, VERDICTS_TOTAL
 from autojudge.operational import JudgeConfigurationError, JudgeOperationalError, OperationalFailureReason
 from autojudge.pool import PoolExhaustedError, PoolManager, PoolShutdownError
-from autojudge.queue_ops import publish_arena_verdict
-from autojudge.runtime_utils import is_recoverable_isolate_runtime_error
+from autojudge.queue_ops import publish_arena_verdict, refresh_job_progress
+from autojudge.standard_case_attempts import CaseContainer, run_standard_case
 from autojudge.submission_job import _run_repeated_test_case
-from autojudge.types import IsolateError, SubmissionSource
+from autojudge.types import QueueEntry, SubmissionSource
 from autojudge.verdict import CaseResult, aggregate_verdict, worst_resource_usage
 from shared.enumerations import Verdict
 from shared.language_registry import LanguageConfig, get_language
@@ -74,15 +74,18 @@ async def process_arena_submission_job(
     executor: ThreadPoolExecutor,
     worker_id: str,
     attempt_token: str,
+    queue_entry: QueueEntry | None = None,
 ) -> None:
     """Execute compile, fail-fast tests, and Arena-specific persistence.
 
     Every write below is fenced on ``attempt_token``, the claim stamped by this
     attempt's dispatch, so an attempt whose judgment was taken over by a reaper
-    requeue writes nothing.
+    requeue writes nothing. ``queue_entry`` tells how the job reached the queue,
+    for the diagnostics history; ``None`` means since its creation.
 
     Raises:
-        JudgmentOwnershipLost: If another attempt claims the judgment mid-run.
+        JudgmentOwnershipLost: If another attempt claims the judgment mid-run,
+            including when renewing its queue ownership between cases.
     """
     judgment_id = submission.judgment_id
     submission_id = submission.submission_id
@@ -99,6 +102,13 @@ async def process_arena_submission_job(
         )
 
     await db.set_arena_judgment_dispatched(judgment_id, worker_id, attempt_token)
+    dispatch_id = await db.open_judge_dispatch(
+        domain="arena",
+        owner_id=judgment_id,
+        attempt_token=attempt_token,
+        queue_entry=queue_entry or QueueEntry(),
+    )
+    progress = partial(refresh_job_progress, valkey, job_id=judgment_id, lock_token=attempt_token)
     try:
         language = get_language(language_registry, submission.language_id)
     except KeyError as exc:
@@ -185,6 +195,8 @@ async def process_arena_submission_job(
         prepared=prepared_validator,
         user_language_id=submission.language_id,
         attempt_token=attempt_token,
+        on_progress=progress,
+        dispatch_id=dispatch_id,
     )
     if interactive_result is not None:
         verdict = interactive_result.classification.verdict
@@ -220,23 +232,28 @@ async def process_arena_submission_job(
         await _publish(verdict)
         return
 
+    case_container = CaseContainer(pool_manager, submission.language_id)
     try:
-        container_id: str | None = await pool_manager.acquire(submission.language_id)
+        case_container.container_id = await pool_manager.acquire(submission.language_id)
     except PoolExhaustedError as exc:
         raise JudgeOperationalError(OperationalFailureReason.POOL_EXHAUSTED, str(exc)) from exc
     except PoolShutdownError as exc:
         raise JudgeOperationalError(OperationalFailureReason.POOL_SHUTDOWN, str(exc)) from exc
 
+    record_attempt = partial(
+        db.record_standard_case_attempt, domain="arena", owner_id=judgment_id, attempt_token=attempt_token
+    )
     try:
         case_results: list[CaseResult] = []
         start_judge = time.monotonic()
+        await db.mark_dispatch_cases_started(dispatch_id)
 
         for test_case in submission.test_cases:
-            try:
-                if container_id is None:
-                    raise RuntimeError("Arena submission container was not available for test execution")
-                repeated_result = await _run_repeated_test_case(
-                    container_id=container_id,
+            outcome = await run_standard_case(
+                ordinal=test_case.ordinal,
+                container=case_container,
+                run_repetitions=partial(
+                    _run_repeated_test_case,
                     language=language,
                     limits=submission.limits,
                     artifact_data=compile_result.artifact_data or b"",
@@ -244,46 +261,19 @@ async def process_arena_submission_job(
                     expected_output=test_case.expected_output,
                     docker_client=docker_client,
                     executor=executor,
-                )
-            except IsolateError as exc:
-                if not is_recoverable_isolate_runtime_error(exc):
-                    raise
-
-                logger.warning(
-                    "Recoverable isolate runtime failure while judging Arena submission; "
-                    "recycling container and retrying current test case once."
-                )
-                logger.warning(
-                    json.dumps(
-                        {
-                            "submission_id": submission_id,
-                            "judgment_id": judgment_id,
-                            "problem_id": submission.problem_id,
-                            "language_id": submission.language_id,
-                            "container_id": container_id[:12] if container_id else None,
-                            "test_case_ordinal": test_case.ordinal,
-                            "error": str(exc),
-                        },
-                        indent=2,
-                    )
-                )
-                bad_container_id = container_id
-                if bad_container_id is None:
-                    raise RuntimeError("Arena submission container disappeared during retry handling") from exc
-                container_id = None
-                with suppress(Exception):
-                    await pool_manager.release(bad_container_id)
-                container_id = await pool_manager.acquire(submission.language_id)
-                repeated_result = await _run_repeated_test_case(
-                    container_id=container_id,
-                    language=language,
-                    limits=submission.limits,
-                    artifact_data=compile_result.artifact_data or b"",
-                    input_data=test_case.input_data,
-                    expected_output=test_case.expected_output,
-                    docker_client=docker_client,
-                    executor=executor,
-                )
+                ),
+                dispatch_id=dispatch_id,
+                record_attempt=record_attempt,
+                on_progress=progress,
+                log_label="judging Arena submission",
+                log_context={
+                    "submission_id": submission_id,
+                    "judgment_id": judgment_id,
+                    "problem_id": submission.problem_id,
+                    "language_id": submission.language_id,
+                },
+            )
+            repeated_result = outcome.result
 
             TEST_CASES_RUN_TOTAL.labels(language_id=submission.language_id).inc()
             case_results.append(
@@ -311,8 +301,13 @@ async def process_arena_submission_job(
                     stdout_excerpt=repeated_result.stdout_excerpt,
                     stderr_excerpt=repeated_result.stderr_excerpt,
                     attempt_token=attempt_token,
+                    case_attempt=outcome.attempt,
                 )
                 break
+            # An AC case has no result row of its own; its diagnostics row is
+            # written alone, fenced on the claim.
+            if outcome.attempt is not None:
+                await record_attempt(outcome.attempt)
 
         total_judge_ms = int((time.monotonic() - start_judge) * 1000)
         final_verdict = aggregate_verdict(case_results)
@@ -334,6 +329,6 @@ async def process_arena_submission_job(
     except PoolShutdownError as exc:
         raise JudgeOperationalError(OperationalFailureReason.POOL_SHUTDOWN, str(exc)) from exc
     finally:
-        if container_id is not None:
+        if case_container.container_id is not None:
             with suppress(Exception):
-                await pool_manager.release(container_id)
+                await pool_manager.release(case_container.container_id)

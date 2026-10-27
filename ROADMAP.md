@@ -150,19 +150,17 @@ for authoring a problem package, with JSON staying canonical.
 
 ## Autojudge
 
-The interactive bridge now drives Docker's exec sockets from the event loop.
-The remaining production investigation concerns total evaluation time and the
-reaper requeuing long-running evaluations that are still making progress.
+The judge diagnostics history and progress-based reaper recovery have landed
+for both the standard and interactive judges: every case attempt renews the
+job's ownership, so a long judgment that keeps advancing is no longer requeued,
+and administrators see queue time, per-dispatch duration, discarded work, and
+per-case wall time on the submission page and the reaper requeue count on the
+submission lists. What remains of that work is its integrated validation in
+production after deployment.
 
-The planned diagnostics separate queue time, dispatch attempts, per-case
-processing, and contestant wall time, with message and byte counters. They
-preserve the policy of retaining the last case's transcript rather than every
-conversation. Web and Arena administrators will be able to inspect these
-metrics, attempts, and case progress from the submission page without exposing
-secret test data to participants.
-
-Adding Clipper 5.x is also open. APL remains an idea rather than an accepted
-contract.
+Still open is periodic pruning of that history, whose tables otherwise grow with
+every judged case; it is deferred rather than scheduled. APL remains an idea
+rather than an accepted contract.
 
 [Open `autojudge` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=48&state=open) ·
 [`custom-validator`](https://git.lobato.org:10880/dclobato/noca/issues?labels=55&state=open)
@@ -199,19 +197,10 @@ being duplicated and guarded by a parity test.
 
 ## Arena
 
-Beyond the token and API work above, the open product work adds a description,
-reference URL, and optional logo to problem collections, with a collection
-page and collection-based navigation under consideration. Problem search also
-needs a filter by validator type. Administrative submission diagnostics are
-covered by the autojudge work above.
-
-The expanded badge catalogue and grouped award notifications are implemented.
-Scaling badge reconciliation remains open: the benchmark is available and
-batch processing has landed, but the calculation and writer still need to
-meet their performance and memory budgets. A subsequent delivery adds batch
-commits, durable progress, exclusive execution, and recovery after failure.
-These unfinished deliveries remain open even where this release contains
-intermediate improvements.
+Beyond the token and API work above and the problem classification below, the
+open Arena work is small. Collection metadata and navigation, the judge-type
+filter on problem lists, and the scaled badge cycle — paged, committed one page
+at a time, with durable progress and exclusive execution — have all landed.
 
 The Telegram bot remains an idea, both for pushing notifications to users and
 as a second-factor device.
@@ -219,6 +208,21 @@ as a second-factor device.
 [Open `arena` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=51&state=open) ·
 [`problem-editor`](https://git.lobato.org:10880/dclobato/noca/issues?labels=59&state=open) ·
 [`rating`](https://git.lobato.org:10880/dclobato/noca/issues?labels=60&state=open)
+
+## Problem classification
+
+Arena problems are to be organized by subject, technique, and fundamentals
+instead of a single flat category list. An umbrella splits the work into
+dependency-ordered children scheduled for a release milestone: the
+classification model, taxonomy, and its data migration; administering the
+taxonomy; classifying a problem when creating and editing it; presenting and
+filtering by the new classification in the catalogue; a new problem-package
+version that carries the classification; and importing that classification into
+Web contests as free text.
+
+[Open `problem-editor` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=59&state=open) ·
+[`arena`](https://git.lobato.org:10880/dclobato/noca/issues?labels=51&state=open) ·
+[their milestone](https://git.lobato.org:10880/dclobato/noca/issues?milestone=12&state=open)
 
 ## What has landed
 

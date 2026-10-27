@@ -215,10 +215,14 @@ async def test_process_arena_submission_records_only_first_non_ac(monkeypatch) -
     )
     monkeypatch.setattr(arena_job, "_run_repeated_test_case", AsyncMock(side_effect=run_results))
 
+    # The dispatch that claimed the judgment holds its lock; renewing it between
+    # cases (#349) checks that ownership.
+    valkey = _FakeValkey()
+    valkey.data[f"judge:lock:{submission.judgment_id}"] = "worker-a:attempt"
     await arena_job.process_arena_submission_job(
         submission=submission,
         db=fake_db,
-        valkey=_FakeValkey(),
+        valkey=valkey,
         pool_manager=fake_pool,
         language_registry=default_language_registry(),
         docker_client=AsyncMock(),
@@ -232,6 +236,15 @@ async def test_process_arena_submission_records_only_first_non_ac(monkeypatch) -
     assert kwargs["test_case_id"] == "case-2"
     assert kwargs["verdict"] == Verdict.WA
     fake_db.set_arena_judgment_done.assert_awaited_once()
+    # History (#347): the dispatch opens at claim time; the AC case, which has no
+    # result row, is recorded alone, and the failing case rides on its result row.
+    assert fake_db.open_judge_dispatch.await_args.kwargs["domain"] == "arena"
+    fake_db.mark_dispatch_cases_started.assert_awaited_once()
+    [ac_attempt] = [call.args[0] for call in fake_db.record_standard_case_attempt.await_args_list]
+    assert (ac_attempt.ordinal, ac_attempt.result.verdict) == (1, Verdict.AC)
+    assert fake_db.record_standard_case_attempt.await_args.kwargs["owner_id"] == "arena-judgment-1"
+    failing_attempt = kwargs["case_attempt"]
+    assert (failing_attempt.ordinal, failing_attempt.result.verdict) == (2, Verdict.WA)
 
 
 async def test_dispatch_job_does_not_retry_a_fenced_web_judgment_against_arena(monkeypatch) -> None:

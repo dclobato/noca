@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -17,7 +17,9 @@ import math
 import uuid
 
 from autojudge.db._base import RESULT_VOLATILE_COLUMNS, AttemptClaim, _DatabaseBase, _utcnow
+from autojudge.db._judge_diagnostics import standard_case_attempt_insert
 from autojudge.runtime_utils import decode_for_text_column
+from autojudge.standard_case_attempts import StandardCaseAttempt
 from autojudge.types import ProfilingObservedLimits
 from shared.db_schema import profiling_case_results as _profiling_case_result
 from shared.db_schema import profiling_runs as _profiling_run
@@ -42,6 +44,7 @@ class _ResultsMixin(_DatabaseBase):
         stdout_excerpt: bytes,
         stderr_excerpt: bytes,
         attempt_token: str | None = None,
+        case_attempt: StandardCaseAttempt | None = None,
     ) -> None:
         """
         Persist the result of running one test case, for the owning attempt.
@@ -61,6 +64,8 @@ class _ResultsMixin(_DatabaseBase):
             stdout_excerpt: First N bytes of stdout (already truncated).
             stderr_excerpt: First N bytes of stderr (already truncated).
             attempt_token: Claim stamped by this attempt's dispatch.
+            case_attempt: The case's diagnostics row, written in the same
+                transaction and only when the result row is.
 
         Raises:
             JudgmentOwnershipLost: If another attempt has claimed the judgment.
@@ -90,6 +95,8 @@ class _ResultsMixin(_DatabaseBase):
                 AttemptClaim(_submission_judgment, judgment_id, attempt_token) if attempt_token is not None else None
             ),
         )
+        if case_attempt is not None:
+            await self._conn.execute(standard_case_attempt_insert(case_attempt))
         await self._conn.commit()
 
     async def insert_profiling_case_result(

@@ -14,7 +14,7 @@ business logic so the route handlers stay focused on request/response flow.
 from __future__ import annotations
 
 from typing import Any, cast
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 from fastapi import Request, UploadFile
 from fastapi.responses import HTMLResponse
@@ -254,6 +254,7 @@ def problem_list_url(
     language: str = "",
     status: str = "",
     editorial: str = "",
+    judge_type: str = "",
     anchor: str | None = None,
 ) -> str:
     """Build a problem list URL preserving non-default filter/sort state."""
@@ -276,6 +277,8 @@ def problem_list_url(
         params["status"] = status
     if editorial:
         params["editorial"] = editorial
+    if judge_type:
+        params["judge_type"] = judge_type
     qs_parts = urlencode(params)
     category_qs = urlencode({"category_slugs": category_slugs or []}, doseq=True)
     query_parts = [part for part in (qs_parts, category_qs) if part]
@@ -299,6 +302,7 @@ def problem_edit_url(
     language: str = "",
     status: str = "",
     editorial: str = "",
+    judge_type: str = "",
     next_url: str = "",
 ) -> str:
     """Build a problem editor edit URL preserving active tab, next URL, and list-return state."""
@@ -323,6 +327,8 @@ def problem_edit_url(
         params["status"] = status
     if editorial:
         params["editorial"] = editorial
+    if judge_type:
+        params["judge_type"] = judge_type
     if next_url:
         params["next"] = next_url
     qs_parts = urlencode(params)
@@ -473,6 +479,7 @@ def return_state(
     language: str = "",
     status: str = "",
     editorial: str = "",
+    judge_type: str = "",
 ) -> dict[str, Any]:
     """Build the hidden return-state dict that preserves list filters across the form."""
     return {
@@ -486,6 +493,7 @@ def return_state(
         "language": language,
         "status": status,
         "editorial": editorial,
+        "judge_type": judge_type,
     }
 
 
@@ -501,6 +509,8 @@ def build_problem_form_view(
     validator_type: ProblemValidatorType,
     back_url: str,
     active_tab: str | None,
+    state: dict[str, Any] | None = None,
+    next_url: str = "",
     reselect_uploads: tuple[str, ...] = (),
 ) -> ProblemDefinitionView:
     """Build the shared editor view model for one Arena problem-form rendering.
@@ -514,6 +524,8 @@ def build_problem_form_view(
         validator_type: The problem's stored (or chosen) strategy.
         back_url: Where Cancel/Back returns to.
         active_tab: Requested tab, from ``?tab=`` or an ``active_tab`` field.
+        state: List-return state the form carries, as built by :func:`return_state`.
+        next_url: Validated same-origin return path the form carries, or "".
         reselect_uploads: Labels of archives a rejected submission carried, which
             the browser cannot restore and the author must choose again.
 
@@ -551,9 +563,12 @@ def build_problem_form_view(
             draft_key=draft_key,
         )
     problem_id = problem.id
-    judgment_url = with_query(
-        str(request.url_for("arena_admin_problem_judgment", problem_id=problem_id)), request.url.query
-    )
+    # The judgment link and the save URL carry the list state and ``next`` the form
+    # holds, rebuilt from that state rather than this request's query: the form
+    # posts to its save URL, so a refused save re-renders under that URL, and a
+    # bare one would leave the address bar and a reload without them.
+    editor_query = urlsplit(problem_edit_url(request, problem_id, next_url=next_url, **(state or {}))).query
+    judgment_url = with_query(str(request.url_for("arena_admin_problem_judgment", problem_id=problem_id)), editor_query)
     return ProblemDefinitionView(
         validator_type=validator_type,
         is_interactive=is_interactive,
@@ -578,7 +593,7 @@ def build_problem_form_view(
         allow_pdf=False,
         tabs=tabs,
         active_tab=resolved_tab,
-        save_url=str(request.url_for("arena_admin_problem_update", problem_id=problem_id)),
+        save_url=with_query(str(request.url_for("arena_admin_problem_update", problem_id=problem_id)), editor_query),
         cancel_url=back_url,
         editor_base_url=str(request.url_for("arena_admin_problem_edit", problem_id=problem_id)),
         judgment_url=judgment_url,
@@ -640,6 +655,8 @@ def render_problem_form(
         validator_type=effective_validator_type,
         back_url=back_url,
         active_tab=active_tab,
+        state=state,
+        next_url=next_url or "",
         reselect_uploads=reselect_uploads,
     )
     resolved_field_errors = field_errors or {}

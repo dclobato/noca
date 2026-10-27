@@ -57,6 +57,7 @@ def creation_return_query(
     language: str,
     status: str,
     editorial: str = "",
+    judge_type: str = "",
     next_path: str,
 ) -> str:
     """Build the query string that carries list-return state into a creation form.
@@ -75,6 +76,7 @@ def creation_return_query(
         language: Active statement-language filter.
         status: Active lifecycle status filter.
         editorial: Active editorial filter.
+        judge_type: Active judge-type filter.
         next_path: Validated same-origin return path, or an empty string.
 
     Returns:
@@ -91,6 +93,7 @@ def creation_return_query(
         "language": language,
         "status": status,
         "editorial": editorial,
+        "judge_type": judge_type,
         "next": next_path,
     }
     params.extend((key, value) for key, value in scalars.items() if value)
@@ -144,6 +147,7 @@ async def admin_problem_new_choose(
     language: str = "",
     status: str = "",
     editorial: str = "",
+    judge_type: str = "",
     next: str = Query(""),
     current_user: ArenaUser = Depends(require_arena_problem_editor),
 ) -> Response:
@@ -161,6 +165,7 @@ async def admin_problem_new_choose(
         language=language,
         status=status,
         editorial=editorial,
+        judge_type=judge_type,
         next_path=safe_next,
     )
     back_url = safe_next or problem_list_url(
@@ -175,6 +180,7 @@ async def admin_problem_new_choose(
         language=language,
         status=status,
         editorial=editorial,
+        judge_type=judge_type,
     )
 
     def form_url(strategy: ProblemValidatorType) -> str:

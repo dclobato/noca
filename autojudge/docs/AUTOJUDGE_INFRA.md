@@ -14,6 +14,7 @@
     - rollout compatibility: older hashes may miss `contest_id`; tooling must bucket them as unknown
     - expected fields for solution-test jobs: `solution_test_run_id`, `contest_id`, `problem_id`, `language_id`, `requeue_count`, `job_kind`
     - `job_kind` distinguishes normal `submission`, `arena_submission`, `profiling` (Auto-Limit), `custom_validator_validation`, and `solution_test` jobs
+    - `requeued_at` (epoch seconds) is written by the reaper with each requeue; the next dispatch reads it, with `requeue_count`, to record its queue time in `judge_dispatches`
   - result channel: `judge:results`
 - Non-scoring solution tests (`job_kind=solution_test`) are staff-triggered runs
   of a candidate solution against a contest problem's real compiler, sandbox,
@@ -36,13 +37,15 @@
 
 ### Attempt claims: why the lock is not enough
 
-The Valkey lock does not make a run single-writer. The reaper *deletes* it and requeues any
-job that has been inflight past `REAPER_STALE_THRESHOLD_MINUTES`
-(`_REAP_STALE_JOB_SCRIPT`), which is correct for a dead worker but indistinguishable from
-a slow-but-alive one — a submission that TLEs across many cases can legitimately cross the
-threshold. From that moment two attempts at the same run execute concurrently, and they
-routinely share a `worker_id`: the requeue is usually picked up by the same host, often by
-the same process, so `worker_id` cannot tell them apart.
+The Valkey lock does not make a run single-writer. The reaper deletes it and
+requeues a job whose inflight timestamp exceeds its staleness threshold
+(`_REAP_STALE_JOB_SCRIPT`). Submissions and solution tests refresh that
+timestamp at case-attempt boundaries, in both judge modes; profiling and
+validator-candidate jobs retain the dispatch time.
+A worker can stall past the threshold and resume after recovery, so two
+attempts can still execute concurrently. They can share a `worker_id`: a
+replacement can run on the same host or process, so that id cannot distinguish
+their ownership.
 
 The claim can. Every `set_*_dispatched` accessor stamps an **attempt token** — the
 dispatch's Valkey lock token, which is already attempt-scoped (`worker_id:uuid4`), so the
@@ -92,9 +95,6 @@ than collide — so for them the claim is the only guard, applied through
 
 Custom-validator validation jobs need none of this: they are already idempotent through the
 candidate token, which the worker re-checks before promoting or updating a revision.
-
-Profiling and solution-test runs do not carry claims; they are outside the submission
-judgment tables and unaffected by this fencing.
 
 - Compile phase:
   - always uses a short-lived compile container
@@ -289,9 +289,152 @@ Never add exception text to a metric label.
 - **The reconciler rebuilds *missing* queue state.** Its discriminator is queue membership, never the database status. An initial snapshot can conservatively skip a known queued job for one pass, but every repair or enqueue reads current membership and mutates it in one Lua script. The script cannot interleave with a worker's atomic dequeue: an inflight or locked job is left alone, an already-queued job is never pushed twice, and only a job absent from every queue and unlocked is rebuilt and enqueued.
 - **The reaper reclaims *stale inflight* work.** It is the only loop that requeues a job a worker was executing. Candidate discovery from `judge:queue:inflight:times` is advisory; one Lua transition revalidates the current score and inflight membership before deleting a lock or requeueing. Multiple worker replicas therefore cannot requeue the same stale attempt twice, and an old candidate cannot delete a replacement attempt's fresh lock. When the reconciler finds an inflight job with no timestamp, it writes one without moving an existing score forward.
 
-The invariant that keeps the reaper from reclaiming *live* work is therefore **`REAPER_STALE_THRESHOLD_MINUTES` must exceed the longest legitimate run**. The reaper does not treat the lock as a liveness signal and deliberately deletes it when the timestamp goes stale. The separate `LOCK_TTL_SECONDS > REAPER_STALE_THRESHOLD_MINUTES * 60` settings validation keeps the lock from expiring naturally before the reaper's stale decision; it does not protect live work from that decision.
+Submissions in Contest and Arena, and solution tests, renew their timestamp and
+lock before each case attempt, in both judge modes (#349). Interactive
+judgments also renew after persisting each attempt's transcript; the standard
+judge renews from `autojudge/standard_case_attempts.py`, including before the
+retry that follows a recoverable sandbox failure. A single Lua operation checks the exact attempt token, inflight
+membership, and the job hash before updating the timestamp and extending the
+lock TTL. A missing or replaced lock raises `JudgmentOwnershipLost`; renewal
+never recreates it. The solution-test pipeline receives only a progress
+callback and still has no Valkey handle or event-publishing capability.
+
+These checkpoints measure execution progress, independently of worker presence
+or the heartbeat file. There is no periodic renewal while a case is stalled
+and no write per protocol message. If renewal wins a race with the reaper, the
+reaper's atomic score check leaves the attempt alone. If recovery wins, the old
+attempt cannot renew the lock or start another case. Container cleanup still
+runs when the progress callback fails.
+
+Set `REAPER_STALE_THRESHOLD_MINUTES` above the longest legitimate interval
+without a checkpoint: initial compilation and container preparation before the
+first case, then one case attempt, persistence, and cleanup. For an interactive
+case, that attempt is bounded by the case watchdog plus its 30-second outer
+grace. For a standard case, it is bounded by the problem's time limit times its
+repetitions (the case budget), plus sandbox overhead. The worker does not
+validate the standard bound at startup, because time limits and repetitions are
+per-problem data it doesn't know then; keep the threshold above the largest case
+budget you configure. An evaluation can exceed this threshold in total while
+continuing to advance. Profiling and validator-validation jobs do not report
+these checkpoints; their thresholds must still exceed their total legitimate
+runtime. An abandoned job becomes eligible after its last timestamp ages past
+its threshold and is handled on a subsequent reaper scan. The reaper does not
+use lock existence alone as evidence of activity.
+
+The startup invariant `LOCK_TTL_SECONDS > threshold * 60` applies to both
+reaper thresholds. Interactive progress extends the TTL together with the
+timestamp; without further progress, the reaper can still remove the lock and
+recover the job. Retry ceilings and exhaustion behavior remain unchanged.
+
+Startup also requires the submission inactivity threshold to exceed
+`CUSTOM_VALIDATOR_WATCHDOG_SECONDS + 30` seconds. The outer grace is shared
+between execution and settings validation. The default reaper threshold is
+10 minutes, leaving room for the default 300-second watchdog and its grace;
+the default lock remains 660 seconds. An explicit five-minute threshold with
+the default watchdog is rejected. A five-minute threshold with a 60-second
+watchdog remains valid, provided other legitimate gaps also fit that window.
 
 Successful dispatch cleanup is also one Lua transition. Each lock contains an attempt-specific token prefixed by the worker id, and cleanup removes the hash, inflight entry, timestamp, and lock only when that exact token still owns the lock. An expired worker can therefore finish late without deleting a replacement attempt's state.
+
+## Interactive performance benchmark
+
+The [Find the Box benchmark report](../../docs/benchmarks/find-the-box-2026-10-25.md)
+records the complete 133-case comparison and its limitations.
+
+Use `scripts/autojudge/benchmark_interactive.py` to compare local fixture files
+through the existing compiler, pool, isolate, and interactive replay pipeline.
+It creates disposable containers on the configured Docker daemon and uses a
+memory sink for results. It does not enqueue jobs, contact PostgreSQL or
+Valkey, or alter the deployed worker. Use a development Docker daemon.
+
+Keep inputs in an `in/` directory with numeric names such as `001.in`. Place a
+JSON manifest beside the source files. For Find the Box, include both fast and
+2500-query solutions in Python and C++23, and the active validator. Problem
+numbers are irrelevant to this fixture-based benchmark. For example:
+
+```json
+{
+  "input_dir": "in",
+  "validator": {"language": "python3", "source": "validator.py"},
+  "solutions": [
+    {"name": "python-fast", "language": "python3", "source": "fast.py"},
+    {"name": "python-2500", "language": "python3", "source": "slow.py", "queries_per_case": 2500},
+    {"name": "cpp-fast", "language": "gcc-cpp23", "source": "fast.cpp"},
+    {"name": "cpp-2500", "language": "gcc-cpp23", "source": "slow.cpp", "queries_per_case": 2500}
+  ],
+  "limits": {
+    "time_limit_ms": 20000,
+    "memory_limit_kb": 262144,
+    "pids_limit": 64,
+    "output_limit_in_bytes": 1048576
+  },
+  "images": {
+    "python3": {
+      "compile_image": "dclobato/noca-judge-python3:compile-v24.0.0",
+      "run_image": "dclobato/noca-judge-python3:run-v24.0.0"
+    },
+    "gcc-cpp23": {
+      "compile_image": "dclobato/noca-judge-gcc-cpp23:compile-v24.0.0",
+      "run_image": "dclobato/noca-judge-gcc-cpp23:run-v24.0.0"
+    }
+  }
+}
+```
+
+Use the actual validator language, limits, sources, and locally available image
+references. The JSON numbers above illustrate the manifest; only the time
+limit is taken from the historical Find the Box report. Query counts are
+fixture declarations, never inferred from generic protocol lines. Results
+record input and source hashes without copying their content into the report.
+
+First run a small pilot. Then omit `--cases` for the full suite, and repeat
+with `--concurrency 2`. Each batch runs that many copies of the same solution;
+solutions and repetitions run sequentially. For reproducible measurements, run
+the commands sequentially on an otherwise idle development host:
+
+```bash
+NOCA_JUDGE_PRE_WARM_CONTAINERS=false uv run scripts/autojudge/benchmark_interactive.py \
+  --manifest /tmp/find-the-box/manifest.json --cases 3 \
+  --concurrency 1 --output /tmp/find-the-box/pilot.json
+
+NOCA_JUDGE_PRE_WARM_CONTAINERS=false uv run scripts/autojudge/benchmark_interactive.py \
+  --manifest /tmp/find-the-box/manifest.json --repeat 3 \
+  --concurrency 1 --output /tmp/find-the-box/current-1.json
+
+NOCA_JUDGE_PRE_WARM_CONTAINERS=false uv run scripts/autojudge/benchmark_interactive.py \
+  --manifest /tmp/find-the-box/manifest.json --repeat 3 --bridge-ref '708016b6^' \
+  --concurrency 1 --output /tmp/find-the-box/previous-1.json
+```
+
+`--bridge-ref` executes the endpoint source from a trusted local Git revision.
+The example selects the parent of #256 and replaces only `DockerExecEndpoint`;
+all other pipeline code stays current. This isolates the effect of the bridge
+change and does not reproduce the complete historical worker image. Reports
+include the resolved revision, endpoint and script hashes, image IDs, host,
+Python and Docker versions, configuration, and per-evaluation results.
+
+Timing boundaries are explicit in the JSON output:
+
+- Compilation is measured separately for validator and contestant.
+- `pool_acquire_s` includes pool waiting and on-demand container creation.
+- `artifact_prepare_s` measures initial artifact injection and pair setup.
+- Per-attempt `preparation_s` covers reset, isolate initialization, and exec
+  attachment before the bridge starts. `bridge_s` includes communication,
+  program/validator processing, and process exit handling; it is not pure
+  transport latency. `finalization_s` covers subsequent metric collection and
+  result classification. `case_s` spans all three phases.
+- `container_disposal_s` measures destruction of used containers.
+- `memory_sink_s` measures only the in-memory collector, not database latency.
+- `evaluation_s` includes compilation and cleanup. Batch wall time and worker
+  process CPU time cover all concurrent evaluations; CPU time excludes the
+  programs running inside Docker containers.
+
+This tool quantifies pipeline costs without queue or database interference.
+It cannot measure production queue delay, PostgreSQL persistence, or reaper
+restarts. Validate those through the persisted diagnostics in #339. The
+case-attempt renewal tests cover reaper behavior separately. On hosts where
+AppArmor blocks isolate mount privatization, apply the documented
+`NOCA_JUDGE_DOCKER_APPARMOR_PROFILE` override to these local test processes.
 
 ## Terminal-state fence on dispatch
 

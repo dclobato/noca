@@ -17,6 +17,8 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, cast
 
+from shared.services.valkey_service.errors import is_recoverable_valkey_error
+
 WORKER_PRESENCE_PREFIX = "noca:worker-presence"
 
 #: Days a worker may stay unseen before its durable registry records are pruned.
@@ -217,6 +219,35 @@ async def mark_worker_offline(
 ) -> None:
     """Delete a live marker while retaining the durable seen-worker record."""
     await client.delete(worker_live_key(worker_class, worker_id))
+
+
+async def read_worker_availability(client: WorkerPresenceClient, worker_class: WorkerClass) -> bool | None:
+    """Read live markers without conflating an outage with absent workers.
+
+    Args:
+        client: Connected raw Valkey client or ``ValkeyRuntime``.
+        worker_class: Process class whose registered live markers to inspect.
+
+    Returns:
+        True if any worker has a live marker, False for confirmed absence, or
+        None when a recoverable read failure prevents determining availability.
+        Registry metadata and advisory runtime health flags are not consulted.
+    """
+    try:
+        registry = await client.hgetall(worker_registry_key(worker_class))
+        if registry is None:
+            return None
+        if not registry:
+            return False
+        live_keys = [worker_live_key(worker_class, _decode(worker_id)) for worker_id in registry]
+        live_values = await client.mget(live_keys)
+        if live_values is None or len(live_values) != len(live_keys):
+            return None
+        return any(value is not None for value in live_values)
+    except Exception as exc:
+        if is_recoverable_valkey_error(exc):
+            return None
+        raise
 
 
 async def list_workers(

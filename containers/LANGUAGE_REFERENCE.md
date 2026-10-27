@@ -40,6 +40,7 @@ The source of truth is:
 | `scala` | `Main.scala` | `eclipse-temurin:25.0.3+9-jdk` + `scala3-3.3.8` (GitHub release) | `eclipse-temurin:25.0.3+9-jre` | Scala 3.3.8 LTS / Scala + JVM standard library sealed into the produced jar |
 | `ocaml` | `source.ml` | `debian:trixie-slim` + `ocaml-nox=5.3.0-3` | `debian:trixie-slim` | OCaml 5.3.0 standard library only, native (`ocamlopt`) builds |
 | `php` | `source.php` | `php:8.5.8-cli-trixie` | `php:8.5.8-cli-trixie` | PHP 8.5.8 standard library and bundled extensions only |
+| `harbour` | `source.prg` | `debian:trixie-slim` + Harbour 3.2.1dev (source build) + `gcc` + `libc6-dev` | `debian:trixie-slim` | Clipper 5.x language via Harbour, Harbour core runtime library, NOCA `Noca*` stdin/stdout helpers |
 
 ## Pinned Image Families
 
@@ -65,6 +66,7 @@ The source of truth is:
 | `scala3-3.3.8` (GitHub release from scala/scala3) | Scala 3.3.8 LTS |
 | `ocaml-nox=5.3.0-3` (Debian trixie) | OCaml 5.3.0 |
 | `php:8.5.8-cli-trixie` | PHP 8.5.8 CLI on Debian trixie |
+| Harbour commit `6deac9cf` (source build from harbour/core) | Harbour 3.2.1dev |
 
 ## Why Alpine Was Removed
 
@@ -436,6 +438,59 @@ uniform, and simplifies the worker's runtime bind logic.
     that line and every following line are then echoed as text. A `?>` inside a `/* … */` block
     comment is safe. This too passes `php -l`, so avoid writing a closing tag even in prose.
 
+### Clipper (`harbour`)
+
+- Compile command:
+  - `/opt/harbour/bin/hbmk2 -static -gtcgi -quiet -q0 -L/opt/noca-harbour/lib -lnocaio -o/sandbox/solution /sandbox/source.prg`
+- Run command:
+  - `/sandbox/solution`
+- Base images: compile `debian:trixie-slim` + Harbour + `gcc` + `libc6-dev`; run `debian:trixie-slim`
+- Pinned: Harbour commit `6deac9cf3ad977ae829e5bca543d553b92dd4b6d` from `harbour/core`
+  (`HARBOUR_COMMIT` in the compile Dockerfile). Harbour is the maintained open-source
+  Clipper-compatible compiler. Debian does not package it and upstream has tagged no release
+  since 3.0.0 (2011), so the builder stage compiles the pinned commit without the contrib
+  libraries.
+- `hbmk2` translates the program to C and calls `gcc`, which is why the compile image keeps
+  `gcc` and `libc6-dev`. The Harbour runtime is linked statically: the binary needs only glibc
+  and libm, so the run image carries no Harbour files and the sandbox needs no directory binds.
+- `-gtcgi` selects the plain stdout terminal driver; `-quiet -q0` keep the hbmk2 and compiler
+  banners out of the compile log.
+- The first function or procedure in the file is the entry point (conventionally `Main()`).
+- **Standard I/O contract**: use the `Noca*` functions, not Clipper's console commands.
+
+  `ACCEPT` and `INPUT` read the keyboard through the terminal driver, so they never see the
+  piped test input (they return empty, or hang until the time limit). `?` and `??` write the
+  line break *before* the value and pad numbers to ten columns. The judge therefore links
+  `nocaio` into every submission (source:
+  `containers/languages/harbour/compile/nocaio.prg`), with nothing to declare or include:
+
+  | Function | Returns / does |
+  | --- | --- |
+  | `NocaReadLine()` | next line without its line break (`CR LF` or `LF`), or `NIL` at end of input |
+  | `NocaReadToken()` | next whitespace-separated token, across line breaks, or `NIL` at end of input |
+  | `NocaReadNum()` | `Val()` of the next token, or `NIL` at end of input |
+  | `NocaWrite( ... )` | writes the values separated by one space; numbers without padding |
+  | `NocaWriteLn( ... )` | same as `NocaWrite()`, then a line break |
+
+  - Output goes straight to the file descriptor, unbuffered: no flush is needed, interactive
+    problems work as is, and the order is kept when mixed with `OutStd()` and `OutErr()`.
+  - Numbers print through `hb_ntos()`, so computed decimals follow `SET DECIMALS` (default 2:
+    `1 / 3` prints `0.33`). Use `Str()` or `Transform()` for an exact format.
+  - Input is read in 64 KiB blocks, each copied and searched once, so cost is linear even for
+    a single line or token of many MiB (40 MiB reads in about 0.2 s). Reading one million
+    numbers with `NocaReadNum()` takes under 1 s.
+  - `nocaio` also replaces the default error handler, which with no terminal prints each
+    fatal error through `Alert()` onto stdout. The replacement keeps the same rules (division
+    by zero yields 0) but writes the message and call stack only to stderr, then exits with
+    code 1. A program may still install its own with `ErrorBlock()`.
+- Available:
+  - The Clipper 5.x language and the Harbour core runtime library (strings, arrays, hashes,
+    `hb_bit*()`, dates, codeblocks, etc.)
+- Not available:
+  - `ACCEPT`, `INPUT`, `?`/`??` for judged I/O (see above); full-screen commands
+    (`@ ... SAY/GET`, `READ`) have no screen to draw on
+  - Harbour contrib libraries and third-party libraries
+
 ## Practical Guidance For Teams
 
 - If your solution needs a third-party package manager, assume it will not work.
@@ -453,3 +508,4 @@ uniform, and simplifies the worker's runtime bind logic.
 - For Scala, define `object Main` with a `def main(args: Array[String]): Unit` entry point, and rely only on the Scala and JDK standard libraries.
 - For OCaml, submit a single `.ml` file and rely only on the standard library; the compiler is a stock (non-flambda) build, so flambda flags like `-O2` do not apply.
 - For PHP, let nothing precede the opening `<?php` tag (anything before it is echoed into your output, and `php -l` will not warn you), omit the closing `?>`, and rely only on the standard library and the extensions bundled in the official image (no Composer).
+- For Clipper, read with `NocaReadLine()`, `NocaReadToken()` or `NocaReadNum()` and write with `NocaWrite()` / `NocaWriteLn()`; `ACCEPT`, `INPUT` and `?` do not work with piped input and output.

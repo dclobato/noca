@@ -98,6 +98,10 @@ async def test_reference_twice_is_identical_and_foreign_databases_are_refused(be
                 )
             )
         assert [report["outcome"] for report in reports] == ["ok", "ok"]
+        read_ranges = reports[0]["read_ranges"]  # this tree has bounded reads; nothing here is heavy
+        assert (read_ranges["read_range_rows"], read_ranges["ranges"]) == (20_000, 0)
+        assert isinstance(read_ranges["count_seconds"], float) and read_ranges["count_seconds"] >= 0
+        assert "count_seconds" not in (reports[0]["phases"] or {}), "a reporting overhead, not a pass phase"
         coverage = reports[0]["coverage"]
         assert coverage["badges_without_holders"] == []
         assert min(coverage["inserted"], coverage["reanchored"], coverage["revoked"]) > 0

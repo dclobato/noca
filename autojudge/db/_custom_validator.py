@@ -15,6 +15,8 @@ from sqlalchemy import delete, select, update
 
 from autojudge.db._arena_solver import _ArenaSolverMixin
 from autojudge.db._base import AttemptClaim, _utcnow
+from autojudge.db._judge_diagnostics import _JudgeDiagnosticsMixin
+from autojudge.interactive_metrics import CaseAttemptTiming
 from autojudge.runtime_utils import decode_for_text_column
 from autojudge.types import (
     ActiveCustomValidator,
@@ -48,7 +50,7 @@ from shared.queue_schema import CustomValidatorValidationJob
 from shared.services.arena_notification_service import create_arena_notification
 
 
-class _CustomValidatorMixin(_ArenaSolverMixin):
+class _CustomValidatorMixin(_ArenaSolverMixin, _JudgeDiagnosticsMixin):
     """List committed candidates for queue reconciliation."""
 
     async def list_recoverable_custom_validator_jobs(self) -> list[RecoverableCustomValidatorJob]:
@@ -143,6 +145,7 @@ class _CustomValidatorMixin(_ArenaSolverMixin):
         test_case_ordinal: int | None = None,
         attempt_target: Literal["submission", "solution_test"] = "submission",
         attempt_token: str | None = None,
+        case_timing: CaseAttemptTiming | None = None,
     ) -> None:
         """Persist bounded diagnostics for one interactive attempt.
 
@@ -165,6 +168,9 @@ class _CustomValidatorMixin(_ArenaSolverMixin):
             test_case_ordinal: 1-based ordinal of the parametrizing test case.
             attempt_target: Which table family owns this attempt.
             attempt_token: Claim stamped by this attempt's dispatch.
+            case_timing: Dispatch and timing of the attempt. When given, the
+                case's metrics row is written in the same transaction; unlike
+                the transcript, it is never deleted by a later case.
 
         Raises:
             JudgmentOwnershipLost: If another attempt has claimed the run.
@@ -176,6 +182,7 @@ class _CustomValidatorMixin(_ArenaSolverMixin):
                 test_case_ordinal=test_case_ordinal,
                 result=result,
                 attempt_token=attempt_token,
+                case_timing=case_timing,
             )
             return
 
@@ -229,6 +236,12 @@ class _CustomValidatorMixin(_ArenaSolverMixin):
                 created_at=_utcnow(),
             )
         )
+        await self._insert_case_attempt(
+            timing=case_timing,
+            test_case_ordinal=test_case_ordinal,
+            attempt_number=attempt_number,
+            result=result,
+        )
         await self._conn.commit()
 
     async def _insert_solution_test_interactive_attempt(
@@ -239,6 +252,7 @@ class _CustomValidatorMixin(_ArenaSolverMixin):
         test_case_ordinal: int | None,
         result: Any,
         attempt_token: str | None = None,
+        case_timing: CaseAttemptTiming | None = None,
     ) -> None:
         """Persist one interactive attempt of a non-scoring solution-test run.
 
@@ -321,6 +335,12 @@ class _CustomValidatorMixin(_ArenaSolverMixin):
                 crash_reason=result.crash_reason,
                 created_at=_utcnow(),
             )
+        )
+        await self._insert_case_attempt(
+            timing=case_timing,
+            test_case_ordinal=test_case_ordinal,
+            attempt_number=attempt_number,
+            result=result,
         )
         await self._conn.commit()
 

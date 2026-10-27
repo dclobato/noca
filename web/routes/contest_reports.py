@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
 
 from shared.enumerations import RoleEnum
+from shared.pdf_errors import PdfUnavailableError
 from shared.services.render_pdf import RenderPdfError, ensure_render_pdf
 from shared.services.render_spool import RenderSpool
 from web.config import settings
@@ -150,7 +151,7 @@ async def pdf(
     if ctx.contest.upcoming:
         raise HTTPException(status_code=403, detail="Reports are only available after the contest starts.")
     if settings.SPOOL_DIR is None:
-        raise HTTPException(status_code=503, detail="PDF rendering is not configured.")
+        raise PdfUnavailableError(detail="PDF rendering is not configured.")
     context = await _report_context(request, ctx, site)
     if context["report"]["total_runs"] == 0:
         raise HTTPException(status_code=409, detail="No judged runs yet for this report.")
@@ -167,11 +168,10 @@ async def pdf(
             label="report PDF",
         )
     except RenderPdfError as exc:
-        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "5"}) from exc
+        raise PdfUnavailableError(detail=str(exc), headers={"Retry-After": "5"}) from exc
     except OSError:
         logger.exception("Contest report PDF failed on the render spool")
-        raise HTTPException(
-            status_code=503,
+        raise PdfUnavailableError(
             detail="The report PDF is temporarily unavailable.",
             headers={"Retry-After": "5"},
         ) from None

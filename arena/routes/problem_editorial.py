@@ -28,6 +28,7 @@ from arena.services import problem_browse_service
 from arena.services.problem_print_service import ProblemPrintError, build_editorial_print_spec, ensure_problem_pdf
 from shared.enumerations import ArenaEditorialReleasePolicy
 from shared.http_params import DbId
+from shared.pdf_errors import PdfUnavailableError
 from shared.services.render_spool import RenderSpool
 from shared.services.security_headers import allow_external_images
 
@@ -72,7 +73,7 @@ async def _editorial_response(
 
     if print_pdf:
         if settings.SPOOL_DIR is None:
-            raise HTTPException(status_code=503, detail="PDF rendering is not configured.")
+            raise PdfUnavailableError(detail="PDF rendering is not configured.")
         spec = build_editorial_print_spec(problem, author, brand_name=settings.BRAND_NAME)
         await session.rollback()
         try:
@@ -84,8 +85,7 @@ async def _editorial_response(
             )
         except (ProblemPrintError, OSError) as exc:
             logger.warning("Arena editorial %s PDF unavailable: %s", arena_number, exc)
-            raise HTTPException(
-                status_code=503,
+            raise PdfUnavailableError(
                 detail="The editorial PDF is temporarily unavailable.",
                 headers={"Retry-After": "5"},
             ) from exc

@@ -16,9 +16,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import time
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import Literal
 
 import docker
@@ -26,11 +30,13 @@ import docker
 from autojudge.compiler import compile_submission
 from autojudge.config import settings
 from autojudge.db import DatabaseAccess
+from autojudge.interactive_metrics import CaseAttemptTiming, elapsed_ms
 from autojudge.interactive_runner import (
     InteractiveAttemptResult,
     prepare_interactive_containers,
     run_docker_interaction,
 )
+from autojudge.interactive_timeouts import INTERACTIVE_WATCHDOG_GRACE_SECONDS
 from autojudge.interactive_verdict import InteractiveVerdict
 from autojudge.pool import PoolManager
 from autojudge.types import (
@@ -40,13 +46,13 @@ from autojudge.types import (
     SubmissionSource,
     case_budget_ms,
 )
-from shared.enumerations import CustomValidatorCrashReason, Verdict
+from shared.enumerations import (
+    CustomValidatorCrashReason,
+    Verdict,
+)
 from shared.language_registry import LanguageConfig, get_language
 
-# Extra wall-clock time granted to the outer safety timeout so the bridge's own
-# watchdog path can terminate both processes and collect isolate diagnostics
-# before the whole attempt is cancelled.
-_WATCHDOG_GRACE_SECONDS = 30
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -264,12 +270,25 @@ async def _judge_test_case(
     docker_client: docker.DockerClient,
     executor: ThreadPoolExecutor,
     validator_environment: dict[str, str],
+    on_progress: Callable[[], Awaitable[None]] | None,
+    dispatch_id: str | None,
 ) -> InteractiveAttemptResult:
-    """Run one test case, retrying once when the validator does not exit cleanly."""
+    """Run one test case, retrying once when the validator does not exit cleanly.
+
+    ``dispatch_id`` enables the per-attempt metrics row. Its duration starts
+    before acquiring the container pair and ends once the result is finalized,
+    so it excludes the progress refresh and the database write.
+    """
     result = _crash_result(RuntimeError("No interactive attempt ran."))
     for attempt_number in (1, 2):
+        if on_progress is not None:
+            await on_progress()
+        started_at = datetime.now(UTC)
+        started = time.monotonic()
+        acquire_ms = 0
         try:
             contestant_container, validator_container = await containers.acquire()
+            acquire_ms = elapsed_ms(started)
             result = await asyncio.wait_for(
                 run_docker_interaction(
                     contestant_container_id=contestant_container,
@@ -284,10 +303,19 @@ async def _judge_test_case(
                     watchdog_seconds=settings.CUSTOM_VALIDATOR_WATCHDOG_SECONDS,
                     validator_environment=validator_environment,
                 ),
-                timeout=settings.CUSTOM_VALIDATOR_WATCHDOG_SECONDS + _WATCHDOG_GRACE_SECONDS,
+                timeout=settings.CUSTOM_VALIDATOR_WATCHDOG_SECONDS + INTERACTIVE_WATCHDOG_GRACE_SECONDS,
             )
         except Exception as exc:
             result = _crash_result(exc)
+        case_timing = None
+        if dispatch_id is not None:
+            case_timing = CaseAttemptTiming(
+                dispatch_id=dispatch_id,
+                started_at=started_at,
+                finished_at=datetime.now(UTC),
+                duration_ms=elapsed_ms(started),
+                acquire_ms=acquire_ms,
+            )
         # Attempt 1 clears the rows of any earlier case, so a judgment only ever
         # retains the attempts of the last executed case.
         await db.insert_interactive_attempt(
@@ -298,7 +326,10 @@ async def _judge_test_case(
             result=result,
             attempt_target=attempt_target,
             attempt_token=attempt_token,
+            case_timing=case_timing,
         )
+        if on_progress is not None:
+            await on_progress()
         if result.contestant_terminated:
             # Terminating a contestant that outlived the validator kills its container,
             # so a following case needs a fresh pair.
@@ -329,6 +360,8 @@ async def run_custom_validator_submission(
     per_language_limits: dict[str, ProblemLimits] | None = None,
     attempt_target: Literal["submission", "solution_test"] = "submission",
     attempt_token: str | None = None,
+    on_progress: Callable[[], Awaitable[None]] | None = None,
+    dispatch_id: str | None = None,
 ) -> tuple[InteractiveAttemptResult | None, CompileResult | None]:
     """Replay the validator once per test case until one does not end ``AC``.
 
@@ -340,6 +373,12 @@ async def run_custom_validator_submission(
             which selects the contest-vs-arena validator schema.
         attempt_token: Claim stamped by this attempt's dispatch, so a transcript
             is only recorded while this attempt still owns the judgment.
+        on_progress: Renew queue ownership at case-attempt boundaries. Failures
+            propagate to dispatch; no background heartbeat keeps stalled work alive.
+        dispatch_id: The ``judge_dispatches`` row the caller opened when it
+            claimed the run. When given, the flow stamps the start of its case
+            loop and adds one metrics row per case attempt. The dispatch stays
+            open; ``dispatch_job`` closes it after the owner's terminal write.
 
     Returns:
         The last executed case's result, carrying the worst wall time and memory
@@ -371,6 +410,8 @@ async def run_custom_validator_submission(
         user_language_id=user_language_id,
         per_language_limits=per_language_limits,
     )
+    if dispatch_id is not None:
+        await db.mark_dispatch_cases_started(dispatch_id)
     result = _crash_result(RuntimeError("No interactive attempt ran."))
     worst_wall_time_ms: int | None = None
     worst_memory_kb: int | None = None
@@ -391,6 +432,8 @@ async def run_custom_validator_submission(
                 docker_client=docker_client,
                 executor=executor,
                 validator_environment=validator_environment,
+                on_progress=on_progress,
+                dispatch_id=dispatch_id,
             )
             worst_wall_time_ms = _peak(worst_wall_time_ms, result.wall_time_ms)
             worst_memory_kb = _peak(worst_memory_kb, result.memory_kb)
@@ -398,6 +441,11 @@ async def run_custom_validator_submission(
                 break
     finally:
         await containers.discard()
+    if dispatch_id is not None and result.classification.verdict is None:
+        try:
+            await db.note_interactive_validator_failure(dispatch_id)
+        except Exception:
+            logger.exception("Could not note the validator failure of interactive dispatch %s", dispatch_id)
 
     return (
         replace(result, wall_time_ms=worst_wall_time_ms, memory_kb=worst_memory_kb),

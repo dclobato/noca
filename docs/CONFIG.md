@@ -1589,7 +1589,7 @@ execution, which for a repeated test case is the share of the shared budget stil
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `NOCA_JUDGE_LOCK_TTL_SECONDS` | `660` | TTL in seconds for the per-judgment Redis idempotency lock (`judge:lock:<id>`). Must be strictly greater than `NOCA_JUDGE_REAPER_STALE_THRESHOLD_MINUTES x 60` so that the lock cannot expire naturally before the reaper makes its atomic stale decision. Default of 660 s = 600 s stale threshold + 60 s margin. |
+| `NOCA_JUDGE_LOCK_TTL_SECONDS` | `660` | TTL in seconds for the per-job Valkey idempotency lock (`judge:lock:<id>`), renewed at every case-attempt checkpoint of submissions and solution tests, in both judge modes. Must exceed both reaper thresholds in seconds, as validated at startup. The default exceeds the 600 s profiling threshold by 60 s. |
 
 ### Reaper
 
@@ -1598,10 +1598,18 @@ The reaper is a background coroutine that detects in-flight jobs that were never
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `NOCA_JUDGE_REAPER_INTERVAL_S` | `30` | How often the reaper scans the in-flight sorted set for stale jobs (minimum 5 s). |
-| `NOCA_JUDGE_REAPER_STALE_THRESHOLD_MINUTES` | `5` | A dispatched job older than this many minutes is considered stale and requeued. Must be longer than the longest legitimate judge run — `compile_timeout + n_test_cases x time_limit` (minimum 1 min). |
+| `NOCA_JUDGE_REAPER_STALE_THRESHOLD_MINUTES` | `10` | Minutes since dispatch or the last case-attempt checkpoint before a job is eligible for recovery (minimum 1 min). Startup requires this value in seconds to exceed `NOCA_JUDGE_CUSTOM_VALIDATOR_WATCHDOG_SECONDS + 30`. Contest/Arena submissions and solution tests renew the timestamp and owned lock before each case attempt, interactive or standard; interactive ones also renew after persisting the transcript. Set above the longest legitimate gap: compilation and preparation, then one case attempt (the case watchdog plus 30 s grace for interactive cases; the time limit times the repetitions for standard cases, not validated at startup because it is per-problem data), persistence, and cleanup. Profiling and validator-candidate jobs have no checkpoints and still require a threshold above their total runtime. |
 | `NOCA_JUDGE_PROFILING_REAPER_STALE_THRESHOLD_MINUTES` | `10` | Staleness threshold for **profiling** jobs only. Profiling needs its own because its runtime has a shape no submission has: it runs the reference implementation over every test case *repetitions* times, so where a submission is bounded by `n_test_cases × time_limit`, a profiling run is bounded by `n_test_cases × repetitions × runtime` — a factor of 10 for the languages whose `profiling_repetitions_default` is 10. Sharing the submission threshold meant a legitimately slow reference implementation on a many-case problem could be reaped mid-run and retried until it hit `NOCA_JUDGE_REAPER_MAX_REQUEUE_COUNT`. Must stay below `NOCA_JUDGE_LOCK_TTL_SECONDS`, which is validated at startup for both thresholds. |
 | `NOCA_JUDGE_REAPER_MAX_REQUEUE_COUNT` | `3` | Maximum stale-attempt requeues after the first attempt (1–20). An exhausted Arena judgment remains non-terminal on a durable operator-recoverable hold; reconciliation does not recreate it until an operator explicitly resumes it. Other job kinds retain their documented exhaustion policy. |
 | `NOCA_JUDGE_RECONCILER_INTERVAL_S` | `120` | How often the reconciler re-scans the database for non-terminal jobs (QUEUED/DISPATCHED/JUDGING) missing from the Valkey queue and re-enqueues them. Recovers jobs lost between a web/arena DB commit and the follow-up Valkey enqueue without waiting for a worker restart (minimum 10 s). |
+
+The reaper defaults to 10 minutes so the 300-second interactive watchdog and
+its 30-second outer grace fit inside the inactivity window. The lock still
+defaults to 660 seconds, exceeding both 10-minute reaper thresholds. When
+upgrading an explicitly configured five-minute threshold, either increase it
+and keep the lock TTL above it, or use a shorter interactive watchdog. Startup
+rejects a threshold at or below the watchdog plus its grace. Account for
+preparation and persistence when choosing additional margin.
 
 ### Heartbeat
 

@@ -19,6 +19,10 @@
             defer></script>
     <script src="{{ request.url_for('static_js', path='submission-confirm.js') }}?v={{ app_version }}"
             defer></script>
+    {% if diagnostics %}
+        <script src="{{ request.url_for('static_vendor', path='htmx.min.js') }}"
+                defer></script>
+    {% endif %}
 {% endblock %}
 {% macro verdict_badge(v) %}
     {% set cls = contest_verdict_badge_class(v, contest) %}
@@ -207,6 +211,9 @@
                                     </tbody>
                                 </table>
                             </div>
+                            {% if diagnostics %}
+                                <div class="p-3 border-bottom">{% include "_partials/judge_diagnostics_summary.html" %}</div>
+                            {% endif %}
                             {% if is_interactive %}
                                 <div class="p-3">
                                     {# An accepted submission passed every test case, so there is no

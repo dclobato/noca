@@ -234,6 +234,7 @@ async def test_no_statement_grows_with_the_platform(session: AsyncSession, monke
     # must be capped by a constant, never by the population.
     for module, name in (
         (arena_badge_reconcile, "USER_BATCH"),
+        (arena_badge_reconcile, "ANCHOR_LOCK_CHUNK"),
         (arena_badge_data, "LIST_CHUNK"),
         (arena_badge_writer, "_CHUNK"),
         (arena_badge_attempts, "_USER_CHUNK"),

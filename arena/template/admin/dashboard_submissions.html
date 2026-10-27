@@ -7,6 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import filter_more_panel, filter_more_toggle, render_icon, render_avatar with context %}
+{% from "_partials/judge_requeue_macros.html" import reaper_requeue_cell, reaper_requeue_footer, reaper_requeue_header %}
 {% block title_suffix %}— Submissions{% endblock %}
 {% block nav_admin_dashboard %}active{% endblock %}
 {% block nav_admin_dashboard_submissions %}active{% endblock %}
@@ -157,6 +158,7 @@
                             <th>Problem</th>
                             <th>Language</th>
                             <th>Verdict</th>
+                            <th class="text-center">{{ reaper_requeue_header() }}</th>
                             <th></th>
                         </tr>
                     </thead>
@@ -190,6 +192,7 @@
                                         </span>
                                     {% endif %}
                                 </td>
+                                <td class="text-center text-nowrap">{{ reaper_requeue_cell(row.reaper_requeues) }}</td>
                                 <td>
                                     <div class="d-flex gap-1 justify-content-end">
                                         <a href="{{ request.url_for('arena_submission_detail', submission_id=row.submission_id) }}"
@@ -214,12 +217,13 @@
                             </tr>
                         {% else %}
                             <tr>
-                                <td colspan="6" class="text-center text-muted py-3">No submissions found.</td>
+                                <td colspan="7" class="text-center text-muted py-3">No submissions found.</td>
                             </tr>
                         {% endfor %}
                     </tbody>
                 </table>
             </div>
+            {{ reaper_requeue_footer(arena=true) }}
             {% with pagination=submissions, page_param="page", label="Submissions pagination" %}
                 {% include "_partials/pagination.html" %}
             {% endwith %}

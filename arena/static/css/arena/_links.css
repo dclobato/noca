@@ -22,7 +22,8 @@ a[href]:where(
         .arena-ranking-back-link,
         .arena-2fa-setup-back,
         .arena-topic-row,
-        .arena-help-index-link
+        .arena-help-index-link,
+        .arena-collection-card-link
     )
 ) {
     color: var(--arena-primary);
@@ -43,7 +44,8 @@ a[href]:where(
         .arena-ranking-back-link,
         .arena-2fa-setup-back,
         .arena-topic-row,
-        .arena-help-index-link
+        .arena-help-index-link,
+        .arena-collection-card-link
     )
 ):visited {
     color: var(--arena-primary);
@@ -62,7 +64,8 @@ a[href]:where(
         .arena-ranking-back-link,
         .arena-2fa-setup-back,
         .arena-topic-row,
-        .arena-help-index-link
+        .arena-help-index-link,
+        .arena-collection-card-link
     )
 ):hover,
 a[href]:where(
@@ -78,7 +81,8 @@ a[href]:where(
         .arena-ranking-back-link,
         .arena-2fa-setup-back,
         .arena-topic-row,
-        .arena-help-index-link
+        .arena-help-index-link,
+        .arena-collection-card-link
     )
 ):focus-visible {
     color: var(--arena-primary-container);
@@ -125,6 +129,21 @@ a[href]:where(
 }
 
 .arena-icon-link:focus-visible {
+    border-radius: var(--arena-radius);
+    outline: 2px solid var(--arena-primary);
+    outline-offset: 2px;
+}
+
+/* A card's stretched title link takes the card's text colour, like a full-card anchor. */
+.arena-collection-card-link,
+.arena-collection-card-link:visited,
+.arena-collection-card-link:hover,
+.arena-collection-card-link:focus-visible {
+    color: inherit;
+    text-decoration: none;
+}
+
+.arena-collection-card-link:focus-visible {
     border-radius: var(--arena-radius);
     outline: 2px solid var(--arena-primary);
     outline-offset: 2px;

@@ -155,6 +155,9 @@
                 {% with test_result_verdict=j_verdict, test_result_context_classes="arena-submission-subsection" %}
                     {% include "_partials/_submission_test_result_context.html" %}
                 {% endwith %}
+                {% if diagnostics %}
+                    <div class="arena-submission-subsection">{% include "_partials/judge_diagnostics_summary.html" %}</div>
+                {% endif %}
                 {% if interactive_attempts %}
                     <div class="arena-submission-subsection">
                         <h3 class="h6">Interactive validator diagnostics</h3>
@@ -284,7 +287,7 @@
                                                                value="batch"
                                                                checked>
                                                         <label class="form-check-label" for="ai-review-mode-batch">
-                                                            <strong>Batch review</strong> &mdash; 1 credit
+                                                            <strong>Batch review</strong> — 1 credit
                                                             <span class="d-block small text-body-secondary">
                                                                 Balance after review: {{ ai_review_projected_balance }}
                                                                 credit{{ "s" if ai_review_projected_balance != 1 else "" }}.
@@ -311,7 +314,7 @@
                                                                value="online"
                                                                {% if not ai_review_online_allowed %}disabled{% endif %}>
                                                         <label class="form-check-label" for="ai-review-mode-online">
-                                                            <strong>Immediate review</strong> &mdash; {{ ai_review_online_cost }}
+                                                            <strong>Immediate review</strong> — {{ ai_review_online_cost }}
                                                             credit{{ "s" if ai_review_online_cost != 1 else "" }}
                                                             <span class="d-block small text-body-secondary">The result is usually ready within minutes.</span>
                                                             {% if ai_review_online_allowed %}
@@ -606,6 +609,7 @@
     </div>
 {% endblock %}
 {% block extra_script %}
+    {% if diagnostics %}<script src="{{ request.url_for('static_vendor', path='htmx.min.js') }}"></script>{% endif %}
     <script src="{{ request.url_for('static_vendor', path='highlight/highlight.min.js') }}"></script>
     <script src="{{ request.url_for('static_vendor', path='highlight/languages/' ~ highlight_language ~ '.min.js') }}"></script>
     <script src="{{ request.url_for('static_vendor', path='highlight/plugins/highlightjs-line-numbers.min.js') }}"></script>

@@ -8,7 +8,8 @@
 
 Subcommands: ``generate``, ``run``, ``compare``, ``explain``, ``explain-pages``
 (diagnostic plans of every page's history read), ``cleanup`` and ``suite``
-(generate when missing, two full runs, one minimal run, compare). See
+(generate when missing, two full runs, one minimal run, compare). ``run`` and
+``suite`` take ``--mode single`` (the default) or ``--mode owned`` (#323). See
 ``docs/BADGE_RECONCILE_BENCHMARK.md``.
 """
 
@@ -22,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from . import dbops, snapshot
-from .compare import compare_runs
+from .compare import classify_approved_watermark, compare_runs
 from .maintenance import cleanup, explain
 from .orchestrate import Bench, Limits, generate, run
 from .pages import explain_pages
@@ -56,6 +57,15 @@ def _parser() -> argparse.ArgumentParser:
         group.add_argument("--ref", help="git revision to run (checked out once as a detached worktree)")
         group.add_argument("--tree", type=Path, help="an existing source tree to run (default: this repository)")
 
+    def mode_option(sub: argparse.ArgumentParser) -> None:
+        sub.add_argument(
+            "--mode",
+            choices=("single", "owned"),
+            default="single",
+            help="single: the caller-commits transaction (the cost reference); "
+            "owned: the rating worker's cycle, committed page by page (#323)",
+        )
+
     def limit_options(sub: argparse.ArgumentParser) -> None:
         sub.add_argument("--timeout", type=float, default=7200.0, help="seconds before the runner is killed")
         sub.add_argument("--max-rss-gib", type=float, default=10.0, help="runner RSS that gets it killed")
@@ -76,6 +86,7 @@ def _parser() -> argparse.ArgumentParser:
     run_cmd.add_argument("--label", required=True)
     run_cmd.add_argument("--now", type=datetime.fromisoformat, default=None)
     run_cmd.add_argument("--instrument", choices=("full", "minimal"), default="full")
+    mode_option(run_cmd)
     run_cmd.add_argument("--capture-sql", action="store_true")
     run_cmd.add_argument("--keep", action="store_true", help="keep the clone after the run")
     run_cmd.add_argument(
@@ -93,6 +104,12 @@ def _parser() -> argparse.ArgumentParser:
     cmp_cmd.add_argument("a", type=Path)
     cmp_cmd.add_argument("b", type=Path)
     cmp_cmd.add_argument("--json", type=Path, default=None)
+    cmp_cmd.add_argument(
+        "--approved-watermark-change",
+        action="store_true",
+        help="a is a reference before #323, b a candidate after it: also accept a pair whose only "
+        "difference is the approved last_processed_at rule (the raw result is kept and printed)",
+    )
 
     exp = commands.add_parser("explain", help="EXPLAIN ANALYZE the captured slowest statements")
     exp.add_argument("--seed-db", required=True)
@@ -119,24 +136,30 @@ def _parser() -> argparse.ArgumentParser:
     suite.add_argument("--scenario", required=True, choices=sorted(SCENARIOS))
     suite.add_argument("--seed", type=int, default=321)
     suite.add_argument("--capture-sql", action="store_true")
+    mode_option(suite)
     tree_options(suite)
     limit_options(suite)
     return parser
 
 
-def _compare(a: Path, b: Path, out: Path | None) -> int:
-    result = compare_runs(snapshot.load(a), snapshot.load(b))
+def _compare(a: Path, b: Path, out: Path | None, *, approved_watermark: bool = False) -> int:
+    reference, candidate = snapshot.load(a), snapshot.load(b)
+    result = compare_runs(reference, candidate)
+    accepted = result["equal"]
+    if approved_watermark:
+        result["approved_watermark"] = classify_approved_watermark(reference, candidate, result)
+        accepted = accepted or result["approved_watermark"]["equal_except_approved_watermark"]
     if out is not None:
         write_json(out, result)
     print(json.dumps({k: v for k, v in result.items() if k != "examples"}, indent=2, sort_keys=True))
     if not result["equal"]:
         print(json.dumps(result["examples"], indent=2, sort_keys=True, default=str)[:20_000])
-    return 0 if result["equal"] else 1
+    return 0 if accepted else 1
 
 
 async def _main(args: argparse.Namespace) -> int:
     if args.command == "compare":
-        return _compare(args.a, args.b, args.json)
+        return _compare(args.a, args.b, args.json, approved_watermark=args.approved_watermark_change)
     admin = parse_admin_dsn(args.admin_dsn)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     bench = Bench(admin, BenchGate(admin, dev_database_name()), args.out_dir)
@@ -169,6 +192,7 @@ async def _main(args: argparse.Namespace) -> int:
             limits=limits,
             keep=args.keep,
             overrides=tuple(args.overrides),
+            mode=args.mode,
         )
         return 0 if report["outcome"] == "ok" else 3
     if args.command == "explain-pages":
@@ -214,7 +238,7 @@ async def _main(args: argparse.Namespace) -> int:
             limits=limits,
             replace=False,
         )
-    sha = tree.sha[:8]
+    sha = tree.sha[:8] + ("_owned" if args.mode == "owned" else "")
     outcomes = {}
     for suffix, instrument in (("a", "full"), ("b", "full"), ("min", "minimal")):
         label = f"{args.scenario}_{sha}_{suffix}"
@@ -228,6 +252,7 @@ async def _main(args: argparse.Namespace) -> int:
             capture_sql=args.capture_sql and suffix == "a",
             limits=limits,
             keep=False,
+            mode=args.mode,
         )
         outcomes[label] = report["outcome"]
     a, b = (args.out_dir / f"{args.scenario}_{sha}_{s}.snapshot.json.gz" for s in ("a", "b"))

@@ -24,6 +24,7 @@ from arena.models.arena_users import ArenaUser
 from arena.services.problem_browse_service import get_enabled_problem_by_number
 from arena.services.problem_print_service import ProblemPrintError, build_problem_print_spec, ensure_problem_pdf
 from shared.http_params import DbId
+from shared.pdf_errors import PdfUnavailableError
 from shared.services.render_spool import RenderSpool
 
 logger = logging.getLogger(__name__)
@@ -62,7 +63,7 @@ async def arena_problem_print(
     if result is None:
         raise HTTPException(status_code=404, detail="Problem not found")
     if settings.SPOOL_DIR is None:
-        raise HTTPException(status_code=503, detail="PDF rendering is not configured.")
+        raise PdfUnavailableError(detail="PDF rendering is not configured.")
     problem, author = result
     try:
         spec = await build_problem_print_spec(
@@ -83,14 +84,14 @@ async def arena_problem_print(
         )
     except ProblemPrintError as exc:
         logger.warning("Arena problem %s PDF unavailable: %s", arena_number, exc)
-        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "5"}) from exc
+        raise PdfUnavailableError(detail=str(exc), headers={"Retry-After": "5"}) from exc
     except OSError:
         # A missing or unwritable spool mount lands here; the viewer only sees a generic 503.
         logger.exception(
             "Arena problem %s PDF failed on the spool (NOCA_SPOOL_DIR=%s)", arena_number, settings.SPOOL_DIR
         )
-        raise HTTPException(
-            status_code=503, detail="The problem PDF is temporarily unavailable.", headers={"Retry-After": "5"}
+        raise PdfUnavailableError(
+            detail="The problem PDF is temporarily unavailable.", headers={"Retry-After": "5"}
         ) from None
     return FileResponse(
         path,

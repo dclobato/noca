@@ -36,16 +36,30 @@
                 </div>
                 {% for collection in collections %}
                     <div class="col">
-                        <a href="{{ request.url_for("arena_problem_list") }}?collection={{ collection.slug }}"
-                           class="arena-card h-100 d-flex align-items-center gap-3 text-decoration-none arena-ranking-choice-card">
-                            <span class="arena-ranking-choice-icon text-arena-primary">{{ render_icon(icon="collections_bookmark") }}</span>
-                            <div>
-                                <div class="fw-semibold">{{ collection.name }}</div>
-                                <div class="text-muted small">
-                                    {{ collection.problem_count }} problem{{ 's' if collection.problem_count != 1 else '' }}
-                                </div>
+                        <div class="arena-card h-100 d-flex align-items-center gap-3 position-relative arena-ranking-choice-card">
+                            {% if collection.has_logo %}
+                                <img src="{{ request.url_for('arena_collection_logo', collection_id=collection.id).include_query_params(v=collection.updated_at.isoformat()) }}"
+                                     width="48"
+                                     height="48"
+                                     class="rounded object-fit-contain flex-shrink-0"
+                                     alt="">
+                            {% else %}
+                                <span class="arena-ranking-choice-icon text-arena-primary">{{ render_icon(icon="collections_bookmark") }}</span>
+                            {% endif %}
+                            <div class="text-break">
+                                <a href="{{ request.url_for('arena_collection_problem_list', slug=collection.slug) }}"
+                                   class="fw-semibold stretched-link arena-collection-card-link">
+                                    {{ collection.name }}
+                                    <span class="text-muted fw-normal">({{ collection.problem_count }} problem{{ 's' if collection.problem_count != 1 else '' }})</span>
+                                </a>
+                                {% if collection.description %}
+                                    <div class="noca-markdown arena-collection-description-preview text-muted small mt-1"
+                                         data-noca-markdown="collection-preview-{{ collection.id }}"
+                                         data-noca-markdown-context="editorial"></div>
+                                    <script id="collection-preview-{{ collection.id }}" type="text/plain">{{ collection.description | e }}</script>
+                                {% endif %}
                             </div>
-                        </a>
+                        </div>
                     </div>
                 {% else %}
                     <div class="col-12">
@@ -55,4 +69,13 @@
             </div>
         </div>
     </div>
+{% endblock %}
+{% block extra_head %}
+    <link rel="stylesheet"
+          href="{{ request.url_for('static_vendor', path='katex.min.css') }}">
+{% endblock %}
+{% block extra_script %}
+    {% for asset in ['marked.min.js', 'purify.min.js', 'katex.min.js', 'auto-render.min.js', 'mermaid.tiny.min.js'] %}
+        <script src="{{ request.url_for('static_vendor', path=asset) }}" defer></script>
+    {% endfor %}
 {% endblock %}

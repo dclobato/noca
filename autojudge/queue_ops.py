@@ -21,12 +21,15 @@ attempt-owned cleanup so their key ordering and atomicity stay consistent.
 
 import asyncio
 import logging
+import time
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import Any, Literal, cast
 
 import valkey.asyncio as aiovalkey
 
 from autojudge.config import settings
+from autojudge.types import JudgmentOwnershipLost, QueueEntry
 from shared.queue_schema import ArenaVerdictEvent, JobKind, VerdictEvent
 from shared.services.valkey_service import (
     _publish_arena_verdict_with_client,
@@ -37,6 +40,18 @@ from shared.services.valkey_service.constants import QUEUE_JUDGE_LOCK_PREFIX
 logger = logging.getLogger(__name__)
 
 Valkey_Client = aiovalkey.Valkey
+
+_REFRESH_JOB_PROGRESS_SCRIPT = """
+if redis.call("GET", KEYS[1]) ~= ARGV[2] then
+    return 0
+end
+if not redis.call("LPOS", KEYS[2], ARGV[1]) or redis.call("EXISTS", KEYS[4]) == 0 then
+    return 0
+end
+redis.call("ZADD", KEYS[3], ARGV[3], ARGV[1])
+redis.call("EXPIRE", KEYS[1], ARGV[4])
+return 1
+"""
 
 _DEQUEUE_READY_JOB_SCRIPT = """
 for i = 1, #KEYS - 1 do
@@ -103,6 +118,7 @@ local jid = ARGV[1]
 local cutoff = tonumber(ARGV[2])
 local max_requeues = tonumber(ARGV[3])
 local profiling_cutoff = tonumber(ARGV[4])
+local now = ARGV[5]
 local score = redis.call("ZSCORE", KEYS[1], jid)
 -- ARGV[2] is the loosest of the per-kind cutoffs, so this gate admits a
 -- superset. The job's own kind is only readable from its hash below, and the
@@ -146,7 +162,7 @@ local destination = KEYS[5]
 if job_kind == "profiling" or job_kind == "custom_validator_validation" then
     destination = KEYS[6]
 end
-redis.call("HSET", KEYS[3], "requeue_count", new_count)
+redis.call("HSET", KEYS[3], "requeue_count", new_count, "requeued_at", now)
 redis.call("RPUSH", destination, jid)
 redis.call("DEL", KEYS[4])
 redis.call("LREM", KEYS[2], 0, jid)
@@ -237,6 +253,40 @@ async def reconcile_job_state(
     return cast(ReconcileOutcome, _decode_scalar(result))
 
 
+async def refresh_job_progress(
+    valkey: Valkey_Client,
+    *,
+    job_id: str,
+    lock_token: str,
+) -> None:
+    """Renew a progressing attempt's deadline and lock in one fenced transition.
+
+    Args:
+        valkey: Worker queue client.
+        job_id: Shared queue and job-hash identifier.
+        lock_token: Token acquired by this dispatch, never just the worker id.
+
+    Raises:
+        JudgmentOwnershipLost: If the lock expired, the reaper recovered the
+            job, or the attempt no longer owns its inflight state.
+    """
+    refreshed = await _eval(
+        valkey,
+        _REFRESH_JOB_PROGRESS_SCRIPT,
+        4,
+        f"{QUEUE_JUDGE_LOCK_PREFIX}:{job_id}",
+        settings.queue_inflight_key,
+        settings.queue_inflight_times_key,
+        f"{settings.queue_job_hash_prefix}:{job_id}",
+        job_id,
+        lock_token,
+        str(time.time()),
+        str(settings.LOCK_TTL_SECONDS),
+    )
+    if not refreshed:
+        raise JudgmentOwnershipLost(f"Job {job_id} no longer owns its queue lock or inflight state")
+
+
 async def cleanup_claimed_job(
     valkey: Valkey_Client,
     *,
@@ -309,6 +359,9 @@ async def reap_stale_job(
             reference implementation once per repetition per test case and so
             stay legitimately in flight much longer. Defaults to ``cutoff_epoch``.
 
+    A requeue also stamps ``requeued_at`` in the job hash, so the next dispatch
+    can tell its queue time apart from the time the earlier attempt held the job.
+
     Returns:
         Outcome, job kind, and resulting requeue count.
     """
@@ -328,6 +381,7 @@ async def reap_stale_job(
         cutoff_epoch,
         max_requeue_count,
         profiling_cutoff_epoch,
+        str(time.time()),
     )
     outcome, job_kind, requeue_count = (_decode_scalar(item) for item in raw_result)
     return cast(ReaperOutcome, outcome), job_kind, int(requeue_count)
@@ -348,6 +402,34 @@ async def remove_from_inflight(valkey: Valkey_Client, job_id: str) -> None:
         await pipe.execute()
     except Exception as exc:
         logger.error(f"Failed to remove job id {job_id} from inflight list: {str(exc)}")
+
+
+async def read_queue_entry(valkey: Valkey_Client, job_id: str) -> QueueEntry:
+    """Return how a dequeued job reached the queue, from its job hash.
+
+    Best-effort: diagnostics must never stop a dispatch, so a missing or
+    unreadable hash yields an entry that points at the job's creation.
+
+    Args:
+        valkey: Async Valkey client.
+        job_id: Job ID to look up.
+
+    Returns:
+        The last reaper requeue time and count, when present.
+    """
+    try:
+        raw_requeued_at, raw_count = await cast(
+            Any,
+            valkey.hmget(f"{settings.queue_job_hash_prefix}:{job_id}", ["requeued_at", "requeue_count"]),
+        )
+        requeued_at = (
+            datetime.fromtimestamp(float(_decode_scalar(raw_requeued_at)), UTC) if raw_requeued_at is not None else None
+        )
+        requeue_count = int(_decode_scalar(raw_count)) if raw_count is not None else 0
+    except Exception as exc:
+        logger.warning("Could not read queue entry of job %s: %s", job_id, exc)
+        return QueueEntry()
+    return QueueEntry(requeued_at=requeued_at, requeue_count=requeue_count)
 
 
 async def get_job_kind(valkey: Valkey_Client, job_id: str) -> str:

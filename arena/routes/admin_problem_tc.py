@@ -31,6 +31,7 @@ from arena.database import get_db
 from arena.dependencies.admin import require_arena_problem_editor
 from arena.models.arena_problems import ArenaProblem, ArenaTestCase
 from arena.models.arena_users import ArenaUser
+from arena.routes.admin_problem_common import flash_auto_disabled
 from arena.routes.admin_problem_form_views import build_testcase_row_views
 from arena.routes.admin_problem_judgment_urls import judgment_page_url
 from arena.services import admin_problem_service, admin_problem_tc_service
@@ -218,13 +219,14 @@ async def admin_problem_tc_update(
             input_content.encode("utf-8"),
             None if interactive else output_content.encode("utf-8"),
         )
-        advisories = await apply_case_action(
+        outcome = await apply_case_action(
             session,
             problem,
             PendingTestCaseOps(replacements={tc_id: content}),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
-        flash_output_limit_advisories(flash, advisories)
+        flash_output_limit_advisories(flash, outcome.advisories)
+        flash_auto_disabled(flash, problem, outcome.disabled_reason)
     except ProblemVanished:
         flash("Problem not found.", FlashCategory.DANGER)
         return RedirectResponse(url=request.url_for("arena_admin_problem_list"), status_code=303)
@@ -376,7 +378,7 @@ async def admin_problem_tc_replace(
     # An archive with no `explanation.txt` leaves the stored text alone rather
     # than erasing it, which is what `set_explanation` on the plan expresses.
     try:
-        advisories = await apply_case_action(
+        outcome = await apply_case_action(
             session,
             problem,
             PendingTestCaseOps(
@@ -390,7 +392,8 @@ async def admin_problem_tc_replace(
             ),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
-        flash_output_limit_advisories(flash, advisories)
+        flash_output_limit_advisories(flash, outcome.advisories)
+        flash_auto_disabled(flash, problem, outcome.disabled_reason)
     except (ValueError, ProblemVanished) as exc:
         flash(str(exc) or "Problem not found.", FlashCategory.DANGER)
         return _tab_redirect(request, problem_id, tc_id)

@@ -18,12 +18,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.enumerations import RoleEnum, Verdict
 from shared.queue_schema import VerdictEvent
+from shared.services.judge_diagnostics_model import ReaperRequeueSummary
+from shared.services.judge_diagnostics_view import load_reaper_requeue_counts
 from shared.services.lock_service import get_locks
 from web.models.contest import Contest
 from web.models.problem import Problem
 from web.models.submission import Submission
 from web.models.users import UberAdmin, User
 from web.routes.contest_admin_problem_helpers import _label
+from web.routes.contest_submissions_diagnostics import DIAGNOSTICS_ROLES
 from web.services.assorted_utils import format_site_identity
 from web.services.chief_judge_permissions import is_chief_judge
 from web.services.first_solve_service import first_accepted_submission_ids_by_problem
@@ -39,6 +42,39 @@ _LIVE_SCOREBOARD_ROLES = (RoleEnum.UBERADMIN, RoleEnum.ADMIN, RoleEnum.JUDGE)
 
 def _html(response: object) -> HTMLResponse:
     return cast(HTMLResponse, response)
+
+
+async def _build_reaper_requeue_map(
+    session: AsyncSession, actor: UberAdmin | User, submissions: list[Submission]
+) -> dict[str, ReaperRequeueSummary]:
+    """Return the reaper requeue count of each listed run's newest judgment (#348).
+
+    Only the roles that see the judge diagnostics on the review page
+    (``DIAGNOSTICS_ROLES``) get counts; any other actor gets ``{}`` and the
+    query never runs, so the template gate is not the only guard.
+
+    The judgment is the one the list row already shows: the last of the run's
+    judgments sorted by ``created_at``, the same stable rule (and tie-break) as
+    ``s.judgments | sort(attribute='created_at') | last`` in
+    ``contest/runs_list.html``. It agrees with ``diagnostics_judgment`` of the
+    review page, because a superseded judgment always has a newer successor.
+
+    Args:
+        session: Open database session.
+        actor: The viewer.
+        submissions: The listed runs, with their judgments loaded.
+
+    Returns:
+        Summaries keyed by judgment id.
+    """
+    if actor.role not in DIAGNOSTICS_ROLES:
+        return {}
+    newest: dict[str, str | None] = {}
+    for submission in submissions:
+        if submission.judgments:
+            judgment = sorted(submission.judgments, key=lambda item: item.created_at)[-1]
+            newest[judgment.id] = judgment.status
+    return await load_reaper_requeue_counts(session, domain="contest", judgments=newest)
 
 
 def _actor_has_live_scoreboard_visibility(actor: UberAdmin | User, contest: Contest) -> bool:

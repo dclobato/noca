@@ -2,7 +2,10 @@
 
 Arena badges are achievement markers awarded to Arena users. The `rating`
 module computes them through the badge-assignment loop in `rating/loops.py`,
-which calls `shared.services.arena_badges.compute_badge_awards()`.
+which runs `shared.services.arena_badge_cycle.run_badge_cycle()` once per
+cycle. The rules themselves live behind
+`shared.services.arena_badges.compute_badge_awards()`, which the cycle and the
+single-transaction callers share.
 
 Every badge names the submission that earned it, and the badge set is derived
 rather than accumulated: each full reconciliation re-derives every badge from
@@ -322,6 +325,17 @@ that ships a rule change is itself the trigger when the worker runs with
 `NOCA_RATING_COMPUTE_ON_STARTUP=true`: its startup cycle is a full
 reconciliation, so new rules apply as the worker comes up rather than up to
 `NOCA_RATING_BADGE_RECONCILE_INTERVAL` later.
+
+A full pass commits one page of users at a time, each with its awards,
+revocations, re-anchors, notifications and progress together. While it runs,
+users on pages already committed see their new badge set, and the rest see
+their old one. A pass that fails or is interrupted keeps its committed pages
+and resumes after the last one, so no user is processed or notified twice. A
+pass left pending when the rules change is abandoned and started again under
+the new rules: its committed pages stay, and the new pass re-derives them. The
+rules version is `BADGE_RULES_VERSION` in `shared/services/arena_badges.py`;
+bump it in the change that alters what a rule derives. See [Committed pages
+and recovery](ARCHITECTURE_RATING.md#committed-pages-and-recovery).
 
 A pass over an unchanged database writes nothing at all — no insert, no update,
 no delete. That's a requirement rather than an observation: the table is rewritten

@@ -17,14 +17,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 import docker
 
 from autojudge.container_io import _get_file_text_safe, _put_bytes
 from autojudge.docker_interactive_endpoint import DockerExecEndpoint
+from autojudge.interactive_metrics import InteractivePhaseTimings, InteractiveTraffic, TrafficCounter, elapsed_ms
 from autojudge.interactive_transcript import (
     TRANSCRIPT_MAX_BYTES,
     InteractiveTranscript,
@@ -117,6 +119,8 @@ class InteractiveAttemptResult:
     finished_first: FinishedFirst | None = None
     watchdog_stalled_side: WatchdogStalledSide | None = None
     contestant_terminated: bool = False
+    traffic: InteractiveTraffic = InteractiveTraffic()
+    phases: InteractivePhaseTimings | None = None
 
 
 class _OutputLimitReached(Exception):
@@ -183,6 +187,7 @@ async def run_docker_interaction(
     validator's stdin before the conversation starts.
     """
     loop = asyncio.get_running_loop()
+    setup_started = time.monotonic()
     contestant_container, validator_container = await asyncio.gather(
         loop.run_in_executor(executor, docker_client.containers.get, contestant_container_id),
         loop.run_in_executor(executor, docker_client.containers.get, validator_container_id),
@@ -213,6 +218,8 @@ async def run_docker_interaction(
             executor=executor,
         ),
     )
+    setup_ms = elapsed_ms(setup_started)
+    conversation_started = time.monotonic()
     bridge_result = await run_interaction(
         contestant_endpoint,
         validator_endpoint,
@@ -220,6 +227,8 @@ async def run_docker_interaction(
         output_limit_bytes=output_limit_bytes,
         watchdog_seconds=watchdog_seconds,
     )
+    conversation_ms = elapsed_ms(conversation_started)
+    finalize_started = time.monotonic()
     contestant_meta_text, validator_meta_text = await asyncio.gather(
         loop.run_in_executor(executor, _get_file_text_safe, contestant_container, ISOLATE_META_PATH, 32 * 1024),
         loop.run_in_executor(executor, _get_file_text_safe, validator_container, ISOLATE_META_PATH, 32 * 1024),
@@ -261,7 +270,15 @@ async def run_docker_interaction(
             "missing" if validator_meta_text is None else "invalid",
         )
 
-    return finalize_interactive_metadata(bridge_result, contestant_meta, validator_meta)
+    result = finalize_interactive_metadata(bridge_result, contestant_meta, validator_meta)
+    return replace(
+        result,
+        phases=InteractivePhaseTimings(
+            setup_ms=setup_ms,
+            conversation_ms=conversation_ms,
+            finalize_ms=elapsed_ms(finalize_started),
+        ),
+    )
 
 
 def finalize_interactive_metadata(
@@ -319,6 +336,8 @@ def finalize_interactive_metadata(
         finished_first=bridge_result.finished_first,
         watchdog_stalled_side=bridge_result.watchdog_stalled_side,
         contestant_terminated=bridge_result.contestant_terminated,
+        traffic=bridge_result.traffic,
+        phases=bridge_result.phases,
     )
 
 
@@ -352,6 +371,7 @@ async def run_interaction(
     reads its stdin again would otherwise hold the attempt until the watchdog.
     """
     recorder = TranscriptRecorder(max_bytes=transcript_max_bytes)
+    traffic = TrafficCounter()
     contestant_stderr = bytearray()
     validator_stderr = bytearray()
     contestant_output_bytes = 0
@@ -391,6 +411,7 @@ async def run_interaction(
             # Recording is capture-only: past its cap it silently stops growing
             # while the relay below keeps running, so a verdict never depends on it.
             recorder.record(direction, chunk)
+            traffic.record(direction, chunk)
             if count_contestant_output:
                 contestant_output_bytes += len(chunk)
                 if contestant_output_bytes >= output_limit_bytes:
@@ -398,6 +419,7 @@ async def run_interaction(
             await destination.write_stdin(chunk)
             observe_completed_protocol_lines(direction, chunk)
         recorder.close(direction)
+        traffic.close(direction)
         await destination.close_stdin()
 
     async def capture_stderr(endpoint: InteractiveEndpoint, excerpt: bytearray) -> None:
@@ -488,4 +510,5 @@ async def run_interaction(
         finished_first=finished_first,
         watchdog_stalled_side=watchdog_stalled_side,
         contestant_terminated=contestant_terminated,
+        traffic=traffic.build(),
     )

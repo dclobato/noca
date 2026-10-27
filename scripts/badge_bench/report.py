@@ -136,13 +136,23 @@ def phases(result: dict[str, Any] | None) -> dict[str, float] | None:
     page phase is the rest of ``reconcile_full_pass``, the first page's history
     read included. A tree without the marker (the #321 reference) has no split.
 
+    An ``owned`` run (#323) is split by its transactions instead: staging is the
+    staging transactions, restages included, and pages are the page
+    transactions, rolled-back attempts and the final empty page included;
+    ``full_pass`` is its ``pass_total``, which also counts the lock, claim,
+    completion and release.
+
     Args:
         result: The runner's ``result`` line, or ``None`` for a failed run.
 
     Returns:
-        ``{"staging", "pages", "full_pass"}`` in seconds, or ``None`` without the marker.
+        ``{"staging", "pages", "full_pass"}`` in seconds, or ``None`` without the marker,
+        plus ``range_staging`` -- the bounded reads' interval staging, a part of
+        ``staging`` -- when the tree has it.
     """
     stages = (result or {}).get("stages") or {}
+    if (result or {}).get("mode") == "owned":
+        return _owned_phases(result or {}, stages)
     passes = [path for path in stages if path.endswith("reconcile_full_pass")]
     if len(passes) != 1:
         return None
@@ -151,7 +161,29 @@ def phases(result: dict[str, Any] | None) -> dict[str, float] | None:
         return None
     full = stages[passes[0]]["seconds"]
     staging = marker["seconds"]
-    return {"staging": round(staging, 4), "pages": round(full - staging, 4), "full_pass": round(full, 4)}
+    split = {"staging": round(staging, 4), "pages": round(full - staging, 4), "full_pass": round(full, 4)}
+    inside = f"{passes[0]} > build_pass_population > "
+    ranges = [entry for path, entry in stages.items() if path.startswith(inside) and path.endswith("stage_read_ranges")]
+    if ranges:
+        split["range_staging"] = round(sum(entry["seconds"] for entry in ranges), 4)
+    return split
+
+
+def _owned_phases(result: dict[str, Any], stages: dict[str, Any]) -> dict[str, float]:
+    seconds = result.get("seconds") or {}
+    split = {
+        "staging": seconds.get("staging", 0.0),
+        "pages": seconds.get("pages", 0.0),
+        "full_pass": seconds.get("pass_total", 0.0),
+    }
+    ranges = [
+        entry
+        for path, entry in stages.items()
+        if "build_pass_population > " in path and path.endswith("stage_read_ranges")
+    ]
+    if ranges:
+        split["range_staging"] = round(sum(entry["seconds"] for entry in ranges), 4)
+    return split
 
 
 def write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -161,11 +193,19 @@ def write_json(path: Path, payload: dict[str, Any]) -> None:
 
 
 def read_side_file(path: Path) -> dict[str, Any]:
-    """Fold a runner side file into ``{"meta", "stages", "sql_errors", "result", "error"}``.
+    """Fold a runner side file into ``{"meta", "stages", "sql_errors", "transactions", "result", "error"}``.
 
-    A partial file (killed run) still yields its stages and statement failures.
+    A partial file (killed run) still yields its stages, statement failures and,
+    for an ``owned`` run, the transactions that ended.
     """
-    folded: dict[str, Any] = {"meta": None, "stages": [], "sql_errors": [], "result": None, "error": None}
+    folded: dict[str, Any] = {
+        "meta": None,
+        "stages": [],
+        "sql_errors": [],
+        "transactions": [],
+        "result": None,
+        "error": None,
+    }
     if not path.exists():
         return folded
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -178,6 +218,8 @@ def read_side_file(path: Path) -> dict[str, Any]:
             folded["stages"].append(entry)
         elif kind == "sql_error":
             folded["sql_errors"].append(entry)
+        elif kind == "transaction":
+            folded["transactions"].append(entry)
         elif kind in ("meta", "result", "error"):
             folded[kind] = entry
     return folded

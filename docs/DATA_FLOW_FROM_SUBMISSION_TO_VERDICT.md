@@ -84,7 +84,7 @@ Judge worker
     │  13. For an autojudge-only result, PUBLISH final VerdictEvent
     │      on judge:results
     │  14. Invalidate the contest scoreboard cache
-    │  15. Atomically remove the inflight entry, dispatch timestamp, job hash,
+    │  15. Atomically remove the inflight entry, activity timestamp, job hash,
     │      and owned attempt lock
     ▼
 If contest.autojudge_only = true
@@ -97,7 +97,20 @@ Submission is fully resolved
 The PostgreSQL commit and Valkey enqueue form an intentional dual write. The
 startup and periodic reconciler rebuild missing queue state for non-terminal
 judgments and place recovered submissions on `judge:queue:pending`. The
-stale-job reaper handles abandoned inflight work. Attempt-token fences prevent
+stale-job reaper handles abandoned inflight work. Submissions and solution
+tests refresh the inflight timestamp and lock before each case attempt, in both
+judge modes; interactive judgments also refresh after each attempt's transcript
+is persisted. One Lua transition checks the exact
+attempt token, inflight membership, and job hash before renewing both values.
+The reaper rechecks the current timestamp atomically, so a renewal that wins
+the race prevents recovery; recovery that wins prevents the old attempt from
+renewing or recreating queue state. The threshold must exceed the longest gap
+between checkpoints: compilation and preparation before the first case, one
+case attempt (the case watchdog and its grace for interactive judgments; the
+time limit times the repetitions for the standard judge), and persistence.
+Profiling and validator-candidate jobs have no checkpoints and retain
+dispatch-based recovery.
+Attempt-token fences prevent
 an older worker from writing results or cleaning up state owned by a replacement
 attempt. New contest submissions and contest rejudge requests use
 `judge:queue:priority`; Arena submissions and Arena rejudges use
@@ -304,6 +317,18 @@ watchdog `TLE`), either the clean validator verdict or a typed crash reason,
 bounded stderr excerpts, and an ordered `transcript` of the conversation.
 Starting a new case clears the previous case's rows, so what survives is the
 round that decided the submission.
+
+Alongside that single conversation, the diagnostics history keeps every case.
+Every submission and solution-test dispatch, interactive or standard, opens a
+`judge_dispatches` row as soon as it claims its owner, and every case attempt
+adds a `judge_case_attempts` row in the same transaction as its result record
+(or alone and claim-fenced when the case has no result row, such as an Arena
+`AC` case). Those rows hold timing, isolate measurements, and, for interactive
+judgments, relayed line and byte counts, never protocol text, and they survive
+later cases and later dispatches. A reaper requeue stamps `requeued_at` on the
+job hash, so the next dispatch records when it re-entered the queue and marks
+the previous dispatch `abandoned` without inventing its end time. The
+[judge diagnostics history](JUDGE_DIAGNOSTICS.md) defines each measure.
 
 The `transcript` JSON column is the record of the protocol itself:
 `{"lines": [{"dir": "user" | "validator", "line": ..., "partial"?: true}],

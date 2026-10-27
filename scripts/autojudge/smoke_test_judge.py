@@ -76,6 +76,7 @@ SOURCE_FILES: dict[str, Path] = {
     "scala": SAMPLE_DIR / "main.scala",
     "ocaml": SAMPLE_DIR / "main.ml",
     "php": SAMPLE_DIR / "main.php",
+    "harbour": SAMPLE_DIR / "main.prg",
 }
 
 DEFAULT_LANGUAGES = list(SOURCE_FILES.keys())

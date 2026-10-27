@@ -28,6 +28,7 @@ from web.models import (
 from web.routes import contest_submissions_files as _contest_submissions_files
 from web.routes import contest_submissions_review as _contest_submissions_review
 from web.routes.contest_admin_problem_helpers import _label
+from web.routes.contest_submissions_diagnostics import build_review_diagnostics_context
 from web.routes.contest_submissions_helpers import (
     _build_confirmation_panel,
     _html,
@@ -236,11 +237,14 @@ async def review_submission(
         "is_override": language_limit is not None,
     }
 
+    diagnostics_context = await build_review_diagnostics_context(request, ctx, submission)
+
     return _html(
         templates.TemplateResponse(
             request,
             "submissions/submission_review.html",
-            {
+            diagnostics_context
+            | {
                 "current_user": ctx.actor,
                 "contest": ctx.contest,
                 "contest_nav_section": "contest_runs",

@@ -14,24 +14,28 @@ orchestrator set to a clone.
 One session stages the pass with the tree's own ``build_pass_population`` and
 enumerates the pages with the pass's own ``_user_pages``. For each page, in order:
 
-* **prepared** -- the regime production runs in. The tree's ``stream_history`` is
-  started so that its exact SQL and bound parameters can be captured, then closed
-  the way the pass closes it. That text is ``PREPARE``-d once per distinct form, and
-  every page runs ``EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) EXECUTE`` of it with its
-  own parameters, in production's order. So, as in production, a full page's
-  statement is reused, and PostgreSQL may switch it to a generic plan after its
-  first custom ones (``plan_cache_mode`` is left as configured).
-  ``pg_prepared_statements`` before and after each execution records whether that
-  plan was custom or generic.
-* **literal** -- the same statement compiled with literal values; a custom-plan
-  diagnostic only, never the page's verdict.
+* **capture** -- the tree's own ``stream_history`` is drained for the page and
+  every statement it sends is recorded (:mod:`badge_bench.page_units`): each
+  history read unit with its exact SQL and bound parameters, each range-metadata
+  fetch, and anything else. The page is refused unless the captured units are
+  exactly the tree's own ``read_units`` for it, in order.
+* **prepared** -- the regime production runs in. Each distinct SQL text is
+  ``PREPARE``-d once, and every unit runs ``EXPLAIN (ANALYZE, BUFFERS, VERBOSE,
+  FORMAT JSON) EXECUTE`` of it with its own parameters, in production's order. So,
+  as in production, a statement is reused across units and pages, and PostgreSQL
+  may switch it to a generic plan after its first custom ones (``plan_cache_mode``
+  is left as configured). ``pg_prepared_statements`` before and after each
+  execution records whether that plan was custom or generic.
+* **literal** -- the same unit statement, with the same users and bounds,
+  compiled with literal values; a custom-plan diagnostic only, never the verdict.
 
-Both plans are gated here (:mod:`badge_bench.plan_gate`), where the page's full id
-sets are at hand. The page's verdict is its prepared plan's. Everything is rolled
-back.
+Every unit's plans are gated here (:mod:`badge_bench.plan_gate`) against the
+unit's own keys and rows. A page passes only if it was captured completely and
+every unit's prepared plan passed. Everything is rolled back.
 
 Output is JSON lines, flushed per page, so a killed run keeps the pages it did:
-one ``meta`` line, one ``page`` line per page, then ``done`` (or ``error``).
+one ``meta`` line, one ``page`` line per page (its units, capture and plans), then
+``done`` (or ``error``).
 Timings are diagnostic: ``EXPLAIN ANALYZE`` adds overhead.
 """
 
@@ -39,13 +43,25 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib
 import json
 import time
 import traceback
+import warnings
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
+from .page_units import (
+    LEGACY,
+    capture_page,
+    describe,
+    expected_units,
+    literal_statement,
+    refusal,
+    unit_page,
+    units_module,
+)
 from .plan_gate import Page, summary
 from .runner import _database_url, _verify_tree, apply_overrides
 
@@ -99,62 +115,150 @@ def regime(before: tuple[int, int], after: tuple[int, int]) -> str:
     return f"unknown (generic +{generic}, custom +{custom})"
 
 
-async def _page(session: Any, ids: list[str]) -> Page:
-    """Return the page's users, submissions, and own rows per table."""
-    from sqlalchemy import func, select
-
-    from shared.db_schema.arena import arena_submission_judgments as judgments
-    from shared.db_schema.arena import arena_submissions as submissions
-
-    own = select(submissions.c.id).where(submissions.c.user_id.in_(ids))
-    submission_ids = frozenset((await session.execute(own)).scalars())
-    judged = select(func.count()).select_from(judgments).where(judgments.c.submission_id.in_(own))
-    rows = {"arena_submissions": len(submission_ids), "arena_submission_judgments": await session.scalar(judged)}
-    return Page(frozenset(ids), submission_ids, rows)
-
-
-async def _capture(session: Any, engine: Any, ids: list[str]) -> tuple[str, tuple[Any, ...]]:
-    """Return the SQL and parameters the tree's ``stream_history`` sends for this page."""
-    from sqlalchemy import event
-
-    from shared.services.arena_badge_history import stream_history
-
-    seen: list[tuple[str, tuple[Any, ...]]] = []
-
-    def listener(_conn: Any, _cursor: Any, statement: str, parameters: Any, _context: Any, _many: bool) -> None:
-        if not seen and statement.lstrip().upper().startswith("SELECT"):
-            seen.append((statement, tuple(parameters or ())))
-
-    event.listen(engine.sync_engine, "before_cursor_execute", listener)
-    try:
-        records = stream_history(session, ids, staged_members=True)
-        try:
-            await anext(records, None)
-        finally:
-            await records.aclose()  # its savepoint rollback closes the portal, as in the pass
-    finally:
-        event.remove(engine.sync_engine, "before_cursor_execute", listener)
-    if not seen:
-        raise RuntimeError("stream_history sent no SELECT for a page")
-    return seen[0]
-
-
 async def _counters(driver: Any, name: str) -> tuple[int, int]:
     row = await driver.fetchrow("SELECT generic_plans, custom_plans FROM pg_prepared_statements WHERE name = $1", name)
     return (row["generic_plans"], row["custom_plans"])
 
 
-async def _explain(args: argparse.Namespace, out: TextIO) -> None:
+class _Prepared:
+    """The prepared statements of one run: one per SQL text, executed in production order."""
+
+    def __init__(self, driver: Any) -> None:
+        self.driver = driver
+        self.names: dict[str, tuple[str, int]] = {}  # SQL text -> (name, executions)
+
+    async def explain(self, sql: str, params: tuple[Any, ...]) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Run ``EXPLAIN ... EXECUTE`` of ``sql`` with ``params``; return the plan and its regime facts."""
+        name, executions = self.names.get(sql) or (f"badge_page_{len(self.names) + 1}", 0)
+        if executions == 0:
+            await self.driver.execute(f"PREPARE {name} AS {sql}")
+        before = await _counters(self.driver, name)
+        arguments = ", ".join(sql_literal(value) for value in params)
+        raw = await self.driver.fetchval(
+            f"{_EXPLAIN}EXECUTE {name}({arguments})" if params else _EXPLAIN + f"EXECUTE {name}"
+        )
+        after = await _counters(self.driver, name)
+        self.names[sql] = (name, executions + 1)
+        return _plan(raw), {"statement": name, "execution": executions + 1, "regime": regime(before, after)}
+
+    async def close(self) -> None:
+        for name, _ in self.names.values():
+            await self.driver.execute(f"DEALLOCATE {name}")
+
+
+def _literal_sql(unit: Any, ids: list[str]) -> str:
     from sqlalchemy.dialects import postgresql
+
+    with warnings.catch_warnings():  # an open interval bound renders as a literal NULL, on purpose
+        warnings.simplefilter("ignore")
+        statement = literal_statement(unit, ids)
+        return str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+
+
+def _aggregate(units: list[dict[str, Any]], refused: str | None) -> dict[str, Any]:
+    """Return a page's verdict: it passes only when completely captured and every unit's prepared plan passes."""
+    reasons = [] if refused is None else [f"capture refused: {refused}"]
+    for unit in units:
+        reasons += [f"unit {unit['ordinal']} ({unit['kind']}): {reason}" for reason in unit["prepared"]["reasons"]]
+    regimes = sorted({unit["prepared"]["regime"] for unit in units})
+    return {
+        "gate": "pass" if not reasons and units else "fail",
+        "reasons": reasons,
+        "regime": regimes[0] if len(regimes) == 1 else "mixed" if regimes else "none",
+        "execution_ms": round(sum(unit["prepared"]["execution_ms"] or 0 for unit in units), 3),
+        "rows": sum(unit["prepared"]["rows"] or 0 for unit in units),
+        "scans": [scan | {"unit": unit["ordinal"]} for unit in units for scan in unit["prepared"]["scans"]],
+        "spills": [spill for unit in units for spill in unit["prepared"]["spills"]],
+    }
+
+
+async def _explain_page(session: Any, engine: Any, prepared: _Prepared, index: int, ids: list[str]) -> dict[str, Any]:
+    """Capture, explain and gate every history read unit of one page."""
+    whole = await unit_page(session, LEGACY, ids)
+    expected = await expected_units(session, ids)
+    capture = await capture_page(session, engine, ids)
+    refused = refusal(expected, capture)
+    units: list[dict[str, Any]] = []
+    plans: list[dict[str, Any]] = []
+    if refused is None:
+        for unit, (_key, sql, params) in zip(expected, capture.history, strict=True):
+            bound = {f"${i}": value for i, value in enumerate(params, start=1) if value is not None}
+            own = await unit_page(session, unit, ids, bound)
+            prepared_plan, facts = await prepared.explain(sql, params)
+            literal_plan = _plan(await prepared.driver.fetchval(_EXPLAIN + _literal_sql(unit, ids)))
+            literal_page = Page(own.user_ids, own.submission_ids, own.rows)
+            units.append(
+                describe(unit)
+                | {
+                    "unit_rows": own.rows,
+                    "prepared": facts | summary(prepared_plan, own),
+                    "literal": {"regime": "literal", **summary(literal_plan, literal_page)},
+                }
+            )
+            plans.append({"ordinal": units[-1]["ordinal"], "prepared": prepared_plan, "literal": literal_plan})
+    page = _aggregate(units, refused)
+    literal = [unit["literal"]["gate"] for unit in units]
+    return {
+        "index": index,
+        "first_user": ids[0],
+        "last_user": ids[-1],
+        "users": len(ids),
+        "page_rows": whole.rows,
+        "records": capture.records,
+        "capture": {
+            "status": "complete" if refused is None else "refused",
+            "reason": refused,
+            "units_expected": len(expected),
+            "units_captured": len(capture.history),
+            "metadata_batches": len(capture.metadata),
+            "metadata_ms": round(sum(seconds for _batch, seconds in capture.metadata) * 1000, 3),
+        },
+        "units": units,
+        "prepared": page,
+        "literal": {"regime": "literal", "gate": "pass" if literal and all(g == "pass" for g in literal) else "fail"},
+        "plans": plans,
+    }
+
+
+async def _range_meta(session: Any) -> dict[str, Any]:
+    """Return the tree's interval size, metadata batch and staged range count, if it has bounded reads."""
+    module = units_module()
+    if module is None:
+        return {"read_range_rows": None}
+    from sqlalchemy import func, select
+
+    count = await session.scalar(select(func.count()).select_from(module.pass_read_ranges))
+    return {"read_range_rows": module.READ_RANGE_ROWS, "range_batch": module.RANGE_BATCH, "read_ranges": count}
+
+
+def _time_range_staging(timings: list[float]) -> None:
+    """Time the tree's ``stage_read_ranges`` where staging calls it, if the tree has it."""
+    sources = importlib.import_module("shared.services.arena_badge_population_sources")
+    original = getattr(sources, "stage_read_ranges", None)
+    if original is None:
+        return
+
+    async def timed(*args: Any, **kwargs: Any) -> Any:
+        started = time.perf_counter()
+        try:
+            return await original(*args, **kwargs)
+        finally:
+            timings.append(time.perf_counter() - started)
+
+    sources.stage_read_ranges = timed
+
+
+async def _explain(args: argparse.Namespace, out: TextIO) -> None:
     from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
     from sqlalchemy.pool import NullPool
 
     origin = _verify_tree(args.expect_tree)
     overrides = apply_overrides(args.override)
-    from shared.services.arena_badge_history import _history_select
     from shared.services.arena_badge_population import build_pass_population
     from shared.services.arena_badge_reconcile import USER_BATCH, _user_pages
 
+    range_timings: list[float] = []
+    _time_range_staging(range_timings)
     engine = create_async_engine(_database_url(), poolclass=NullPool)
     try:
         async with AsyncSession(engine, expire_on_commit=False) as session:
@@ -175,50 +279,14 @@ async def _explain(args: argparse.Namespace, out: TextIO) -> None:
                     "users": [len(page) for page in pages],
                     "plan_cache_mode": await driver.fetchval("SHOW plan_cache_mode"),
                     "staging_seconds_diagnostic": round(staging, 3),
+                    "range_staging_seconds_diagnostic": round(sum(range_timings), 3) if range_timings else None,
+                    **await _range_meta(session),
                 },
             )
-            prepared: dict[str, tuple[str, int]] = {}  # SQL text -> (name, executions)
+            prepared = _Prepared(driver)
             for index, ids in enumerate(pages):
-                page = await _page(session, ids)
-                sql, params = await _capture(session, engine, ids)
-                name, executions = prepared.get(sql) or (f"badge_page_{len(prepared) + 1}", 0)
-                if executions == 0:
-                    await driver.execute(f"PREPARE {name} AS {sql}")
-                before = await _counters(driver, name)
-                arguments = ", ".join(sql_literal(value) for value in params)
-                raw = await driver.fetchval(
-                    f"{_EXPLAIN}EXECUTE {name}({arguments})" if params else _EXPLAIN + f"EXECUTE {name}"
-                )
-                after = await _counters(driver, name)
-                prepared[sql] = (name, executions + 1)
-                bound = {f"${i}": value for i, value in enumerate(params, start=1) if value is not None}
-                prepared_plan = _plan(raw)
-                statement = _history_select(ids, staged_members=True)
-                literal_sql = str(
-                    statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
-                )
-                literal_plan = _plan(await driver.fetchval(_EXPLAIN + literal_sql))
-                _write(
-                    out,
-                    "page",
-                    {
-                        "index": index,
-                        "first_user": ids[0],
-                        "last_user": ids[-1],
-                        "users": len(ids),
-                        "page_rows": page.rows,
-                        "prepared": {
-                            "statement": name,
-                            "execution": executions + 1,
-                            "regime": regime(before, after),
-                            **summary(prepared_plan, Page(page.user_ids, page.submission_ids, page.rows, bound)),
-                        },
-                        "literal": {"regime": "literal", **summary(literal_plan, page)},
-                        "plans": {"prepared": prepared_plan, "literal": literal_plan},
-                    },
-                )
-            for name, _ in prepared.values():
-                await driver.execute(f"DEALLOCATE {name}")
+                _write(out, "page", await _explain_page(session, engine, prepared, index, ids))
+            await prepared.close()
             await session.rollback()
     finally:
         await engine.dispose()

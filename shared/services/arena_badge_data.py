@@ -6,8 +6,9 @@
 
 """Data access for the Arena badge-assignment loop.
 
-Holds the cursor/state row access, the Accepted-submission batch query, the
-per-(user, problem) history loader, and the anchor-resolution helpers. Kept
+Holds the Accepted-submission batch query, the per-(user, problem) history
+loader, and the anchor-resolution helpers. The cycle-state row lives in
+``arena_badge_pass_state``. Kept
 separate from the rule evaluators (``arena_badge_rules``), the desired-state
 writer (``arena_badge_writer``), and the orchestration (``arena_badges``) so
 each module stays small and focused.
@@ -22,19 +23,14 @@ from collections import defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
-from sqlalchemy import ColumnElement, Join, Row, Select, and_, func, select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy import ColumnElement, Join, Select, and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.selectable import Subquery
 
-from shared.db_schema.arena import arena_badge_cycle_state
 from shared.db_schema.arena import arena_submission_judgments as _judgments
 from shared.db_schema.arena import arena_submissions as _submissions
 from shared.db_schema.arena import arena_users as _users
-from shared.db_schema.arena.arena_badge_cycle_state import BADGE_CYCLE_STATE_ID
 from shared.enumerations import JudgmentStatus, Verdict
 from shared.services.arena_query_helpers import active_arena_judgment_subquery, single_active_arena_judgment_subquery
 from shared.services.user_timezone import timezone_name_for_country
@@ -91,11 +87,6 @@ def as_utc(value: datetime) -> datetime:
 def timezone_name(event: AcEvent) -> str:
     """Resolve the IANA timezone name for an event's submitter."""
     return timezone_name_for_country(event.country_code, event.subdivision_code)
-
-
-def _dialect_name(session: AsyncSession) -> str:
-    """Return the SQL dialect name backing the session."""
-    return str(session.get_bind().dialect.name)
 
 
 def ac_join(active: Subquery) -> Join:
@@ -319,32 +310,3 @@ async def load_first_ac_submissions(session: AsyncSession, pairs: set[tuple[str,
         for user_id, problem_id, submission_id in rows
         if (user_id, problem_id) in pairs
     }
-
-
-async def load_state_for_update(session: AsyncSession, now: datetime) -> Row[Any] | None:
-    """Ensure the singleton state row exists and lock it for this cycle."""
-    insert = sqlite_insert if _dialect_name(session) == "sqlite" else pg_insert
-    await session.execute(
-        insert(arena_badge_cycle_state)
-        .values(id=BADGE_CYCLE_STATE_ID, updated_at=now)
-        .on_conflict_do_nothing(index_elements=["id"])
-    )
-    return (
-        await session.execute(
-            select(arena_badge_cycle_state)
-            .where(arena_badge_cycle_state.c.id == BADGE_CYCLE_STATE_ID)
-            .with_for_update()
-        )
-    ).first()
-
-
-async def save_state(
-    session: AsyncSession, now: datetime, last_processed: datetime | None, full_reconcile: bool
-) -> None:
-    """Persist the watermark and (on reconcile) the reconciliation timestamp."""
-    values: dict[str, object] = {"last_processed_at": last_processed, "updated_at": now}
-    if full_reconcile:
-        values["last_reconciled_at"] = now
-    await session.execute(
-        update(arena_badge_cycle_state).where(arena_badge_cycle_state.c.id == BADGE_CYCLE_STATE_ID).values(**values)
-    )

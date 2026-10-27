@@ -56,6 +56,7 @@ from .arena import (
 )
 from .clarification import clarification_reads, clarifications
 from .contest import contest_languages, contests, site_secrets, sites, tasks
+from .judge_diagnostics import judge_case_attempts, judge_dispatches
 from .language import languages
 from .problem import (
     problem_categories,
@@ -132,6 +133,8 @@ __all__ = [
     "contest_languages",
     "contests",
     "human_submission_confirmations",
+    "judge_case_attempts",
+    "judge_dispatches",
     "languages",
     "login_history",
     "problem_categories",

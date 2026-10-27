@@ -900,10 +900,12 @@ Marcação mínima (o comportamento vem de
 
 Regras:
 
-- Cada termo precisa de 3 letras ou dígitos, espelhando o servidor: abaixo
-  disso nenhum ramo da busca é indexável e o endpoint recusa a consulta em vez
-  de varrer a tabela. O campo mostra a dica ("Type at least 3 letters or digits
-  per word.") em vez de uma lista vazia, que o autor leria como "não há nada".
+- A consulta precisa de 3 letras ou dígitos no total, espelhando o servidor:
+  termos curtos ("de" em "Maratona de") só filtram o que os longos encontraram,
+  e uma consulta só de termos curtos ("CC BY-") é buscada como texto contíguo.
+  Abaixo disso nenhum ramo da busca é indexável e o endpoint recusa a consulta
+  em vez de varrer a tabela. O campo mostra a dica ("Type at least 3 letters or
+  digits.") em vez de uma lista vazia, que o autor leria como "não há nada".
 - Debounce de 250 ms e `AbortController` por campo.
 - Opções são criadas com `textContent` (nunca `innerHTML`).
 - O cliente **não** filtra: a ordenação do servidor é exibida como veio.
@@ -1240,8 +1242,9 @@ tempo todo, então a página não pode mudar de forma):
   **Save and keep editing** persiste o formulário, preserva o estado de publicação
   e retorna à mesma aba do editor. Nas páginas de julgamento não há formulário pendente:
   apenas os botões **Save and enable** / **Save and disable** aparecem, postando
-  `POST /admin/problems/{id}/set-enabled` com o estado *alvo* e voltando para a mesma
-  página. O Contest não tem estado de publicação e simplesmente não passa submitters.
+  `POST /admin/problems/{id}/set-enabled` com o estado *alvo* e voltando, como no editor
+  de definição, para a lista com seus filtros e `#<id>` do problema. Um enable recusado
+  pelo gate de julgabilidade permanece na página de julgamento, onde pode ser corrigido. O Contest não tem estado de publicação e simplesmente não passa submitters.
 - Avisos de página (erros, contest travado, "não pode ser removido") ficam em **um único
   slot**, abaixo da barra e acima da faixa de abas, nas duas portas. Nada é renderizado
   acima do título, senão o cromo de uma porta desce em relação ao da outra.
@@ -2546,3 +2549,26 @@ Regras:
   `arena-auth-flow-page--prose`, que alarga o shell e dá mais espaço ao cartão; sem
   isso a medida de leitura fica em torno de 40 caracteres.
 - O rodapé de links do cartão é `.arena-auth-flow-footer`.
+
+## Cabeçalho de identidade e catálogo por coleção
+
+Use `arena/template/_identity_header.html` para a identidade de uma coleção ou
+para o ranking de uma afiliação. O parcial recebe `identity_name`, URL e logo
+opcionais, ícone, ID do título, subtítulo opcional e URL/rótulo de retorno. Ele
+reutiliza as classes `arena-ranking-header` e `arena-ranking-heading`, com logo
+de 128 pixels ou placeholder, sem criar outro sistema visual. A descrição da
+coleção fica abaixo do cabeçalho e usa `noca-markdown`, fonte escapada e contexto
+`editorial`; não cria um pipeline próprio.
+
+O catálogo mantém um único `problems/problem_list.html`. A flag
+`collection_page` fixa o escopo pelo caminho, remove seletor e coluna Collection,
+ajusta o colspan do estado vazio e gera links contextuais. Busca, categorias,
+idioma, tipo de corretor, ordenação e paginação continuam compartilhados. Limpar
+filtros conserva a página da coleção; o retorno ao catálogo global é explícito.
+
+Afiliações e coleções compartilham `_identity_logo_modal.html` e o controlador
+externo `identity-logo.js`, com atributos `data-identity-*`. O modal apresenta o
+recorte quadrado e sua prévia antes de salvar. O botão de logo fica fora do
+formulário de metadados: salvar ou remover a imagem não descarta texto ainda não
+salvo e não exige completar a descrição de uma coleção legada. Erros de
+metadados retornam HTML com os valores preenchidos e mensagens junto aos campos.

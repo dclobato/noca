@@ -34,7 +34,7 @@ Use these checks for the affected files and behavior:
 | Type check application code | `uv run mypy .` |
 | Test a module | `uv run pytest tests/<module>` |
 | Test everything | `uv run pytest` |
-| Test in parallel | `uv run pytest -n auto` |
+| Test in parallel | `uv run pytest -n $(( $(nproc) / 2 ))` |
 | Format templates | `uv run djlint <template-path> --reformat` |
 
 For focused changes, pass changed paths to Ruff and djlint to avoid unrelated
@@ -44,9 +44,11 @@ need link, accuracy, and whitespace checks, not the application test suite.
 Fix errors introduced or exposed by your changes. Report unrelated failures
 with enough evidence to distinguish them from regressions.
 
-The serial test suite takes over 14 minutes; parallel runs take about five.
-Allow generous timeouts. Parallel tests use one Valkey logical database per
-worker and support at most 14 workers; use `-n 14` if auto-detection exceeds that.
+The serial test suite takes over 14 minutes; a parallel run on every core takes
+about five to nine, and longer on half of them. Allow generous timeouts. Run parallel tests on half of the available
+cores, `-n $(( $(nproc) / 2 ))`, so the machine stays usable; don't use
+`-n auto`, which takes every core. Parallel tests use one Valkey logical
+database per worker and support at most 14 workers.
 Mypy excludes `tests/`, `scripts/`, `sample_question/`, and `migrations/` in
 `pyproject.toml`; `uv run mypy .` covers the same application surface as listing
 all eleven members explicitly.

@@ -41,6 +41,7 @@ from arena.routes.similarity_report_context import (
     authorize_similarity_context,
     authorize_similarity_context_for_submission,
 )
+from arena.routes.submission_diagnostics import build_detail_diagnostics_context
 from arena.routes.submission_report_context import (
     REPORT_BACK_CONTEXTS,
     STUDENT_EVOLUTION_BACK_CONTEXT,
@@ -562,12 +563,14 @@ async def arena_submission_detail(
                 exit_signal_description=describe_signal(tr_row[5]) if tr_row[5] is not None else None,
             )
 
+    diagnostics_context = await build_detail_diagnostics_context(request, session, current_user, submission_id)
     templates = request.app.state.arena_templates
     return _html(
         templates.TemplateResponse(
             request,
             "submissions/submission_detail.html",
-            {
+            diagnostics_context
+            | {
                 "current_user": current_user,
                 # Submission
                 "submission_id": submission_row[0],

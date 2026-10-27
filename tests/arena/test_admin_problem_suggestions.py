@@ -259,6 +259,10 @@ async def test_sqlite_suggestions_filter_trim_deduplicate_and_treat_wildcards_li
     assert await scoped_suggestions("source", "50%_off") == ["50%_off"]
     assert await scoped_suggestions("author", "Owner") == ["Owner-backed Name Studio"]
     assert await scoped_suggestions("license", "by-sa") == ["CC BY-SA 4.0"]
+    # Every Creative Commons license starts with the two-letter "CC", so a query
+    # made only of short terms is matched as the contiguous text it carries.
+    assert await scoped_suggestions("license", "CC BY-") == ["CC BY-SA 4.0"]
+    assert await scoped_suggestions("license", "CC") == []
     assert await scoped_suggestions("license", "Custom%_") == ["Custom%_License"]
     assert await scoped_suggestions("source", "  ") == []
     assert await scoped_suggestions("source", "Unlisted source") == []
@@ -323,11 +327,16 @@ async def test_sqlite_suggestions_match_each_term_independently(session: AsyncSe
     cutigi = "Jorge Francisco Cutigi (IFSP, São Carlos)"
 
     # A partial trailing term, which no whole-lexeme or contiguous-substring
-    # branch can match. Every term needs three letters or digits first, so the
-    # two states before that are declined rather than answered by scanning.
-    assert await scoped("source", "2023 L") == []
-    assert await scoped("source", "2023 Lo") == []
+    # branch can match. A term shorter than three letters or digits still
+    # narrows what the longer ones found rather than declining the query.
+    assert await scoped("source", "2023 L") == [interif_2023]
+    assert await scoped("source", "2023 Lo") == [interif_2023]
     assert await scoped("source", "2023 Loc") == [interif_2023]
+    assert await scoped("source", "Maratona de") == [
+        interif_2023,
+        "VII Maratona de Programação InterIF - 2024 / Fase Final",
+    ]
+    assert await scoped("source", "2023 zq") == []
     assert await scoped("source", "2023 Loca") == [interif_2023]
     # Order is irrelevant, and a term may match inside a word.
     assert await scoped("source", "Loca 2023") == [interif_2023]
@@ -346,6 +355,8 @@ async def test_sqlite_suggestions_match_each_term_independently(session: AsyncSe
     assert await scoped("source", "2023 %%%") == []
     assert await scoped("source", "---") == []
     assert await scoped("source", "²²²") == []
+    assert await scoped("source", "ga") == []
+    assert await scoped("source", "a b") == []
 
 
 @pytest.mark.asyncio

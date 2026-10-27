@@ -12,21 +12,29 @@
 {% block content %}
     <div class="container-fluid px-3 py-3">
         <div class="arena-card mb-3">
-            <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
-                <h1 class="arena-card-title mb-0">
-                    {{ render_icon(icon="code") }}
-                    Problems
-                    {% if scoped_collection %}<span class="align-middle ms-1">{{ scoped_collection.name }}</span>{% endif %}
-                </h1>
-                {% if scoped_collection %}
-                    <a href="{{ request.url_for("arena_collection_index") }}"
-                       class="btn btn-outline-secondary btn-sm">
-                        {{ render_icon(icon="arrow_back") }}
-                        All collections
-                    </a>
+            {% if collection_page %}
+                {% with identity_name=scoped_collection.name, identity_url=scoped_collection.url,
+                    identity_logo=(request.url_for('arena_collection_logo', collection_id=scoped_collection.id) ~ '?v=' ~ scoped_collection.updated_at.isoformat()) if scoped_collection.has_logo else None,
+                    identity_compact_logo=True, identity_icon="collections_bookmark", identity_heading_id="collection-title",
+                    identity_subtitle=None, identity_back_url=request.url_for('arena_collection_index'),
+                    identity_back_label="All collections" %}
+                    {% include "_identity_header.html" %}
+                {% endwith %}
+                {% if scoped_collection.description %}
+                    <div class="noca-markdown mb-4"
+                         data-noca-markdown="collection-description"
+                         data-noca-markdown-context="editorial"></div>
+                    <script id="collection-description" type="text/plain">{{ scoped_collection.description | e }}</script>
                 {% endif %}
-            </div>
-            {% set _more_active = language or (scoped_collection is defined and scoped_collection) %}
+            {% else %}
+                <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
+                    <h1 class="arena-card-title mb-0">
+                        {{ render_icon(icon="code") }}
+                        Problems
+                    </h1>
+                </div>
+            {% endif %}
+            {% set _more_active = language or judge_type %}
             <form method="get"
                   class="arena-filter-bar mb-3"
                   id="problem-filter-form"
@@ -40,7 +48,7 @@
                     {% set _filters_active = search or _more_active or (selected_category_slugs | length > 0) or sort_by != 'number_asc' %}
                     {# Clearing filters keeps the collection scope: the scope is where you
                        are browsing, not one of the filters applied inside it. #}
-                    {% set _clear_url = request.url_for("arena_problem_list") ~ '?collection=' ~ scoped_collection.slug if scoped_collection else request.url_for("arena_problem_list") %}
+                    {% set _clear_url = request.url_for("arena_collection_problem_list", slug=scoped_collection.slug) if collection_page else request.url_for("arena_problem_list") %}
                     {% with clear_url=_clear_url, filters_active=_filters_active %}
                         {% include "_partials/filter_clear_link.html" %}
                     {% endwith %}
@@ -96,20 +104,6 @@
                         </div>
                     </div>
                     <div>
-                        <label class="form-label form-label-sm mb-1" for="collection">Collection</label>
-                        <select class="form-select form-select-sm arena-filter-narrow"
-                                id="collection"
-                                name="collection">
-                            <option value="">All collections</option>
-                            {% for coll in all_collections %}
-                                <option value="{{ coll.slug }}"
-                                        {% if scoped_collection and coll.slug == scoped_collection.slug %}selected{% endif %}>
-                                    {{ coll.name }}
-                                </option>
-                            {% endfor %}
-                        </select>
-                    </div>
-                    <div>
                         <label class="form-label form-label-sm mb-1" for="language">Language</label>
                         <select class="form-select form-select-sm arena-filter-narrow"
                                 id="language"
@@ -119,6 +113,20 @@
                                 <option value="{{ statement_language.value }}"
                                         {% if language == statement_language.value %}selected{% endif %}>
                                     {{ statement_language.label }}
+                                </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="form-label form-label-sm mb-1" for="judge_type">Judge type</label>
+                        <select class="form-select form-select-sm arena-filter-narrow"
+                                id="judge_type"
+                                name="judge_type">
+                            <option value="">All judge types</option>
+                            {% for judge_type_value, judge_type_label in judge_type_options %}
+                                <option value="{{ judge_type_value }}"
+                                        {% if judge_type == judge_type_value %}selected{% endif %}>
+                                    {{ judge_type_label }}
                                 </option>
                             {% endfor %}
                         </select>
@@ -175,7 +183,6 @@
                                     {% endif %}
                                 </a>
                             </th>
-                            <th class="column-width-narrow">Collection</th>
                             <th class="column-width-medium">Categories</th>
                             <th class="arena-col-sortable column-width-tiny">
                                 <a href="{{ request.url.include_query_params(sort_by='solvers_desc' if sort_by == 'solvers_asc' else 'solvers_asc', page=1) }}"
@@ -191,6 +198,20 @@
                                 </a>
                             </th>
                             <th class="column-width-tiny">AC&nbsp;Rate</th>
+                            <th class="arena-col-sortable column-width-tiny">
+                                <a href="{{ request.url.include_query_params(sort_by='favorites_asc' if sort_by == 'favorites_desc' else 'favorites_desc', page=1) }}"
+                                   class="arena-sort-link d-flex align-items-center gap-1"
+                                   title="Number of users who favorited this problem">
+                                    Favorites
+                                    {% if sort_by == 'favorites_asc' %}
+                                        {{ render_icon(icon='arrow_upward', classes='arena-sort-icon arena-sort-icon--active') }}
+                                    {% elif sort_by == 'favorites_desc' %}
+                                        {{ render_icon(icon='arrow_downward', classes='arena-sort-icon arena-sort-icon--active') }}
+                                    {% else %}
+                                        {{ render_icon(icon='unfold_more', classes='arena-sort-icon arena-sort-icon--idle') }}
+                                    {% endif %}
+                                </a>
+                            </th>
                             {% if current_user %}<th class="column-width-tiny">Solved?</th>{% endif %}
                             <th class="arena-col-sortable column-width-narrow">
                                 <a href="{{ request.url.include_query_params(sort_by='rating_desc' if sort_by == 'rating_asc' else 'rating_asc', page=1) }}"
@@ -209,9 +230,10 @@
                     </thead>
                     <tbody>
                         {% for item in pagination.items %}
+                            {% set detail_url = request.url_for('arena_collection_problem_detail', slug=scoped_collection.slug, arena_number=item.arena_number) if collection_page else request.url_for('arena_problem_detail', arena_number=item.arena_number) %}
                             <tr id="{{ item.id }}"
                                 class="arena-clickable-row"
-                                data-href="{{ request.url_for('arena_problem_detail', arena_number=item.arena_number) }}?{{ back_params_qs }}">
+                                data-href="{{ detail_url }}?{{ back_params_qs }}">
                                 {% if current_user %}
                                     <td class="arena-col-favorite">
                                         {% if item.is_favorite %}
@@ -220,21 +242,14 @@
                                     </td>
                                 {% endif %}
                                 <td class="arena-problem-number">
-                                    <a href="{{ request.url_for('arena_problem_detail', arena_number=item.arena_number) }}?{{ back_params_qs }}"
+                                    <a href="{{ detail_url }}?{{ back_params_qs }}"
                                        class="arena-link-no-underline">{{ item.arena_number }}</a>
                                 </td>
                                 <td>
-                                    <a href="{{ request.url_for('arena_problem_detail', arena_number=item.arena_number) }}?{{ back_params_qs }}"
+                                    <a href="{{ detail_url }}?{{ back_params_qs }}"
                                        class="fw-medium arena-link-no-underline">{{ item.title }}</a>
                                     {% if item.has_custom_validator %}
                                         {{ render_icon(icon="published_with_changes", classes="text-info", title="This problem uses a custom validator", label="This problem uses a custom validator") }}
-                                    {% endif %}
-                                </td>
-                                <td class="column-width-narrow">
-                                    {% if item.collection %}
-                                        {{ item.collection.name }}
-                                    {% else %}
-                                        <span class="text-muted">—</span>
                                     {% endif %}
                                 </td>
                                 <td class="column-width-medium">
@@ -255,6 +270,13 @@
                                 <td class="column-width-tiny noca-small-text">
                                     {% if (item.ac_rate is not none) and (item.solved is not none and item.solved > 0) %}
                                         {{ "%.0f"|format(item.ac_rate * 100) }}%
+                                    {% else %}
+                                        <span class="text-muted">—</span>
+                                    {% endif %}
+                                </td>
+                                <td class="column-width-tiny noca-small-text">
+                                    {% if item.favorites > 0 %}
+                                        {{ item.favorites }}
                                     {% else %}
                                         <span class="text-muted">—</span>
                                     {% endif %}
@@ -293,7 +315,7 @@
                             </tr>
                         {% else %}
                             <tr>
-                                <td colspan="{{ 8 if current_user else 6 }}" class="arena-empty-state">No problems found.</td>
+                                <td colspan="{{ 9 if current_user else 7 }}" class="arena-empty-state">No problems found.</td>
                             </tr>
                         {% endfor %}
                     </tbody>
@@ -305,7 +327,18 @@
         </div>
     </div>
 {% endblock %}
+{% block extra_head %}
+    {% if collection_page %}
+        <link rel="stylesheet"
+              href="{{ request.url_for('static_vendor', path='katex.min.css') }}">
+    {% endif %}
+{% endblock %}
 {% block extra_script %}
+    {% if collection_page %}
+        {% for asset in ['marked.min.js', 'purify.min.js', 'katex.min.js', 'auto-render.min.js', 'mermaid.tiny.min.js'] %}
+            <script src="{{ request.url_for('static_vendor', path=asset) }}" defer></script>
+        {% endfor %}
+    {% endif %}
     <script src="{{ request.url_for('static_shared_js', path='highlight-row.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('static_shared_js', path='swatch-color.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('arena_static_js', path='filter-bar.js') }}?v={{ app_version }}"></script>

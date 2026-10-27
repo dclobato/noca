@@ -212,11 +212,14 @@ Notes:
 - Each application owns its templates and presentation context. Web remains
   text-only, Arena adds its backend illustration URL through its context builder,
   and animator and health monitor use a minimal standalone `errors/backend.html`.
+  Web supplies the flash-message callable explicitly because eager error
+  rendering bypasses `TemplateResponse` context processors. If rendering
+  fails, the minimal HTML fallback escapes the public message.
 - HTTP-specific behavior remains local. Web owns its branded `404` response, and
   Arena owns its illustrated `404`, authentication redirects, permission
   redirects, and forced logout handling.
-- **Only generic failures are rewritten.** A router-generated `404`/`405` carries
-  no application message (Starlette fills `detail` with the status phrase), so it
+- **Generic handlers rewrite only generic failures.** A router-generated
+  `404`/`405` carries no application message (Starlette fills `detail` with the status phrase), so it
   answers `{"error": "not_found"}` / `{"error": "method_not_allowed"}` instead of
   the framework's `{"detail": ...}` shape. A `RequestValidationError` always
   answers `{"error": "invalid_request"}` and the exception is never inspected,
@@ -228,6 +231,29 @@ Notes:
 - The animator relies on this: its unknown-slug, disabled-contest, and
   control-kill-switch refusals must stay indistinguishable, so every handler
   derives its response from the status code alone and never from the cause.
+
+### PDF download failures (`pdf_errors.py`)
+
+Web and Arena opt renderer-backed downloads into a separate HTTP error
+family. `shared/pdf_errors.py` defines `PdfUnavailableError(detail, *,
+headers=None)`, an `HTTPException` with status `503`, and
+`create_pdf_exception_handler(config)`. Each application registers this
+specific exception class using its existing `BackendErrorConfig`.
+
+The handler reuses `render_error_response` and `errors/backend.html` for
+browser navigation explicitly accepting `text/html`. It supplies the
+heading **PDF temporarily unavailable**, the caller's safe public detail,
+and the current URL as the retry action. Arena keeps its 5xx capybara
+(`500.webp`); Web keeps its text-only page. Callers must pass only public
+messages, never raw worker diagnostics or filesystem exceptions.
+
+Non-HTML and AJAX clients retain the framework JSON `{"detail": ...}`;
+the AJAX check runs before HTML negotiation, including for AJAX accepting
+HTML. All supplied exception headers survive in both formats, including
+`Retry-After: 5` on renderer/queue failures, timeouts, and spool failures.
+Missing configuration keeps its existing headerless `503` response.
+Ordinary HTTP errors, unrelated `503` responses, and the other HTTP
+applications retain their existing handling.
 
 ---
 
@@ -429,6 +455,9 @@ Notes:
   *before* recomputing its stats from submissions: the recompute is an `UPDATE`,
   so a problem attempted before it had a row would otherwise report zero
   attempts for its first cycle.
+- The same per-problem recompute rewrites `favorite_users` from
+  `arena_problem_favorites`, counting every favorite including the owner's.
+  Arena problem lists read this cached count; nothing else writes it.
 - `rate_all_problems()` ends each cycle by calling
   `arena_difficulty_histogram.persist_difficulty_histogram()` to snapshot the
   distribution of **measured** difficulties (attempters at or above
@@ -737,19 +766,67 @@ Purpose:
 - reconcile the Arena gamification badge set (`ArenaBadge`) in `arena_user_badges`
   against submission and catalogue state
 - the periodic loop that drives this lives in the `rating/` worker module
-  (`rating.loops.run_badge_assignment_loop`), on its own `BADGE_INTERVAL` timer
+  (`rating.loops.run_badge_assignment_loop`), on its own `BADGE_INTERVAL` timer; each cycle
+  is one `run_badge_cycle(engine, ...)`, which owns its connection and commits a full pass
+  page by page (#323). See [Committed pages and
+  recovery](ARCHITECTURE_RATING.md#committed-pages-and-recovery)
 
 Canonical location:
 - `shared/services/arena_badges.py` — public API: `compute_badge_awards`, which runs the
-  incremental pass itself and hands the full pass to `arena_badge_reconcile.py`
+  incremental pass itself and hands the full pass to `arena_badge_reconcile.py`, all in the
+  caller's transaction. `BADGE_RULES_VERSION` (an `int`) is the rules' compatibility
+  contract: a pending owned pass resumes only under the version it was created with. Bump
+  it, by hand in code review, whenever a derivation rule, threshold, time zone, anchor
+  selection, the population SQL, the staged tables or the page order changes
+- `shared/services/arena_badge_cycle.py` — sibling: the owned cycle (#323).
+  `run_badge_cycle(engine, request=CycleRequest.SCHEDULED, *, reconcile_interval_seconds=86400,
+  lookback_seconds=600, now=None) -> CycleResult` takes a pinned connection holding the cycle
+  lock (or returns `SKIPPED`), claims (`READ COMMITTED`), then runs an incremental in one
+  transaction or a full pass: staging (`REPEATABLE READ`), one transaction per page
+  (`REPEATABLE READ`) that also advances the durable cursor, and completion. A pending pass
+  of the current rules version is resumed, even on `FORCE_FULL`; one of another version is
+  abandoned. A page is retried on SQLSTATE 40001, 40P01 or 23503 up to `PAGE_ATTEMPTS` (3)
+  attempts, and the last attempt's database error is re-raised; a page is restaged after
+  `StaleBadgePage` up to `RESTAGES` (2) times, and past that the cycle raises
+  `BadgeCycleError`. Either way its committed pages and cursor are kept. `CycleResult` carries the outcome, rows
+  inserted, the pass's totals across attempts, pages, restages, retries and the longest
+  committed transaction
+- `shared/services/arena_badge_cycle_connection.py` — sibling: the cycle's connection.
+  `pinned_connection(engine)` yields a connection holding the session-level advisory lock
+  (`pg_try_advisory_lock(hashtextextended(CYCLE_LOCK_KEY, 0))`), or `None` when another
+  cycle holds it. `in_step(connection, isolation, work)` runs `work` in one committed
+  transaction, its session joined with `join_transaction_mode="rollback_only"` so no
+  service function commits. The release drops the pass's temporary tables in a committed
+  transaction, unlocks and returns the connection, each step bounded by
+  `RELEASE_STEP_TIMEOUT` (10 s). It discards the connection instead (`invalidate()`) when the
+  lock's state is unknown, a step fails or times out, the unlock finds no lock, or a
+  cancellation arrives; one shielded task runs it, so a second cancellation never interrupts
+  the discard
+- `shared/services/arena_badge_pass_state.py` — sibling: the durable state of
+  `arena_badge_cycle_state` (#323). `lock_cycle_transaction` takes the cycle lock for one
+  transaction (`pg_advisory_xact_lock`), which the single-transaction path uses so it waits
+  for a running cycle. `pending_pass`, `start_pass`, `resume_pass`, `abandon_pass`,
+  `advance_pass` and `complete_owned_pass` read and write the `pass_*` columns: identity,
+  `pass_now`, start, rules version, cursor, committed pages, running counts and attempts.
+  `finish_full_pass` and `finish_incremental` record the single-transaction passes. A completed
+  owned pass sets `last_reconciled_at = pass_now` and the watermark `max(prior,
+  pass_started_at)`, which is the pass's start unless the prior watermark is already later,
+  and then keeps the prior; a single-transaction full pass sets `max(prior, now)` and clears any
+  pending pass; an incremental leaves the watermark alone while a pass is pending
 - `shared/services/arena_badge_reconcile.py` — sibling: the full pass in pages of users
-  (#322). `reconcile_full_pass(session, *, now) -> FullPassResult` builds the population
-  table, then pages the users who have a submission or a badge by id, `USER_BATCH` (1,000)
-  at a time. Each page reads its users' history once and feeds the per-user families from it
-  (`arena_badge_user_pass.page_badges()`), upserts their streak columns, adds its users'
-  population rows and applies the result with `scope_user_ids` set to the page, so each user
-  gets one writer call and at most one notification per pass. It returns the summed write
-  counts and the latest event `finished_at`, from which the watermark advances.
+  (#322). `reconcile_page(session, page) -> PageResult` is the page body both paths share:
+  it reads the page's history once and feeds the per-user families from it
+  (`arena_badge_user_pass.page_badges()`) and adds the page's population rows. Before any
+  write it locks every anchor that desired state names (`protect_anchors`); it then upserts
+  the streak columns and applies the result with `scope_user_ids` set to the page, so each user gets one writer
+  call and at most one notification per pass. `protect_anchors(session, submission_ids)`
+  takes `FOR KEY SHARE` on the anchors in ascending id order, `ANCHOR_LOCK_CHUNK` (5,000) at a
+  time, so none can be deleted until the page commits, and raises `StaleBadgePage` before
+  any write when one is gone. `next_user_page(session, after)` returns the next `USER_BATCH`
+  (1,000) users with a submission or a badge, by id after the cursor.
+  `reconcile_full_pass(session, *, now) -> FullPassResult` is the single-transaction full
+  pass: it builds the population table and runs every page in the caller's transaction,
+  returning the summed write counts and the latest event `finished_at`.
   `per_user_badges()` runs the same families from the per-family loaders for the
   incremental pass
 - `shared/services/arena_badge_history.py` — sibling: `stream_history(session, user_ids, *,
@@ -760,7 +837,39 @@ Canonical location:
   its own selection: the single active judgment (largest id), the `ac_join` rows (DONE
   Accepted), the events among them (with a `finished_at`), the non-AC events, and the DONE
   verdict rows of THIS_IS_THE_WAY. It also carries the submission's set window when the
-  submission is eligible for PHOTO_FINISH and EARLY_BIRD
+  submission is eligible for PHOTO_FINISH and EARLY_BIRD. The full pass on PostgreSQL
+  (`staged_members=True`) reads a page as a sequence of bounded read units (below), each in
+  its own savepoint and tagged with the execution option `badge_history_unit`. Closing the
+  stream early closes the active read and the unit iterator before `aclose()` returns, so the
+  savepoint is rolled back before the caller drops the staged tables; SQLite, the
+  standalone reader and the incremental pass keep one general read
+- `shared/services/arena_badge_history_sql.py` — sibling: the PostgreSQL full pass's history
+  statements (#322). `page_history_select(user_ids)` starts from `unnest` of the page's ids
+  and looks each user's submissions up through a `LATERAL` subquery on `user_id`, and each
+  submission's judgments through a `LATERAL` on `submission_id` (`FETCH FIRST 1 ROWS WITH
+  TIES` at the newest non-superseded `created_at`). `interval_history_select(user_id, lo,
+  hi)` reads one user's submissions with `lo <= created_at < hi`, an open end being `None`, in
+  the same shape for a one-user array, the interval inside the submissions lookup.
+  `unit_history_select(unit)` picks the statement for a read unit. Both return exactly the
+  general read's columns, rows and order
+- `shared/services/arena_badge_read_ranges.py` — sibling: bounded history reads (#322). A
+  user with more than `READ_RANGE_ROWS` (20,000) submissions is *heavy*. Staging cuts a heavy user's `n`
+  submissions, ranked by `(created_at, id)`, into `ceil(n / READ_RANGE_ROWS)` balanced rank
+  groups (rank `rn` in group `((rn - 1) * m) DIV n`), and stores the `created_at` of each
+  group's first rank, coalesced by instant, as the start of a half-open interval in
+  `badge_pass_read_ranges` (`stage_read_ranges`, PostgreSQL only), and `read_units(session, user_ids)` splits a page
+  into `ReadUnit`s in stream order: runs of light users read whole by user, and each interval
+  of a heavy user. Range starts are fetched in keyset batches of `RANGE_BATCH` (1,000), each
+  fully fetched before a unit it covers is read. The intervals partition the time axis, so
+  stale or missing ranges change only how much one read holds, never which rows are read.
+  `READ_RANGE_ROWS` is not a hard row bound: an interval also holds the ties at its first
+  instant, and more ties than that at one instant stay in one interval
+- `shared/services/arena_badge_temporary.py` — sibling: `create_temporary` and
+  `drop_temporary`, the full pass's temporary tables. On PostgreSQL a table's
+  `TemporaryLifetime` is `TRANSACTION` (`ON COMMIT DROP`, the default, for the
+  single-transaction pass) or `SESSION` (`ON COMMIT PRESERVE ROWS`, for the owned cycle,
+  whose tables must survive every page commit). `stage_pass_sources`, `stage_read_ranges`
+  and `build_pass_population` take a `lifetime` and pass it on
 - `shared/services/arena_badge_user_pass.py` — sibling: `page_badges(session, user_ids, *,
   yield_per=None) -> PageBadges` feeds each streamed submission to its user's accumulators —
   `PerAcAccumulator`, `StreakRule`, `LanguageRule`, `ThisIsTheWayRule`, `LocoCoderRule`, the
@@ -788,18 +897,19 @@ Canonical location:
   (FIRST_SOLVER, FIRST_TO_HAND_IN, ALMOST_LATE, CLEAN_CODE, ROCK_CRACKER, LONE_WOLF,
   FLAWLESS, FULL_CLEAR, EXPLORER, FULL_HOUSE), each one `INSERT … SELECT` into the
   per-pass temporary table `badge_pass_population` (#322). `build_pass_population(session,
-  *, now)` drops any leftover table and fills a new one, `read_pass_population(session,
+  *, now, lifetime=TemporaryLifetime.TRANSACTION)` drops any leftover table and fills a new one, `read_pass_population(session,
   user_ids=None)` returns its awards, and `drop_pass_population(session)` removes it. The
-  table's primary key `(user_id, badge)` holds every rule to one row per user; PostgreSQL
-  declares it `ON COMMIT DROP`, and the DDL rolls back with the transaction on both dialects.
+  table's primary key `(user_id, badge)` holds every rule to one row per user; its
+  `lifetime` sets `ON COMMIT DROP` or `ON COMMIT PRESERVE ROWS` on PostgreSQL, and the DDL
+  rolls back with the transaction on both dialects.
   The statements live in `arena_badge_population_rank.py` (FIRST_SOLVER, ROCK_CRACKER,
   CLEAN_CODE), `_sets.py` (FIRST_TO_HAND_IN, ALMOST_LATE, LONE_WOLF) and `_lists.py`
   (FULL_CLEAR, FLAWLESS, EXPLORER, FULL_HOUSE). They read inputs that `_sources.py`
   stages once per pass into temporary tables with the same lifetime: `badge_pass_ac`
   (every `ac_join` row with its set, `finished_at` and metrics), `badge_pass_event_users`,
   `badge_pass_anchor` (first AC per pair), `badge_pass_accepted` (single-active DONE AC
-  submissions) and `badge_pass_members` (ACTIVE memberships). Each is analyzed after it is
-  filled on PostgreSQL: the planner estimates the `max(created_at)` join-back at a few rows
+  submissions) and `badge_pass_members` (ACTIVE memberships), plus, on PostgreSQL, the
+  bounded reads' `badge_pass_read_ranges`. Each is analyzed after it is filled on PostgreSQL: the planner estimates the `max(created_at)` join-back at a few rows
   whatever the corpus size, and on s100k that misestimate made the unstaged statements nest
   loops for over 13 minutes, where the staged ones take about 3 seconds
 - `shared/services/arena_badge_rules_rock_cracker.py` — sibling: the dynamic
@@ -817,9 +927,16 @@ Main entrypoints:
   family which badges are currently earned, applies the result, and returns the number of badge
   rows newly inserted. When `full_reconcile` is `None` the mode is derived from the persisted
   `arena_badge_cycle_state.last_reconciled_at` so a process restart does not force a
-  reconciliation. Does not commit; the caller owns the transaction.
+  reconciliation. Does not commit; the caller owns the transaction. It takes the cycle lock
+  for that transaction, so it waits while an owned cycle runs. A full pass clears any pending
+  owned pass, since its result is complete.
+- `run_badge_cycle(engine, request=CycleRequest.SCHEDULED, *, reconcile_interval_seconds=86400,
+  lookback_seconds=600, now=None) -> CycleResult` — the rating worker's cycle: owns its
+  connection and transactions and commits a full pass page by page (see
+  `arena_badge_cycle.py` above). `CycleRequest.FORCE_FULL` is the startup cycle when the
+  worker is asked to compute on startup.
 - `apply_badge_awards(session, desired, *, full_reconcile, scope_user_ids=None) ->
-  BadgeWriteCounts` — the only writer. `desired` is a `BadgeAwards` mapping
+  BadgeWriteCounts` (inserted, re-anchored, revoked, and users `notified`) — the only writer. `desired` is a `BadgeAwards` mapping
   (`(user_id, ArenaBadge) -> submission_id`). A full pass inserts what is missing,
   re-anchors a surviving row whose submission changed, and deletes every row the mapping
   does not name; an incremental pass only inserts. `scope_user_ids` lets a full pass be
@@ -848,8 +965,10 @@ Model:
   Correctness rests on the reconcile pass. The incremental pass may only **insert**: it sees a
   subset of history, so revoking or re-anchoring from it would act on the gap. The full pass owns
   revocation and re-anchoring, and every family runs on it even when the event batch is empty —
-  an empty desired state is exactly what revokes the last remaining rows. The watermark advances
-  from the maximum `finished_at` seen in either batch.
+  an empty desired state is exactly what revokes the last remaining rows. An incremental pass
+  advances the watermark from the maximum `finished_at` seen in either batch; a full pass sets
+  it to its own start, or keeps a prior watermark that is already later (see
+  `arena_badge_pass_state.py` above).
 - every badge names the submission that earned it in `arena_user_badges.submission_id`, a
   `NOT NULL` FK with `ON DELETE CASCADE`: a rule that cannot derive an anchor awards nothing, and
   deleting a submission deletes the badges that named it. An event badge names its qualifying AC.
@@ -1013,6 +1132,13 @@ alternative is a `404` on a page the author is entitled to see.
 redirects those requests there instead of quietly resolving them to a pane an
 author did not ask for.
 
+`label_for_strategy(validator_type)` is the single source of a strategy's display
+name ("Standard", "Interactive", "Output checker"). The Arena problem lists reuse it
+for their judge-type filter: `judge_type_filter_options()` returns one
+`(value, label)` pair per `ProblemValidatorType`, and `safe_validator_type(raw)`
+parses the `judge_type` query value -- blank, unknown, or wrong-case input returns
+`None`, meaning "all judge types", as `safe_statement_language` does for `language`.
+
 ---
 
 ## `problem_editor_header.py`
@@ -1033,7 +1159,9 @@ problem-package download) and the read-only strategy badge. Both
 An action is a **submitter**, not a link, because both doors post. The definition
 editor submits the detached `#edit-form` its panes attach to; the judgment editor
 has no such form, so the partial renders its own from `state_form_url` and the
-buttons attach to that. `form_id` names whichever applies, so the partial does not
+buttons attach to that. That form posts `next_url` (`state_form_return_url`, where
+a refused change returns) and, when set, `done_url` (`state_form_done_url`, where a
+successful change leaves for). `form_id` names whichever applies, so the partial does not
 branch on which door it is drawing.
 
 `publish_state_actions()` words the enable/disable pair once, because Arena offers
@@ -1084,6 +1212,43 @@ on existing data posts immediately.
   (see `interactive_watchdog.py`); the validator partial renders it through
   `_partials/interactive_watchdog_note.html` whether or not validator source
   exists.
+
+---
+
+## `judge_diagnostics_model.py` and `judge_diagnostics_view.py`
+
+Purpose: the read model behind the admin diagnostics section of the Contest
+review page and the Arena detail page (#340, #347), and the reaper requeue
+column of the admin submission lists (#348). It turns the
+`judge_dispatches` and `judge_case_attempts` rows into the measures the pages
+show, for either domain and either judge mode, without the modules duplicating
+the queries or the rules. The [judge diagnostics history](JUDGE_DIAGNOSTICS.md)
+defines the stored contract.
+
+Every measure comes from recorded timestamps. A missing value stays `None`, and
+the partials print "Not available": nothing is estimated, and a judgment with no
+dispatch rows is reported as legacy history rather than reconstructed from
+`max_wall_time_ms`. Interactive-only measures (phases, bridge counters, the
+retained conversation) print "Not applicable" on standard judgments, never 0.
+
+| Symbol | Behavior |
+| --- | --- |
+| `build_judgment_diagnostics(session, domain=, judgment_id=, now=)` | `JudgmentDiagnostics` for one judgment: queue time and duration per dispatch (newest first, ordered by `dispatched_at`). `interactive` comes from the problem's `validator_type`, so it is known even with no rows; a standard judgment never carries a transcript notice. The current attempt is the dispatch whose `attempt_token` is the judgment's claim (`current`), never merely the newest row: a successor that crashed before recording its dispatch has none (`current_unrecorded`), so its measures are unavailable and an older row still marked `active` reads as having lost the claim, with no elapsed time. It also carries the total since creation, the judgment's slowest-case wall time, the problem's current test-case count, and a `provisional` flag for a non-terminal judgment with elapsed-so-far values. Each `DispatchView` carries its `judge_mode`. |
+| `load_dispatch_cases(session, dispatch_id=, page=)` | A `Pagination` of 50 case rows ordered by case and attempt, with the page clamped. Each row carries its dispatch's `judge_mode`, so the partial marks interactive-only columns per row; case rows hold no conversation, so no transcript is read. |
+| `dispatch_belongs_to_judgment(session, domain=, dispatch_id=, judgment_id=)` | The ownership check each fragment route runs before listing cases. |
+| `dispatch_progress(rows, state=, total_cases=)` | Rows are `(ordinal, attempt_number, verdict, failure_reason)`. Completed cases count only decisive outcomes: a verdict, a second attempt, or an `internal_error`, which also stops the dispatch. A first attempt without a verdict is a retry still pending or never recorded only when its failure is retryable (no `failure_reason`, or `isolate_runtime`). The history records a case only when it finishes, so the note never claims how many cases *started*. |
+| `retained_transcript_notice(rows)` | Which single case attempt still has its conversation, whether it was captured and whether it is truncated. The retained rows carry no dispatch id, so the notice never points at a row of the case table. |
+| `load_reaper_requeue_counts(session, domain=, judgments=)` | Reaper requeue count for one page of an admin submission list (#348). `judgments` maps each listed judgment id to its status. Runs one `MAX(requeue_count) ... GROUP BY` query on the owner column, served by its partial index, and none for an empty page; it reads no case rows or transcripts. Returns a `ReaperRequeueSummary` per judgment. |
+| `reaper_requeue_summary(max_requeue_count, status)` | The list rule. A judgment with dispatches gets the maximum `requeue_count` (not the newest row's, because reconcile can restart the count at 0), `provisional` until its status is in `TERMINAL_JUDGMENT_STATUSES`. A `QUEUED` judgment without dispatches gets 0, provisional; any other judgment without dispatches gets `count=None`, printed "Not available". `NOT_AVAILABLE_REQUEUES` is the summary for a row without a judgment. |
+
+`judge_diagnostics_model.py` holds the value objects and the pure rules and runs
+no queries. The partials `_partials/judge_diagnostics_summary.html` and
+`_partials/judge_diagnostics_cases.html` receive their URLs and a zone-aware
+timestamp formatter from the module routes, so they resolve no route names
+themselves.
+The list column renders through the macros in
+`_partials/judge_requeue_macros.html` (`reaper_requeue_header`,
+`reaper_requeue_cell`, `reaper_requeue_footer`).
 
 ---
 
@@ -2034,10 +2199,14 @@ them via `request.url_for('static_shared_js', path='<file>.js')`.
   - **When.** After ~1 s of debounced `input`/`change`; flushed on `pagehide`,
     on the document becoming hidden, and unconditionally on `submit`. The
     submit is **never** a clear: that is exactly the Save that then bounces.
-  - **Clearing.** Only three things remove a draft: the server confirming the
+  - **Clearing.** Only four things remove a draft: the server confirming the
     save landed (`confirm_form_draft` after the commit, rendered by the next
-    page as `data-noca-draft-confirmed`), an explicit **Discard**, or a logout
-    (`data-noca-draft-clear` removes every NOCA draft key and nothing else).
+    page as `data-noca-draft-confirmed`), an explicit **Discard**, a logout
+    (`data-noca-draft-clear` removes every NOCA draft key and nothing else), or
+    age: every page load running the script purges drafts whose `savedAt` is
+    more than 14 days old (`MAX_AGE_MS`), so an abandoned edit or a deleted
+    problem's draft does not stay forever. A draft whose `savedAt` cannot be
+    parsed is left alone.
     "Equal to the rendered form" is deliberately *not* a success signal: a
     `422` re-render echoes the submitted values without saving them, and a
     create redirects to the judgment pages.
@@ -2474,11 +2643,28 @@ Notes:
 ## `render_pdf.py`
 
 `ensure_render_pdf(runtime, spool, spec, *, ttl_seconds, label="PDF")` returns
-an integrity-checked cached PDF, or materializes and enqueues a render job and
-polls once per second. The HTTP wait is capped at `min(ttl_seconds, 30)`;
-concurrent callers share the queue's attempt marker, which retains its full
-TTL after timeout. `RenderPdfError` reports unavailable queues, worker
-failures, and timeouts without exposing worker diagnostics.
+an integrity-checked cached PDF without any presence/Valkey query. On a cache
+miss it calls `read_worker_availability(runtime, WorkerClass.RENDERER)` before
+materializing or enqueuing work. Any replica with a live marker suffices;
+expired or explicitly offline markers do not. The lookup has a one-second
+cap inside the overall `min(ttl_seconds, 30)` HTTP budget.
+
+Confirmed absence raises `RenderPdfError` with the public document label:
+"The {label} cannot be generated right now. Please try again shortly."
+Unknown presence (failed, unavailable, or timed-out reads) also refuses
+work, using the generic "PDF rendering is temporarily unavailable. Please
+try again." message and a server-side warning. This policy does not mistake
+an infrastructure outage for confirmed absence. Neither refusal creates a
+spool job, enqueues work, or removes an already pending attempt. A timeout
+before the render wait is not described as an already queued PDF.
+
+After confirmed availability, the helper materializes/enqueues and polls
+once per second as before. Presence is only a snapshot: workers can stop
+or crash afterwards, so the bounded render wait and error handling remain.
+Concurrent callers share the queue's attempt marker, which retains its full
+TTL after timeout. Queue outages and worker errors still become safe
+`RenderPdfError` messages, without exposing worker diagnostics. The async
+Web booklet flow does not use this gate.
 
 Web contest report PDFs and Arena problem PDFs share this helper. Producers
 must validate access and release database transactions before waiting. Arena
@@ -3139,6 +3325,12 @@ Purpose:
 - generate placeholder images
 - build image responses with cache headers
 
+Uploads and base64 ingestion preserve alpha in PNG/WebP images and generated
+thumbnails, including PNG palette and grayscale transparency. Browser logo
+crops export PNG. Profile/team croppers retain PNG/WebP output and fall back to
+PNG when no source MIME is available, so cropping does not implicitly flatten
+transparent pixels.
+
 Canonical location:
 - `shared/services/imageprocessing_service/`
 - `web/services/imageprocessing_service/` is a compatibility re-export shim
@@ -3330,6 +3522,15 @@ Main entrypoints:
 - `worker_presence_loop(...) -> None` — immediately publishes a worker and
   refreshes its live marker until shutdown
 - `list_all_workers(client_or_runtime) -> dict[WorkerClass, list[WorkerPresence]]`
+- `read_worker_availability(client_or_runtime, worker_class) -> bool | None`
+  reads the existing registry and live markers: `True` means at least one
+  registered worker is live, `False` means confirmed absence, and `None`
+  means unknown availability after an unavailable/recoverable read or a
+  mismatched reply. It does not parse dashboard metadata, fetch last-job
+  times, or rely on the runtime's advisory health flag. Unlike dashboard
+  `list_workers`, it preserves failed reads as unknown rather than empty or
+  offline results. Callers impose their own lookup deadline; unexpected
+  exceptions and cancellation propagate.
 - `remove_worker(...) -> None` — removes a worker until its next heartbeat
 - `prune_stale_workers(client_or_runtime, *, worker_class, older_than_days=PRESENCE_RETENTION_DAYS, now=None) -> int`
   and `prune_all_stale_workers(client_or_runtime, *, older_than_days=..., now=None) -> int`

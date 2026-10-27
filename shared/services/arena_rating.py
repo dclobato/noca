@@ -56,6 +56,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.db_schema.arena import arena_affiliation_rating_history as _arena_affiliation_rating_history
 from shared.db_schema.arena import arena_affiliations as _arena_affiliations
+from shared.db_schema.arena import arena_problem_favorites as _arena_problem_favorites
 from shared.db_schema.arena import arena_problem_rating_history as _arena_problem_rating_history
 from shared.db_schema.arena import arena_problem_ratings as _arena_problem_rating
 from shared.db_schema.arena import arena_problem_solvers as _arena_problem_solvers
@@ -404,7 +405,8 @@ async def _recompute_stats_for_problem(session: AsyncSession, problem_id: str) -
 
     Called at the start of each full rating cycle so that the problem owner's
     own submissions are never factored into problem difficulty. User roles do
-    not affect the counting rule.
+    not affect the counting rule. The cached ``favorite_users`` count is not
+    difficulty evidence, so it counts every favorite, the owner's included.
 
     Args:
         session: Active async database session.
@@ -457,6 +459,15 @@ async def _recompute_stats_for_problem(session: AsyncSession, problem_id: str) -
         or 0
     )
 
+    favorites = (
+        await session.scalar(
+            select(func.count())
+            .select_from(_arena_problem_favorites)
+            .where(_arena_problem_favorites.c.problem_id == problem_id)
+        )
+        or 0
+    )
+
     await session.execute(
         update(_arena_problem_rating)
         .where(_arena_problem_rating.c.problem_id == problem_id)
@@ -464,6 +475,7 @@ async def _recompute_stats_for_problem(session: AsyncSession, problem_id: str) -
             attempted_users=attempted,
             solved_users=solved,
             total_tries_before_solve=total_tries,
+            favorite_users=favorites,
         )
     )
 

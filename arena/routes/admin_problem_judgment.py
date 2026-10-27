@@ -31,11 +31,12 @@ from arena.database import get_db
 from arena.dependencies.admin import require_arena_problem_editor
 from arena.models.arena_problems import ArenaProblem
 from arena.models.arena_users import ArenaUser
-from arena.routes.admin_problem_common import get_problem_or_403
+from arena.routes.admin_problem_common import flash_auto_disabled, get_problem_or_403
 from arena.routes.admin_problem_judgment_urls import judgment_page_url
 from arena.routes.admin_problem_judgment_view import build_judgment_context
 from arena.services import admin_problem_interaction_service, admin_problem_tc_service
 from arena.services.admin_problem_case_actions import ProblemVanished, apply_case_action
+from arena.services.problem_auto_disable import disable_if_unjudgeable
 from shared.enumerations import ProblemValidatorType
 from shared.services.editor_urls import editor_url
 from shared.services.interaction_pending_ops import (
@@ -251,13 +252,14 @@ async def admin_problem_judgment_cases_save(
         )
 
     try:
-        advisories = await apply_case_action(
+        outcome = await apply_case_action(
             session,
             problem,
             PendingTestCaseOps(added=added),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
-        flash_output_limit_advisories(flash, advisories)
+        flash_output_limit_advisories(flash, outcome.advisories)
+        flash_auto_disabled(flash, problem, outcome.disabled_reason)
     except ProblemVanished:
         flash("Problem not found.", FlashCategory.DANGER)
         return RedirectResponse(url=request.url_for("arena_admin_problem_list"), status_code=303)
@@ -307,13 +309,14 @@ async def admin_problem_judgment_case_upload(
         return _to(request, problem.id)
 
     try:
-        advisories = await apply_case_action(
+        outcome = await apply_case_action(
             session,
             problem,
             PendingTestCaseOps(added=tuple(added)),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
-        flash_output_limit_advisories(flash, advisories)
+        flash_output_limit_advisories(flash, outcome.advisories)
+        flash_auto_disabled(flash, problem, outcome.disabled_reason)
     except (ValueError, ProblemVanished) as exc:
         flash(str(exc) or "Problem not found.", FlashCategory.DANGER)
         return _to(request, problem.id)
@@ -341,13 +344,14 @@ async def admin_problem_judgment_cases_replace_all(
     try:
         parsed = parse_testcases_zip(await tc_bulk_zip.read(), require_output=not interactive)
         cases = case_contents_from_bulk_archive(parsed, interactive=interactive)
-        advisories = await apply_case_action(
+        outcome = await apply_case_action(
             session,
             problem,
             PendingTestCaseOps(bulk_cases=cases),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
-        flash_output_limit_advisories(flash, advisories)
+        flash_output_limit_advisories(flash, outcome.advisories)
+        flash_auto_disabled(flash, problem, outcome.disabled_reason)
     except (ValueError, ProblemVanished) as exc:
         flash(str(exc) or "Problem not found.", FlashCategory.DANGER)
         return _to(request, problem.id)
@@ -397,9 +401,11 @@ async def admin_problem_judgment_case_toggle_sample(
     kind = "sample" if test_case.is_sample else "secret"
     ordinal = test_case.ordinal
     await bump_public_export_generation(session, "arena", problem.id)
+    disabled_reason = await disable_if_unjudgeable(session, problem)
     await session.commit()
 
     flash(f"Test case #{ordinal} is now a {kind} case.", FlashCategory.SUCCESS)
+    flash_auto_disabled(flash, problem, disabled_reason)
     return _to(request, problem.id, anchor=f"tc-{tc_id}")
 
 
@@ -429,7 +435,7 @@ async def admin_problem_judgment_case_replace(
     was_sample = test_case.is_sample
     try:
         single = parse_single_testcase_zip(await zip_file.read(), require_output=not interactive)
-        advisories = await apply_case_action(
+        outcome = await apply_case_action(
             session,
             problem,
             PendingTestCaseOps(
@@ -443,7 +449,8 @@ async def admin_problem_judgment_case_replace(
             ),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
-        flash_output_limit_advisories(flash, advisories)
+        flash_output_limit_advisories(flash, outcome.advisories)
+        flash_auto_disabled(flash, problem, outcome.disabled_reason)
     except (ValueError, ProblemVanished) as exc:
         flash(str(exc) or "Problem not found.", FlashCategory.DANGER)
         return _to(request, problem.id, anchor=f"tc-{tc_id}")
@@ -478,13 +485,14 @@ async def admin_problem_judgment_case_delete(
     # problem simply stops being judgeable until a case is added back.
     ordinal = test_case.ordinal
     try:
-        advisories = await apply_case_action(
+        outcome = await apply_case_action(
             session,
             problem,
             PendingTestCaseOps(removals=frozenset({tc_id})),
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
         )
-        flash_output_limit_advisories(flash, advisories)
+        flash_output_limit_advisories(flash, outcome.advisories)
+        flash_auto_disabled(flash, problem, outcome.disabled_reason)
     except (ValueError, ProblemVanished) as exc:
         flash(str(exc) or "Problem not found.", FlashCategory.DANGER)
         return _to(request, problem.id)

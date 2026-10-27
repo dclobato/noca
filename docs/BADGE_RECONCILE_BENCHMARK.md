@@ -1,8 +1,9 @@
 # Badge reconciliation benchmark
 
-This document explains how you measure the full Arena badge reconciliation
-(`compute_badge_awards(full_reconcile=True)`, run by the rating worker's badge
-loop) on synthetic data, how you compare two revisions of the code exactly, and
+This document explains how you measure the full Arena badge reconciliation on
+synthetic data, both as one caller-committed transaction
+(`compute_badge_awards(full_reconcile=True)`) and as the rating worker's badge
+loop runs it, committed page by page (`run_badge_cycle`, #323), how you compare two revisions of the code exactly, and
 what the baseline measured. It is the evidence base for the scaling work tracked
 in issue #318: delivery 1 (#321) built the tool and the baseline, and deliveries 2
 (#322) and 3 (#323) use it to prove that their optimizations change nothing but
@@ -28,7 +29,8 @@ copy of it, and records what the pass cost and what it wrote.
 2. `run` clones the seed with `CREATE DATABASE ... TEMPLATE`, migrates the
    clone with the revision under test, snapshots it, runs one full pass in a
    supervised child process, snapshots it again, writes a JSON report, and drops
-   the clone.
+   the clone. `--mode` picks how the pass runs (see
+   [Measuring the owned cycle](#measuring-the-owned-cycle)).
 3. `compare` diffs two runs' snapshots exactly.
 4. `explain` replays the slowest captured statements under
    `EXPLAIN (ANALYZE, BUFFERS)` on a fresh clone, inside rolled-back
@@ -141,6 +143,107 @@ $B run --seed-db noca_bench_s1m_seed --label s1m_batch500 --tree . \
 The applied overrides are recorded in the report, in the side file's `meta`
 line, and in the runner's result.
 
+### Measuring the owned cycle
+
+`run` and `suite` take `--mode`:
+
+- `single` (the default) runs `compute_badge_awards(session, full_reconcile=True)`
+  and commits it, one transaction. This is the #321 and #322 cost reference, and
+  the only mode a tree before #323 has.
+- `owned` runs `run_badge_cycle(engine, CycleRequest.FORCE_FULL)`, what the
+  rating worker runs: one pinned connection, the cycle lock, and a transaction
+  for each step. The runner refuses a tree without
+  `shared.services.arena_badge_cycle`, and a cycle that doesn't complete a full
+  pass or leaves one pending fails the run.
+
+```bash
+$B run --seed-db noca_bench_s1m_seed --label s1m_owned --tree . --mode owned
+$B compare .scratch/badge-bench/s1m_single.snapshot.json.gz \
+  .scratch/badge-bench/s1m_owned.snapshot.json.gz
+```
+
+`suite --mode owned` labels its runs `<scenario>_<sha8>_owned_<a|b|min>`.
+
+The two modes are directly comparable: the snapshot holds the ledger, the
+streak columns, the notifications and the cycle's schedule and watermark, but
+not the `pass_*` progress columns, so equal snapshots mean the owned pass left
+exactly the state of the single transaction. Saved snapshots from earlier
+deliveries keep their digests.
+
+An owned run records every physical transaction of the cycle, as it ends, in
+the side file (`transaction` lines) and in the report's `transactions` list. A
+transaction begins at SQLAlchemy's `begin` event (an explicit `begin()` or the
+autobegin of a first statement) and ends when the dialect's commit or rollback
+returns, so the `COMMIT` is inside it, or when the pool invalidates its
+connection. The runner names each one by rebinding, at runtime, the module
+globals the cycle reaches its steps through, so the code under test is
+unchanged. Each record has:
+
+- `step`: `lock` (the advisory lock and its commit), `claim`, `staging` (a
+  restage is a second one), `page`, `page_empty` (the last page transaction,
+  which finds no user after the cursor), `completion`, `release_drop` (the
+  temporary-table drops, committed on their own), `release_unlock` (the unlock
+  and its commit), or `incremental`. On SQLite there's no advisory lock, so
+  no `lock` or `release_unlock`.
+- `seconds`, from its begin to the end of its commit or rollback, and `end`:
+  `commit`, `rollback`, `commit_failed`, `rollback_failed` or `invalidate`.
+- `outcome`: `commit`, `rollback`, `invalidated`, or
+  `error:<SQLSTATE or exception>` when a statement, the step's work or the
+  commit itself failed.
+- `isolation`, the level in effect when it began; `statements`,
+  `bind_params`, and `max_params` (the largest parameter count of one
+  statement in it); the runner's `rss_kb` at its end; and, for a committed
+  page, `counts`: the inserts, re-anchors, revokes and notified users it
+  committed.
+
+The return of the connection to the pool is outside every transaction. The
+release as a whole is reported apart, as `release` (its `seconds` and
+`result`: `returned`, `returned_false` when the unlock found no lock and the
+connection was discarded, or the error), and it's never counted as a
+transaction.
+
+The owned result's `seconds` has these times:
+
+- `api_elapsed`: the wall time of the `run_badge_cycle` call, as a caller
+  sees it, including the connection checkout, the work between transactions,
+  and the return to the pool.
+- `pass_total`: the sum of every transaction, rolled-back attempts included.
+  This is the time checked against a budget.
+- `longest_transaction`: the longest committed transaction.
+- `staging` and `pages`: the staging transactions, and the page transactions
+  with `page_empty`. The report's `phases` uses them, with `full_pass` equal to
+  `pass_total`.
+- `release`: the release envelope, which contains `release_drop` and
+  `release_unlock`.
+- `outside_transactions`: `api_elapsed` minus `pass_total`.
+
+`write_counts` in an owned result are what the cycle **committed**: the sum of
+its committed pages' `counts`, each the difference between the pass's counts
+after that page and before it. The runner checks that they equal the cycle's
+own totals less what the pass had committed before this cycle, and fails the
+run otherwise. A rolled-back attempt adds nothing, even after it wrote, and the
+counts are the same with `--instrument minimal`, which doesn't time the
+writer. `attempted_write_counts` keeps the writer's returned totals: every
+attempt, rolled back or not, and `null` under `minimal`. In `single` mode the
+pass is one transaction, so both are its committed counts.
+
+The result also carries `cycle` (outcome, pages, restages, retries, the pass's
+totals across attempts, the counts it had committed before this cycle, and the
+cycle's own `longest_transaction_seconds`, which leaves out the lock and the
+release) and `transactions`, the per-step totals.
+
+These tests cover the owned mode:
+
+- `tests/scripts/test_badge_bench_transactions.py`: the records, the sums, a
+  rolled-back page attempt and a failed page commit after real writes, with
+  committed counts checked against the database, at both instrumentation
+  levels.
+- `tests/scripts/test_badge_bench_transactions_postgresql.py`: the lock, drop
+  and unlock transactions and their isolation, and an unlock that fails after
+  the drops committed.
+- `tests/scripts/test_badge_bench_owned_postgresql.py`: owned runs, full and
+  minimal, against a single run of the same seed.
+
 ### Explaining every page
 
 `explain` can't explain the full pass's page reads: they read temporary tables
@@ -155,31 +258,65 @@ $B explain-pages --seed-db noca_bench_s1m_seed --label s1m_pages --tree .
 It clones the seed and migrates the clone like `run`. A supervised child,
 isolated like the runner and refusing a `shared` from any other tree, stages the
 pass with the tree's own `build_pass_population` and enumerates the pages with
-the pass's own `_user_pages`, on one session. Then, for every page in order, it
-explains the history read twice:
+the pass's own `_user_pages`, on one session.
 
-- **Prepared, the page's verdict.** This is the regime production runs in. The
-  child starts the tree's `stream_history` for the page, captures the exact SQL
-  and parameters it sends, and closes it the way the pass does. It `PREPARE`s
-  that text once per distinct form, then runs
-  `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE` of it with the page's own
-  parameters. A full page's statement is therefore reused, as in production, and
-  PostgreSQL may switch it to a generic plan after its first custom ones;
-  `plan_cache_mode` is left as configured. The `pg_prepared_statements`
-  counters before and after each execution record whether that plan was
-  `custom` or `generic`.
-- **Literal, diagnostic only.** The same statement compiled with literal
-  values. It is reported beside the prepared plan and never stands in for it.
+A tree with bounded reads (`arena_badge_read_ranges`) reads each page as a
+sequence of **read units**: runs of light users, and each staged `created_at`
+interval of a heavy user. A page passes only when every one of its units does.
+For every page, in order, the child:
+
+1. **Enumerates the expected units** with the tree's own `read_units`.
+2. **Captures the page completely.** It drains the tree's `stream_history` for
+   the page, counting records without keeping them, and records every
+   statement it sends, classified by its execution option:
+   `badge_history_unit` (a history read, with its SQL and parameters) or
+   `badge_history_metadata` (a fetch of range starts, with its time). It
+   ignores only savepoint commands: `SAVEPOINT`, `RELEASE SAVEPOINT` or
+   `ROLLBACK TO SAVEPOINT` with a name, and nothing else once leading comments
+   and whitespace are removed. It refuses the page if any other untagged
+   statement is sent, however it starts (`WITH`, a comment), before the first
+   unit or after one. It also refuses the page if the stream raises, or if the
+   captured units aren't exactly the expected ones in order: missing,
+   duplicate, reordered and extra units all refuse it, whatever the plans say.
+   Empty units are captured like any other.
+3. **Explains every unit twice:**
+   - **Prepared, the unit's verdict.** This is the regime production runs in.
+     Each distinct SQL text is `PREPARE`d once, so the light and interval reads
+     are separate statements, and every unit runs
+     `EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) EXECUTE` with its own
+     parameters, in production's order. A statement is therefore reused, as in
+     production, and PostgreSQL may switch it to a generic plan after its first
+     custom ones; `plan_cache_mode` is left as configured. The
+     `pg_prepared_statements` counters before and after each execution record
+     whether that plan was `custom` or `generic`.
+   - **Literal, diagnostic only.** The same unit statement, with the same users
+     and bounds, compiled with literal values. It is reported beside the
+     prepared plan and never stands in for it.
+4. **Gates every unit** against the unit's own keys and rows: a light unit's
+   users and their submissions and judgments, or a heavy unit's user and the
+   submissions in its interval and their judgments.
+
+A tree without units (the C7.0 baseline and earlier) reads a page with one
+untagged statement. Its pages are one unit each: every statement of the drain
+except a savepoint command is taken as that read, so a second one refuses the
+page.
 
 Everything is rolled back and the clone is dropped. `--override` works as for
-`run`, for example to make the pages smaller.
+`run`, for example to make the pages or the intervals smaller
+(`arena_badge_read_ranges.READ_RANGE_ROWS=...`).
 
-The result, `<label>.pages.json`, records the tree, the imported `shared`
-path, and `plan_cache_mode`. For every page it records:
-- its users, its own submissions and judgments;
-- for each plan, its regime and execution number, time, JIT time, buffers,
-  spills, and every scan of `arena_submissions` and
-  `arena_submission_judgments`, at any depth.
+The result, `<label>.pages.json`, records the tree, the imported `shared` path,
+`plan_cache_mode`, the interval size `read_range_rows`, the metadata batch size,
+the number of staged range starts, and the diagnostic time of range staging.
+Across the run it totals the units by kind, the units failing, the custom and
+generic executions of each prepared statement, the metadata batches, and the
+refused pages. For every page it records:
+- its users, its own submissions and judgments, and the records streamed;
+- its capture: status, the expected and captured unit counts, and the metadata
+  batches and their diagnostic time;
+- for every unit, its kind, users, bounds and own rows, and for each plan its
+  regime and execution number, time, JIT time, buffers, spills, and every scan
+  of `arena_submissions` and `arena_submission_judgments`, at any depth.
 
 The child keeps the raw plans in `<label>.pages.jsonl`.
 
@@ -220,10 +357,37 @@ fails. The child explains with `VERBOSE`, which gives every node its output
 columns and function calls.
 
 The run passes only if the child succeeded with no error record, and every page
-was explained, in order, and its prepared plan passed. Anything less is kept as
+was explained, in order, captured completely, and every one of its units'
+prepared plans passed. Anything less is kept as
 partial, failing evidence. The raw stream is cleared before each launch, so a
 child that fails to start can't leave an earlier run's pages behind. A label
 that already names an acceptance report is refused.
+
+#### Manual provenance exception for #322
+
+The gate's verdict is never overridden. A unit it fails stays a failure in
+`<label>.pages.json`. #322 accepts one reviewed exception beside that record,
+for its bounded-read candidate only (issue comment 2934):
+
+- **What fails.** In the first five executions of the heavy-interval statement,
+  PostgreSQL plans with the bound values (custom plans). It then keeps a
+  Subquery Scan `page_submissions` above the interval's sort. The judgments
+  scan's `submission_id = page_submissions.id` is then unprovable, because the
+  gate doesn't trace through a Subquery Scan. That's the units' only failure
+  reason.
+- **Why it's accepted.** The statement selects `arena_submissions.id`
+  directly into `page_submissions` and correlates judgments to that column. The
+  submissions scan below uses `(user_id, created_at)` with both interval bounds
+  in its index condition, and removes no rows by filter or recheck. Generic
+  plans of the same statement have no Subquery Scan and pass.
+
+This is accepted by manual review of that statement and its plans, and reported
+as "automated provenance failure, manually accepted for this candidate". It
+isn't an automated pass, and the gate gains no Subquery Scan tracing. Any other
+statement shape, failure reason, unrestricted access, or excess work needs its
+own assessment. An experiment that removed the inner ordering and fence instead
+was rejected: it made one interval read its user's whole history through a
+filter.
 
 ## Scenarios
 
@@ -299,9 +463,15 @@ the declared limits, and these measurements:
   `oom` (only with a new `oom_kill` in the cgroup's `memory.events`), or
   `killed_by_signal:<n>`.
 - **Time.** `pass_total` is the whole pass including reads, writer,
-  notifications, and commit. `compute` excludes the commit, `commit` is the
-  commit alone, and `transaction` runs from the first statement to the end of
-  the commit. Generation and migration times are reported separately.
+  notifications, and commit. In `single` mode, `compute` excludes the commit,
+  `commit` is the commit alone, and `transaction` runs from the first statement
+  to the end of the commit. In `owned` mode, `pass_total` is the sum of the
+  cycle's transactions, beside `api_elapsed` and `longest_transaction` (see
+  [Measuring the owned cycle](#measuring-the-owned-cycle)). Generation and
+  migration times are reported separately.
+- **Transactions.** In `owned` mode, every physical transaction of the cycle
+  with its step, duration, how it ended, outcome, isolation level, statements,
+  parameters, RSS and, for a committed page, its committed write counts.
 - **Stages.** Inclusive and exclusive seconds per stage path, for example
   `compute_badge_awards > _desired_badges > award_streaks`. The runner wraps the
   badge functions at runtime in their defining module and in every module that
@@ -323,6 +493,18 @@ the declared limits, and these measurements:
   `reconcile_full_pass`, including the first page's history read. Minimal
   instrumentation always times that function as a phase marker. A tree without
   it, such as the #321 reference, has no split (`null`).
+- **Range staging.** For a tree with bounded reads, `phases.range_staging` is
+  the time of `stage_read_ranges`, which minimal instrumentation also times. It
+  is a part of `staging`, reported on its own. The metadata fetches and the
+  extra unit executions run inside the history read, so they are inside `pages`
+  and `full_pass`. `read_ranges` in the report records the interval size
+  (`read_range_rows`), the metadata batch size and the number of range starts
+  the data stages, counted after the timed pass on a separate connection, so the
+  count never enters the pass's time or statement statistics. Its own duration,
+  `read_ranges.count_seconds`, is a reporting overhead, outside `full_pass`,
+  `staging` and `pages`. The count still runs inside the child's timeout, so on
+  a pass close to the limit it can cost the run its result; that is a failed
+  run, not a pass.
 - **Contention.** The host's load averages and the server's other active
   backends (per database, autovacuum workers included), taken just before and
   just after the pass (`contention` in the report). A run is attributable to
@@ -355,6 +537,36 @@ difference:
 
 `tests/scripts/test_badge_bench_compare.py` introduces each kind of difference
 deliberately and checks that it is detected.
+
+### The approved watermark change
+
+One change between revisions is intended (#323). A completed full pass used to
+leave the watermark `last_processed_at` at the newest `finished_at` it saw;
+from #323 on, it leaves `max(prior, pass start)`, with the pass start being the
+run's logical `now`. So a reference before #323 (`4d31f19a`, `8f4091c1`, or a
+saved #322 snapshot) and a candidate after it can differ in that one field on
+identical data.
+
+The comparison stays exact, and `compare` still exits non-zero for such a pair.
+With `--approved-watermark-change`, where `a` is the reference and `b` the
+candidate, it also prints an `approved_watermark` classification and exits zero
+only when all of these hold:
+
+- the starting digests match;
+- every category other than the cycle state is clean: the ledger, the anchors,
+  survivor identity, the streaks, and the notifications;
+- the cycle-state rows differ in `last_processed_at` alone;
+- the candidate's value is exactly `max(prior, now)`.
+
+The raw result is kept unchanged beside the classification, with `equal` still
+`false`, so report such a pair as "equal except for the approved watermark
+change", never as zero differences. Compare a candidate with another
+post-#323 revision, or the two modes of one tree, without the flag.
+
+```bash
+$B compare .scratch/badge-bench/s1m_8f4091c1_a.snapshot.json.gz \
+  .scratch/badge-bench/s1m_owned.snapshot.json.gz --approved-watermark-change
+```
 
 ### Known reference nondeterminism
 
@@ -568,10 +780,11 @@ The reasoning behind these values is this:
 
 ## Delivery 2 results
 
-This section records the final #322 candidate against that budget, measured
-from October 20 to 21, 2026 on the host and configuration of the baseline. The
-candidate is `fd1032d2` plus the C6 changes, including the FLAWLESS join (see
-[The FLAWLESS join](#the-flawless-join)). The reference is `4d31f19a`, the first
+This section records the C6 candidate (checkpoint `e0d9d54c`) against that
+budget, measured from October 20 to 21, 2026 on the host and configuration of
+the baseline. The candidate is `fd1032d2` plus the C6 changes, including the
+FLAWLESS join (see [The FLAWLESS join](#the-flawless-join)). The reference is
+`4d31f19a`, the first
 revision with #324. Every run used `--instrument minimal`, and the raw reports
 stay in `.scratch/badge-bench/`.
 
@@ -590,7 +803,7 @@ depends on the scenario:
 
 - **Kept seeds:** `hot_user` and `hot_problem` started from a primed ledger.
   Their reference runs, about three hours each, finished before the FLAWLESS
-  join. The seeds were kept, and the final candidate was compared with those
+  join. The seeds were kept, and the C6 candidate was compared with those
   saved reference snapshots.
 - **Random-ledger seeds:** `s1m`, `long_calendar`, and `many_links` ran the
   reference again on a new seed generated with `--ledger random`, and the
@@ -649,9 +862,11 @@ bound.
 
 ### The s5m budget miss
 
-The 900-second limit at five million stays unmet: the first candidate run took
-1,275.4 seconds, the second 673.2. Nearly all of the difference is in the
-population stage before the first page of users: the first page started about
+The C6 candidate missed the 900-second limit at five million: its first run
+took 1,275.4 seconds, the second 673.2. The bounded-read candidate meets it
+(see [Delivery 2 bounded-read results](#delivery-2-bounded-read-results)).
+Nearly all of the C6 difference is in the population stage before the first
+page of users: the first page started about
 802 seconds into `a` and 201 seconds into `b`, and the 31 pages took about 473
 seconds in both.
 
@@ -675,7 +890,7 @@ were left unchanged.
 
 ### Query plans (diagnostic)
 
-The final candidate's dominant statements were explained on October 21, 2026,
+The C6 candidate's dominant statements were explained on October 21, 2026,
 on new `--ledger random` seeds of `s1m` and `s5m`. These are diagnostic runs,
 separate from the acceptance results above: plan analysis adds timing overhead,
 every pass was rolled back, and no seed preparation or server setting changed.
@@ -738,7 +953,7 @@ That is one more observation, not evidence for or against a cause.
 The first C6 measurement of `many_links` took 868.2 and 869.7 seconds, about
 793 of them in the FLAWLESS population statement. It tested each set/problem
 link for a clean solve with a correlated `EXISTS`, which ran once per link:
-110,000 times on that scenario. The final candidate joins the
+110,000 times on that scenario. The C6 candidate joins the
 user's clean problems instead (`_completing` in
 `arena_badge_population_lists`), and `many_links` takes 85 seconds with an equal
 result. FULL_CLEAR shares the same links CTE and is
@@ -750,3 +965,286 @@ Before the FLAWLESS join, on a tied `s1m` seed,
 `--override arena_badge_reconcile.USER_BATCH=500` took 119.0 seconds and
 `USER_BATCH=2000` took 105.6, against about 110 seconds at the default 1,000,
 all with equal results. The default stays at 1,000.
+
+## Delivery 2 bounded-read results
+
+This section records the bounded-read candidate of #322 against the
+[budget for delivery 2](#budget-for-delivery-2). It replaces each page's single
+history read with read units: runs of light users, and `created_at` intervals of
+about `READ_RANGE_ROWS` (20,000) submissions for each heavy user, staged in
+`badge_pass_read_ranges` before the first page. It was measured on October 22,
+2026, on the host and configuration of the baseline.
+
+The candidate is `74d7d72d` plus the uncommitted bounded-read changes, frozen as
+one patch (sha256 `32805dec…`). The campaign script checked that hash before the
+first run and again after the last, and both matched. Every run used
+`--instrument minimal` with a 7,200-second timeout, and 14,400 seconds for
+reference runs. The raw reports are the `*_c7acc_*` files in
+`.scratch/badge-bench/`, and the summary is
+`.scratch/bench322/checks/accept_c7_report.txt`.
+
+### Method
+
+Each scenario ran the candidate (`a`), then the C6 checkpoint `e0d9d54c`, then
+the candidate again (`b`), on clones of one seed. `compare` checked `e0d9d54c`
+against `a`, and `a` against `b`. Equivalence with the reference `4d31f19a` was
+checked in one of three ways:
+
+- **Fresh reference runs:** `s100k` and `s500k` used new primed seeds,
+  generated by the reference, with tied judgments. The reference then ran on a
+  clone of the same seed. Each tie-free twin ran the candidate once, and the
+  reference once.
+- **Saved reference snapshots:** `s1m`, `long_calendar`, and `many_links` were
+  compared with the C6 reference snapshots (`*_c6frnd_ref`), taken on
+  random-ledger seeds. `s1m` used its kept seed, generated with the same
+  parameters; `long_calendar` and `many_links` were generated again. In all
+  three, the snapshot's starting-state digest (`before_digest`) equals the
+  candidate's, so these are reference comparisons, not only regression checks.
+- **Regression only:** `hot_user`, `hot_pair`, `users33k`, `s5m`, `problems33k`,
+  and `hot_problem` were compared with `e0d9d54c` and between `a` and `b`. The
+  reference didn't run on them.
+
+Each candidate run was checked against the budget on its own, so a second run
+that meets it doesn't make up for a first run that misses.
+
+### Results
+
+Every run finished `ok`, every comparison was equal, and every candidate run met
+its budget. Times are `pass_total`. Peak RSS is the runner's `VmHWM`, the larger
+of the candidate runs. "Ranges" is the number of staged range starts.
+
+| Scenario | Reference (s) | Candidate a / b (s) | `e0d9d54c` (s) | Peak RSS (MiB) | Max params | Ranges | Budget |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `s100k` | 112.0 | 8.9 / 8.9 | 8.6 | 85.0 | 5,832 | 0 | — |
+| `s100k` tie-free | 111.5 | 8.8 | — | 85.0 | 5,826 | 0 | — |
+| `s500k` | 2,869.7 | 132.7 / 61.4 | 66.9 | 91.0 | 5,706 | 5 | — |
+| `s500k` tie-free | 2,819.4 | 46.6 | — | 91.3 | 5,688 | 5 | — |
+| `s1m` | saved | 115.9 / 118.0 | 120.7 | 102.0 | 8,307 | 15 | met (240 s, 1 GiB) |
+| `long_calendar` | saved | 58.9 / 61.4 | 57.8 | 96.7 | 8,046 | 3 | — |
+| `many_links` | saved | 86.4 / 85.6 | 85.4 | 97.3 | 8,451 | 5 | — |
+| `hot_user` | — | 109.9 / 109.5 | 110.5 | 103.7 | 7,983 | 24 | met (240 s, 1 GiB) |
+| `hot_pair` | — | 112.4 / 112.0 | 113.7 | 102.0 | 8,145 | 19 | met (240 s, 1 GiB) |
+| `hot_problem` | — | 116.8 / 115.5 | 118.4 | 101.4 | 8,298 | 15 | met (240 s, 1 GiB) |
+| `users33k` | — | 84.0 / 83.6 | 84.8 | 107.1 | 8,856 | 0 | met (120 s, 1 GiB) |
+| `problems33k` | — | 41.1 / 40.7 | 39.9 | 114.0 | 8,928 | 4 | met (120 s, 1 GiB) |
+| `s5m` | — | 645.5 / 631.9 | 719.0 | 111.1 | 8,955 | 108 | met (900 s, 2 GiB) |
+
+No statement bound more than 8,955 parameters, against the 32,767 limit. The
+commit took at most 0.086 seconds (`s5m` run `b`).
+
+- **s5m.** Both runs met 900 seconds, by 254.5 and 268.1 seconds. The pages
+  took 403.3 and 400.3 seconds, against 494.2 for `e0d9d54c` in the same
+  campaign. Staging took 242.1 and 231.6 seconds, against 224.7. The slow C6
+  run (see [The s5m budget miss](#the-s5m-budget-miss)) didn't recur here. Its
+  cause is still unknown, and a population-stage slowdown like that one, about
+  600 seconds, would exceed the margin.
+- **s500k.** The two candidate runs differ by a factor of two, measured as
+  shown: run `a` took 132.7 seconds (37.0 staging, 95.7 pages) and run `b` 61.4
+  (17.2 and 44.1). `e0d9d54c`, between them, took 66.9. Run `a` was the first
+  pass on a clone of the seed generated just before. The cause of the
+  difference isn't confirmed, and no experiment was run to find it. The
+  scenario has no time budget.
+- **Against `e0d9d54c`.** The candidate's statement count grows with its units
+  (497 against 390 at `s1m`, 1,203 against 691 at `s5m`). At `s1m` size and
+  below, its pass times are within about 6% of `e0d9d54c`, sometimes above it
+  (`long_calendar`, `problems33k`, `s100k`). The exception is `s500k` run `a`,
+  described above. The gain is at `s5m`, where the pages are about 19% faster.
+- **Phases and overhead.** Range staging took 0.0 to 6.3 seconds, inside
+  `staging`. The post-pass range count (`read_ranges.count_seconds`) took 0.04
+  to 5.3 seconds and is excluded from `pass_total`. No run timed out or lost
+  its result.
+- **Contention samples.** Two samples saw another active backend before a run:
+  one in database `test` before the `s500k` `e0d9d54c` run, and one on the fresh
+  `hot_problem` seed before its run `a`. Neither of those runs was unusually
+  slow. These are observations, not causes.
+
+### Access per unit (diagnostic)
+
+The C7.2ab plan diagnostic (`explain-pages`) ran on `s1m`, `hot_user`,
+`hot_pair`, `users33k`, and `s5m`. Every page was captured completely, and none
+was refused. Every heavy unit, custom or generic, read
+`ix_arena_submissions_user_created_at` with both interval bounds in its index
+condition and removed no rows by filter or recheck. No interval was empty or
+over 20,000 rows; the largest was 19,804.
+
+The gate failed 20 prepared units: the first five custom executions of the
+interval statement in each of `s1m`, `hot_user`, `hot_pair`, and `s5m`. Each
+fails for one reason, the Subquery Scan `page_submissions`, and is covered by
+the [manual provenance exception](#manual-provenance-exception-for-322). They
+stay automated failures, reported as "automated provenance failure, manually
+accepted for this candidate". `users33k` has no heavy units and passed. The
+gate results are frozen in `.scratch/bench322/c72ab-exception/` with
+`SHA256SUMS`.
+
+The diagnostic ran before the review fixes. Those fixes changed how an early
+close ends a read, what the page capture refuses, and the timing of the range
+count. The history and range SQL, the interval bounds, and the gate didn't
+change, so the diagnostic wasn't repeated (issue comment 2936).
+
+### Remaining limits
+
+These limits remain after the bounded reads:
+
+- **Timestamp ties.** `READ_RANGE_ROWS` isn't a hard bound. If more than 20,000
+  of one user's submissions share a `created_at`, they form one interval of any
+  size. No interval in the plan diagnostic reached that, and the other
+  scenarios weren't explained.
+- **Range count.** The post-pass count runs inside the child's timeout, so close
+  to the limit it could cost a run its result.
+- **Memory.** A user's accumulator state still grows with their distinct
+  problems, local days, and languages.
+- **Staging.** The `s5m` population stage still takes about 230 to 240
+  seconds, and the latest-judgment misestimate in
+  [Query plans (diagnostic)](#query-plans-diagnostic) wasn't addressed.
+- **Transaction duration.** The pass is still one transaction, lasting up to
+  645.5 seconds at `s5m`, which is what delivery 3 (#323) is meant to bound
+  (see [Delivery 3 results](#delivery-3-results)).
+
+## Delivery 3 results
+
+This section records the owned cycle of #323 (`run_badge_cycle`, committed
+page by page) against the unchanged
+[budget for delivery 2](#budget-for-delivery-2). It was measured on October 23,
+2026, from 16:00 to 18:59, on the host and configuration of the baseline.
+
+The candidate is commit `db640c04`, run as an exact commit with
+`--mode owned`. The campaign script checked, before the first run and after
+the last, that `HEAD` was that commit and that `scripts/badge_bench`,
+`shared`, and `migrations` had no uncommitted changes. Every run used
+`--instrument minimal` with no override, a 7,200-second timeout, and 14,400
+seconds for reference runs. The raw reports are the `*_p6_*` files in
+`.scratch/badge-bench/`, and the summary is
+`.scratch/p323/accept323_report.txt`.
+
+### Method
+
+Each scenario ran the owned cycle (`a`), then `8f4091c1` in `single` mode, then
+the owned cycle again (`b`), on clones of one seed. `8f4091c1` is the final
+#322 commit and the cost reference: it is the same calculation in one
+transaction. The 13 seeds kept from the #322 campaign were reused, and none
+was generated. `compare` checked `a` against `b` exactly. Every comparison
+with a revision before #323 used `--approved-watermark-change` (see
+[The approved watermark change](#the-approved-watermark-change)), and the raw
+result was kept beside it. Equivalence with the reference `4d31f19a` was
+checked in one of three ways, as in
+[Delivery 2 bounded-read results](#delivery-2-bounded-read-results):
+
+- **Fresh reference runs:** `s100k` and `s500k`, with tied judgments, and their
+  tie-free twins. Each twin ran the owned cycle once and the reference once.
+- **Saved reference snapshots:** `s1m`, `long_calendar`, and `many_links`
+  against the `*_c6frnd_ref` snapshots. Their starting-state digests equal the
+  candidate's, so these are reference comparisons.
+- **Regression only:** `hot_user`, `hot_pair`, `hot_problem`, `users33k`,
+  `problems33k`, and `s5m`, against `8f4091c1`. The reference didn't run on
+  them.
+
+`s5m` ran last, and the script would have stopped at the first owned `s5m` run
+that missed its budget, with no fallback to `READ COMMITTED` staging. Each
+owned run was checked against the budget on its own.
+
+### Results
+
+All 39 runs finished `ok`: 24 owned runs, 11 `8f4091c1` runs, and 4 reference
+runs. Every owned run met its budget. Times are `pass_total`, the sum of the
+cycle's physical transactions. Peak RSS is the runner's `VmHWM`, the larger of
+the owned runs.
+
+| Scenario | Reference (s) | Owned a / b (s) | `8f4091c1` (s) | Peak RSS (MiB) | Max params | Transactions | Budget |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `s100k` | 110.3 | 9.2 / 9.0 | 8.9 | 85.8 | 5,832 | 9 | — |
+| `s100k` tie-free | 109.5 | 8.9 | — | 85.5 | 5,826 | 9 | — |
+| `s500k` | 2,838.8 | 50.9 / 48.5 | 47.0 | 93.1 | 5,706 | 17 | — |
+| `s500k` tie-free | 2,837.9 | 48.1 | — | 92.8 | 5,688 | 17 | — |
+| `s1m` | saved | 120.7 / 118.5 | 119.7 | 104.1 | 8,307 | 26 | met (240 s, 1 GiB) |
+| `long_calendar` | saved | 59.8 / 59.4 | 58.7 | 99.3 | 8,046 | 16 | — |
+| `many_links` | saved | 88.4 / 89.2 | 87.9 | 100.4 | 8,451 | 17 | — |
+| `hot_user` | — | 113.0 / 113.3 | 110.7 | 105.1 | 7,983 | 25 | met (240 s, 1 GiB) |
+| `hot_pair` | — | 114.7 / 115.6 | 115.1 | 104.6 | 8,145 | 25 | met (240 s, 1 GiB) |
+| `hot_problem` | — | 119.2 / 119.5 | 117.8 | 104.2 | 8,298 | 26 | met (240 s, 1 GiB) |
+| `users33k` | — | 85.3 / 86.0 | 84.5 | 108.5 | 8,856 | 47 | met (120 s, 1 GiB) |
+| `problems33k` | — | 42.9 / 41.7 | 41.4 | 113.9 | 8,928 | 12 | met (120 s, 1 GiB) |
+| `s5m` | — | 635.3 / 629.4 | 631.9 | 111.0 | 8,955 | 38 | met (900 s, 2 GiB) |
+
+- **Equivalence.** `a` and `b` were exactly equal on all 11 scenarios that ran
+  twice. Of the 29 comparisons, 14 were raw-equal: the 11 `a`–`b` pairs,
+  `s500k` against the fresh reference and against `8f4091c1`, and its tie-free
+  twin against the fresh reference. The other 15 were equal except for the
+  approved watermark change. `s500k` is
+  raw-equal because its seed's prior watermark is later than the run's
+  logical `now`, so both rules keep the prior value.
+- **Cost against `8f4091c1`.** The owned cycle took between 1.0% less and 8.1%
+  more than the single transaction on the same seed. The largest differences
+  are `s500k` (+8.1% for `a`, +3.1% for `b`) and `s100k` (+3.8% and +1.3%);
+  every other run is within 4%. The owned cycle issues more statements (580
+  against 497 at `s1m`, 1,364 against 1,203 at `s5m`): its lock, claim,
+  completion, and release, and in each page the state-row lock, the anchor
+  lock, and the progress update.
+- **Elapsed time.** `api_elapsed`, the wall time of the call, exceeded
+  `pass_total` by 0.004 to 0.022 seconds: the checkout, the work between
+  transactions, and the return to the pool.
+- **Memory and parameters.** Peak RSS stayed between 85.5 and 113.9 MiB, as in
+  #322; the reference runs peaked at 225 to 776 MiB. No statement bound more
+  than 8,955 parameters.
+
+### Transaction duration
+
+The 24 owned runs made 542 physical transactions. Every one committed, and
+no run retried a page, restaged, or rolled back. Each step ran at its designed
+isolation level: `READ COMMITTED` for the lock, the claim, the completion, and
+the two release transactions, and `REPEATABLE READ` for staging and the pages.
+
+| Scenario | Staging a / b (s) | Pages a / b (s) | Longest page (s) | Longest transaction a / b (s) |
+| --- | ---: | ---: | ---: | --- |
+| `s100k` | 2.2 / 2.3 | 7.0 / 6.7 | 4.1 | 4.1 / 4.0, page |
+| `s500k` | 13.4 / 13.0 | 37.5 / 35.5 | 8.5 | 13.4 / 13.0, staging |
+| `s1m` | 30.2 / 30.4 | 90.4 / 88.0 | 14.1 | 30.2 / 30.4, staging |
+| `long_calendar` | 17.7 / 17.7 | 42.0 / 41.7 | 7.1 | 17.7 / 17.7, staging |
+| `many_links` | 44.4 / 44.2 | 44.0 / 44.9 | 9.3 | 44.4 / 44.2, staging |
+| `hot_user` | 28.5 / 28.5 | 84.5 / 84.7 | 29.2 | 28.8 / 29.2, page |
+| `hot_pair` | 29.1 / 29.2 | 85.5 / 86.3 | 23.4 | 29.1 / 29.2, staging |
+| `hot_problem` | 29.7 / 29.8 | 89.5 / 89.7 | 14.1 | 29.7 / 29.8, staging |
+| `users33k` | 12.6 / 12.5 | 72.6 / 73.4 | 2.0 | 12.6 / 12.5, staging |
+| `problems33k` | 10.3 / 10.3 | 32.5 / 31.4 | 12.5 | 12.5 / 12.2, page |
+| `s5m` | 218.5 / 225.8 | 416.7 / 403.4 | 64.6 | 218.5 / 225.8, staging |
+
+- **s5m.** The single transaction of `8f4091c1` lasted 631.9 seconds. In the
+  owned cycle, the longest transaction is staging, at 218.5 and 225.8 seconds,
+  which holds one `REPEATABLE READ` snapshot for that long. The 31 page
+  transactions have a median of 10.5 and 10.0 seconds and a maximum of 64.6
+  and 62.7. Staging at `REPEATABLE READ` costs about what it did in one
+  transaction: `8f4091c1` spent 224.4 seconds in staging.
+- **Release.** The release, with its two transactions and the return to the
+  pool, took 0.012 to 0.125 seconds.
+
+### Contention
+
+The runner samples the database before and after each run. None of the 78
+samples saw another active backend, and the one-minute load average was 0.33
+to 1.53, except 2.22 to 2.83 before the three `s5m` runs. These are two samples
+per run, so they can't show what ran during a run. Separately, the operator
+reports starting no other job during the campaign.
+
+### Remaining limits
+
+These limits remain after delivery 3:
+
+- **Staging transaction.** At `s5m`, staging holds one `REPEATABLE READ`
+  snapshot for about 220 to 226 seconds. That is about a third of the earlier
+  single transaction, and still over three minutes. It is accepted as the
+  residual limit of this design.
+- **Restage cost.** A restage repeats staging, so at `s5m` it costs about as
+  much again. It happens only when a population anchor is deleted during the
+  pass; no restage occurred in this campaign.
+- **Failure behavior.** The campaign used stable data, so it measured no retry,
+  restage, cancellation, or cleanup fault. Those paths are covered by the
+  PostgreSQL tests of #323, not by these runs.
+- **Earlier limits.** The limits of
+  [Delivery 2 bounded-read results](#remaining-limits) still apply, apart from
+  the single-transaction duration: timestamp ties larger than
+  `READ_RANGE_ROWS`, the range count inside the child's timeout, per-user
+  accumulator growth, and the staging misestimate. The cause of the slow C6
+  `s5m` run is still unknown; the margins here were 264.7 and 270.6 seconds.
+  `explain-pages` wasn't run again on this candidate, and the 20 automated
+  provenance failures of
+  [Manual provenance exception for #322](#manual-provenance-exception-for-322)
+  stay automated failures, accepted manually for the #322 candidate.

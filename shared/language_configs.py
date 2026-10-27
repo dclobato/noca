@@ -37,6 +37,8 @@ PHP_PATH = "/usr/local/bin/php"
 OCAMLOPT_PATH = "/usr/bin/ocamlopt"
 SCALA_CLASSES_DIR = f"{SANDBOX_DIR}/classes"
 SCALA_LIB_DIR = "/opt/scala3/lib"
+HBMK2_PATH = "/opt/harbour/bin/hbmk2"
+NOCA_HARBOUR_LIB_DIR = "/opt/noca-harbour/lib"
 
 
 @dataclass(frozen=True)
@@ -715,6 +717,44 @@ def default_language_configs() -> list[LanguageConfig]:
             profiling_repetitions_default=3,
             version="PHP 8.5.8 (cli)",
             stdout_flush_hint="`flush();` (call `ob_flush();` first if output buffering is enabled)",
+        ),
+        LanguageConfig(
+            id="harbour",
+            name="Clipper (Harbour)",
+            # devicon has no Clipper or xBase icon; MS-DOS is the platform Clipper is known for.
+            icon="devicon-msdos-plain",
+            # Neither highlight.js nor Ace ships an xBase mode.
+            highlightjs_language="plaintext",
+            ace_mode="text",
+            compile_image="noca/judge-harbour:compile",
+            run_image="noca/judge-harbour:run",
+            # hbmk2 translates the .prg to C and links a native binary with the Harbour
+            # runtime static, so the run image needs no Harbour files and no sandbox binds.
+            # -gtcgi: the plain stdout terminal driver, since a judge has no screen.
+            # -quiet -q0: silence hbmk2 and the compiler banner, which would otherwise fill
+            # the compile log of every successful submission.
+            # -lnocaio: the NOCA stdin/stdout helpers (NocaReadLine() and friends), built
+            # into the compile image from containers/languages/harbour/compile/nocaio.prg.
+            compile_cmd=[
+                HBMK2_PATH,
+                "-static",
+                "-gtcgi",
+                "-quiet",
+                "-q0",
+                f"-L{NOCA_HARBOUR_LIB_DIR}",
+                "-lnocaio",
+                f"-o{BINARY_PATH}",
+                f"{SANDBOX_DIR}/source.prg",
+            ],
+            run_cmd=[BINARY_PATH],
+            source_filename="source.prg",
+            default_extension=".prg",
+            artifact_path=BINARY_PATH,
+            compile_timeout_s=30.0,
+            profiling_repetitions_default=10,
+            profiled_pids_floor=32,
+            version="Harbour 3.2.1dev (r2609292008)",
+            stdout_flush_hint="Not needed: `NocaWrite()` and `NocaWriteLn()` write straight to stdout",
         ),
     ]
 

@@ -1,0 +1,132 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  One page of a dispatch's case attempts (#340, #347), loaded on demand into its panel.
+  Expects:
+    cases                  Pagination of judge_case_attempts rows, each with its dispatch's judge_mode
+    cases_url              URL of this fragment (pages are appended as ?page=N)
+    panel_id               id of the element this fragment fills
+    diagnostics_format_dt  callable(datetime) -> str that includes the time zone
+  Case rows hold no conversation, so nothing here reads a transcript.
+#}
+{% macro dg_value(value, unit="") -%}
+    {% if value is none %}
+        <span class="text-muted">Not available</span>
+    {% else %}
+        {{ value }}{{ unit }}
+    {%- endif %}
+{%- endmacro %}
+{% macro dg_na() -%}
+    <span class="text-muted">Not applicable</span>
+{%- endmacro %}
+{% macro dg_pager_link(label, page) -%}
+    <a class="page-link"
+       href="{{ cases_url }}?page={{ page }}"
+       hx-get="{{ cases_url }}?page={{ page }}"
+       hx-target="#{{ panel_id }}"
+       hx-swap="innerHTML">{{ label }}</a>
+{%- endmacro %}
+{% if cases.total == 0 %}
+    <p class="small text-muted mb-0">No case attempt was recorded for this dispatch.</p>
+{% else %}
+    <div class="table-responsive">
+        <table class="table table-sm align-middle small mb-1">
+            <thead class="table-light">
+                <tr>
+                    <th>Case</th>
+                    <th>Attempt</th>
+                    <th>Outcome</th>
+                    <th>Started</th>
+                    <th class="text-end">Case duration (ms)</th>
+                    <th class="text-end">Contestant wall time (ms)</th>
+                    <th class="text-end">Memory (KiB)</th>
+                    <th class="text-end">Program runs</th>
+                    <th class="text-end">Acquire / setup / conversation / finalize (ms)</th>
+                    <th class="text-end">Lines from program / validator</th>
+                    <th class="text-end">Bytes program → validator / validator → program</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for case in cases.items %}
+                    {% set interactive_row = case.judge_mode == "interactive" %}
+                    <tr>
+                        <td>{{ case.test_case_ordinal }}</td>
+                        <td>
+                            {{ case.attempt_number }}
+                            {% if case.attempt_number == 2 %}
+                                <span class="text-muted">
+                                    {% if interactive_row %}
+                                        (retry after validator failure)
+                                    {% else %}
+                                        (retry after internal sandbox failure)
+                                    {% endif %}
+                                </span>
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% if case.verdict %}
+                                {{ case.verdict }}
+                            {% elif case.crash_reason %}
+                                Internal failure: {{ case.crash_reason }}
+                            {% elif case.failure_reason == "isolate_runtime" %}
+                                Recoverable sandbox failure
+                            {% elif case.failure_reason == "internal_error" %}
+                                Internal judge error
+                            {% else %}
+                                <span class="text-muted">Not available</span>
+                            {% endif %}
+                            {% if case.watchdog_stalled_side %}
+                                <span class="text-muted">(watchdog; {{ case.watchdog_stalled_side }} stopped replying)</span>
+                            {% endif %}
+                        </td>
+                        <td>{{ diagnostics_format_dt(case.started_at) }}</td>
+                        <td class="text-end">{{ case.duration_ms }}</td>
+                        <td class="text-end">{{ dg_value(case.wall_time_ms) }}</td>
+                        <td class="text-end">{{ dg_value(case.memory_kb) }}</td>
+                        {% if interactive_row %}
+                            <td class="text-end">{{ dg_na() }}</td>
+                            <td class="text-end">
+                                {{ dg_value(case.acquire_ms) }} / {{ dg_value(case.setup_ms) }} / {{ dg_value(case.conversation_ms) }} / {{ dg_value(case.finalize_ms) }}
+                            </td>
+                            <td class="text-end">{{ dg_value(case.user_lines) }} / {{ dg_value(case.validator_lines) }}</td>
+                            <td class="text-end">{{ dg_value(case.user_bytes) }} / {{ dg_value(case.validator_bytes) }}</td>
+                        {% else %}
+                            <td class="text-end">{{ dg_value(case.repetitions_run) }}</td>
+                            <td class="text-end">{{ dg_na() }}</td>
+                            <td class="text-end">{{ dg_na() }}</td>
+                            <td class="text-end">{{ dg_na() }}</td>
+                        {% endif %}
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between">
+        <span class="small text-muted">Case attempts {{ cases.first }}–{{ cases.last }} of {{ cases.total }}</span>
+        {% if cases.pages > 1 %}
+            <nav aria-label="Case attempt pages">
+                <ul class="pagination pagination-sm mb-0">
+                    {% if cases.has_prev %}<li class="page-item">{{ dg_pager_link("Previous", cases.prev_num) }}</li>{% endif %}
+                    {% for number in cases.iter_pages() %}
+                        {% if number is none %}
+                            <li class="page-item disabled">
+                                <span class="page-link">…</span>
+                            </li>
+                        {% elif number == cases.page %}
+                            <li class="page-item active" aria-current="page">
+                                <span class="page-link">{{ number }}</span>
+                            </li>
+                        {% else %}
+                            <li class="page-item">{{ dg_pager_link(number, number) }}</li>
+                        {% endif %}
+                    {% endfor %}
+                    {% if cases.has_next %}<li class="page-item">{{ dg_pager_link("Next", cases.next_num) }}</li>{% endif %}
+                </ul>
+            </nav>
+        {% endif %}
+    </div>
+{% endif %}

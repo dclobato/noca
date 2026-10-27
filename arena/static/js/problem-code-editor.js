@@ -16,6 +16,10 @@
  * when the user cancels.  When the change is confirmed (and on initial load
  * with no prefilled source) the editor is filled with the selected language's
  * default starter stub.
+ *
+ * "Upload file" reads a source file into the editor (rules in
+ * `problem-code-upload.js`), asking first when the editor holds more than the
+ * starter stub, and selects the language the file's extension implies.
  */
 
 document.addEventListener("DOMContentLoaded", function () {
@@ -146,9 +150,104 @@ document.addEventListener("DOMContentLoaded", function () {
     return current === "" || current === previousStub;
   };
 
+  // Set while a loaded file switches the language: the select's own `change`
+  // must still reach other listeners (the language-policy notice), but must
+  // not replace the file's code with the new language's stub.
+  let loadingFile = false;
+  const adoptSelectedLanguage = function () {
+    previousValue = langSelect.value;
+    previousStub = stubForSelectedOption();
+    applyMode(modeForSelectedOption());
+  };
+
+  setupFileUpload();
+
+  function setupFileUpload() {
+    const upload = window.ArenaCodeUpload;
+    const fileInput = document.getElementById("code-file-input");
+    const messageEl = document.getElementById("code-file-message");
+    if (!upload || !fileInput) {
+      return;
+    }
+    const fileModalEl = document.getElementById("code-file-confirm-modal");
+    const fileNameEl = document.getElementById("code-file-confirm-name");
+    const fileConfirmBtn = document.getElementById("code-file-confirm-btn");
+    const fileModal =
+      fileModalEl && fileNameEl && fileConfirmBtn ? bootstrap.Modal.getOrCreateInstance(fileModalEl) : null;
+    let pendingFile = null;
+
+    const showMessage = function (text) {
+      if (!messageEl) return;
+      messageEl.textContent = text;
+      messageEl.hidden = !text;
+    };
+
+    const applyFile = function (file) {
+      const options = Array.prototype.map.call(langSelect.options, function (option) {
+        return { value: option.value, sourceFilename: option.dataset.sourceFilename || "" };
+      });
+      const target = upload.languageForFile(options, file.name, langSelect.value);
+      if (target !== langSelect.value) {
+        loadingFile = true;
+        langSelect.value = target;
+        langSelect.dispatchEvent(new Event("change", { bubbles: true }));
+        loadingFile = false;
+      }
+      editor.session.setValue(file.text, -1);
+      editor.focus();
+    };
+
+    fileInput.addEventListener("change", function () {
+      const file = fileInput.files && fileInput.files[0];
+      // Cleared at once so choosing the same file again still fires `change`.
+      fileInput.value = "";
+      if (!file) return;
+      showMessage("");
+      if (upload.sizeError(file.size)) {
+        showMessage(upload.sizeError(file.size));
+        return;
+      }
+      file.arrayBuffer().then(
+        function (buffer) {
+          const result = upload.decodeSource(buffer);
+          if (result.error) {
+            showMessage(result.error);
+            return;
+          }
+          const loaded = { name: file.name, text: result.text };
+          if (editorIsUnmodified() || !fileModal) {
+            applyFile(loaded);
+            return;
+          }
+          pendingFile = loaded;
+          fileNameEl.textContent = file.name;
+          fileModal.show();
+        },
+        function () {
+          showMessage("The selected file could not be read.");
+        }
+      );
+    });
+
+    if (fileModal) {
+      fileConfirmBtn.addEventListener("click", function () {
+        if (pendingFile) applyFile(pendingFile);
+        pendingFile = null;
+        fileModal.hide();
+      });
+      fileModalEl.addEventListener("hidden.bs.modal", function () {
+        pendingFile = null;
+      });
+    }
+  }
+
   if (!modalEl || !targetEl || !confirmBtn) {
     // Without the modal we still track changes so highlighting stays correct.
     langSelect.addEventListener("change", function () {
+      if (loadingFile) {
+        adoptSelectedLanguage();
+        return;
+      }
       previousStub = stubForSelectedOption();
       previousValue = langSelect.value;
       applySelectedLanguage();
@@ -161,6 +260,10 @@ document.addEventListener("DOMContentLoaded", function () {
   let confirmed = false;
 
   langSelect.addEventListener("change", function () {
+    if (loadingFile) {
+      adoptSelectedLanguage();
+      return;
+    }
     pendingValue = langSelect.value;
     const option = langSelect.options[langSelect.selectedIndex];
 

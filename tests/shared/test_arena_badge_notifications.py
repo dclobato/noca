@@ -107,11 +107,10 @@ async def test_conflicting_insert_does_not_notify_or_count_a_grant(session: Asyn
     desired = {(user, ArenaBadge.HELLO_WORLD): submission}
     await apply_badge_awards(session, desired, full_reconcile=False)
     await session.execute(delete(arena_notifications))
-    inserted = await arena_badge_writer._insert_missing(session, desired, {})
-    assert inserted == 0
+    assert await arena_badge_writer._insert_missing(session, desired, {}) == (0, 0)  # rows, users notified
     assert (await session.execute(select(arena_notifications))).all() == []
     desired[(user, ArenaBadge.ONE_SHOT)] = submission
-    assert await arena_badge_writer._insert_missing(session, desired, {}) == 1
+    assert await arena_badge_writer._insert_missing(session, desired, {}) == (1, 1)
     notification = (await session.execute(select(arena_notifications))).mappings().one()
     assert notification["context"] == {"badges": ["oneshot"]}
     assert notification["title"] == "Badge earned"

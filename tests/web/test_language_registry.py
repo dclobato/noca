@@ -234,6 +234,38 @@ def test_new_language_config_php() -> None:
     assert "php" in highlight_asset_languages()
 
 
+def test_new_language_config_harbour() -> None:
+    registry = default_language_registry()
+
+    harbour = registry["harbour"]
+    assert harbour.source_filename == "source.prg"
+    assert harbour.default_extension == ".prg"
+    assert harbour.compile_image == "noca/judge-harbour:compile"
+    assert harbour.run_image == "noca/judge-harbour:run"
+    assert harbour.compile_cmd == [
+        "/opt/harbour/bin/hbmk2",
+        "-static",
+        "-gtcgi",
+        "-quiet",
+        "-q0",
+        "-L/opt/noca-harbour/lib",
+        "-lnocaio",
+        "-o/sandbox/solution",
+        "/sandbox/source.prg",
+    ]
+    assert harbour.run_cmd == ["/sandbox/solution"]
+    assert harbour.artifact_path == "/sandbox/solution"
+    assert harbour.artifact_is_source is False
+
+    seed_ids = {str(row["id"]) for row in default_language_seed_rows()}
+    assert "harbour" in seed_ids
+
+    # No xBase grammar exists in highlight.js or Ace; plain text is deliberate.
+    assert highlightjs_language_for_language_id("harbour") == "plaintext"
+    assert "plaintext" in highlight_asset_languages()
+    assert harbour.ace_mode == "text"
+
+
 def test_stdout_flush_hints_have_balanced_code_spans() -> None:
     """Arena splits the hint on backticks to alternate code/prose spans.
 

@@ -22,9 +22,9 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from shared.services.arena_badges import compute_badge_awards
+from shared.services.arena_badge_cycle import CycleOutcome, CycleRequest, run_badge_cycle
 from shared.services.arena_heatmap import compute_all_user_heatmaps
 from shared.services.arena_problem_set_snapshots import snapshot_due_problem_sets
 from shared.services.arena_problem_stats import compute_all_problem_statistics
@@ -302,7 +302,7 @@ async def run_problem_stats_loop(
 
 
 async def run_badge_assignment_loop(
-    session_factory: async_sessionmaker[AsyncSession],
+    engine: AsyncEngine,
     interval_seconds: int,
     stop_event: asyncio.Event,
     logger: logging.Logger,
@@ -314,55 +314,55 @@ async def run_badge_assignment_loop(
     """Award Arena gamification badges from Accepted submissions on a fixed interval.
 
     Independent of the rating chain: it runs on its own timer (``BADGE_INTERVAL``).
-    Each cycle runs the cheap incremental pass; ``compute_badge_awards`` derives
-    whether a full reconciliation is due from the durable
-    ``arena_badge_cycle_state.last_reconciled_at``, running it at most every
-    ``reconcile_interval_seconds``. The full pass ignores the watermark and
-    re-evaluates all AC history, keeping CLEAN_CODE dynamic, filling anchors that
-    are still NULL, and repairing anything the incremental path missed. Failures
-    are logged and the loop keeps running.
+    Each cycle is one ``run_badge_cycle``, which owns its connection and its
+    transactions (#323): the loop never commits. The cycle runs the cheap
+    incremental pass, or a full reconciliation when one is due by the durable
+    ``arena_badge_cycle_state.last_reconciled_at`` -- at most every
+    ``reconcile_interval_seconds`` -- or pending. A full pass commits one page of
+    users at a time and records its progress with each page, so a cycle that
+    fails or is cancelled leaves its committed pages in place and the next cycle
+    resumes from the cursor. The full pass keeps CLEAN_CODE dynamic, fills
+    anchors that are still NULL, and repairs anything the incremental path
+    missed. Failures are logged and the loop keeps running; cancellation
+    propagates.
 
-    ``run_immediately`` forces that first cycle to be a full reconciliation rather
-    than an incremental pass, which is the whole point of asking for work at
-    startup: the same flag makes the rating and statistics loops recompute
-    everything, and a restart is normally a deploy -- the one moment when the
-    derivation rules themselves may have changed and the ledger has to be
-    re-derived rather than merely extended. Deriving the mode from
-    ``last_reconciled_at`` alone would leave a deploy waiting up to
-    ``reconcile_interval_seconds`` for rules it already shipped.
+    ``run_immediately`` makes the first cycle a forced full pass rather than an
+    incremental one, which is the whole point of asking for work at startup: the
+    same flag makes the rating and statistics loops recompute everything, and a
+    restart is normally a deploy -- the one moment when the derivation rules
+    themselves may have changed and the ledger has to be re-derived rather than
+    merely extended. A pass left pending with the same ``BADGE_RULES_VERSION`` is
+    resumed instead of restarted; one from another version is abandoned.
 
     Args:
-        session_factory: Async session factory for database access.
+        engine: Async engine the cycle takes its pinned connection from.
         interval_seconds: Seconds between badge-assignment cycles.
         stop_event: Setting this event triggers graceful shutdown.
         logger: Logger instance for cycle reporting.
         lookback_seconds: Overlap subtracted from the incremental watermark.
         reconcile_interval_seconds: Minimum seconds between full reconciliations.
         run_immediately: When True, skip the initial interval wait and make that
-            first cycle a full reconciliation.
+            first cycle a forced full pass.
     """
-    force_full_reconcile = run_immediately
+    request = CycleRequest.FORCE_FULL if run_immediately else CycleRequest.SCHEDULED
     if not run_immediately:
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)
 
     while not stop_event.is_set():
         try:
-            async with session_factory() as session:
-                count = await compute_badge_awards(
-                    session,
-                    full_reconcile=force_full_reconcile or None,
-                    reconcile_interval_seconds=reconcile_interval_seconds,
-                    lookback_seconds=lookback_seconds,
-                    now=datetime.now(UTC),
-                )
-                await session.commit()
-            logger.info(
-                "Badge assignment cycle complete (%d badges awarded, %s pass)",
-                count,
-                "full" if force_full_reconcile else "incremental/auto",
+            result = await run_badge_cycle(
+                engine,
+                request,
+                reconcile_interval_seconds=reconcile_interval_seconds,
+                lookback_seconds=lookback_seconds,
+                now=datetime.now(UTC),
             )
-            force_full_reconcile = False
+            logger.info(
+                "Badge assignment cycle complete (%d badges awarded, %s)", result.inserted, result.outcome.value
+            )
+            if result.outcome is not CycleOutcome.SKIPPED:
+                request = CycleRequest.SCHEDULED
         except OSError as exc:
             logger.warning("Badge assignment cycle skipped — DB unreachable: %s", exc)
         except Exception:

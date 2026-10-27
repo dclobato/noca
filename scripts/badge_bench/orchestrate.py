@@ -78,6 +78,7 @@ async def _runner(
     capture: Path | None,
     limits: Limits,
     overrides: tuple[str, ...] = (),
+    mode: str = "single",
 ) -> dict[str, Any]:
     """Run the pass on ``database`` in a supervised child; return the folded evidence."""
     side_path = bench.out_dir / f"{label}.side.jsonl"
@@ -94,6 +95,8 @@ async def _runner(
         str(tree.path),
         "--instrument",
         instrument,
+        "--mode",
+        mode,
     ]
     if capture is not None:
         command += ["--capture-sql", str(capture)]
@@ -226,11 +229,14 @@ async def run(
     limits: Limits,
     keep: bool,
     overrides: tuple[str, ...] = (),
+    mode: str = "single",
 ) -> dict[str, Any]:
     """Run one measured pass on a fresh clone of ``seed_db``; write report and snapshot.
 
     ``overrides`` (``module.CONSTANT=value``) are applied in the runner before the
     pass, to vary batch and chunk sizes without changing the tree under test.
+    ``mode`` is ``single`` (the caller-commits transaction) or ``owned`` (the
+    rating worker's cycle, committed page by page; #323).
     """
     generation = json.loads((bench.out_dir / f"{seed_db}.generation.json").read_text(encoding="utf-8"))
     now = now or datetime.fromisoformat(generation["now"])
@@ -250,10 +256,19 @@ async def run(
         finally:
             await conn.close()
         capture = bench.out_dir / f"{label}.sql.json" if capture_sql else None
-        bench.say(f"running {label} on {bench.admin.describe(clone)} with {tree.sha[:12]} ({instrument})")
+        bench.say(f"running {label} on {bench.admin.describe(clone)} with {tree.sha[:12]} ({mode}, {instrument})")
         load_before = await _contention(bench, clone)
         evidence = await _runner(
-            bench, tree, clone, label, now, instrument=instrument, capture=capture, limits=limits, overrides=overrides
+            bench,
+            tree,
+            clone,
+            label,
+            now,
+            instrument=instrument,
+            capture=capture,
+            limits=limits,
+            overrides=overrides,
+            mode=mode,
         )
         load_after = await _contention(bench, clone)
         conn = await _open(bench, clone)
@@ -275,6 +290,7 @@ async def run(
         **meta,
         "tool": tool_info(),
         "instrument": instrument,
+        "mode": mode,
         "overrides": list(overrides),
         "contention": {"before": load_before, "after": load_after},
         "seed": generation["seed"],
@@ -288,6 +304,7 @@ async def run(
         "postgres": pg,
         "coverage": coverage(before, after),
         "phases": phases(evidence.get("result")),
+        "read_ranges": (evidence.get("result") or {}).get("read_ranges"),  # K and staged starts (#322)
         **evidence,
     }
     write_json(bench.out_dir / f"{label}.report.json", report)

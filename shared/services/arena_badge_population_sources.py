@@ -22,6 +22,8 @@ the Python rules used:
 * ``badge_pass_accepted``: the submissions whose single active judgment is a
   DONE Accepted (``Attempt.is_ac`` of ``load_user_attempts``, ``_lone_wolf``).
 * ``badge_pass_members``: the currently ACTIVE class memberships.
+* ``badge_pass_read_ranges`` (PostgreSQL only): the ``created_at`` intervals the
+  history read splits heavy users into (``arena_badge_read_ranges``).
 
 Staging is what keeps the plans sane. Joined back on ``max(created_at)``, the
 active-judgment selection is estimated at a handful of rows whatever the corpus
@@ -60,13 +62,14 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.schema import CreateIndex, CreateTable
 from sqlalchemy.sql.selectable import Subquery
 
 from shared.db_schema.arena import arena_submission_judgments as _judgments
 from shared.db_schema.arena import arena_submissions as _submissions
 from shared.enumerations import ArenaBadge, JudgmentStatus, Verdict
 from shared.services.arena_badge_data import ac_join
+from shared.services.arena_badge_read_ranges import drop_read_ranges, stage_read_ranges
+from shared.services.arena_badge_temporary import TemporaryLifetime, create_temporary, drop_temporary
 from shared.services.arena_query_helpers import (
     active_arena_judgment_subquery,
     active_class_members_subquery,
@@ -157,34 +160,13 @@ def has_event(user_id: ColumnElement[Any]) -> ColumnElement[bool]:
     return select(pass_event_users.c.user_id).where(pass_event_users.c.user_id == user_id).exists()
 
 
-async def create_temporary(session: AsyncSession, table: Table, indexes: tuple[Index, ...] = ()) -> None:
-    """Create ``table`` as a temporary table for this pass, with ``indexes``."""
-    dialect = session.get_bind().dialect
-    ddl = str(CreateTable(table).compile(dialect=dialect)).strip()
-    if dialect.name == "postgresql":
-        ddl += " ON COMMIT DROP"
-    await session.execute(text(ddl))
-    if dialect.name != "postgresql":
-        return  # SQLite runs the suite's small worlds; the indexes matter at scale
-    for index in indexes:
-        await session.execute(text(str(CreateIndex(index).compile(dialect=dialect))))
-
-
-async def drop_temporary(session: AsyncSession, table: Table) -> None:
-    """Drop ``table`` from the session's temporary schema, if it exists.
-
-    The name is qualified with the temporary schema, so the statement can never
-    reach a permanent table of the same name.
-    """
-    schema = "pg_temp" if session.get_bind().dialect.name == "postgresql" else "temp"
-    await session.execute(text(f"DROP TABLE IF EXISTS {schema}.{table.name}"))
-
-
-async def stage_pass_sources(session: AsyncSession) -> None:
-    """Create and fill the staged inputs, then analyze them on PostgreSQL."""
+async def stage_pass_sources(
+    session: AsyncSession, *, lifetime: TemporaryLifetime = TemporaryLifetime.TRANSACTION
+) -> None:
+    """Create and fill the staged inputs with ``lifetime``, then analyze them on PostgreSQL."""
     for table in _STAGED:
         await drop_temporary(session, table)
-        await create_temporary(session, table, tuple(i for i in _INDEXES if i.table is table))
+        await create_temporary(session, table, tuple(i for i in _INDEXES if i.table is table), lifetime=lifetime)
     active = active_arena_judgment_subquery()
     await session.execute(
         insert(pass_ac).from_select(
@@ -254,9 +236,11 @@ async def stage_pass_sources(session: AsyncSession) -> None:
     if session.get_bind().dialect.name == "postgresql":
         for table in _STAGED:
             await session.execute(text(f"ANALYZE {table.name}"))
+        await stage_read_ranges(session, lifetime=lifetime)  # the bounded reads' intervals; PostgreSQL only
 
 
 async def drop_pass_sources(session: AsyncSession) -> None:
     """Drop every staged input of the pass."""
     for table in _STAGED:
         await drop_temporary(session, table)
+    await drop_read_ranges(session)

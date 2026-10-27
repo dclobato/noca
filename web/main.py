@@ -104,6 +104,7 @@ from web.routes.contest_runs_review import router as contest_runs_review_router
 from web.routes.contest_score import router as contest_score_router
 from web.routes.contest_solution_tests import router as contest_solution_tests_router
 from web.routes.contest_submissions import router as contest_submissions_router
+from web.routes.contest_submissions_diagnostics import router as contest_submissions_diagnostics_router
 from web.routes.contest_submissions_files import router as contest_submissions_files_router
 from web.routes.contest_submissions_review import router as contest_submissions_review_router
 from web.routes.contest_tasks import router as contest_tasks_router
@@ -596,6 +597,7 @@ app.include_router(contest_live_feed_router)
 app.include_router(contest_submissions_router)
 app.include_router(contest_submissions_review_router)
 app.include_router(contest_submissions_files_router)
+app.include_router(contest_submissions_diagnostics_router)
 app.include_router(contest_tasks_router)
 app.include_router(contest_tasks_staff_router)
 app.include_router(contest_tasks_source_router)

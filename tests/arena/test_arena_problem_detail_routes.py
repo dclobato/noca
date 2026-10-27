@@ -358,7 +358,10 @@ async def test_problem_detail_renders_resizable_workspace(session: AsyncSession)
         response = await client.get(f"/problems/{problem.arena_number}")
 
     assert response.status_code == 200
-    assert "Difficulty" in response.text
+    # The header carries Back and the stats only; the difficulty-history
+    # sparkline lives on the statistics page instead.
+    assert "data-arena-rating-chart" not in response.text
+    assert "echarts.min.js" not in response.text
     assert "data-problem-workspace" in response.text
     assert "data-problem-workspace-resizer" in response.text
     assert 'role="separator"' in response.text
@@ -1044,13 +1047,22 @@ async def test_language_filter_survives_paging_and_the_detail_back_link(session:
             f"/problems/{problems[0].arena_number}",
             params={"back_language": "pt", "back_page": "2"},
         )
+        unfiltered_detail = await client.get(
+            f"/problems/{problems[0].arena_number}",
+            params={"back_page": "13", "back_sort_by": "number_asc"},
+        )
 
     # Page links carry the active filter, and detail links carry it back.
     assert "language=pt" in listing.text
     assert "back_language=pt" in listing.text
     assert detail.status_code == 200
     back_hrefs = [part.split('"', 1)[0] for part in detail.text.split('href="')[1:] if "/problems?" in part]
-    assert any("language=pt" in href and "page=2" in href for href in back_hrefs)
+    assert back_hrefs
+    assert all(
+        "language=pt" in href and "page=2" in href and href.endswith(f"#{problems[0].id}") for href in back_hrefs
+    )
+    assert unfiltered_detail.status_code == 200
+    assert f'href="http://testserver/problems?page=13#{problems[0].id}"' in unfiltered_detail.text
 
 
 @pytest.mark.asyncio
@@ -1235,7 +1247,8 @@ async def test_problem_list_scoped_to_a_collection_names_the_scope(session: Asyn
     await session.commit()
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
-        response = await client.get("/problems?collection=interif")
+        response = await client.get("/problems?collection=interif", follow_redirects=True)
+    assert response.history[0].status_code == 302
 
     assert response.status_code == 200
     assert inside.title in response.text
@@ -1275,7 +1288,7 @@ async def test_collection_index_lists_collections_and_the_all_card(session: Asyn
     assert response.status_code == 200
     assert "Maratona SBC" in response.text
     assert "All collections" in response.text
-    assert "?collection=maratona-sbc" in response.text
+    assert "/problems/c/maratona-sbc" in response.text
     assert "1 problem" in response.text
 
 
@@ -1299,18 +1312,16 @@ async def test_collection_scope_survives_the_trip_into_a_problem_and_back(sessio
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver", cookies={"arena_access_token": token}
     ) as client:
-        listing = await client.get("/problems?collection=interif")
+        listing = await client.get("/problems/c/interif")
         assert listing.status_code == 200
         row_links = [href for href in re.findall(r'href="([^"]+)"', listing.text) if "/problems/" in href]
-        scoped = [href for href in row_links if "back_collection_slug=interif" in href]
-        assert scoped, "the row link must carry the collection back-state"
+        scoped = [href for href in row_links if "/problems/c/interif/" in href]
+        assert scoped, "the row link must carry collection scope in its path"
 
         detail = await client.get(html.unescape(scoped[0]))
         assert detail.status_code == 200
-        back_links = [href for href in re.findall(r'href="([^"]+)"', detail.text) if "/problems?" in href]
-        assert any("collection=interif" in href for href in back_links), (
-            "Back to list must return to the scoped catalogue"
-        )
+        back_links = [href for href in re.findall(r'href="([^"]+)"', detail.text) if "/problems/c/interif" in href]
+        assert f"http://testserver/problems/c/interif#{problem.id}" in back_links
 
 
 @pytest.mark.asyncio

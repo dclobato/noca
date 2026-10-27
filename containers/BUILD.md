@@ -66,9 +66,13 @@ Built from `containers/isolate-base/` as context.
 
 ### `noca/judge-compile-base`
 
-Shared base for the native-toolchain compile images (`gcc-c17`, `gcc-cpp23`, `fpc-pascal`, `haskell`, `lua`, `prolog`, `fortran`, `ocaml`).
+Shared base for the native-toolchain compile images (`gcc-c17`, `gcc-cpp23`, `fpc-pascal`, `haskell`, `lua`, `prolog`, `fortran`, `ocaml`, `harbour`).
 Encodes the `judge` system user and `/sandbox` ownership/permissions boilerplate. Each consumer
-installs its own toolchain on top via `USER root` → apt-get → `USER judge`.
+installs its own toolchain on top via `USER root` → apt-get → `USER judge`. `harbour` is the
+exception: Debian does not package Harbour, so its Dockerfile compiles a pinned upstream commit
+in a builder stage and copies the result onto this base. That build runs one `make` job per CPU;
+for a local cross-platform build, where every job runs under QEMU, cap it with
+`--set judge-harbour-compile.args.HARBOUR_MAKE_JOBS=4`.
 
 Digest-pinned (`debian:trixie-slim@sha256:d7e1...`) for reproducible builds.
 
@@ -90,7 +94,7 @@ images are needed and builds them as prerequisites **before** the target loop:
 2. `assets-base` — when `webapp`, `arena`, `renderer`, `healthmonitor`,
    `animator`, or `landingpage` is selected
 3. `isolate-base` — when any language with a `run/` directory is selected
-4. `judge-compile-base` — when any of `gcc-c17`, `gcc-cpp23`, `fpc-pascal`, `haskell`, `lua`, `prolog`, `fortran`, or `ocaml` is selected
+4. `judge-compile-base` — when any of `gcc-c17`, `gcc-cpp23`, `fpc-pascal`, `haskell`, `lua`, `prolog`, `fortran`, `ocaml`, or `harbour` is selected
 
 In script `--push` mode, `build.sh` delegates to
 `containers/docker-bake.hcl`. Bake resolves `app-base`, `assets-base`, `isolate-base`, and
@@ -229,6 +233,7 @@ The script supports the following targets:
 - `scala`
 - `ocaml`
 - `php`
+- `harbour`
 
 If no targets are provided, the script builds all app images plus all judge language images.
 

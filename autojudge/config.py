@@ -38,6 +38,7 @@ from typing import Literal, Self
 from pydantic import DirectoryPath, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from autojudge.interactive_timeouts import INTERACTIVE_WATCHDOG_GRACE_SECONDS
 from shared.connection_urls import build_database_url, build_valkey_url
 from shared.enumerations import Environment
 from shared.services.testcase_files import ARENA_TC_SUBDIR, CONTEST_TC_SUBDIR
@@ -479,8 +480,9 @@ class Settings(NocaSettings):
         description=(
             "TTL (seconds) for the per-judgment Redis idempotency lock "
             "(judge:lock:<judgment_id>). Must be strictly greater than "
-            "reaper_stale_threshold_minutes * 60 so the lock cannot expire "
-            "naturally before the reaper makes its atomic stale decision. "
+            "both reaper thresholds in seconds so a live attempt retains "
+            "ownership throughout its allowed inactivity window. "
+            "Renewed at every case-attempt progress checkpoint, in both judge modes. "
             "Default: 660 = 600 s threshold + 60 s margin."
         ),
     )
@@ -504,13 +506,17 @@ class Settings(NocaSettings):
     )
 
     REAPER_STALE_THRESHOLD_MINUTES: float = Field(
-        default=5.0,
+        default=10.0,
         ge=1.0,
         description=(
-            "A dispatched job older than this many minutes is considered stale "
-            "and will be requeued by the reaper. Must be longer than the "
-            "longest possible legitimate judge run "
-            "(compile_timeout + n_test_cases x time_limit)."
+            "Minutes since dispatch or the last case-attempt progress checkpoint "
+            "(interactive or standard) before the reaper considers a job stale. Must exceed "
+            "the longest legitimate interval without a checkpoint, including one standard "
+            "case's time limit times its repetitions, and "
+            "compilation, case preparation, watchdog grace, and persistence. "
+            "Must exceed the interactive watchdog plus its outer grace. "
+            "Profiling and validator-candidate jobs have no checkpoints and still need a "
+            "threshold above their total runtime."
         ),
     )
 
@@ -657,11 +663,9 @@ class Settings(NocaSettings):
     def validate_lock_ttl_exceeds_reaper_threshold(self) -> Self:
         """Require the idempotency lock to outlive every reaper threshold.
 
-        Both thresholds are checked, not just the submission one: the lock is
-        what makes the reaper's stale decision atomic, so a threshold that
-        outlives it lets the lock expire naturally first and the guarantee is
-        gone -- and that is easiest to trip on the profiling threshold, which is
-        the larger of the two by default.
+        Both thresholds are checked so a live attempt retains its lock through
+        its entire allowed inactivity window. Profiling can have a larger
+        threshold than submissions.
         """
         for setting_name, minutes in (
             ("NOCA_JUDGE_REAPER_STALE_THRESHOLD_MINUTES", self.REAPER_STALE_THRESHOLD_MINUTES),
@@ -675,6 +679,22 @@ class Settings(NocaSettings):
                     f"({self.LOCK_TTL_SECONDS}s <= {stale_threshold_seconds:.0f}s). "
                     f"Increase NOCA_JUDGE_LOCK_TTL_SECONDS or decrease {setting_name}."
                 )
+        return self
+
+    @model_validator(mode="after")
+    def validate_reaper_exceeds_interactive_attempt_timeout(self) -> Self:
+        """Keep recovery from preempting a case's watchdog and cleanup grace."""
+        minimum_seconds = self.CUSTOM_VALIDATOR_WATCHDOG_SECONDS + INTERACTIVE_WATCHDOG_GRACE_SECONDS
+        stale_seconds = self.REAPER_STALE_THRESHOLD_MINUTES * 60
+        if stale_seconds <= minimum_seconds:
+            raise ValueError(
+                "NOCA_JUDGE_REAPER_STALE_THRESHOLD_MINUTES * 60 must be greater than "
+                "NOCA_JUDGE_CUSTOM_VALIDATOR_WATCHDOG_SECONDS + "
+                f"{INTERACTIVE_WATCHDOG_GRACE_SECONDS}s of interactive cleanup grace "
+                f"({stale_seconds:.0f}s <= {minimum_seconds}s). "
+                "Increase NOCA_JUDGE_REAPER_STALE_THRESHOLD_MINUTES and "
+                "NOCA_JUDGE_LOCK_TTL_SECONDS, or reduce NOCA_JUDGE_CUSTOM_VALIDATOR_WATCHDOG_SECONDS."
+            )
         return self
 
     @field_validator("LOG_LEVEL")

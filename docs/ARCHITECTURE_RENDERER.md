@@ -68,6 +68,28 @@ renames it into place before it enqueues, so the renderer never sees a partial
 job. The renderer publishes the PDF before its `.sha256` sidecar, and a PDF
 whose sidecar is missing or disagrees is treated as absent.
 
+## Synchronous producer availability
+
+Web and Arena's synchronous PDF downloads use
+`shared.services.render_pdf.ensure_render_pdf`. It first serves any valid
+cached PDF, even when no renderer or Valkey is available. Only a cache miss
+reads renderer presence, before materializing or enqueuing a job.
+
+`read_worker_availability` reuses the durable registry and expiring live
+markers. One live replica is enough; offline or expired markers do not
+qualify. Confirmed absence refuses generation immediately with a safe,
+document-specific error. An unavailable or failed presence read also
+refuses generation, but reports generic service unavailability instead of
+claiming that no worker exists. The lookup is capped at one second inside
+the existing `min(ttl_seconds, 30)` HTTP budget, not added to it.
+
+The routes reuse their PDF-specific HTML 503 pages and JSON/AJAX errors,
+with `Retry-After: 5`. Presence is a snapshot: a worker can die just after
+it is read, so the normal queue errors and bounded render timeout remain.
+Early refusal does not remove pending attempts. This adds neither a renderer
+startup dependency nor an HTTP API. The asynchronous Web booklet flow
+continues to use its existing queue and status/flash behavior.
+
 ## Render queue
 
 Valkey carries the hash only; the bytes stay on the filesystem. Each job has

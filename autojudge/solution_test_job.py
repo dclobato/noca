@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -20,11 +20,12 @@ Provides:
 - process_solution_test_job() — full compile → run → persist verdict pipeline
 """
 
-import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from functools import partial
 
 import docker
 
@@ -38,9 +39,9 @@ from autojudge.db import DatabaseAccess
 from autojudge.languages import LanguageConfig
 from autojudge.metrics import SOLUTION_TEST_DURATION_SECONDS, SOLUTION_TEST_VERDICTS_TOTAL
 from autojudge.pool import PoolExhaustedError, PoolManager, PoolShutdownError
-from autojudge.runtime_utils import is_recoverable_isolate_runtime_error
+from autojudge.standard_case_attempts import CaseContainer, run_standard_case
 from autojudge.submission_job import _load_test_case_inputs, _load_test_cases, _run_repeated_test_case
-from autojudge.types import ProblemLimits, QueuedSolutionTestRun, SubmissionSource
+from autojudge.types import ProblemLimits, QueuedSolutionTestRun, QueueEntry, SubmissionSource
 from autojudge.verdict import CaseResult, aggregate_verdict, worst_resource_usage
 from shared.enumerations import Verdict
 from shared.language_registry import get_language
@@ -73,6 +74,8 @@ async def _run_interactive(
     docker_client: docker.DockerClient,
     executor: ThreadPoolExecutor,
     attempt_token: str,
+    on_progress: Callable[[], Awaitable[None]] | None,
+    dispatch_id: str,
 ) -> None:
     """Replay the custom validator once per case and persist the run's verdict.
 
@@ -108,6 +111,8 @@ async def _run_interactive(
             per_language_limits=per_language_limits,
             attempt_target="solution_test",
             attempt_token=attempt_token,
+            on_progress=on_progress,
+            dispatch_id=dispatch_id,
         )
     finally:
         SOLUTION_TEST_DURATION_SECONDS.labels(language_id=solution_test_run.language_id).observe(
@@ -153,6 +158,8 @@ async def process_solution_test_job(
     executor: ThreadPoolExecutor,
     worker_id: str,
     attempt_token: str,
+    on_progress: Callable[[], Awaitable[None]] | None = None,
+    queue_entry: QueueEntry | None = None,
 ) -> None:
     """
     Execute one non-scoring solution test end to end.
@@ -171,13 +178,22 @@ async def process_solution_test_job(
         worker_id: Stable worker identity string.
         attempt_token: Attempt-scoped claim; every write below is fenced on it,
             so an attempt whose run was taken over writes nothing.
+        on_progress: Queue-only callback renewing the job's ownership before every
+            case attempt, in both judge modes. Does not give this pipeline a
+            Valkey handle or permission to publish events.
+        queue_entry: How the job reached the queue, recorded in the
+            diagnostics history; ``None`` means since its creation.
     """
-    from autojudge.runner import IsolateError  # avoid circular at module level
-
-    container_id: str | None = None
     run_id = solution_test_run.solution_test_run_id
 
     await db.set_solution_test_dispatched(run_id, worker_id, attempt_token)
+    dispatch_id = await db.open_judge_dispatch(
+        domain="contest",
+        owner_id=run_id,
+        attempt_token=attempt_token,
+        queue_entry=queue_entry or QueueEntry(),
+        attempt_target="solution_test",
+    )
 
     try:
         language = get_language(language_registry, solution_test_run.language_id)
@@ -243,6 +259,8 @@ async def process_solution_test_job(
             docker_client=docker_client,
             executor=executor,
             attempt_token=attempt_token,
+            on_progress=on_progress,
+            dispatch_id=dispatch_id,
         )
         return
 
@@ -262,8 +280,9 @@ async def process_solution_test_job(
         )
         return
 
+    case_container = CaseContainer(pool_manager, solution_test_run.language_id)
     try:
-        container_id = await pool_manager.acquire(solution_test_run.language_id)
+        case_container.container_id = await pool_manager.acquire(solution_test_run.language_id)
     except (PoolExhaustedError, PoolShutdownError) as exc:
         await db.set_solution_test_failed(run_id, str(exc), compile_log=compile_log, attempt_token=attempt_token)
         return
@@ -271,11 +290,14 @@ async def process_solution_test_job(
     started = time.monotonic()
     try:
         case_results: list[CaseResult] = []
+        await db.mark_dispatch_cases_started(dispatch_id)
 
         for ordinal, (input_data, expected_output) in enumerate(test_cases, start=1):
-            try:
-                repeated_result = await _run_repeated_test_case(
-                    container_id=container_id,
+            outcome = await run_standard_case(
+                ordinal=ordinal,
+                container=case_container,
+                run_repetitions=partial(
+                    _run_repeated_test_case,
                     language=language,
                     limits=limits,
                     artifact_data=compile_result.artifact_data or b"",
@@ -283,43 +305,24 @@ async def process_solution_test_job(
                     expected_output=expected_output,
                     docker_client=docker_client,
                     executor=executor,
-                )
-            except IsolateError as exc:
-                if not is_recoverable_isolate_runtime_error(exc):
-                    raise
-
-                logger.warning(
-                    "Recoverable isolate runtime failure while running a solution test; "
-                    "recycling container and retrying current test case once."
-                )
-                logger.warning(
-                    json.dumps(
-                        {
-                            "solution_test_run_id": run_id,
-                            "problem_id": solution_test_run.problem_id,
-                            "language_id": solution_test_run.language_id,
-                            "container_id": container_id[:12] if container_id else None,
-                            "test_case_ordinal": ordinal,
-                            "error": str(exc),
-                        },
-                        indent=2,
-                    )
-                )
-                bad_container_id = container_id
-                container_id = None
-                with suppress(Exception):
-                    await pool_manager.release(bad_container_id)
-                container_id = await pool_manager.acquire(solution_test_run.language_id)
-                repeated_result = await _run_repeated_test_case(
-                    container_id=container_id,
-                    language=language,
-                    limits=limits,
-                    artifact_data=compile_result.artifact_data or b"",
-                    input_data=input_data,
-                    expected_output=expected_output,
-                    docker_client=docker_client,
-                    executor=executor,
-                )
+                ),
+                dispatch_id=dispatch_id,
+                record_attempt=partial(
+                    db.record_standard_case_attempt,
+                    domain="contest",
+                    owner_id=run_id,
+                    attempt_token=attempt_token,
+                    attempt_target="solution_test",
+                ),
+                on_progress=on_progress,
+                log_label="running a solution test",
+                log_context={
+                    "solution_test_run_id": run_id,
+                    "problem_id": solution_test_run.problem_id,
+                    "language_id": solution_test_run.language_id,
+                },
+            )
+            repeated_result = outcome.result
 
             await db.insert_solution_test_case_result(
                 solution_test_run_id=run_id,
@@ -336,6 +339,7 @@ async def process_solution_test_job(
                 stdout_excerpt=_bounded_case_detail(repeated_result.stdout_excerpt),
                 stderr_excerpt=repeated_result.stderr_excerpt,
                 attempt_token=attempt_token,
+                case_attempt=outcome.attempt,
             )
             case_results.append(
                 CaseResult(
@@ -371,6 +375,6 @@ async def process_solution_test_job(
         SOLUTION_TEST_DURATION_SECONDS.labels(language_id=solution_test_run.language_id).observe(
             time.monotonic() - started
         )
-        if container_id is not None:
+        if case_container.container_id is not None:
             with suppress(Exception):
-                await pool_manager.release(container_id)
+                await pool_manager.release(case_container.container_id)

@@ -14,7 +14,9 @@ applies as it is clicked, and only typed rows wait for that page's Save.
 from __future__ import annotations
 
 import hashlib
+import html
 import io
+import re
 import zipfile
 
 import pytest
@@ -642,3 +644,128 @@ async def test_toggling_a_sample_invalidates_the_public_export(session: AsyncSes
     public_after, artifact_after = await _generations(session, problem_id)
     assert public_after == public_before + 1
     assert artifact_after == artifact_before
+
+
+def _state_form_fields(text: str) -> dict[str, str]:
+    """Return the hidden fields of the judgment header's publication-state form."""
+    return dict(re.findall(r'name="(next_url|done_url)"\s+value="([^"]*)"', html.unescape(text)))
+
+
+@pytest.mark.asyncio
+async def test_back_and_publish_state_return_to_the_problem_list_state(session: AsyncSession) -> None:
+    """Back and a successful Save and disable both land on the list as it was left, at the row."""
+    client, judge_id = await _client(session, "arena-judgment-list-state@test.example")
+    problem_id = await _make_problem(session, judge_id, cases=1)
+    list_query = "page=14&search=graph&category_slugs=dp"
+
+    async with client:
+        page = await client.get(f"/admin/problems/{problem_id}/judgment/test-cases?{list_query}")
+        published = await client.post(
+            f"/admin/problems/{problem_id}/set-enabled",
+            data={"save_action": "disable", **_state_form_fields(page.text)},
+        )
+
+    assert f'href="/admin/problems?{list_query}#{problem_id}"' in html.unescape(page.text)
+    assert published.headers["location"] == f"/admin/problems?{list_query}#{problem_id}"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_enable_stays_on_the_judgment_page(session: AsyncSession) -> None:
+    """A problem that cannot be judged yet keeps the author where it can be fixed."""
+    client, judge_id = await _client(session, "arena-judgment-refused@test.example")
+    problem_id = await _make_problem(session, judge_id, cases=0)
+
+    async with client:
+        page = await client.get(f"/admin/problems/{problem_id}/judgment/test-cases?page=14")
+        refused = await client.post(
+            f"/admin/problems/{problem_id}/set-enabled",
+            data={"save_action": "enable", **_state_form_fields(page.text)},
+        )
+
+    assert refused.headers["location"] == f"/admin/problems/{problem_id}/judgment/test-cases?page=14"
+    assert (await _reload(session, problem_id)).enabled is False
+
+
+@pytest.mark.asyncio
+async def test_back_follows_a_carried_next_path(session: AsyncSession) -> None:
+    """A ``next`` the editor was opened with wins over the list, as on the definition editor."""
+    client, judge_id = await _client(session, "arena-judgment-next@test.example")
+    problem_id = await _make_problem(session, judge_id, cases=1)
+
+    async with client:
+        page = await client.get(f"/admin/problems/{problem_id}/judgment/test-cases?page=2&next=/admin/collections")
+
+    assert 'href="/admin/collections"' in html.unescape(page.text)
+
+
+@pytest.mark.asyncio
+async def test_definition_editor_back_lands_on_the_problem_row(session: AsyncSession) -> None:
+    """The definition editor's Back keeps the list state and anchors the row for highlighting."""
+    client, judge_id = await _client(session, "arena-definition-back@test.example")
+    problem_id = await _make_problem(session, judge_id, cases=1)
+
+    async with client:
+        page = await client.get(f"/admin/problems/{problem_id}/edit?page=14")
+
+    assert f'href="http://testserver/admin/problems?page=14#{problem_id}"' in html.unescape(page.text)
+
+
+async def _enable(session: AsyncSession, problem_id: str) -> None:
+    """Publish the problem directly, as if it had passed the enablement gate."""
+    problem = await _reload(session, problem_id)
+    problem.enabled = True
+    await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_deleting_the_last_case_disables_an_enabled_problem(session: AsyncSession) -> None:
+    """An enabled problem left with no test cases is disabled with the change, and told so."""
+    client, judge_id = await _client(session, "arena-judgment-auto-disable@test.example")
+    problem_id = await _make_problem(session, judge_id, cases=1)
+    await _enable(session, problem_id)
+    (only_case,) = await _cases(session, problem_id)
+
+    async with client:
+        deleted = await client.post(f"/admin/problems/{problem_id}/judgment/test-cases/{only_case.id}/delete")
+        page = await client.get(deleted.headers["location"])
+
+    assert (await _reload(session, problem_id)).enabled is False
+    assert "was disabled: This problem has no test cases yet." in html.unescape(page.text)
+
+
+@pytest.mark.asyncio
+async def test_a_change_that_keeps_the_problem_judgeable_leaves_it_enabled(session: AsyncSession) -> None:
+    """Only a change that breaks judgeability disables the problem."""
+    client, judge_id = await _client(session, "arena-judgment-stays-enabled@test.example")
+    problem_id = await _make_problem(session, judge_id, cases=2)
+    await _enable(session, problem_id)
+    first, _second = await _cases(session, problem_id)
+
+    async with client:
+        await client.post(f"/admin/problems/{problem_id}/judgment/test-cases/{first.id}/delete")
+
+    assert (await _reload(session, problem_id)).enabled is True
+
+
+@pytest.mark.asyncio
+async def test_a_refused_definition_save_keeps_the_next_path(session: AsyncSession) -> None:
+    """A refused Save re-renders under the form's action URL, which must keep ``next`` and the list state."""
+    client, judge_id = await _client(session, "arena-definition-refused-next@test.example")
+    problem_id = await _make_problem(session, judge_id, cases=0)
+
+    async with client:
+        opened = await client.get(f"/admin/problems/{problem_id}/edit?page=14&next=/problems/7")
+        action = re.search(r'id="edit-form"[^>]*action="([^"]*)"', html.unescape(opened.text))
+        assert action is not None
+        refused = await client.post(
+            action[1],
+            data={**_base_form(), "save_action": "enable", "next_url": "/problems/7", "return_page": "14"},
+        )
+
+    carried = "page=14&next=%2Fproblems%2F7"
+    text = html.unescape(refused.text)
+    assert action[1].endswith(f"/admin/problems/{problem_id}/edit?{carried}")
+    assert refused.status_code == 422
+    assert f'action="http://testserver/admin/problems/{problem_id}/edit?{carried}"' in text
+    assert 'href="/problems/7"' in text
+    assert f"/admin/problems/{problem_id}/judgment?{carried}" in text

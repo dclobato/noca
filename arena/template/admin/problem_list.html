@@ -30,7 +30,7 @@
                     </a>
                 </div>
             </div>
-            {% set _more_active = selected_owner_id or selected_collection_slug or language or selected_editorial or (selected_category_slugs | length > 0) or per_page != 25 %}
+            {% set _more_active = selected_owner_id or selected_collection_slug or language or judge_type or selected_editorial or (selected_category_slugs | length > 0) or per_page != 25 %}
             <form method="get"
                   class="arena-filter-bar mb-3"
                   id="problem-filter-form"
@@ -148,6 +148,20 @@
                         </select>
                     </div>
                     <div>
+                        <label class="form-label form-label-sm mb-1" for="judge_type">Judge type</label>
+                        <select class="form-select form-select-sm arena-filter-narrow"
+                                id="judge_type"
+                                name="judge_type">
+                            <option value="">All judge types</option>
+                            {% for judge_type_value, judge_type_label in judge_type_options %}
+                                <option value="{{ judge_type_value }}"
+                                        {% if judge_type == judge_type_value %}selected{% endif %}>
+                                    {{ judge_type_label }}
+                                </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
                         <label class="form-label form-label-sm mb-1" for="editorial">Editorial</label>
                         <select class="form-select form-select-sm arena-filter-narrow"
                                 id="editorial"
@@ -234,6 +248,8 @@
                             <th>Categories</th>
                             <th class="text-end column-width-shrink">TCs</th>
                             <th class="text-center column-width-shrink">Editorial</th>
+                            <th class="text-end column-width-shrink"
+                                title="Number of users who favorited this problem">Favorites</th>
                             <th class="text-end column-width-shrink arena-col-sortable">
                                 <a href="{{ request.url.include_query_params(sort_by='rating_desc' if sort_by == 'rating_asc' else 'rating_asc', page=1) }}"
                                    class="arena-sort-link d-flex align-items-center justify-content-end gap-1">
@@ -287,6 +303,13 @@
                                     {% endif %}
                                 </td>
                                 <td class="text-end column-width-shrink">
+                                    {% if row.favorites > 0 %}
+                                        {{ row.favorites }}
+                                    {% else %}
+                                        <span class="text-muted">—</span>
+                                    {% endif %}
+                                </td>
+                                <td class="text-end column-width-shrink">
                                     {% with difficulty=row.difficulty %}
                                         {% include "_partials/difficulty_value.html" %}
                                     {% endwith %}
@@ -330,7 +353,7 @@
                             </tr>
                         {% else %}
                             <tr>
-                                <td colspan="7" class="arena-empty-state">No problems found.</td>
+                                <td colspan="9" class="arena-empty-state">No problems found.</td>
                             </tr>
                         {% endfor %}
                     </tbody>

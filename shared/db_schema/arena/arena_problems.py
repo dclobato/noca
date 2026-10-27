@@ -35,30 +35,10 @@ from shared.enumerations import (
 )
 
 from .._base import _created_at_column, _id_column, _updated_at_column, metadata
+from .arena_collections import arena_collections as arena_collections
 
 _artifact_generation_type = BigInteger().with_variant(Integer, "sqlite")
 
-arena_collections = Table(
-    "arena_collections",
-    metadata,
-    _id_column(),
-    Column(
-        "name",
-        String(128),
-        nullable=False,
-        unique=True,
-        comment="Human-readable collection name shown to users, e.g. 'Maratona SBC'.",
-    ),
-    Column(
-        "slug",
-        String(128),
-        nullable=False,
-        unique=True,
-        comment="URL-safe identifier for the collection (lowercase, hyphens).",
-    ),
-    _created_at_column(),
-    _updated_at_column(),
-)
 
 arena_problem_categories = Table(
     "arena_problem_categories",
@@ -448,9 +428,12 @@ arena_problem_ratings = Table(
     Column("total_tries_before_solve", Integer, nullable=False, server_default="0"),
     Column("rating", Integer, nullable=False, server_default="50"),
     Column("dta_rating_update", DateTime(timezone=True), nullable=True),
+    # Cached favorite count (owner included), rewritten by the rating cycle.
+    Column("favorite_users", Integer, nullable=False, server_default="0"),
     CheckConstraint("rating BETWEEN 0 AND 100", name="ck_arena_problem_ratings_rating_range"),
     CheckConstraint("attempted_users >= 0", name="ck_arena_problem_ratings_attempted_users"),
     CheckConstraint("solved_users >= 0", name="ck_arena_problem_ratings_solved_users"),
+    CheckConstraint("favorite_users >= 0", name="ck_arena_problem_ratings_favorite_users"),
     CheckConstraint("total_submissions >= 0", name="ck_arena_problem_ratings_total_submissions"),
     CheckConstraint(
         "total_tries_before_solve >= 0",

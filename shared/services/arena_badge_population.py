@@ -56,6 +56,7 @@ from shared.services.arena_badge_population_sources import (
     drop_temporary,
     stage_pass_sources,
 )
+from shared.services.arena_badge_temporary import TemporaryLifetime
 from shared.services.arena_badge_writer import BadgeAwards
 
 __all__ = ["POPULATION_BADGES", "build_pass_population", "drop_pass_population", "read_pass_population"]
@@ -108,7 +109,9 @@ def _rules(dialect: str, now: datetime) -> list[Select[Any]]:
     ]
 
 
-async def build_pass_population(session: AsyncSession, *, now: datetime) -> None:
+async def build_pass_population(
+    session: AsyncSession, *, now: datetime, lifetime: TemporaryLifetime = TemporaryLifetime.TRANSACTION
+) -> None:
     """Create the pass table and fill it with every population badge of a full pass.
 
     The primary key ``(user_id, badge)`` holds each rule to one row per user,
@@ -118,11 +121,13 @@ async def build_pass_population(session: AsyncSession, *, now: datetime) -> None
     Args:
         session: Active async session; the caller owns the transaction.
         now: The pass's current time, which decides which deadlines have passed.
+        lifetime: How long the staged tables and the pass table outlive the
+            transaction that builds them; ``SESSION`` for a pass that commits pages.
     """
     dialect = _dialect(session)
     await drop_pass_population(session)
-    await stage_pass_sources(session)
-    await create_temporary(session, badge_pass_population)
+    await stage_pass_sources(session, lifetime=lifetime)
+    await create_temporary(session, badge_pass_population, lifetime=lifetime)
     columns = ("user_id", "badge", "submission_id")
     for rule in _rules(dialect, now):
         await session.execute(insert(badge_pass_population).from_select(columns, rule))

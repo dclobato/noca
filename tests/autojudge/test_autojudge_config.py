@@ -68,16 +68,16 @@ def test_lock_ttl_validation_accepts_strictly_greater_value(tmp_path: Path) -> N
         LOCK_TTL_SECONDS=61,
         REAPER_STALE_THRESHOLD_MINUTES=1,
         PROFILING_REAPER_STALE_THRESHOLD_MINUTES=1,
+        CUSTOM_VALIDATOR_WATCHDOG_SECONDS=1,
     )
 
     assert isolated_settings.LOCK_TTL_SECONDS == 61
 
 
 def test_lock_ttl_validation_also_covers_the_profiling_threshold(tmp_path: Path) -> None:
-    """The profiling threshold is the larger of the two by default, so it is checked too.
+    """The profiling threshold can be larger, so it is checked too.
 
-    The lock is what makes the reaper's stale decision atomic; a threshold that
-    outlives it lets the lock expire naturally first and the guarantee is gone.
+    The lock must cover the whole allowed inactivity window for either kind.
     """
     with pytest.raises(ValidationError, match="PROFILING_REAPER_STALE_THRESHOLD_MINUTES"):
         _build_settings(
@@ -147,6 +147,39 @@ def test_load_settings_error_omits_empty_model_location(
         "Increase NOCA_JUDGE_LOCK_TTL_SECONDS or decrease "
         "NOCA_JUDGE_REAPER_STALE_THRESHOLD_MINUTES.\n"
     )
+
+
+@pytest.mark.parametrize("watchdog,minutes", [(300, 5), (300, 5.5), (60, 1.5)])
+def test_reaper_rejects_window_at_or_below_interactive_timeout(tmp_path: Path, watchdog: int, minutes: float) -> None:
+    """Do not recover a live case before its watchdog and outer grace finish."""
+    with pytest.raises(ValidationError, match="NOCA_JUDGE_CUSTOM_VALIDATOR_WATCHDOG_SECONDS"):
+        _build_settings(tmp_path, CUSTOM_VALIDATOR_WATCHDOG_SECONDS=watchdog, REAPER_STALE_THRESHOLD_MINUTES=minutes)
+
+
+@pytest.mark.parametrize("watchdog,minutes", [(300, 10), (60, 5), (1, 1)])
+def test_reaper_accepts_window_above_interactive_timeout(tmp_path: Path, watchdog: int, minutes: float) -> None:
+    """Allow aggressive recovery when the case watchdog is correspondingly short."""
+    configured = _build_settings(
+        tmp_path, CUSTOM_VALIDATOR_WATCHDOG_SECONDS=watchdog, REAPER_STALE_THRESHOLD_MINUTES=minutes
+    )
+    assert minutes == configured.REAPER_STALE_THRESHOLD_MINUTES
+
+
+def test_default_reaper_window_leaves_room_for_interactive_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shipped defaults must leave room for the 300-second case watchdog."""
+    for key in (
+        "REAPER_STALE_THRESHOLD_MINUTES",
+        "PROFILING_REAPER_STALE_THRESHOLD_MINUTES",
+        "CUSTOM_VALIDATOR_WATCHDOG_SECONDS",
+        "LOCK_TTL_SECONDS",
+    ):
+        monkeypatch.delenv(f"NOCA_JUDGE_{key}", raising=False)
+    configured = _build_settings(tmp_path)
+    assert configured.REAPER_STALE_THRESHOLD_MINUTES == 10
+    assert configured.REAPER_STALE_THRESHOLD_MINUTES * 60 > configured.CUSTOM_VALIDATOR_WATCHDOG_SECONDS + 30
+    assert configured.LOCK_TTL_SECONDS > configured.REAPER_STALE_THRESHOLD_MINUTES * 60
 
 
 def test_worker_concurrency_within_bounds():

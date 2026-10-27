@@ -9,11 +9,10 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from datetime import date
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import insert, select, text
+from sqlalchemy import insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.pool import NullPool
 
@@ -21,7 +20,6 @@ from arena.config import settings
 from arena.database import create_engine
 from arena.models.arena_problems import ArenaProblem
 from arena.services.admin_problem_service import search_problem_suggestions
-from arena.services.arena_problem_set_management_service import search_set_candidate_problems
 from arena.services.problem_browse_service import list_enabled_problems_paginated
 from arena.services.problem_search_service import (
     ProblemSuggestionField,
@@ -31,12 +29,15 @@ from arena.services.problem_search_service import (
     prepare_problem_search,
 )
 from shared.db_schema.arena import (
-    arena_classes,
-    arena_problem_sets,
+    arena_collections,
     arena_problems,
     arena_users,
 )
-from shared.enumerations import ArenaRole, ProblemValidatorType
+from shared.enumerations import ProblemValidatorType
+from tests.arena._problem_search_postgresql_helpers import (
+    _assert_problem_picker_behavior,
+    _seed_competing_search_problems,
+)
 from tests.conftest import skip_unless_schema_at_head
 
 
@@ -72,14 +73,15 @@ async def postgres_search_session() -> AsyncIterator[AsyncSession]:
         await engine.dispose()
 
 
-async def _search_titles(session: AsyncSession, query: str) -> list[str]:
-    """Return public result titles in relevance order for one query."""
+async def _search_titles(session: AsyncSession, query: str, collection_id: str) -> list[str]:
+    """Return the fixture collection's first page in public relevance order."""
     page = await list_enabled_problems_paginated(
         session,
         page=1,
         per_page=25,
         search=query,
         sort_by="relevance",
+        collection_id=collection_id,
     )
     return [problem.title for problem in page.items]
 
@@ -95,68 +97,6 @@ async def _seeded_search_titles(session: AsyncSession, query: str, owner_id: str
             )
         )
     )
-
-
-async def _assert_problem_picker_behavior(session: AsyncSession, owner_id: str) -> None:
-    """Exercise the problem-set autocomplete call site against PostgreSQL."""
-    class_id = "00000000-0000-4000-8000-000000000902"
-    set_id = "00000000-0000-4000-8000-000000000903"
-    today = date.today()
-    await session.execute(
-        insert(arena_classes).values(
-            id=class_id,
-            name="PostgreSQL Picker Class",
-            teacher_id=owner_id,
-            starts_on=today,
-            finishes_on=today,
-        )
-    )
-    await session.execute(
-        insert(arena_problem_sets).values(
-            id=set_id,
-            class_id=class_id,
-            name="PostgreSQL Picker Set",
-        )
-    )
-
-    blank_rows = await search_set_candidate_problems(
-        session,
-        actor_id=owner_id,
-        actor_role=ArenaRole.ARENA_JUDGE,
-        set_id=set_id,
-        query="",
-        limit=1,
-    )
-    wildcard_rows = await search_set_candidate_problems(
-        session,
-        actor_id=owner_id,
-        actor_role=ArenaRole.ARENA_JUDGE,
-        set_id=set_id,
-        query="%",
-    )
-    typo_rows = await search_set_candidate_problems(
-        session,
-        actor_id=owner_id,
-        actor_role=ArenaRole.ARENA_JUDGE,
-        set_id=set_id,
-        query="Airplne",
-        limit=1,
-    )
-    number_rows = await search_set_candidate_problems(
-        session,
-        actor_id=owner_id,
-        actor_role=ArenaRole.ARENA_JUDGE,
-        set_id=set_id,
-        query="2100000013",
-        limit=1,
-    )
-
-    assert blank_rows
-    assert wildcard_rows
-    assert wildcard_rows[0].title == "%"
-    assert all("%" in row.title for row in wildcard_rows)
-    assert [row.title for row in typo_rows] == ["Airplane Routes"]
-    assert [row.arena_number for row in number_rows] == [2_100_000_013]
 
 
 @pytest.mark.real_db
@@ -188,6 +128,12 @@ async def test_postgresql_search_behavior_and_int4_bounds(
         "ix_arena_problems_license_trgm",
     } <= index_names, "Arena problem-search migration is not applied to the PostgreSQL test database"
 
+    # Scope the paginated catalogue to this fixture: committed problems may
+    # otherwise push its expected matches beyond the first 25 results.
+    collection_id = "00000000-0000-4000-8000-000000000904"
+    await session.execute(
+        insert(arena_collections).values(id=collection_id, name="Search fixture", slug="postgresql-search-fixture")
+    )
     owner_id = "00000000-0000-4000-8000-000000000901"
     await session.execute(
         insert(arena_users).values(
@@ -303,13 +249,19 @@ async def test_postgresql_search_behavior_and_int4_bounds(
     )
     await session.flush()
 
-    assert (await _search_titles(session, "running searchfixturemarker"))[:2] == [
+    await session.execute(
+        update(arena_problems).where(arena_problems.c.owner_id == owner_id).values(collection_id=collection_id)
+    )
+    # Reproduce the pagination collision even on an otherwise empty test DB.
+    await _seed_competing_search_problems(session, owner_id)
+
+    assert (await _search_titles(session, "running searchfixturemarker", collection_id))[:2] == [
         "Running Algorithms Searchfixturemarker",
         "Sequence Analysis",
     ]
-    assert "Running Algorithms Searchfixturemarker" in await _search_titles(session, "programador")
-    assert "Airplane Routes" in await _search_titles(session, "Airplne")
-    assert "Hidden Vehicle" in await _search_titles(session, "rplane")
+    assert "Running Algorithms Searchfixturemarker" in await _search_titles(session, "programador", collection_id)
+    assert "Airplane Routes" in await _search_titles(session, "Airplne", collection_id)
+    assert "Hidden Vehicle" in await _search_titles(session, "rplane", collection_id)
     assert await _seeded_search_titles(session, "1_0", owner_id) == []
     assert await _seeded_search_titles(session, "3000000000", owner_id) == []
     assert await _seeded_search_titles(session, "100000000000000000000", owner_id) == []
@@ -357,6 +309,12 @@ async def test_postgresql_search_behavior_and_int4_bounds(
     # 'needle unrelated') is 0.40, over the 0.3 threshold).
     assert await _source_suggestions("needle") == ["Needle archive Searchfixturemarker"]
     assert await _source_suggestions("needle zzzabsentterm") == []
+    # A term too short for the index narrows what the others found instead of
+    # declining the query, and a query whose every term is short is matched as
+    # the contiguous text it carries.
+    assert await _source_suggestions("needle ar") == ["Needle archive Searchfixturemarker"]
+    assert await _source_suggestions("needle zq") == []
+    assert await _source_suggestions("le ar") == ["Needle archive Searchfixturemarker"]
     assert await search_problem_suggestions(
         session,
         field="author",
@@ -496,10 +454,18 @@ async def test_postgresql_search_behavior_and_int4_bounds(
     # plan as a sequential scan, while `%gam%` and `%a-bc%` plan as bitmap index
     # scans. `~~*` is EXPLAIN's rendering of ILIKE and `%` is the pg_trgm
     # similarity operator the fuzzy branch uses.
-    for declined in ("a b", "---", "²²²", "ga"):
+    for declined in ("a b", "---", "²²²", "ga", "ga --"):
         declined_plan = await _suggestion_plan_for("source", declined)
         assert "~~*" not in declined_plan, declined
         assert "Seq Scan on arena_problems" not in declined_plan, declined
+    # A short term rides on the rows an index-served term selected: it is
+    # matched against `lower(source)`, which no index covers, so the planner can
+    # only apply it as a filter. A query of short terms only is matched as its
+    # contiguous text, which carries a trigram across them.
+    for accepted in ("Needle ar", "le ar"):
+        accepted_plan = await _suggestion_plan_for("source", accepted)
+        assert "ix_arena_problems_source_trgm" in accepted_plan, accepted
+        assert "Seq Scan on arena_problems" not in accepted_plan, accepted
     punctuation_plan = await _suggestion_plan_for("source", "---")
     assert "% '---'" not in punctuation_plan
 

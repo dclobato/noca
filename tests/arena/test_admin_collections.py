@@ -6,9 +6,12 @@
 
 """Route tests for Arena admin collection CRUD."""
 
+import html
 import logging
+import re
 from datetime import date
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi import FastAPI
@@ -171,6 +174,10 @@ def _build_admin_app(session: AsyncSession, *, dependencies: list[Any] | None = 
     async def _notifications() -> Response:
         return Response("[]", media_type="application/json")
 
+    @app.get("/problems/c/{slug}", name="arena_collection_problem_list")
+    async def _collection_detail(slug: str) -> Response:
+        return Response("collection detail")
+
     app.include_router(arena_admin_collections_router)
     app.include_router(arena_ranking_router)
     app.include_router(arena_legal_router)
@@ -218,7 +225,8 @@ def _login_token(app: FastAPI, user: ArenaUser) -> str:
 async def test_admin_collection_list_renders_for_admin(session: AsyncSession) -> None:
     app = _build_admin_app(session)
     admin = await _create_arena_user(session, role=ArenaRole.ARENA_ADMIN)
-    session.add(ArenaCollection(name="InterIF", slug="interif"))
+    collection = ArenaCollection(name="InterIF", slug="interif", url="https://example.org/interif")
+    session.add(collection)
     await session.commit()
     token = _login_token(app, admin)
 
@@ -230,13 +238,17 @@ async def test_admin_collection_list_renders_for_admin(session: AsyncSession) ->
     assert response.status_code == 200
     assert "InterIF" in response.text
     assert "interif" in response.text
-    # The name links into the admin problem list scoped to this collection. The
-    # query key must be the one that route actually reads (`collection`); a
-    # plausible-looking `collection_slug` is silently ignored and opens the
-    # unfiltered list.
-    assert "?collection=interif" in response.text
-    assert "?collection_slug=" not in response.text
-    assert "arena_admin_collection_edit" not in response.text
+    links = [urlsplit(html.unescape(link)) for link in re.findall(r'href="([^"]+)"', response.text)]
+    assert any(link.path == "/admin/collections/new" for link in links)
+    edit_links = [link for link in links if link.path == f"/admin/collections/{collection.id}/edit"]
+    assert len(edit_links) == 1  # Only the pencil opens editing.
+    assert any(link.path == "/problems/c/interif" for link in links)
+    assert 'data-href="http://testserver/problems/c/interif"' in response.text
+    assert all(parse_qs(link.query) == {"page": ["1"], "per_page": ["25"]} for link in edit_links)
+    assert 'href="https://example.org/interif"' in response.text
+    assert "taxonomy-new-modal" not in response.text
+    assert "taxonomy-edit-modal" not in response.text
+    assert "data-taxonomy-edit-button" not in response.text
     assert "data-taxonomy-delete-button" in response.text
 
 
@@ -267,7 +279,7 @@ async def test_admin_collection_create_edit_delete_flow(session: AsyncSession) -
     ) as client:
         create = await client.post(
             "/admin/collections/new",
-            data={"name": "Maratona SBC", "slug": "maratona-sbc"},
+            data={"name": "Maratona SBC", "slug": "maratona-sbc", "description": "Maratona reference."},
             follow_redirects=False,
         )
     assert create.status_code == 303
@@ -282,7 +294,7 @@ async def test_admin_collection_create_edit_delete_flow(session: AsyncSession) -
         )
         update = await client.post(
             f"/admin/collections/{collection.id}/edit",
-            data={"name": "ICPC", "slug": "icpc"},
+            data={"name": "ICPC", "slug": "icpc", "description": "ICPC reference."},
             follow_redirects=False,
         )
     assert edit_page.status_code == 200
@@ -319,5 +331,5 @@ async def test_admin_collection_create_validation_rerenders_form(session: AsyncS
             follow_redirects=False,
         )
 
-    assert response.status_code == 303
+    assert response.status_code == 422
     assert (await session.execute(select(ArenaCollection))).scalars().first() is None

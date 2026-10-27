@@ -27,6 +27,7 @@ from scripts.badge_bench.metrics import StageTimer, install, select_targets, uni
 from scripts.badge_bench.report import phases
 from shared.services import arena_badge_population, arena_badge_reconcile
 from tests.shared.badge_population_world import T0, build_world
+from tests.shared.test_arena_badge_anchor_postgresql import postgres_badge_session  # noqa: F401
 
 _ROOT = "shared.services.arena_badges"
 _PREFIXES = ("shared.services.arena_badge", "shared.services.arena_notification_service")
@@ -96,3 +97,33 @@ async def test_the_first_page_runs_after_staging_returns(
     assert set(seen) == {_PASS}, set(seen)
     assert timer.stages[f"{_PASS} > build_pass_population"]["calls"] == 1
     assert not hasattr(arena_badge_population.build_pass_population, "__badge_bench_original__")  # uninstalled
+
+
+def test_range_staging_is_reported_inside_staging() -> None:
+    stages = _stages(201.0, 673.0) | {f"{_PASS} > build_pass_population > stage_read_ranges": {"seconds": 12.5}}
+    split = phases({"stages": stages})
+    assert split == {"staging": 201.0, "pages": 472.0, "full_pass": 673.0, "range_staging": 12.5}
+
+
+def test_minimal_times_range_staging_when_the_tree_has_it() -> None:
+    names = {name for name, _ in select_targets(_PREFIXES, _ROOT, minimal=True).values()}
+    assert "stage_read_ranges" in names
+
+
+@pytest.mark.asyncio
+async def test_range_staging_is_timed_within_staging_on_postgresql(
+    postgres_badge_session: AsyncSession,  # noqa: F811
+) -> None:
+    session = postgres_badge_session
+    await build_world(session, random.Random(6), now=T0)
+    timer = StageTimer()
+    install(timer, select_targets(_PREFIXES, _ROOT, minimal=True))
+    try:
+        async with session.begin_nested() as savepoint:
+            await badges.compute_badge_awards(session, full_reconcile=True, now=T0 + timedelta(hours=3))
+            await savepoint.rollback()
+    finally:
+        uninstall()
+    path = f"{_PASS} > build_pass_population > stage_read_ranges"
+    assert timer.stages[path]["calls"] == 1
+    assert set(phases({"stages": timer.stages}) or {}) == {"staging", "pages", "full_pass", "range_staging"}

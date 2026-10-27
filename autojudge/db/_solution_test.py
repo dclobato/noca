@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -23,7 +23,9 @@ from typing import cast
 from sqlalchemy import delete, or_, select, true, update
 
 from autojudge.db._base import JUDGMENT_DISPATCHABLE_STATUSES, AttemptClaim, _DatabaseBase, _utcnow
+from autojudge.db._judge_diagnostics import standard_case_attempt_insert
 from autojudge.runtime_utils import decode_for_text_column
+from autojudge.standard_case_attempts import StandardCaseAttempt
 from autojudge.types import (
     JobNotDispatchable,
     JudgmentOwnershipLost,
@@ -350,6 +352,7 @@ class _SolutionTestMixin(_DatabaseBase):
         stdout_excerpt: bytes = b"",
         stderr_excerpt: bytes = b"",
         attempt_token: str | None = None,
+        case_attempt: StandardCaseAttempt | None = None,
     ) -> None:
         """Persist one ordinary (non-interactive) test-case result.
 
@@ -372,6 +375,8 @@ class _SolutionTestMixin(_DatabaseBase):
             stdout_excerpt: Bounded stdout captured by the runner.
             stderr_excerpt: Bounded stderr captured by the runner.
             attempt_token: Claim stamped by this attempt's dispatch.
+            case_attempt: The case's diagnostics row, written in the same
+                transaction and only when the result row is.
 
         Raises:
             JudgmentOwnershipLost: If another attempt has claimed the run.
@@ -403,4 +408,6 @@ class _SolutionTestMixin(_DatabaseBase):
                 else None
             ),
         )
+        if case_attempt is not None:
+            await self._conn.execute(standard_case_attempt_insert(case_attempt))
         await self._conn.commit()

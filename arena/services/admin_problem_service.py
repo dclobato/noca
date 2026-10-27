@@ -112,6 +112,7 @@ class ProblemListItem:
     has_custom_validator: bool
     has_editorial: bool
     editorial_release_policy: ArenaEditorialReleasePolicy
+    favorites: int = 0
 
 
 def _now() -> datetime:
@@ -257,6 +258,7 @@ async def list_problems_paginated(
     collection_id: str | None = None,
     owner_id: str | None = None,
     language: StatementLanguage | None = None,
+    validator_type: ProblemValidatorType | None = None,
     status: str = "",
     editorial: str | None = None,
     sort_by: str = "",
@@ -275,6 +277,7 @@ async def list_problems_paginated(
         collection_id: Restrict to problems filed under this collection. None = no filter.
         owner_id: Restrict to a specific owner (admin-only filter). None = no filter.
         language: Restrict to problems whose statement is in this language. None = no filter.
+        validator_type: Restrict to problems judged by this strategy. None = no filter.
         status: Restrict by lifecycle state -- ``"enabled"``, ``"disabled"`` (disabled but
             not retired), or ``"retired"``. ``""`` = no filter. Retirement implies disabled,
             so the three values partition the problem base.
@@ -306,6 +309,9 @@ async def list_problems_paginated(
 
     if language is not None:
         filtered_problem_ids = filtered_problem_ids.where(ArenaProblem.statement_language == language)
+
+    if validator_type is not None:
+        filtered_problem_ids = filtered_problem_ids.where(ArenaProblem.validator_type == validator_type)
 
     if status == "enabled":
         filtered_problem_ids = filtered_problem_ids.where(ArenaProblem.enabled.is_(True))
@@ -388,6 +394,7 @@ async def list_problems_paginated(
             ArenaProblem.editorial_release_policy,
             ArenaRatingProblem.rating.label("rating_value"),
             ArenaRatingProblem.attempted_users,
+            ArenaRatingProblem.favorite_users,
             ArenaProblem.expected_difficulty,
         )
         .join(filtered_ids, filtered_ids.c.id == ArenaProblem.id)
@@ -423,6 +430,7 @@ async def list_problems_paginated(
                 has_custom_validator=row.validator_type is ProblemValidatorType.INTERACTIVE,
                 has_editorial=row.editorial is not None,
                 editorial_release_policy=row.editorial_release_policy,
+                favorites=int(row.favorite_users or 0),
             )
         )
 

@@ -30,7 +30,7 @@ from arena.services.problem_browse_service import (
     list_collections_with_counts,
     list_enabled_problems_paginated,
 )
-from shared.db_schema.arena import arena_problem_category_map, arena_problem_ratings, arena_problem_solvers
+from shared.db_schema.arena import arena_problem_category_map, arena_problem_solvers
 from shared.enumerations import (
     ArenaRole,
     CustomValidatorActiveState,
@@ -115,52 +115,6 @@ async def _record_solver(
             solved_at=datetime.now(UTC),
         )
     )
-
-
-@pytest.mark.asyncio
-async def test_public_problem_list_excludes_owner_from_aggregate_stats(
-    session: AsyncSession,
-) -> None:
-    """Aggregate solver count excludes only the problem owner; all roles count.
-
-    A counted user's solve is reflected in the aggregate, while the excluded
-    owner's own solved marker still surfaces as a personal label.
-    """
-    author = await _make_user(session, role=ArenaRole.ARENA_USER)
-    judge = await _make_user(session, role=ArenaRole.ARENA_JUDGE)
-    admin = await _make_user(session, role=ArenaRole.ARENA_ADMIN)
-    problem = await _make_problem(session, author)
-
-    # Counted: judge and admin solves. Excluded: the owner's own solve.
-    await _record_solver(session, problem=problem, user=judge)
-    await _record_solver(session, problem=problem, user=admin)
-    await _record_solver(session, problem=problem, user=author)
-    await session.execute(
-        arena_problem_ratings.insert().values(
-            problem_id=problem.id,
-            attempted_users=0,
-            solved_users=0,
-            rating=50,
-        )
-    )
-    await session.flush()
-
-    # The author (owner) views the list: their own solve is excluded from the
-    # aggregate but the personal solved marker remains.
-    pagination = await list_enabled_problems_paginated(
-        session,
-        page=1,
-        user_id=author.id,
-    )
-
-    assert pagination.total == 1
-    item = pagination.items[0]
-    assert item.id == problem.id
-    assert item.difficulty.state == "unknown"
-    assert item.difficulty.value is None
-    assert item.solved == 2  # judge and admin count; only the owner is excluded
-    assert item.ac_rate == 0.0
-    assert item.is_solved is True
 
 
 @pytest.mark.asyncio
@@ -256,60 +210,6 @@ async def test_public_problem_list_filters_categories_with_or_semantics(
 
 
 @pytest.mark.asyncio
-async def test_public_problem_list_sorts_by_user_solvers_descending(
-    session: AsyncSession,
-) -> None:
-    """Solver sorting counts every role and only excludes the problem owner."""
-    author = await _make_user(session, role=ArenaRole.ARENA_USER)
-    users = [await _make_user(session, role=ArenaRole.ARENA_USER) for _ in range(3)]
-    admin = await _make_user(session, role=ArenaRole.ARENA_ADMIN)
-    one_solver = await _make_problem(session, author, arena_number=101, title="One")
-    two_solvers = await _make_problem(session, author, arena_number=102, title="Two")
-    staff_only = await _make_problem(session, author, arena_number=103, title="Staff")
-
-    await _record_solver(session, problem=one_solver, user=users[0])
-    await _record_solver(session, problem=two_solvers, user=users[1])
-    await _record_solver(session, problem=two_solvers, user=users[2])
-    await _record_solver(session, problem=staff_only, user=admin)
-    await session.flush()
-
-    pagination = await list_enabled_problems_paginated(
-        session,
-        page=1,
-        sort_by="solvers_desc",
-    )
-
-    # two_solvers (2) ranks first; one_solver and staff_only tie at 1 and break
-    # by arena_number ascending. The admin solve on staff_only now counts.
-    assert [item.arena_number for item in pagination.items] == [102, 101, 103]
-    assert [item.solved for item in pagination.items] == [2, 1, 1]
-
-
-@pytest.mark.asyncio
-async def test_public_problem_list_sorts_by_user_solvers_ascending_with_number_tiebreaker(
-    session: AsyncSession,
-) -> None:
-    """Ascending solver sort treats no solvers as zero and falls back to problem number."""
-    author = await _make_user(session, role=ArenaRole.ARENA_USER)
-    solver = await _make_user(session, role=ArenaRole.ARENA_USER)
-    await _make_problem(session, author, arena_number=303, title="Zero High")
-    one_solver = await _make_problem(session, author, arena_number=301, title="One")
-    await _make_problem(session, author, arena_number=302, title="Zero Low")
-
-    await _record_solver(session, problem=one_solver, user=solver)
-    await session.flush()
-
-    pagination = await list_enabled_problems_paginated(
-        session,
-        page=1,
-        sort_by="solvers_asc",
-    )
-
-    assert [item.arena_number for item in pagination.items] == [302, 303, 301]
-    assert [item.solved for item in pagination.items] == [None, None, 1]
-
-
-@pytest.mark.asyncio
 async def test_public_problem_list_marks_custom_validator_problems(
     session: AsyncSession,
 ) -> None:
@@ -376,11 +276,13 @@ async def test_public_problem_list_uses_narrow_bounded_queries(
     sql_statements.clear()
     guest_page = await list_enabled_problems_paginated(session, page=1)
 
-    # Count, page, then one bounded IN-query per enrichment: categories and
-    # collections. A guest needs no favorite/solved lookups.
-    assert len(sql_statements) == 4
-    count_sql, page_sql, category_sql, collection_sql = [statement.lower() for statement in sql_statements]
+    # Count, page and one bounded category enrichment. The public list no longer
+    # displays collections, and guests need no favorite/solved lookups.
+    assert len(sql_statements) == 3
+    count_sql, page_sql, category_sql = [statement.lower() for statement in sql_statements]
+    assert all("arena_collections" not in statement.lower() for statement in sql_statements)
     assert "arena_problem_ratings" not in count_sql
+    assert "arena_problem_solvers" not in page_sql
     assert "arena_problem_solvers" not in count_sql
     assert "arena_problem_custom_validators" not in count_sql
     for large_column in (
@@ -394,14 +296,17 @@ async def test_public_problem_list_uses_narrow_bounded_queries(
     assert "arena_problem_custom_validators.active_source," not in page_sql
     assert "arena_problem_custom_validators.candidate_source," not in page_sql
     assert " in (" in category_sql
-    # Page-scoped, not one query per row.
-    assert " in (" in collection_sql
     assert [item.id for item in guest_page.items] == [problem.id]
     assert len({item.id for item in guest_page.items}) == len(guest_page.items)
 
     sql_statements.clear()
     await list_enabled_problems_paginated(session, page=1, user_id=owner.id)
-    assert len(sql_statements) == 6
+    assert len(sql_statements) == 5
+    solver_queries = [sql.lower() for sql in sql_statements if "arena_problem_solvers" in sql.lower()]
+    assert len(solver_queries) == 1
+    assert "user_id =" in solver_queries[0]
+    assert " in (" in solver_queries[0]
+    assert "group by" not in solver_queries[0]
 
 
 @pytest.mark.asyncio
@@ -540,3 +445,7 @@ async def test_collection_cards_count_only_enabled_problems(session: AsyncSessio
     assert counts == {"Empty": 0, "InterIF": 1}
     interif_card = next(card for card in cards if card.slug == "interif")
     assert interif_card.name == "InterIF"
+    assert interif_card.id == interif.id
+    assert interif_card.description == interif.description
+    assert interif_card.has_logo is False
+    assert interif_card.updated_at == interif.updated_at

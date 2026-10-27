@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from pathlib import PurePosixPath
 from typing import Any
+from urllib.parse import quote, urlencode
 
 from fastapi import Request
 from sqlalchemy import exists, select
@@ -25,7 +26,11 @@ from arena.models.arena_problems import ArenaProblem
 from arena.models.arena_submissions import ArenaSubmission
 from arena.models.arena_users import ArenaUser
 from arena.routes.admin_problem_common import validator_languages
-from arena.routes.admin_problem_form_views import build_interaction_row_views, build_testcase_row_views
+from arena.routes.admin_problem_form_views import (
+    build_interaction_row_views,
+    build_testcase_row_views,
+    safe_next_path,
+)
 from arena.routes.admin_problem_judgment_urls import PAGE_ENDPOINTS, judgment_page_url, with_query
 from arena.services import admin_problem_interaction_service, admin_problem_tc_service
 from shared.enumerations import ArenaRole, ProblemValidatorType
@@ -172,6 +177,29 @@ async def build_judgment_context(
     return context
 
 
+def _list_return_url(request: Request, problem_id: str) -> str:
+    """Return where Back leads: the carried ``next`` path, else the list as it was left.
+
+    The list URL ends at the problem's row so the list highlights it on arrival.
+
+    The judgment pages carry the problem list's own query string, so everything in
+    it but the editor-only ``next`` and ``tab`` is list state.
+
+    Args:
+        request: The active judgment-page request.
+        problem_id: The problem being edited, used as the list's row anchor.
+
+    Returns:
+        str: A same-origin ``next`` path, or the problem list path with its state.
+    """
+    next_path = safe_next_path(request.query_params.get("next"))
+    if next_path:
+        return next_path
+    params = [(key, value) for key, value in request.query_params.multi_items() if key not in {"next", "tab"}]
+    list_url = with_query(request.url_for("arena_admin_problem_list").path, urlencode(params))
+    return f"{list_url}#{quote(problem_id, safe='')}"
+
+
 def _build_shell(
     request: Request,
     problem: ArenaProblem,
@@ -196,7 +224,11 @@ def _build_shell(
     definition_url = with_query(
         str(request.url_for("arena_admin_problem_edit", problem_id=problem.id)), request.url.query
     )
-    return_path = request.url_for(PAGE_ENDPOINTS[active_page], problem_id=problem.id).path
+    back_url = _list_return_url(request, problem.id)
+    # Publishing and rejudging return here, so they must keep the list state too.
+    return_path = with_query(
+        request.url_for(PAGE_ENDPOINTS[active_page], problem_id=problem.id).path, request.url.query
+    )
     return JudgmentShellView(
         header=ProblemEditorHeaderView(
             title=f"Judgment data — problem #{problem.arena_number}",
@@ -210,7 +242,10 @@ def _build_shell(
             actions=publish_state_actions(),
             state_form_url=str(request.url_for("arena_admin_problem_set_enabled", problem_id=problem.id)),
             state_form_return_url=return_path,
-            back_url=str(request.url_for("arena_admin_problem_list")),
+            # Save and enable/disable leave for the list, as on the definition
+            # editor; a refused enable stays here so the author can fix it.
+            state_form_done_url=back_url,
+            back_url=back_url,
             links=(
                 EditorLink(label="Problem definition", url=definition_url, icon="edit"),
                 EditorLink(

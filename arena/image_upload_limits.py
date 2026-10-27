@@ -28,6 +28,11 @@ def arena_image_upload_rules(max_file_size: int) -> tuple[MultipartFileSizeRule,
             label="Profile photo",
         ),
         MultipartFileSizeRule(
+            path_pattern=r"^/admin/collections/[^/]+/logo$",
+            max_file_size=ARENA_LOGO_MAX_FILE_SIZE,
+            label="Collection logo",
+        ),
+        MultipartFileSizeRule(
             path_pattern=r"^/admin/affiliations/[^/]+/logo$",
             max_file_size=ARENA_LOGO_MAX_FILE_SIZE,
             label="Affiliation logo",

@@ -33,6 +33,7 @@ from shared.error_handlers import (
     render_error_response,
     request_accepts_html,
 )
+from shared.pdf_errors import PdfUnavailableError, create_pdf_exception_handler
 from shared.services.multipart_file_size import MultipartFileTooLargeError
 from web.services.contest_service import get_contest_by_id
 from web.services.session_service import get_validated_auth_token
@@ -41,9 +42,11 @@ from web.template_globals import ROLE_LABELS
 logger = logging.getLogger(__name__)
 
 
-def _web_backend_context(_request: Request) -> dict[str, object]:
+def _web_backend_context(request: Request) -> dict[str, object]:
     """Return text-only Web template context."""
     return {
+        # Error pages render eagerly, bypassing TemplateResponse context processors.
+        "get_flashed_messages": FlashService(request).get_flashed_messages,
         "primary_url": None,
         "primary_label": "Try again",
     }
@@ -64,6 +67,7 @@ unexpected_exception_handler = _backend_handlers.unexpected
 def register_error_handlers(app: FastAPI) -> None:
     """Register all Web HTTP and backend exception handlers."""
     register_backend_error_handlers(app, _backend_handlers)
+    app.add_exception_handler(PdfUnavailableError, create_pdf_exception_handler(_backend_config))
     app.add_exception_handler(StarletteHTTPException, http_exception_response)
     app.add_exception_handler(RequestValidationError, create_validation_exception_handler(_backend_config))
 

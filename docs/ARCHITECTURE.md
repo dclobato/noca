@@ -11,6 +11,7 @@ Related references:
 - [ARCHITECTURE_RUNTIME.md](ARCHITECTURE_RUNTIME.md) for detailed runtime architecture and operational constraints
 - [autojudge/docs/AUTOJUDGE_INFRA.md](../autojudge/docs/AUTOJUDGE_INFRA.md) for worker isolation, queue protocol, and container execution details
 - [DATA_FLOW_FROM_SUBMISSION_TO_VERDICT.md](DATA_FLOW_FROM_SUBMISSION_TO_VERDICT.md) for the submission lifecycle
+- [JUDGE_DIAGNOSTICS.md](JUDGE_DIAGNOSTICS.md) for the per-dispatch and per-case diagnostics history of both judge modes
 - [CONTEST_BACKUP_FORMAT.md](CONTEST_BACKUP_FORMAT.md) for the contest
   backup/restore ZIP format (version 6, the only version restored) and fidelity notes
 - [Interactive validator guide](custom-validator/INTERACTIVE_VALIDATOR.md) for
@@ -32,7 +33,9 @@ NOCA is split into ten main runtime modules:
 - `rating/`: the single-replica Arena rating worker that snapshots newly closed
   problem sets, periodically recomputes problem difficulty, user scores, and
   affiliation ratings, and publishes the next-cycle timestamp to Valkey for the
-  Arena footer
+  Arena footer. The worker also owns the cached solver and favorite counts read
+  by the Arena catalogue and admin problem list, their ordering, and
+  Previous/Next navigation; these share the AC-rate snapshot (see [rating architecture](ARCHITECTURE_RATING.md#problem-difficulty))
 - `aiassistant/`: the Arena AI review worker that dequeues AI review jobs,
   uses the OpenAI Responses API for user-key reviews, uses the OpenAI Batch API
   for platform-key reviews, and stores feedback in the database

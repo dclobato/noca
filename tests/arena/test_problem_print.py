@@ -32,6 +32,7 @@ from renderer.worker import _with_footer
 from shared.enumerations import ArenaRole, ProblemValidatorType
 from shared.services.render_queue import RenderAttempt, dequeue_render, finish_render
 from shared.services.render_spool import RenderJobSpec, RenderSpool, RenderTemplate
+from shared.services.valkey_service import WorkerClass, publish_worker_presence
 from tests.arena.test_arena_problem_detail_routes import (
     _build_problem_detail_app,
     _create_enabled_problem,
@@ -166,6 +167,13 @@ async def test_concurrent_waiters_share_one_job(
     spec = await _spec(tmp_path, monkeypatch)
     spool = RenderSpool(tmp_path)
     runtime = _runtime(valkey_client)
+    await publish_worker_presence(
+        runtime,
+        worker_class=WorkerClass.RENDERER,
+        worker_id="renderer-test",
+        started_at=datetime.now(UTC),
+        ttl_seconds=60,
+    )
     tasks = [asyncio.create_task(service.ensure_problem_pdf(runtime, spool, spec, ttl_seconds=30)) for _ in range(2)]
     try:
         async with asyncio.timeout(5):
@@ -194,6 +202,8 @@ async def test_render_failures_are_bounded_and_do_not_expose_worker_errors(
 ) -> None:
     spec = await _spec(tmp_path, monkeypatch)
     runtime = AsyncMock()
+    runtime.hgetall.return_value = {"renderer-test": "seen"}
+    runtime.mget.return_value = ["live"]
     runtime.eval.return_value = None if failure == "queue" else 1
     runtime.get.return_value = "private /worker/path error" if failure == "renderer" else None
     with pytest.raises(service.ProblemPrintError) as caught:
@@ -221,7 +231,7 @@ async def test_real_arena_pdf_renders_metadata_markdown_and_booklet_samples(
         f"Powered by NOCA Arena v{APP_VERSION}",
         "Problem #12: Sum <two>",
         "Ada <L>",
-        "Affiliation: University",
+        "University",
         "Collection: ICPC",
         "Categories: Arrays, Math",
         "2026-09-29 12:00 UTC",

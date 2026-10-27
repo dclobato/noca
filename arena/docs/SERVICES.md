@@ -1007,11 +1007,14 @@ in templates.
 Admin-only service for listing all Arena submissions across all users on the
 admin dashboard.
 
-**`AdminSubmissionListRow`** — frozen dataclass with fields: `submission_id`, `user_id`, `user_name`, `problem_number`, `problem_title`, `language_id`, `language_name`, `submitted_at`, `verdict` (None when pending), `status`, `submit_to_ai`, `has_ai_review`, `avatar_revision` (appended as `?v=` to the row's avatar URL so the admin list hits the browser cache instead of refetching every avatar per view).
+**`AdminSubmissionListRow`** — frozen dataclass with fields: `submission_id`, `user_id`, `user_name`, `problem_number`, `problem_title`, `language_id`, `language_name`, `submitted_at`, `verdict` (None when pending), `status`, `submit_to_ai`, `has_ai_review`, `avatar_revision` (appended as `?v=` to the row's avatar URL so the admin list hits the browser cache instead of refetching every avatar per view), `judgment_id` (the active judgment, or None), and `reaper_requeues` (a `ReaperRequeueSummary` of that judgment, #348).
 
 **`list_submissions_paginated(session, *, page, per_page, search, verdict_filter, status_filter, ai_filter, language_filter, problem_filter, sort_dir="desc", date_from_utc=None, date_to_utc=None) → Pagination[AdminSubmissionListRow]`**
 
-Delegates to `build_arena_submission_query(include_user=True, ...)`.
+Delegates to `build_arena_submission_query(include_user=True, include_judgment_id=True, ...)`,
+then loads the page's reaper requeue counts with one
+`load_reaper_requeue_counts(domain="arena", ...)` query (see
+[the list rule](../../docs/JUDGE_DIAGNOSTICS.md#reaper-requeues-in-the-submission-lists)).
 `status_filter` matches the active judgment status, which lets the dashboard
 find internal `FAILED` judge/backend errors that don't have a verdict. The
 `ai_filter` parameter filters the `submit_to_ai` boolean flag on the submission
@@ -1170,7 +1173,7 @@ Two-query paginated list (count + data), with `problem_count` from an outer join
 `arena_problems.collection_id`. Sorts by `name_asc` (default), `name_desc`,
 `problems_asc`, or `problems_desc`; `search` is a case-insensitive name substring.
 
-**`validate_collection_data(session, *, name, slug, exclude_id=None) → CollectionFormData`**
+**`validate_collection_data(session, *, name, slug, description, url=None, exclude_id=None) → CollectionFormData`**
 
 Same name and slug rules as categories, via `taxonomy_validation.py`. There is no color field.
 
@@ -1180,8 +1183,8 @@ Same name and slug rules as categories, via `taxonomy_validation.py`. There is n
 | `get_collection(session, collection_id)` | Fetch a collection by ID |
 | `get_collection_by_slug(session, slug)` | Fetch by normalized slug; `None` for a blank slug or a miss |
 | `get_problem_count(session, collection_id)` | Count the problems filed under it |
-| `create_collection(session, *, name, slug)` | Validate, create, and flush |
-| `update_collection(session, collection, *, name, slug)` | Validate, update, and flush |
+| `create_collection(session, *, name, slug, description, url=None)` | Validate, create, and flush |
+| `update_collection(session, collection, *, name, slug, description, url=None)` | Validate, update, and flush |
 | `delete_collection(session, collection)` | Delete it; its problems are **unfiled** by the `SET NULL` FK, never deleted |
 
 ---
@@ -1233,8 +1236,8 @@ exception: it can reuse values from any enabled problem and from the caller's ow
 
 | Symbol / Function | Description |
 |---|---|
-| `ProblemListItem` | Immutable list projection containing only the problem ID, public number, title, enabled state, public/private test-case counts, an evidence-gated `difficulty: DifficultyDisplay`, rendered categories, custom-validator marker, and editorial presence/release-policy markers. |
-| `list_problems_paginated(session, *, page, per_page, search, category_ids, category_slugs, collection_id, owner_id, language, status, editorial, sort_by, caller_id, is_admin)` | Paginated problem list with shared weighted PostgreSQL full-text search over title/source/statement/free-text author, trigram substring fallback over every text field, fuzzy trigram matching over title/source/resolved author, and compatible number matching. Owner-backed author names use the separately indexed `arena_users.nome` trigram path because they cannot participate in the problem-row FTS expression index. Search defaults to deterministic relevance order; callers can select another sort. Optional filters cover admin-only owner, OR category IDs or slugs, `StatementLanguage`, lifecycle `status` (`enabled`/`disabled`/`retired`; `ck_arena_problems_retired_disabled` makes retirement imply disabled, so `disabled` is qualified with `retired_at IS NULL` and the three values partition the problem base), and editorial state (`none` for no editorial text, or a release policy for problems that have editorial text). The count remains filter-only; categories, test-case counts, and validator markers are loaded with bounded page-ID queries. |
+| `ProblemListItem` | Immutable list projection containing only the problem ID, public number, title, enabled state, public/private test-case counts, an evidence-gated `difficulty: DifficultyDisplay`, rendered categories, custom-validator marker, editorial presence/release-policy markers, and the cached rating-cycle favorite count (`favorite_users`, owner included). |
+| `list_problems_paginated(session, *, page, per_page, search, category_ids, category_slugs, collection_id, owner_id, language, validator_type, status, editorial, sort_by, caller_id, is_admin)` | Paginated problem list with shared weighted PostgreSQL full-text search over title/source/statement/free-text author, trigram substring fallback over every text field, fuzzy trigram matching over title/source/resolved author, and compatible number matching. Owner-backed author names use the separately indexed `arena_users.nome` trigram path because they cannot participate in the problem-row FTS expression index. Search defaults to deterministic relevance order; callers can select another sort. Optional filters cover admin-only owner, OR category IDs or slugs, `StatementLanguage`, judge type (`ProblemValidatorType`, an equality on the stored strategy), lifecycle `status` (`enabled`/`disabled`/`retired`; `ck_arena_problems_retired_disabled` makes retirement imply disabled, so `disabled` is qualified with `retired_at IS NULL` and the three values partition the problem base), and editorial state (`none` for no editorial text, or a release policy for problems that have editorial text). The count remains filter-only; the favorite count comes from the page query's rating outer join, while categories, test-case counts, and validator markers are loaded with bounded page-ID queries. |
 | `get_problem(session, problem_id, *, caller_id, is_admin)` | Fetch one problem with categories, test cases, collection, custom validator, and sample interactions eagerly loaded — the export builder reads them from a worker thread — applying owner scoping for non-admin editors. |
 | `get_problem_definition(session, problem_id, *, caller_id, is_admin)` | Fetch the definition-editor profile with categories only, applying the same owner scope while deliberately excluding test cases, validator, and sample interactions. |
 | `create_problem(session, *, caller_id, author, author_is_owner, license, statement_language, editorial=None, editorial_release_policy=ArenaEditorialReleasePolicy.NEVER, expected_difficulty=None, validator_type, ...)` | Validate and create a disabled problem owned by `caller_id`. Stores owner-backed or free-text authorship, optional license and editorial metadata, an optional `StatementLanguage`, the editorial release policy (defaulting to `never`), the optional author `expected_difficulty` (internal 1–100, validated in range; the rating worker uses it as the solve-rate prior), category links, and an optional `collection_id`. Blank editorial content becomes `None`; nonblank content uses the statement Markdown restrictions. `validator_type` is required and immutable. |
@@ -1243,7 +1246,7 @@ exception: it can reuse values from any enabled problem and from the caller's ow
 | `_resolve_collection_id(session, collection_id)` | Validate a submitted `collection_id` before assignment. Blank normalizes to `None`; an ID matching no collection raises `ValueError` so a stale form becomes an ordinary field error rather than a database integrity error. Used by both `create_problem` and `update_problem`. |
 | `list_owners(session)` | Return administrators and users with `can_edit=True`, ordered by display name, for the owner filter. |
 | `search_categories(session, *, query, limit=15)` | Case-insensitive category search; consumed by both the JSON autocomplete API (`GET /admin/problems/categories/search`) and server-side `selected_cats_data` pre-population. |
-| `search_problem_suggestions(session, *, field, query, caller_id, is_admin)` | Return at most 15 distinct, trimmed source, free-text-author, or license strings for the create and edit problem forms, in field-specific relevance/name order. Each whitespace-separated term of the query (at most 8) is matched independently as a substring, so a term the author has not finished typing, terms in the wrong order, and terms beginning mid-word all match; a query is declined outright (returning `[]`) unless every term carries three letters or digits, since neither the `ILIKE` branch nor the `%` similarity branch can be served from `ix_arena_problems_*_trgm` below that and both would degrade to a sequential scan. Admins search all enabled and disabled problems; other editors search all enabled problems plus caller-owned disabled drafts. Null and blank values are omitted, owner-backed authors never appear, and the service always caps results at 15. |
+| `search_problem_suggestions(session, *, field, query, caller_id, is_admin)` | Return at most 15 distinct, trimmed source, free-text-author, or license strings for the create and edit problem forms, in field-specific relevance/name order. Each whitespace-separated term of the query (at most 8) is matched independently as a substring, so a term the author has not finished typing, terms in the wrong order, and terms beginning mid-word all match; terms with three letters or digits are index-served `ILIKE`s, shorter ones (`"de"` in `"Maratona de"`) are matched against `lower(value)` only as a filter over those rows, and a query of short terms only (`"CC BY-"`) is matched as its contiguous text. A query with fewer than three letters or digits in all is declined outright (returning `[]`), since neither the `ILIKE` branch nor the `%` similarity branch can be served from `ix_arena_problems_*_trgm` below that and both would degrade to a sequential scan. Admins search all enabled and disabled problems; other editors search all enabled problems plus caller-owned disabled drafts. Null and blank values are omitted, owner-backed authors never appear, and the service always caps results at 15. |
 
 ---
 
@@ -1415,6 +1418,21 @@ that were never written, nor files describing rows that were never committed.
 |----------|---------|
 | `load_current_cases(session, problem_id)` | The planner's view of the problem's rows, in ordinal order. |
 | `apply_materialized_cases(session, problem, materialized)` | Make the rows describe the staged directory exactly: delete the dropped ones, push survivors through a disjoint temporary range (`(problem_id, ordinal)` is unique, so a direct renumbering collides midway), then take the final 1..n positions and append the added rows. |
+
+### `problem_auto_disable.py`
+
+Keeps an enabled problem judgeable. The judgment-data pages apply every action immediately, so an
+enabled problem could otherwise lose its last test case or its validator and stay enabled --
+visible and assignable, yet refusing every submission.
+
+| Function | Purpose |
+|----------|---------|
+| `judgment_data_error(session, problem)` | Why the judgment data cannot judge submissions (shared judgeability contract plus the interactive test-case rule), or `None`. The enablement gate `problem_enablement_error` builds on it. |
+| `disable_if_unjudgeable(session, problem)` | Called after a judgment-data change and before its commit: sets `enabled = False` on an enabled problem that is no longer judgeable and returns the reason, so the change and the disable commit together. Nothing re-enables the problem; an author must use **Save and enable** (or the list toggle), which pass the same gate. |
+
+`admin_problem_case_actions.apply_case_action` calls it for every test-case action and returns a
+`CaseActionOutcome` (`advisories`, `disabled_reason`); the sample toggle and validator removal call
+it directly. Routes report the disable with `admin_problem_common.flash_auto_disabled`.
 
 ---
 
@@ -1889,6 +1907,7 @@ Uses the following services:
 - **`admin_problem_tc_service.list_testcase_views()`** — Lightweight test-case list (previews + size badges, `is_large` flag) shown on the problem edit page
 - **`statement_language_service.resolve_statement_language()`** — Decides the statement language on save, or refuses the commit until the author confirms a mismatch
 - **`statement_language_service.safe_statement_language()`** — Validates the `language` list filter on `GET /admin/problems`
+- **`shared.services.problem_definition_view.safe_validator_type()`** — Validates the `judge_type` list filter on `GET /admin/problems` (`judge_type_filter_options()` builds its select)
 
 ### `arena/routes/admin_problem_io.py`
 
@@ -1997,7 +2016,7 @@ Paginated query service for a user's submission history.
 | Function | Description |
 |----------|-------------|
 | `get_user_submissions(session, user_id, search, verdict_filter, params)` | Returns `Pagination[SubmissionListRow]` for the given user, ordered by `created_at DESC` (newest first). Supports optional `search` (ilike on problem title or number) and `verdict_filter` (exact `final_verdict` match). Uses a subquery to find the most-recent non-SUPERSEDED judgment per submission. |
-| `build_arena_submission_query(..., id_filter=None, ...)` | Shared query builder. `id_filter` (a sequence of submission IDs) restricts results via `IN` when not `None`; an **empty** sequence matches no rows, while `None` disables the filter. Used by the per-user status snapshot endpoint to scope to a validated, owner-checked ID set. |
+| `build_arena_submission_query(..., id_filter=None, ...)` | Shared query builder. `id_filter` (a sequence of submission IDs) restricts results via `IN` when not `None`; an **empty** sequence matches no rows, while `None` disables the filter. Used by the per-user status snapshot endpoint to scope to a validated, owner-checked ID set. `include_judgment_id=True` appends the active judgment id, labelled `active_judgment_id`, after every other column; only the admin list asks for it. |
 
 `SubmissionListRow` fields: `submission_id`, `problem_id`, `problem_number`, `problem_title`, `language_id`, `language_name`, `language_icon`, `submitted_at`, `verdict`, `status`, `max_wall_time_ms`, `submit_to_ai`, `has_ai_review`, `has_teacher_feedback`, `is_final`. `is_final` is `True` when `status` is one of the terminal `TERMINAL_JUDGMENT_STATUSES` (`DONE`/`FAILED`/`SUPERSEDED`); `FAILED`/`SUPERSEDED` are final without a verdict, so this — not "has a verdict" — is the authoritative "stop watching" signal for the realtime profile updates.
 
@@ -2527,20 +2546,22 @@ detail pages at `/problems` and `/problems/{arena_number}`.
 | `is_favorite` | `bool` | `True` when the viewing user has favorited this problem; always `False` for guests |
 | `ac_rate` | `float \| None` | Fraction from rating stats that count every non-owner, regardless of role |
 | `is_solved` | `bool` | Personal solved status for the viewing user, including staff users |
-| `solved` | `int \| None` | Count of distinct non-owner solvers for the aggregate problem list column |
+| `solved` | `int \| None` | Distinct non-owner solvers from the last rating cycle; `None` (dash) for cached zero or a missing rating row |
 | `has_custom_validator` | `bool` | `True` when the problem's stored strategy is interactive |
+| `favorites` | `int` | Users who favorited this problem (owner included) at the last rating cycle, from `favorite_users`; `0` for none or a missing rating row |
 
 **Functions:**
 
 | Symbol | Description |
 |--------|-------------|
-| `list_enabled_problems_paginated(session, *, page, per_page=25, search, category_slugs, collection_id=None, language=None, sort_by, user_id=None)` | Paginated enabled-problem list returned as narrow immutable projections. An optional `StatementLanguage` narrows the list to problems written in that language. Search delegates to `problem_search_service`, including resolved free-text or owner-backed authors, and defaults to relevance when active. Category filtering uses OR semantics; `collection_id` is a separate axis that ANDs with it, narrowing the OR-set to one collection. The caller resolves the slug itself so an unknown one can 404 rather than render an empty, unnamed scope. Solver aggregates exclude only problem owners. A missing rating row yields no rating or AC rate; a zero-attempt rating row yields a `0.0` AC rate. |
+| `list_enabled_problems_paginated(session, *, page, per_page=25, search, category_slugs, collection_id=None, language=None, validator_type=None, sort_by, user_id=None)` | Paginated enabled-problem list returned as narrow immutable projections. An optional `StatementLanguage` narrows the list to problems written in that language. Search delegates to `problem_search_service`, including resolved free-text or owner-backed authors, and defaults to relevance when active. Category filtering uses OR semantics; `collection_id` is a separate axis that ANDs with it, narrowing the OR-set to one collection. The caller resolves the slug itself so an unknown one can 404 rather than render an empty, unnamed scope. Solver counts use `coalesce(arena_problem_ratings.solved_users, 0)` from the existing rating outer join for display and `solvers_*` ordering, with number-ascending tie-breaks. This snapshot excludes only owners and shares the AC-rate numerator; it normally refreshes daily and can remain older if the worker is delayed. Missing or zero counts display a dash; positive counts are independent of the difficulty display threshold. Personal solved status remains live via a page-bounded lookup. Favorite counts and `favorites_*` ordering use `coalesce(arena_problem_ratings.favorite_users, 0)` from the same join, with the same cycle delay; the viewer's `is_favorite` remains live. A missing rating row yields no rating or AC rate; a zero-attempt rating row yields a `0.0` AC rate. |
 | `get_enabled_problem_by_number(session, arena_number)` | Fetch a single enabled problem by its public `arena_number`. Returns `(ArenaProblem, AuthorInfo)` or `None` if not found or disabled. Also outer-joins `arena_affiliations` to populate the affiliation name, country code, and subdivision code. Eagerly loads `rating`, `categories`, `collection`, `test_cases`, and `custom_validator`. |
+| `get_adjacent_problem_numbers(session, arena_number, *, category_slugs=None, collection_id=None, language=None, validator_type=None, search="", sort_by="")` | Return `(prev_number, next_number)` in the originating list's filtered search/sort order through the shared `apply_scope_filters` and `sort_terms`. Numeric sorts use bounded seeks without search, or one search aggregate. Other sorts window over filtered candidates plus the accessible current problem as an anchor. Rating and solver sorts share a rating outer join; `solvers_*` reads `coalesce(solved_users, 0)` from the last rating cycle, with number-ascending tie-breaks. `favorites_*` reads `coalesce(favorite_users, 0)` from the same rating join. Either neighbour is `None` at a boundary. |
 | `get_all_categories(session)` | Return all categories alphabetically by name, for the filter dropdown. |
-| `get_all_collections(session)` | Return all collections alphabetically by name, for the filter dropdown. |
-| `list_collections_with_counts(session)` | Return one `CollectionCard` per collection (`name`, `slug`, `color`, `foreground_color`, `problem_count`) for the `/collections` index. Counts **only enabled** problems, so a card never advertises problems the catalogue will not show. |
+| `get_all_collections(session)` | Return collection records alphabetically by name for catalogue consumers; the global list no longer loads a collection dropdown. |
+| `list_collections_with_counts(session)` | Return one `CollectionCard` per collection (`id`, `name`, `slug`, `problem_count`, description source, logo presence, and revision) for the `/collections` index. Cards show revisioned logos with generic fallback, count beside the name, and a shared-pipeline Markdown description below, visually clamped to three lines. Counts **only enabled** problems, so a card never advertises problems the catalogue will not show. |
 | `get_user_problem_status(session, *, user_id, problem_id)` | Return `(solved_at, tried_at, is_favorite)` from the solver, tried, and favorites tables. Datetime values may be `None`; `is_favorite` is `True` only when a favorites row exists. |
-| `get_problem_rating_history(session, problem_id)` | Return rating history for the last 730 days as `[{"ts": ISO8601, "rating": int}, ...]`, chronological. Used by the public ECharts sparkline endpoint. |
+| `get_problem_rating_history(session, problem_id)` | Return rating history for the last 730 days as `[{"ts": ISO8601, "rating": int}, ...]`, chronological. Used by the public rating-history endpoint behind the statistics page's rating-evolution chart. |
 | `get_latest_problems(session, *, limit=10)` | Return the `limit` most recently created or edited enabled problems as `LatestProblemItem` (`arena_number`, `title`, `updated_at`), ordered by `updated_at` descending. Backs the dashboard "Latest Problems" card. |
 
 ### `problem_stats_service.py`
@@ -3539,8 +3560,9 @@ v<version>`, with page numbers past one page.
 
 `ensure_evolution_pdf(runtime, spool, spec, *, ttl_seconds)` delegates to the
 shared `render_pdf.ensure_render_pdf` helper, exactly like
-`ensure_problem_pdf` below; queue outages, worker failures, and timeouts
-produce `EvolutionPrintError`.
+`ensure_problem_pdf` below; absent/unknown renderer presence, queue outages,
+worker failures, and timeouts produce `EvolutionPrintError`. Cached PDFs
+bypass presence; misses check it before materialization/enqueue.
 
 The cached PDF holds a student's source code. It lives in the render spool
 under its content hash, is served only through the authorized route, and is
@@ -3567,8 +3589,10 @@ the job as `orientation`, and the renderer template maps it to a named `@page`,
 so it is part of the cache key too. Change the limit here only.
 
 `ensure_report_pdf(runtime, spool, spec, *, ttl_seconds)` delegates to the
-shared `render_pdf.ensure_render_pdf` helper; queue outages, worker failures,
-and timeouts produce `ProblemSetReportPrintError`.
+shared `render_pdf.ensure_render_pdf` helper; absent/unknown renderer
+presence, queue outages, worker failures, and timeouts produce
+`ProblemSetReportPrintError`. Cached PDFs bypass presence; misses check it
+before materialization/enqueue.
 
 ## `problem_print_service.py`
 
@@ -3590,11 +3614,18 @@ numbers in the bottom-right corner; the renderer stamps both after printing.
 
 `ensure_problem_pdf(runtime, spool, spec, *, ttl_seconds)` delegates to the
 shared `render_pdf.ensure_render_pdf` helper and returns an
-integrity-checked cached PDF or materializes and queues one render job, then
-waits asynchronously for its result. Concurrent callers share the queue's
-attempt marker. Each waiter checks the cache and failure note once per second.
+integrity-checked cached PDF without a presence/Valkey query. A cache miss
+requires at least one renderer live marker before materializing and queuing
+one job, then waiting asynchronously for its result. The presence lookup
+has a one-second cap within the overall HTTP budget. Confirmed absence and
+unknown presence both refuse new work; unknown reads report generic
+infrastructure unavailability rather than claiming no worker exists.
+Concurrent callers share the queue's attempt marker. Each waiter checks the cache and failure note once per second.
 The HTTP wait ends after `min(NOCA_RENDER_JOB_TTL_SECONDS, 30)` seconds;
-queue outages, worker failures, and timeouts produce `ProblemPrintError`.
+absent/unknown renderer presence, queue outages, worker failures, and
+timeouts produce `ProblemPrintError`. The wait remains necessary because
+workers can disappear after the presence check. The asynchronous Web
+booklet flow is unchanged.
 The queue marker keeps its configured TTL after the request ends, so a later
 request can reuse a PDF completed in the meantime. The route releases its
 database read transaction before waiting and returns `503` with
@@ -3669,3 +3700,85 @@ expanded total, including single-case replacement. Offline editing bypasses the
 10 KiB inline gate, not the archive ceilings. Parser warnings are flashed only
 after successful mutation. Relaxed single-case imports may include
 `explanation.txt`, provided no numbered explanation competes with it.
+
+## Collection reference metadata and contextual navigation
+
+Collections keep their existing identity and nullable problem membership.
+`admin_collection_service` validates and persists their name, slug, required
+Markdown `description` (line endings normalized to LF before trimming and
+counting, at most 20,000 characters), and optional `url`.
+`CollectionValidationError.field` identifies the form control to annotate.
+Legacy blank descriptions remain valid stored data, but the next metadata save
+must complete them. All creation callers supply descriptions. The shared Arena
+`reference_url_validation.validate_reference_url` preserves affiliation URL
+rules: HTTP/HTTPS prefix, 500 characters after trimming, blank to `None`.
+
+`collection_logo_service.update_logo` stores an already processed image or
+clears all image fields and advances `updated_at` even on removal. `has_logo`
+is a Python property reading the already loaded `logo_mime`. The database CHECK
+`ck_arena_collections_logo_pair` requires matching payload/MIME nullability for
+all writes. The single migration `202610230002` adds the metadata fields and
+CHECK without rebuilding the referenced table. It uses native
+PostgreSQL constraint DDL; SQLite tests enforce the same CHECK from metadata.
+There are no collection logo session hooks, computed-property expiration, or
+refresh queries. Both payload attributes remain deferred with raiseload; only
+the image endpoint explicitly selects the full payload. ORM bulk updates of
+MIME update presence through ordinary mapped-column synchronization. Core SQL
+callers refresh already loaded ORM instances as usual for mapped fields.
+The service flushes without committing or requiring a metadata edit.
+
+`problem_catalogue_query` owns the shared filter-only ID/search projection,
+sort normalization, and deterministic order terms using the cached rating
+solver and favorite counts.
+`problem_catalogue_list_service` produces the paginated narrow display rows,
+without collection display projections or a collection enrichment query now
+that the global table omits that column;
+`problem_catalogue_types` holds those immutable projections and sort constants.
+`problem_browse_service` preserves its public imports and delegates adjacency
+to `problem_adjacency_service`. Without search, number sorts use two bounded
+`<`/`>` queries with `LIMIT 1`,
+retaining the number-index path without rating joins, solver aggregates, or
+window sorting. With search, one aggregate statement finds both neighbours
+without evaluating the search twice. Other sorts union the filtered IDs with
+the current anchor ID before joining rows and applying SQL lag/lead; only the
+filtered set plus the anchor enters the window. The rating row (rating, solver
+and favorite counts) joins only when the selected sort needs it. Only relevance order joins the search CTE
+again for its ranking columns; other sorts use it solely for filtering.
+Search, collection, category OR-filter, language, judge type, and sort match the
+list; title/rating ties use the public problem number.
+
+The current access-checked problem remains a navigation anchor when disabled,
+retired, or outside the active filters. Number sorts seek around its number;
+other sorts add that one row to the window as an anchor. Neighbour targets must
+still belong to the enabled, filtered catalogue. This preserves legacy detail
+navigation without widening catalogue visibility. For a search miss in relevance
+order, the anchor uses zero/false relevance keys and the same number tie-break.
+
+`routes/problem_list_back_state.py` supplies URL builders for both legacy query
+scope and explicit collection path scope. The assignment POST reuses those
+builders, validates scope/membership, and preserves language and judge type on
+success and selection errors. An explicit number sort is serialized even when
+it equals `number_asc` if a search is active, since the list defaults to relevance
+in that case. Omitted or invalid detail/assignment sort values use the same
+search-aware default as the list. Stale contextual GET URLs retain query state,
+including editor prefill. If the original collection still exists, GET and
+assignment redirects use the canonical detail with its slug in
+`back_collection_slug`, retaining its list page and filtered neighbours. If the
+collection is unknown or deleted, both abandon that scope and reset `back_page`
+to 1 while preserving the other filters. Canonical details and both POST return
+modes also revalidate legacy `back_collection_slug` before building outgoing
+links or hidden form fields. Unknown scope is removed consistently from Back,
+Previous/Next, and assignment state; canonical URLs omit page 1.
+The route parent retains read-rate limits while composing focused catalogue,
+detail, and download modules. `collection_form_view` retains text and field
+feedback for failed metadata saves; it never reads deferred image fields.
+The collection editor validates required text and the 20,000-character ceiling
+before submit, counts Unicode code points after LF normalization and Python
+`str.strip()` whitespace rules, and focuses the visible editor on failure.
+The textarea fallback uses the same script, without native UTF-16 `maxlength`
+truncation. Whitespace trimming uses bounded forward/backward scans, with
+linear cost even for long whitespace runs while an error is visible. Local
+revalidation replaces only required/length errors from the server, removing
+their ARIA references. Other server errors, including unsupported HTML, retain
+feedback and `aria-invalid` until the next server validation; local validity
+still permits a corrected form to be submitted for that validation.

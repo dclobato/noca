@@ -33,7 +33,8 @@ is built in Python. The full pass joins the staged ``badge_pass_members``.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Collection
+from collections.abc import AsyncGenerator, Collection
+from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -48,7 +49,9 @@ from shared.db_schema.arena import arena_submissions as _submissions
 from shared.db_schema.arena import arena_users as _users
 from shared.enumerations import JudgmentStatus, Verdict
 from shared.services.arena_badge_data import as_utc, user_submissions
+from shared.services.arena_badge_history_sql import page_history_select, unit_history_select
 from shared.services.arena_badge_population_sources import pass_members
+from shared.services.arena_badge_read_ranges import read_units
 from shared.services.arena_query_helpers import active_arena_judgment_subquery, active_class_members_subquery
 
 __all__ = ["HISTORY_YIELD_PER", "JudgmentRow", "SubmissionRecord", "stream_history"]
@@ -111,8 +114,17 @@ def _members(staged: bool) -> Any:
     return pass_members if staged else active_class_members_subquery().subquery()
 
 
-def _history_select(user_ids: Collection[str], *, staged_members: bool) -> Any:
-    """Return the page's history rows in ``(user, created_at, submission, judgment)`` order."""
+def _history_select(user_ids: Collection[str], *, staged_members: bool, dialect: str = "postgresql") -> Any:
+    """Return the page's history rows in ``(user, created_at, submission, judgment)`` order.
+
+    The full pass on PostgreSQL reads through the page's own keys
+    (:func:`~shared.services.arena_badge_history_sql.page_history_select`): the
+    general form below scans both whole tables per page at scale. SQLite, which has
+    no ``LATERAL``, and the standalone reader keep the general form; both return
+    the same rows.
+    """
+    if staged_members and dialect == "postgresql":
+        return page_history_select(user_ids)
     active = active_arena_judgment_subquery(user_submissions(user_ids))
     members = _members(staged_members)
     return (
@@ -205,17 +217,25 @@ async def stream_history(
     *,
     yield_per: int | None = None,
     staged_members: bool = False,
-) -> AsyncIterator[SubmissionRecord]:
+) -> AsyncGenerator[SubmissionRecord]:
     """Yield every submission of ``user_ids`` as a record, user by user, in canonical order.
+
+    On PostgreSQL with the pass staged, the page is read in bounded units
+    (``arena_badge_read_ranges.read_units``): runs of users read whole, and each
+    heavy user's ``created_at`` intervals in order. The units partition the page's
+    history and follow its order, so the records are the same as one read's.
 
     Args:
         session: Active async session. Nothing else may run on it until the
             iteration ends.
-        user_ids: The page's users; at most one page, so the IN list is bounded.
+        user_ids: The page's users, in the database's order; at most one page,
+            so the IN list is bounded.
         yield_per: Rows per fetch; defaults to :data:`HISTORY_YIELD_PER`.
-        staged_members: Whether the pass has staged ``badge_pass_members``, as
-            the full pass has. Without it the read joins the live membership
-            aggregate, which is correct but plans badly at scale (:func:`_members`).
+        staged_members: Whether the pass has staged its inputs, as the full pass
+            has: ``badge_pass_members`` and, on PostgreSQL,
+            ``badge_pass_read_ranges``. Without them the read joins the live
+            membership aggregate, which is correct but plans badly at scale
+            (:func:`_members`).
 
     Yields:
         One record per submission, a user's records contiguous and in
@@ -223,15 +243,34 @@ async def stream_history(
     """
     if not user_ids:
         return
-    statement = _history_select(user_ids, staged_members=staged_members)
+    fetch = yield_per or HISTORY_YIELD_PER
+    if not (staged_members and session.get_bind().dialect.name == "postgresql"):
+        statement = _history_select(user_ids, staged_members=staged_members, dialect="general")
+        async with aclosing(_stream(session, statement.execution_options(yield_per=fetch))) as records:
+            async for record in records:
+                yield record
+        return
+    # ``aclosing``: closing this stream early closes the active read and the unit iterator before it
+    # returns, so the read's savepoint is rolled back then, not whenever the generator is collected.
+    async with aclosing(read_units(session, list(user_ids))) as units:
+        async for unit in units:
+            statement = unit_history_select(unit).execution_options(yield_per=fetch, badge_history_unit=unit.key)
+            async with aclosing(_stream(session, statement)) as records:
+                async for record in records:
+                    yield record
+
+
+async def _stream(session: AsyncSession, statement: Any) -> AsyncGenerator[SubmissionRecord]:
+    """Yield the records of one read, a submission's rows folded together."""
     # The read runs in a savepoint that is rolled back when it ends. Closing the
     # result does not close asyncpg's portal, which lives until its transaction
     # ends and holds the tables it reads, so the pass could not drop its staged
     # tables afterwards; rolling back the savepoint drops the portal. The read
-    # writes nothing, so the rollback undoes nothing.
+    # writes nothing, so the rollback undoes nothing. A unit's rows never continue
+    # in the next unit, so its last submission is complete when it ends.
     savepoint = await session.begin_nested()
     try:
-        result = await session.stream(statement.execution_options(yield_per=yield_per or HISTORY_YIELD_PER))
+        result = await session.stream(statement)
         pending: list[Any] = []
         async for row in result:
             if pending and row.id != pending[0].id:

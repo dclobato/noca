@@ -198,6 +198,20 @@ class JudgmentOwnershipLost(RuntimeError):
     """
 
 
+@dataclass(frozen=True)
+class QueueEntry:
+    """How the job of one dispatch reached the queue, read from its Valkey hash.
+
+    Attributes:
+        requeued_at: When the reaper last put the job back in the queue, or
+            ``None`` when it is still waiting since its creation.
+        requeue_count: Reaper requeues so far.
+    """
+
+    requeued_at: datetime | None = None
+    requeue_count: int = 0
+
+
 # ---------------------------------------------------------------------------
 # Worker types (job processing)
 # ---------------------------------------------------------------------------
@@ -205,7 +219,12 @@ class JudgmentOwnershipLost(RuntimeError):
 
 @dataclass(frozen=True)
 class RepetitionCaseResult:
-    """Aggregated result for one test case across all configured repetitions."""
+    """Aggregated result for one test case across all configured repetitions.
+
+    ``runs`` counts the program executions actually performed: it is smaller
+    than the configured repetitions when a run fails or the shared budget runs
+    out first.
+    """
 
     verdict: Verdict
     total_wall_time_ms: int | None
@@ -216,6 +235,7 @@ class RepetitionCaseResult:
     exit_signal: int | None
     stdout_excerpt: bytes
     stderr_excerpt: bytes
+    runs: int = 0
 
 
 # ---------------------------------------------------------------------------

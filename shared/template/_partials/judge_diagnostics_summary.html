@@ -1,0 +1,256 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  Admin-only diagnostics history of one judgment, interactive or standard (#340, #347).
+  Expects:
+    diagnostics            JudgmentDiagnostics (shared.services.judge_diagnostics_model)
+    diagnostics_format_dt  callable(datetime) -> str that includes the time zone
+    diagnostics_summary_url URL of this fragment, for "Refresh"
+    diagnostics_case_urls  {dispatch_id: URL of its cases fragment}
+    diagnostics_transcript_shown  whether this same page render shows the retained conversation below
+    diagnostics_refreshed  true when rendered by "Refresh": the page around it was not reloaded
+  Missing values print "Not available"; nothing is estimated. Interactive-only
+  measures are absent for standard judgments.
+#}
+{% macro dg_seconds(value, suffix="") -%}
+    {% if value is none %}
+        <span class="text-muted">Not available</span>
+    {% else %}
+        {{ "%.3f"|format(value) }} s{{ suffix }}
+    {%- endif %}
+{%- endmacro %}
+{% macro dg_time(value, missing="Not available") -%}
+    {% if value is none %}
+        <span class="text-muted">{{ missing }}</span>
+    {% else %}
+        {{ diagnostics_format_dt(value) }}
+    {%- endif %}
+{%- endmacro %}
+{% set current = diagnostics.current %}
+<div id="judge-diagnostics" class="judge-diagnostics">
+    <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-2">
+        <h3 class="h6 mb-0">
+            Judgment diagnostics
+            <span class="badge text-bg-light border">{{ "interactive" if diagnostics.interactive else "standard" }} judge</span>
+        </h3>
+        <div class="d-flex gap-2 align-items-center">
+            {% if diagnostics.provisional %}<span class="badge text-bg-warning">In progress — provisional</span>{% endif %}
+            <a class="btn btn-sm btn-outline-secondary"
+               href="{{ diagnostics_summary_url }}"
+               hx-get="{{ diagnostics_summary_url }}"
+               hx-target="#judge-diagnostics"
+               hx-swap="outerHTML">Refresh</a>
+        </div>
+    </div>
+    {% if diagnostics.legacy %}
+        <div class="alert alert-secondary small mb-2">
+            Diagnostics history was not recorded for this judgment: it was judged before the history existed.
+            Only the values below exist; nothing else is estimated.
+        </div>
+    {% elif diagnostics.current_unrecorded %}
+        <div class="alert alert-secondary small mb-2">
+            The current attempt has no recorded dispatch: it stopped between claiming the judgment and
+            recording its dispatch. Its queue time and duration are not available. The dispatches below belong
+            to earlier attempts and did not produce this result.
+        </div>
+    {% endif %}
+    <table class="table table-sm align-middle mb-2">
+        <tbody>
+            <tr>
+                <th class="text-muted fw-semibold">Queue time (current attempt)</th>
+                <td class="text-end">
+                    {% if current %}
+                        {{ dg_seconds(current.queue_seconds) }}
+                    {% else %}
+                        <span class="text-muted">Not available</span>
+                    {% endif %}
+                </td>
+            </tr>
+            <tr>
+                <th class="text-muted fw-semibold">
+                    {% if diagnostics.legacy %}
+                        Last execution (started → finished)
+                    {% else %}
+                        Duration of the current attempt
+                    {% endif %}
+                </th>
+                <td class="text-end">
+                    {% if diagnostics.legacy %}
+                        {{ dg_seconds(diagnostics.last_execution_seconds) }}
+                    {% elif current and current.elapsed_seconds is not none %}
+                        {{ dg_seconds(current.elapsed_seconds, " so far (provisional)") }}
+                    {% else %}
+                        {{ dg_seconds(current.duration_seconds if current else none) }}
+                    {% endif %}
+                </td>
+            </tr>
+            <tr>
+                <th class="text-muted fw-semibold">Total since the judgment was created</th>
+                <td class="text-end">
+                    {% if diagnostics.provisional %}
+                        {{ dg_seconds(diagnostics.total_elapsed_seconds, " so far (provisional)") }}
+                    {% else %}
+                        {{ dg_seconds(diagnostics.total_seconds) }}
+                    {% endif %}
+                </td>
+            </tr>
+            <tr>
+                <th class="text-muted fw-semibold">Slowest case: contestant wall time</th>
+                <td class="text-end">
+                    {% if diagnostics.max_wall_time_ms is none %}
+                        <span class="text-muted">Not available</span>
+                    {% else %}
+                        {{ diagnostics.max_wall_time_ms }} ms
+                    {% endif %}
+                </td>
+            </tr>
+            <tr>
+                <th class="text-muted fw-semibold">Dispatches</th>
+                <td class="text-end">{{ diagnostics.dispatches|length }}</td>
+            </tr>
+            <tr>
+                <th class="text-muted fw-semibold">Created</th>
+                <td class="text-end">{{ dg_time(diagnostics.created_at) }}</td>
+            </tr>
+        </tbody>
+    </table>
+    {% if diagnostics.transcript %}
+        {% set notice = diagnostics.transcript %}
+        <p class="small mb-2">
+            This judgment keeps the conversation of one case only:
+            {% if notice.ordinal is not none %}case {{ notice.ordinal }},{% endif %}
+            attempt{{ "s" if notice.attempt_numbers|length > 1 }} {{ notice.attempt_numbers|join(" and ") }}.
+            {% if not notice.captured %}
+                No conversation was captured (the bridge never ran).
+            {% elif notice.truncated %}
+                The stored conversation is truncated.
+            {% endif %}
+            {% if diagnostics_refreshed %}
+                This summary was refreshed without reloading the page: any conversation shown on the page was
+                loaded with it. Reload the page to see the conversation retained now.
+            {% elif diagnostics_transcript_shown %}
+                It is shown below.
+            {% endif %}
+            No other case has a stored conversation.
+        </p>
+    {% endif %}
+    {% for dispatch in diagnostics.dispatches %}
+        <div class="border rounded p-2 mb-2">
+            <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between">
+                <div class="fw-semibold small">
+                    Dispatch {{ dispatch.number }}
+                    <span class="badge text-bg-light border">{{ dispatch.state }}</span>
+                    {% if dispatch.end_reason %}<span class="text-muted">({{ dispatch.end_reason|replace('_', ' ') }})</span>{% endif %}
+                    {% if dispatch.is_current %}
+                        <span class="text-muted">— current attempt
+                            {% if not diagnostics.provisional %}, produced the result{% endif %}
+                        </span>
+                    {% elif dispatch.lost_claim_unrecorded %}
+                        <span class="text-muted">— a later attempt took over the judgment; this end was not recorded and its work was discarded</span>
+                    {% else %}
+                        <span class="text-muted">— earlier dispatch; its work was discarded</span>
+                    {% endif %}
+                </div>
+                <button type="button"
+                        class="btn btn-sm btn-outline-secondary"
+                        hx-get="{{ diagnostics_case_urls[dispatch.id] }}"
+                        hx-target="#diagnostics-cases-{{ dispatch.id }}"
+                        hx-swap="innerHTML">Show cases</button>
+            </div>
+            <dl class="row small mb-0 mt-1">
+                <dt class="col-sm-4">Worker</dt>
+                <dd class="col-sm-8">
+                    {{ dispatch.worker_id or "Not available" }}
+                </dd>
+                <dt class="col-sm-4">Queued</dt>
+                <dd class="col-sm-8">
+                    {{ dg_time(dispatch.queued_at) }}
+                    ({{ "reaper requeue" if dispatch.queued_at_source == "reaper_requeue" else "judgment created" }}
+                    {% if dispatch.requeue_count %}, requeue {{ dispatch.requeue_count }}{% endif %}
+                    )
+                </dd>
+                <dt class="col-sm-4">Dispatched</dt>
+                <dd class="col-sm-8">
+                    {{ dg_time(dispatch.dispatched_at) }}
+                </dd>
+                <dt class="col-sm-4">Finished</dt>
+                <dd class="col-sm-8">
+                    {% if dispatch.finished_at %}
+                        {{ dg_time(dispatch.finished_at) }}
+                    {% elif dispatch.is_active %}
+                        <span class="text-muted">Running</span>
+                    {% else %}
+                        <span class="text-muted">Unknown — the end was never observed</span>
+                    {% endif %}
+                </dd>
+                <dt class="col-sm-4">Queue time</dt>
+                <dd class="col-sm-8">
+                    {{ dg_seconds(dispatch.queue_seconds) }}
+                </dd>
+                <dt class="col-sm-4">Duration</dt>
+                <dd class="col-sm-8">
+                    {% if dispatch.elapsed_seconds is not none %}
+                        {{ dg_seconds(dispatch.elapsed_seconds, " so far (provisional)") }}
+                    {% elif dispatch.duration_seconds is none %}
+                        <span class="text-muted">Unknown</span>
+                    {% else %}
+                        {{ dg_seconds(dispatch.duration_seconds) }}
+                    {% endif %}
+                </dd>
+                <dt class="col-sm-4">Cases</dt>
+                <dd class="col-sm-8">
+                    {{ dispatch.progress.completed }} completed of {{ diagnostics.total_cases }} current test cases.
+                    Started: not recorded.
+                    {{ dispatch.progress.note }}
+                </dd>
+            </dl>
+            <div id="diagnostics-cases-{{ dispatch.id }}" class="mt-2"></div>
+        </div>
+    {% endfor %}
+    <details class="small text-muted">
+        <summary>How to read these numbers</summary>
+        <ul class="mb-0 mt-1">
+            <li>
+                Contestant wall time is measured per case, for the contestant process only. It is not the
+                duration of a dispatch or of the judgment.
+            </li>
+            <li>
+                A dispatch's duration runs from its dispatch until the judge saved its outcome. Queue time is
+                the wait before that dispatch; time spent by earlier dispatches is not queue time.
+            </li>
+            {% if diagnostics.interactive %}
+                <li>
+                    The problem's time limit reaches the validator as <code>PROBLEM_TIME_LIMIT</code>. The judge does
+                    not stop the contestant at that limit; it applies only if the validator measures it.
+                </li>
+            {% else %}
+                <li>
+                    Each case runs the program once per configured repetition under one shared budget. A case's
+                    contestant wall time is the total of its runs, and "Program runs" counts the runs actually
+                    performed: fewer than configured when a run failed or the budget ran out.
+                </li>
+                <li>
+                    A second attempt of a case only follows an internal sandbox failure; re-running the whole
+                    judgment is a new dispatch.
+                </li>
+            {% endif %}
+            <li>
+                {% if diagnostics.interactive %}
+                    A per-case watchdog stops one stalled case.
+                {% else %}
+                    Each run is stopped by the case's time budget.
+                {% endif %}
+                Every case attempt renews the judgment's progress; the reaper recovers a judgment that stopped
+                making progress and dispatches it again, and a lock keeps one dispatch owning the judgment at a time.
+            </li>
+            {% if diagnostics.interactive %}
+                <li>The judge counts relayed lines and bytes, not queries: a line is not necessarily a query.</li>
+            {% endif %}
+            <li>Case starts are not recorded, only finished case attempts.</li>
+        </ul>
+    </details>
+</div>

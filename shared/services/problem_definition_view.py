@@ -158,3 +158,38 @@ def label_for_strategy(validator_type: ProblemValidatorType) -> str:
         ProblemValidatorType.OUTPUT_CHECKER: "Output checker",
     }
     return labels[validator_type]
+
+
+def safe_validator_type(raw: str | None) -> ProblemValidatorType | None:
+    """Parse a judge-type *filter* value, tolerating garbage.
+
+    The problem lists read this from the ``judge_type`` query parameter (the name
+    ``validator_type`` is taken by the creation route's path segment). A list page
+    must not break on a hand-typed or stale query string, so a blank or unknown
+    value -- including a wrong-case one -- means "no filter", as the statement
+    language filter does.
+
+    Args:
+        raw: Raw ``judge_type`` query value.
+
+    Returns:
+        ProblemValidatorType | None: The strategy to filter by, or ``None`` for all.
+    """
+    if raw is None:
+        return None
+    try:
+        return ProblemValidatorType(raw.strip())
+    except ValueError:
+        return None
+
+
+def judge_type_filter_options() -> list[tuple[str, str]]:
+    """Return the ``(value, label)`` options of the judge-type list filter.
+
+    Every strategy is offered, including the reserved output checker: it is a
+    plain equality filter, so it simply matches nothing until such problems exist.
+
+    Returns:
+        list[tuple[str, str]]: One pair per strategy, labelled by :func:`label_for_strategy`.
+    """
+    return [(strategy.value, label_for_strategy(strategy)) for strategy in ProblemValidatorType]

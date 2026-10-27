@@ -236,3 +236,30 @@ def test_runner_imports_no_application_configuration() -> None:
         check=True,
     )
     assert result.stdout.strip() == "[]"
+
+
+class _BusyAdmin(FakeAdmin):
+    """Refuses a plain drop as if a client session were still connected."""
+
+    async def execute(self, query: str, *args: Any) -> str:
+        self.statements.append(query)
+        if query.startswith("DROP DATABASE") and "FORCE" not in query:
+            import asyncpg
+
+            raise asyncpg.exceptions.ObjectInUseError("database is being accessed by other users")
+        return "OK"
+
+
+async def test_a_drop_tries_without_force_first() -> None:
+    """A plain drop lets PostgreSQL stop autovacuum workers itself (PostgreSQL 18 refuses FORCE on them)."""
+    gate = BenchGate(ADMIN, dev_name="noca_bench_dev")
+    conn = FakeAdmin({"noca_bench_clone": MARKER})
+    await dbops.drop_database(conn, gate, "noca_bench_clone")
+    assert conn.writes == ['DROP DATABASE "noca_bench_clone"']
+
+
+async def test_a_drop_forces_only_when_client_sessions_remain() -> None:
+    gate = BenchGate(ADMIN, dev_name="noca_bench_dev")
+    conn = _BusyAdmin({"noca_bench_clone": MARKER})
+    await dbops.drop_database(conn, gate, "noca_bench_clone")
+    assert conn.writes == ['DROP DATABASE "noca_bench_clone"', 'DROP DATABASE "noca_bench_clone" WITH (FORCE)']

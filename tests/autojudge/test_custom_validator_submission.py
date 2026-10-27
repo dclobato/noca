@@ -5,6 +5,7 @@
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
 
@@ -64,11 +65,15 @@ async def _run(
     user_language_id: str = "python3",
     per_language_limits: dict[str, ProblemLimits] | None = None,
     attempt_target: str = "submission",
+    on_progress: Callable[[], Awaitable[None]] | None = None,
+    judgment_id: str = "judgment",
+    attempt_token: str | None = None,
+    dispatch_id: str | None = None,
 ) -> tuple[InteractiveAttemptResult | None, CompileResult | None]:
     """Run the interactive judgment over ``test_cases`` (one case by default)."""
     return await service.run_custom_validator_submission(
         domain=domain,
-        judgment_id="judgment",
+        judgment_id=judgment_id,
         problem_id="problem",
         contestant_language=default_language_registry()["python3"],
         contestant_artifact=b"contestant",
@@ -83,6 +88,9 @@ async def _run(
         user_language_id=user_language_id,
         per_language_limits=per_language_limits,
         attempt_target=attempt_target,  # type: ignore[arg-type]
+        dispatch_id=dispatch_id,
+        on_progress=on_progress,
+        attempt_token=attempt_token,
     )
 
 

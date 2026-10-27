@@ -39,9 +39,11 @@ from arena.services.text_search_primitives import (
 )
 from arena.services.text_search_primitives import (
     apply_trigram_threshold,
+    contiguous_query,
     escaped_substring_pattern,
     query_is_trigram_searchable,
-    substring_terms,
+    split_terms_by_indexability,
+    term_has_indexable_trigram,
     uses_websearch_syntax,
 )
 from shared.db_schema.arena import arena_users as _users_table
@@ -296,7 +298,7 @@ def _substring_term_conditions(
     value: ColumnElement[str | None] | Any,
     query: str,
 ) -> list[ColumnElement[bool]]:
-    """Return one escaped ILIKE condition per term of a suggestion query.
+    """Return the AND-ed substring conditions of a suggestion query.
 
     AND-ing the terms is what lets a partial term match: ``"2024 Loca"`` finds
     ``"VII Maratona de Programação InterIF - 2024 / Fase Local"``, which no other
@@ -304,10 +306,27 @@ def _substring_term_conditions(
     ``local``), whole-query substring matching needs the typed text to be
     contiguous in the stored value (it is not -- ``" / Fase "`` sits between),
     and whole-string trigram similarity is diluted below the threshold by the
-    rest of a long source. A single-term query yields exactly the whole-query
-    substring condition this replaced.
+    rest of a long source.
+
+    A term with a trigram is an ``ILIKE`` the trigram index serves. A shorter
+    one (``"de"`` in ``"Maratona de"``) is matched against ``lower(value)``
+    instead: that expression is not the indexed one, so the planner can only
+    apply it as a filter over the rows the index-served terms selected, never
+    turn it into an index scan of every entry. When no term has a trigram on its
+    own, the query is matched contiguously instead (``"CC BY-"`` within
+    ``"CC BY-NC-SA 4.0"``), which carries one across its terms. A query with
+    neither yields no condition, and callers decline it.
     """
-    return [value.ilike(escaped_substring_pattern(term), escape=_LIKE_ESCAPE) for term in substring_terms(query)]
+    indexable, short = split_terms_by_indexability(query)
+    if not indexable:
+        whole = contiguous_query(query)
+        if not term_has_indexable_trigram(whole):
+            return []
+        return [value.ilike(escaped_substring_pattern(whole), escape=_LIKE_ESCAPE)]
+    return [
+        *(value.ilike(escaped_substring_pattern(term), escape=_LIKE_ESCAPE) for term in indexable),
+        *(func.lower(value).like(escaped_substring_pattern(term.lower()), escape=_LIKE_ESCAPE) for term in short),
+    ]
 
 
 def _field_candidate_conditions(

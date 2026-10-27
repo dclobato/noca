@@ -19,6 +19,7 @@ from web.routes.contest_runs_helpers import (
     _access_blocked,
     _build_first_balloon_submission_ids,
     _build_problem_map,
+    _build_reaper_requeue_map,
     _build_review_lock_context,
     _build_team_filter_options,
     _can_filter_runs_by_team,
@@ -73,6 +74,7 @@ async def view(
                     "first_balloon_submission_ids": set(),
                     "lock_service_available": request.app.state.valkey_runtime.is_available,
                     "review_lock_map": {},
+                    "reaper_requeue_map": {},
                     "preselect_problem_id": "",
                     "filter_problem_id": "",
                     "filter_autojudge": "",
@@ -147,6 +149,7 @@ async def view(
         team_results, visible_first = await team_run_views(ctx.session, ctx.contest, submissions)
         first_balloon_submission_ids = visible_first
     lock_service_available, review_lock_map = await _build_review_lock_context(request, ctx.contest, submissions)
+    reaper_requeue_map = await _build_reaper_requeue_map(ctx.session, ctx.actor, submissions)
 
     return _html(
         templates.TemplateResponse(
@@ -170,6 +173,7 @@ async def view(
                 "first_balloon_submission_ids": first_balloon_submission_ids,
                 "lock_service_available": lock_service_available,
                 "review_lock_map": review_lock_map,
+                "reaper_requeue_map": reaper_requeue_map,
                 "preselect_problem_id": problem_id,
                 "filter_problem_id": normalized_filter_problem_id,
                 "filter_autojudge": autojudge_verdict.value if autojudge_verdict else "",
@@ -211,6 +215,7 @@ async def list_partial(
                     "first_balloon_submission_ids": set(),
                     "lock_service_available": request.app.state.valkey_runtime.is_available,
                     "review_lock_map": {},
+                    "reaper_requeue_map": {},
                     "filter_problem_id": "",
                     "filter_autojudge": "",
                     "filter_final_verdict": "",
@@ -252,6 +257,7 @@ async def list_partial(
         team_results, visible_first = await team_run_views(ctx.session, ctx.contest, submissions)
         first_balloon_submission_ids = visible_first
     lock_service_available, review_lock_map = await _build_review_lock_context(request, ctx.contest, submissions)
+    reaper_requeue_map = await _build_reaper_requeue_map(ctx.session, ctx.actor, submissions)
 
     return _html(
         templates.TemplateResponse(
@@ -267,6 +273,7 @@ async def list_partial(
                 "first_balloon_submission_ids": first_balloon_submission_ids,
                 "lock_service_available": lock_service_available,
                 "review_lock_map": review_lock_map,
+                "reaper_requeue_map": reaper_requeue_map,
                 "filter_problem_id": normalized_filter_problem_id,
                 "filter_autojudge": autojudge_verdict.value if autojudge_verdict else "",
                 "filter_final_verdict": final_verdict.value if final_verdict else "",

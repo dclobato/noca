@@ -24,6 +24,7 @@ import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from functools import partial
 from typing import Any, cast
 
 import docker
@@ -32,6 +33,7 @@ from autojudge.arena_submission_job import process_arena_submission_job
 from autojudge.config import settings
 from autojudge.custom_validator_validation import process_custom_validator_validation
 from autojudge.db import DatabaseAccess, QueuedSubmission
+from autojudge.db._judge_diagnostics import DispatchOutcome
 from autojudge.languages import LanguageConfig
 from autojudge.metrics import JOBS_COMPLETED_TOTAL, JOBS_DISPATCHED_TOTAL
 from autojudge.operational import JudgeOperationalError, OperationalFailureReason
@@ -42,10 +44,16 @@ from autojudge.operational_metrics import (
 )
 from autojudge.pool import PoolManager
 from autojudge.profiling_job import process_profiling_job
-from autojudge.queue_ops import Valkey_Client, cleanup_claimed_job, remove_from_inflight
+from autojudge.queue_ops import (
+    Valkey_Client,
+    cleanup_claimed_job,
+    read_queue_entry,
+    refresh_job_progress,
+    remove_from_inflight,
+)
 from autojudge.solution_test_job import process_solution_test_job
 from autojudge.submission_job import process_submission_job
-from autojudge.types import JobIdentityNotFound, JobNotDispatchable, JudgmentOwnershipLost
+from autojudge.types import JobIdentityNotFound, JobNotDispatchable, JudgmentOwnershipLost, QueueEntry
 from autojudge.worker_cooldown import OperationalCooldown
 from shared.queue_schema import JobKind
 from shared.services.valkey_service.constants import QUEUE_JUDGE_LOCK_PREFIX
@@ -94,6 +102,7 @@ async def process_job(
         return
 
     clean_up = True
+    history_outcome: DispatchOutcome | None = None
     try:
         await process_submission_job(
             submission=submission,
@@ -106,14 +115,19 @@ async def process_job(
             worker_id=worker_id,
             attempt_token=lock_token,
         )
+        history_outcome = "finished"
     except asyncio.CancelledError:
         clean_up = False  # preserve inflight/lock so the reaper can recover
         raise
     except JudgmentOwnershipLost as exc:
+        history_outcome = "ownership_lost"
         logger.warning("Abandoned judgment %s: %s", submission.judgment_id, exc)
     except Exception as exc:
+        history_outcome = "error"
         logger.error(f"Unexpected error processing submission {submission.judgment_id}: {str(exc)}")
     finally:
+        if history_outcome is not None:
+            await _close_dispatch_history(db, lock_token, history_outcome)
         if clean_up:
             try:
                 cleanup_outcome = await cleanup_claimed_job(
@@ -128,6 +142,19 @@ async def process_job(
                     )
             except Exception as exc:
                 logger.error("Failed to clean up judgment %s: %s", submission.judgment_id, exc)
+
+
+async def _close_dispatch_history(db: DatabaseAccess, lock_token: str, outcome: DispatchOutcome) -> None:
+    """Close this attempt's recorded dispatch, if it opened one, after the job ended.
+
+    Runs after the owner's terminal write, so a dispatch only reads
+    ``completed`` once its verdict is persisted. A diagnostics write never
+    changes the job's outcome or its queue cleanup.
+    """
+    try:
+        await db.close_judge_dispatch(lock_token, outcome)
+    except Exception:
+        logger.exception("Could not close the recorded dispatch of attempt %s", lock_token)
 
 
 async def _persist_job_failure(
@@ -273,6 +300,11 @@ async def dispatch_job(
         return
 
     JOBS_DISPATCHED_TOTAL.labels(job_kind=job_kind).inc()
+    # Submissions and solution tests record a diagnostics history keyed by
+    # this attempt's token, in both judge modes.
+    records_history = job_kind not in (JobKind.CUSTOM_VALIDATOR_VALIDATION, JobKind.PROFILING)
+    queue_entry = await read_queue_entry(valkey, job_id) if records_history else QueueEntry()
+    history_outcome: DispatchOutcome | None = None
     cleanup_job_state = False
     metric_job_kind = job_kind
     resolved_as_arena = job_kind == JobKind.ARENA_SUBMISSION
@@ -335,10 +367,13 @@ async def dispatch_job(
                 executor=executor,
                 worker_id=wid,
                 attempt_token=lock_token,
+                on_progress=partial(refresh_job_progress, valkey, job_id=job_id, lock_token=lock_token),
+                queue_entry=queue_entry,
             )
             cleanup_job_state = True
             if operational_cooldown is not None:
                 operational_cooldown.note_success()
+            history_outcome = "finished"
             JOBS_COMPLETED_TOTAL.labels(job_kind=job_kind, outcome="done").inc()
             return
 
@@ -357,10 +392,12 @@ async def dispatch_job(
                 executor=executor,
                 worker_id=wid,
                 attempt_token=lock_token,
+                queue_entry=queue_entry,
             )
             cleanup_job_state = True
             if operational_cooldown is not None:
                 operational_cooldown.note_success()
+            history_outcome = "finished"
             JOBS_COMPLETED_TOTAL.labels(job_kind=job_kind, outcome="done").inc()
             return
 
@@ -389,6 +426,7 @@ async def dispatch_job(
                 executor=executor,
                 worker_id=wid,
                 attempt_token=lock_token,
+                queue_entry=queue_entry,
             )
         else:
             await process_submission_job(
@@ -401,16 +439,19 @@ async def dispatch_job(
                 executor=executor,
                 worker_id=wid,
                 attempt_token=lock_token,
+                queue_entry=queue_entry,
             )
         cleanup_job_state = True
         if operational_cooldown is not None:
             operational_cooldown.note_success()
+        history_outcome = "finished"
         JOBS_COMPLETED_TOTAL.labels(job_kind=metric_job_kind, outcome="done").inc()
     except (JobIdentityNotFound, JobNotDispatchable) as exc:
         logger.warning(f"Dequeued job {job_id} cannot be processed: {str(exc)}")
         cleanup_job_state = True
         JOBS_COMPLETED_TOTAL.labels(job_kind=metric_job_kind, outcome="lookup_error").inc()
     except JudgmentOwnershipLost as exc:
+        history_outcome = "ownership_lost"
         # Another attempt owns the judgment now and will finish it. This attempt
         # must not persist a verdict, a failure, or clean up queue state that
         # belongs to the new owner.
@@ -421,6 +462,7 @@ async def dispatch_job(
         logger.warning(json.dumps({"job_id": job_id, "job_kind": job_kind}, indent=2))
         raise
     except JudgeOperationalError as exc:
+        history_outcome = "error"
         if operational_cooldown is not None:
             operational_cooldown.note_failure()
         logger.exception(
@@ -441,6 +483,7 @@ async def dispatch_job(
             if cleanup_job_state:
                 JOBS_COMPLETED_TOTAL.labels(job_kind=metric_job_kind, outcome="failed").inc()
     except Exception as exc:
+        history_outcome = "error"
         if resolved_as_arena:
             if operational_cooldown is not None:
                 operational_cooldown.note_failure()
@@ -464,6 +507,8 @@ async def dispatch_job(
             if cleanup_job_state:
                 JOBS_COMPLETED_TOTAL.labels(job_kind=metric_job_kind, outcome="failed").inc()
     finally:
+        if records_history and history_outcome is not None:
+            await _close_dispatch_history(db, lock_token, history_outcome)
         if cleanup_job_state:
             try:
                 cleanup_outcome = await cleanup_claimed_job(

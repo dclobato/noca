@@ -1,15 +1,15 @@
 /*
  * NOCA -- Next Online Contest Administrator
- * Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+ * Copyright (c) 2026 The NOCA Authors (see AUTHORS)
  * This program is distributed in the hope that it will be useful,
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
  */
 
 /**
- * Affiliation logo modal controller.
+ * Shared logo modal controller for affiliations and collections.
  *
- * Handles the standalone #affiliation-logo-modal with an inline Cropper.js
+ * Handles the standalone #identity-logo-modal with an inline Cropper.js
  * widget.  No second modal is ever opened; the cropper lives inside this
  * single modal, avoiding Bootstrap nested-modal interference.
  *
@@ -37,12 +37,10 @@
         preview: "#logo-modal-crop-preview",
     };
 
-    // ── DOM refs ──────────────────────────────────────────────────────────────
-    const modalEl = document.getElementById("affiliation-logo-modal");
+    const modalEl = document.getElementById("identity-logo-modal");
     if (!modalEl) return;
 
-    const modalTitleEl = document.getElementById("affiliation-logo-modal-title");
-    const affiliationNameEl = document.getElementById("logo-modal-affiliation-name");
+    const identityNameEl = document.getElementById("logo-modal-identity-name");
     const previewImg = document.getElementById("logo-modal-preview");
     const noLogoText = document.getElementById("logo-modal-no-logo");
     const cropArea = document.getElementById("logo-modal-crop-area");
@@ -54,11 +52,10 @@
     const restoreBtn = document.getElementById("logo-modal-restore-btn");
     const saveBtn = document.getElementById("logo-modal-save");
 
-    // ── State ─────────────────────────────────────────────────────────────────
     /** @type {Cropper|null} */
     let cropper = null;
-    /** @type {string} Currently loaded affiliation ID */
-    let currentAffiliationId = "";
+    /** @type {string} Currently loaded identity ID (affiliation or collection) */
+    let currentIdentityId = "";
     /** @type {string} URL of the save endpoint */
     let currentSaveUrl = "";
     /** @type {string} Original logo URL (empty string = no logo) */
@@ -68,7 +65,6 @@
     /** @type {boolean} User has staged a new image (cropper active) */
     let pendingNewImage = false;
 
-    // ── Helpers ───────────────────────────────────────────────────────────────
 
     /** Destroy the Cropper.js instance if one is active. */
     function destroyCropper() {
@@ -134,7 +130,7 @@
         clearError();
         renderCurrentLogo("");
         fileInput.value = "";
-        currentAffiliationId = "";
+        currentIdentityId = "";
         currentSaveUrl = "";
         originalLogoUrl = "";
         pendingRemove = false;
@@ -146,17 +142,16 @@
             '<span class="material-symbols-outlined" aria-hidden="true">save</span> Save';
     }
 
-    // ── Camera button wiring ──────────────────────────────────────────────────
-    document.querySelectorAll("[data-affiliation-logo-button]").forEach((btn) => {
+    document.querySelectorAll("[data-identity-logo-button]").forEach((btn) => {
         btn.addEventListener("click", () => {
-            currentAffiliationId = btn.getAttribute("data-affiliation-id") || "";
+            currentIdentityId = btn.getAttribute("data-identity-id") || "";
             currentSaveUrl = btn.getAttribute("data-save-url") || "";
             originalLogoUrl = btn.getAttribute("data-logo-url") || "";
             pendingRemove = false;
             pendingNewImage = false;
 
-            const affName = btn.getAttribute("data-affiliation-name") || currentAffiliationId;
-            if (affiliationNameEl) affiliationNameEl.textContent = affName;
+            const affName = btn.getAttribute("data-identity-name") || currentIdentityId;
+            if (identityNameEl) identityNameEl.textContent = affName;
 
             renderCurrentLogo(originalLogoUrl);
             clearError();
@@ -168,15 +163,12 @@
         });
     });
 
-    // ── Modal lifecycle ───────────────────────────────────────────────────────
     modalEl.addEventListener("hidden.bs.modal", resetModal);
 
-    // ── Select image button ───────────────────────────────────────────────────
     selectBtn.addEventListener("click", () => {
         fileInput.click();
     });
 
-    // ── File input change ─────────────────────────────────────────────────────
     fileInput.addEventListener("change", () => {
         const file = fileInput.files?.[0];
         if (!file) return;
@@ -204,7 +196,6 @@
         };
     });
 
-    // ── Remove logo button ────────────────────────────────────────────────────
     removeBtn.addEventListener("click", () => {
         // Cancel any in-progress crop
         destroyCropper();
@@ -221,7 +212,6 @@
         updateSaveEnabled();
     });
 
-    // ── Restore logo button ───────────────────────────────────────────────────
     restoreBtn.addEventListener("click", () => {
         pendingRemove = false;
         renderCurrentLogo(originalLogoUrl);
@@ -229,7 +219,6 @@
         updateSaveEnabled();
     });
 
-    // ── Save button ───────────────────────────────────────────────────────────
     saveBtn.addEventListener("click", async () => {
         if (!currentSaveUrl) return;
         clearError();
@@ -242,8 +231,8 @@
                 formData.append("remove_logo", "1");
             } else if (pendingNewImage && cropper) {
                 const canvas = cropper.getCroppedCanvas({ width: 512, height: 512 });
-                const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9));
-                formData.append("foto_cropada", blob, "logo.jpg");
+                const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+                formData.append("foto_cropada", blob, "logo.png");
             } else {
                 showError("No action selected.");
                 saveBtn.disabled = false;
@@ -261,7 +250,7 @@
 
             // Update the row thumbnail in the table
             const thumbContainer = document.querySelector(
-                `[data-affiliation-logo-thumb="${currentAffiliationId}"]`,
+                `[data-identity-logo-thumb="${currentIdentityId}"]`,
             );
             if (thumbContainer) {
                 if (data.logo_url) {
@@ -272,25 +261,27 @@
                         const newImg = document.createElement("img");
                         newImg.alt = "";
                         newImg.className = "me-2 affiliation-logo-thumb";
-                        newImg.setAttribute("data-affiliation-logo-thumb", currentAffiliationId);
+                        newImg.setAttribute("data-identity-logo-thumb", currentIdentityId);
                         thumbContainer.replaceWith(newImg);
                         img = newImg;
                     }
                     // Force cache-bust so the browser reloads the updated image
-                    img.src = `${data.logo_url}?t=${Date.now()}`;
+                    const refreshedUrl = new URL(data.logo_url, window.location.href);
+                    refreshedUrl.searchParams.set("t", Date.now());
+                    img.src = refreshedUrl.href;
                     img.classList.remove("d-none");
                 } else {
                     // Remove the thumbnail: replace img with hidden span
                     const span = document.createElement("span");
                     span.className = "affiliation-logo-thumb d-none";
-                    span.setAttribute("data-affiliation-logo-thumb", currentAffiliationId);
+                    span.setAttribute("data-identity-logo-thumb", currentIdentityId);
                     thumbContainer.replaceWith(span);
                 }
             }
 
             // Update the camera button's data-logo-url for next open
             const cameraBtn = document.querySelector(
-                `[data-affiliation-logo-button][data-affiliation-id="${currentAffiliationId}"]`,
+                `[data-identity-logo-button][data-identity-id="${currentIdentityId}"]`,
             );
             if (cameraBtn) {
                 cameraBtn.setAttribute("data-logo-url", data.logo_url || "");

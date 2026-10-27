@@ -88,7 +88,7 @@ APP_TARGETS=(webapp arena autojudge rating aiassistant mailer renderer healthmon
 # Languages whose compile image is built FROM noca/judge-compile-base. Single source
 # of truth for both the prerequisite detection and the per-language build loop below;
 # every other language builds its compile image from its own upstream base.
-COMPILE_BASE_LANGUAGES=(gcc-c17 gcc-cpp23 fpc-pascal haskell lua prolog fortran ocaml)
+COMPILE_BASE_LANGUAGES=(gcc-c17 gcc-cpp23 fpc-pascal haskell lua prolog fortran ocaml harbour)
 
 # The available languages are whatever has a directory under languages/, so adding a
 # language means adding its directory — never editing an inventory in this script.

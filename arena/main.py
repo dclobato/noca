@@ -115,6 +115,7 @@ from arena.routes.problems import router as arena_problems_router
 from arena.routes.ranking import router as arena_ranking_router
 from arena.routes.root import router as arena_root_router
 from arena.routes.student_problem_sets import router as arena_student_problem_sets_router
+from arena.routes.submission_diagnostics import router as arena_submission_diagnostics_router
 from arena.routes.submissions import router as arena_submissions_router
 from arena.routes.user_public_profile import router as arena_user_public_profile_router
 from arena.routes.user_security import router as arena_user_security_router
@@ -704,6 +705,7 @@ app.include_router(arena_problem_sets_languages_router)
 app.include_router(arena_problem_sets_autocomplete_router)
 app.include_router(arena_student_problem_sets_router)
 app.include_router(arena_submissions_router)
+app.include_router(arena_submission_diagnostics_router)
 app.include_router(arena_legal_router)
 app.include_router(arena_announcements_router)
 app.include_router(arena_help_router)

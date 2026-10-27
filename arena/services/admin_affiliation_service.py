@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -23,9 +23,9 @@ from arena.models.arena_affiliations import ArenaAffiliation
 from arena.models.arena_users import ArenaUser
 from arena.services.pagination_service import Pagination, PaginationParams
 from arena.services.profile_location_service import validate_country_code, validate_subdivision_code
+from arena.services.reference_url_validation import validate_reference_url
 
 _MAX_NAME_LENGTH = 200
-_MAX_URL_LENGTH = 500
 _ALLOWED_PER_PAGE = frozenset({10, 25, 50, 100})
 DEFAULT_PER_PAGE = 25
 
@@ -52,18 +52,6 @@ def _validate_name(value: str) -> str:
         raise ValueError("Name is required.")
     if len(stripped) > _MAX_NAME_LENGTH:
         raise ValueError(f"Name must be at most {_MAX_NAME_LENGTH} characters.")
-    return stripped
-
-
-def _validate_url(value: str | None) -> str | None:
-    """Strip and validate an optional affiliation URL."""
-    if not value or not value.strip():
-        return None
-    stripped = value.strip()
-    if len(stripped) > _MAX_URL_LENGTH:
-        raise ValueError(f"URL must be at most {_MAX_URL_LENGTH} characters.")
-    if not (stripped.startswith("http://") or stripped.startswith("https://")):
-        raise ValueError("URL must start with http:// or https://.")
     return stripped
 
 
@@ -107,7 +95,7 @@ async def validate_affiliation_data(
         ValueError: If any field is invalid or name is not unique.
     """
     normalized_name = _validate_name(name)
-    normalized_url = _validate_url(url)
+    normalized_url = validate_reference_url(url)
     normalized_country = validate_country_code(country_code)
     normalized_subdivision = validate_subdivision_code(normalized_country, subdivision_code)
     await _ensure_name_unique(session, normalized_name, exclude_id=exclude_id)

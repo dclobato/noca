@@ -21,6 +21,8 @@ from shared.db_schema import (
     clarifications,
     contests,
     human_submission_confirmations,
+    judge_case_attempts,
+    judge_dispatches,
     languages,
     problem_categories,
     problem_categories_map,
@@ -77,6 +79,8 @@ GENERAL_CLARIFICATION_ID = "99999999-9999-9999-9999-999999999998"
 CATEGORY_ID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 SOLUTION_TEST_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 SOLUTION_TEST_CASE_ID = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+JUDGMENT_DISPATCH_ID = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+SOLUTION_TEST_DISPATCH_ID = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
 
 
 class _SuccessfulRuntime:
@@ -215,6 +219,36 @@ async def _seed_complete_graph(session: AsyncSession, *, contest_id: str, uberad
             verdict=Verdict.AC,
         )
     )
+    now = datetime.now(UTC)
+    for dispatch_id, owner in (
+        (JUDGMENT_DISPATCH_ID, {"submission_judgment_id": JUDGMENT_ID}),
+        (SOLUTION_TEST_DISPATCH_ID, {"solution_test_run_id": SOLUTION_TEST_ID}),
+    ):
+        await session.execute(
+            insert(judge_dispatches).values(
+                id=dispatch_id,
+                judge_mode="standard",
+                attempt_token=f"worker:{dispatch_id}",
+                queued_at=now,
+                queued_at_source="created",
+                dispatched_at=now,
+                cases_started_at=now,
+                finished_at=now,
+                state="completed",
+                end_reason="verdict",
+                **owner,
+            )
+        )
+        await session.execute(
+            insert(judge_case_attempts).values(
+                dispatch_id=dispatch_id,
+                test_case_ordinal=1,
+                attempt_number=1,
+                started_at=now,
+                finished_at=now,
+                duration_ms=10,
+            )
+        )
     await session.execute(
         insert(tasks).values(
             id=TASK_ID,
@@ -285,6 +319,8 @@ async def test_removal_deletes_complete_graph_and_keeps_global_data(
     for seeded_table, seeded_id in (
         (solution_test_runs, SOLUTION_TEST_ID),
         (solution_test_case_results, SOLUTION_TEST_CASE_ID),
+        (judge_dispatches, JUDGMENT_DISPATCH_ID),
+        (judge_dispatches, SOLUTION_TEST_DISPATCH_ID),
     ):
         assert (
             await session.execute(select(func.count()).select_from(seeded_table).where(seeded_table.c.id == seeded_id))
@@ -356,6 +392,11 @@ async def test_removal_deletes_complete_graph_and_keeps_global_data(
             )
         )
         assert (await session.execute(select(func.count()).select_from(table).where(condition))).scalar_one() == 0
+
+    # The interactive diagnostics history leaves with its judgments and solution tests.
+    for diagnostics_table in (judge_dispatches, judge_case_attempts):
+        remaining = await session.execute(select(func.count()).select_from(diagnostics_table))
+        assert remaining.scalar_one() == 0
 
     # Per-team announcement read markers leave with the contest they belong to.
     remaining_reads = await session.execute(select(func.count()).select_from(clarification_reads))

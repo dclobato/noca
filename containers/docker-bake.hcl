@@ -63,6 +63,8 @@ group "release" {
     "judge-gcc-cpp23-run",
     "judge-go-compile",
     "judge-go-run",
+    "judge-harbour-compile",
+    "judge-harbour-run",
     "judge-haskell-compile",
     "judge-haskell-run",
     "judge-java-compile",
@@ -1093,6 +1095,40 @@ target "judge-php-run" {
         "${ALT_REPO}${ALT_NAME_SEPARATOR}judge-php:run",
         "${ALT_REPO}${ALT_NAME_SEPARATOR}judge-php:run-${VERSION}",
       ] : ["${ALT_REPO}${ALT_NAME_SEPARATOR}judge-php:run"]
+    ) : [],
+  )
+}
+
+target "judge-harbour-compile" {
+  inherits = ["_native-compile-consumer"]
+  context = "containers/languages/harbour/compile"
+  tags = concat(
+    VERSION != "" ? [
+      "${REPO}${NAME_SEPARATOR}judge-harbour:compile",
+      "${REPO}${NAME_SEPARATOR}judge-harbour:compile-${VERSION}",
+    ] : ["${REPO}${NAME_SEPARATOR}judge-harbour:compile"],
+    ALT_REPO != "" ? (
+      VERSION != "" ? [
+        "${ALT_REPO}${ALT_NAME_SEPARATOR}judge-harbour:compile",
+        "${ALT_REPO}${ALT_NAME_SEPARATOR}judge-harbour:compile-${VERSION}",
+      ] : ["${ALT_REPO}${ALT_NAME_SEPARATOR}judge-harbour:compile"]
+    ) : [],
+  )
+}
+
+target "judge-harbour-run" {
+  inherits = ["_run-consumer"]
+  context = "containers/languages/harbour/run"
+  tags = concat(
+    VERSION != "" ? [
+      "${REPO}${NAME_SEPARATOR}judge-harbour:run",
+      "${REPO}${NAME_SEPARATOR}judge-harbour:run-${VERSION}",
+    ] : ["${REPO}${NAME_SEPARATOR}judge-harbour:run"],
+    ALT_REPO != "" ? (
+      VERSION != "" ? [
+        "${ALT_REPO}${ALT_NAME_SEPARATOR}judge-harbour:run",
+        "${ALT_REPO}${ALT_NAME_SEPARATOR}judge-harbour:run-${VERSION}",
+      ] : ["${ALT_REPO}${ALT_NAME_SEPARATOR}judge-harbour:run"]
     ) : [],
   )
 }

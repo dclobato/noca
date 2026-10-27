@@ -1,5 +1,5 @@
 // NOCA -- Next Online Contest Administrator
-// Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+// Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -167,7 +167,7 @@
             const maxHeight = parseInt(activeInput.dataset.cropMaxHeight || "900", 10);
             const outputName = activeInput.dataset.cropOutputName || "foto_cropada";
             const autoSubmit = activeInput.dataset.cropAutoSubmit === "true";
-            const mimeType = _fileTypes[modalId] || "image/jpeg";
+            const mimeType = _fileTypes[modalId] || "image/png";
             const quality =
                 mimeType === "image/jpeg" || mimeType === "image/webp" ? 0.85 : undefined;
 

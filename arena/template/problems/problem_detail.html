@@ -22,16 +22,6 @@
                 <a href="{{ back_url }}"
                    class="btn btn-outline-secondary btn-sm"
                    aria-label="Back to problems">{{ render_icon(icon="arrow_back") }}</a>
-                {# Rating sparkline — same structure as problem_form.html #}
-                <div class="arena-rating-sparkline arena-rating-sparkline--half">
-                    <span class="arena-rating-sparkline-label">
-                        {{ render_icon(icon="show_chart") }}
-                        Difficulty
-                    </span>
-                    {% with chart_id="problem-rating-chart", data_url=rating_history_url %}
-                        {% include "_partials/problem_rating_chart.html" %}
-                    {% endwith %}
-                </div>
                 {# Difficulty — evidence-gated headline value #}
                 <div class="arena-problem-header-stat ms-auto">
                     {{ render_icon(icon="speed") }}<span class="small">
@@ -158,149 +148,38 @@
         </span>
     </div>
 {% endif %}
-{% if problem_set_assignments %}
-    {# ── Teacher problem-set assignment ──────────────────────────────── #}
-    <section class="arena-card accordion mb-3"
-             aria-labelledby="problem-set-assignment-title"
-             data-problem-set-assignment>
-        <div class="accordion-item border-0 bg-transparent">
-            <h2 class="accordion-header" id="problem-set-assignment-title">
-                <button class="accordion-button collapsed bg-transparent p-0 shadow-none"
-                        type="button"
-                        data-bs-toggle="collapse"
-                        data-bs-target="#problem-set-assignment-body"
-                        aria-expanded="false"
-                        aria-controls="problem-set-assignment-body">
-                    <span class="d-flex align-items-center gap-2">
-                        {{ render_icon(icon="playlist_add") }}
-                        <span class="arena-card-title">Problem set assignment</span>
-                    </span>
-                </button>
-            </h2>
-            <div id="problem-set-assignment-body"
-                 class="accordion-collapse collapse"
-                 aria-labelledby="problem-set-assignment-title">
-                <div class="accordion-body px-0 pb-0">
-                    <div class="row g-4">
-                        <div class="col-12 col-lg-6">
-                            <h3 class="h6">Current assignments</h3>
-                            {% if problem_set_assignments.existing %}
-                                <div class="d-flex flex-column gap-3">
-                                    {% for group in problem_set_assignments.existing %}
-                                        <div>
-                                            <p class="fw-semibold mb-1">{{ group.class_name }}</p>
-                                            <p class="small text-muted mb-2">{{ group.starts_on }} – {{ group.finishes_on }}</p>
-                                            <ul class="list-group list-group-flush">
-                                                {% for assigned_set in group.problem_sets %}
-                                                    <li class="list-group-item px-0 py-1 d-flex flex-wrap justify-content-between gap-2">
-                                                        <a href="{{ request.url_for('arena_class_problem_set_manage', class_id=group.class_id, set_id=assigned_set.set_id) }}">{{ assigned_set.name }}</a>
-                                                        <span class="small text-muted">
-                                                            {% if assigned_set.deadline %}
-                                                                Due
-                                                                {{ arena_format_datetime(assigned_set.deadline, current_user) }}
-                                                            {% else %}
-                                                                Open deadline
-                                                            {% endif %}
-                                                        </span>
-                                                    </li>
-                                                {% endfor %}
-                                            </ul>
-                                        </div>
-                                    {% endfor %}
-                                </div>
-                            {% else %}
-                                <p class="text-muted small mb-0">This problem is not assigned to any of your ongoing classes.</p>
-                            {% endif %}
-                        </div>
-                        <div class="col-12 col-lg-6">
-                            <h3 class="h6">Add to another problem set</h3>
-                            {% if problem_set_assignments.eligible %}
-                                <form method="post"
-                                      action="{{ request.url_for('arena_problem_problem_set_add', arena_number=problem.arena_number) }}"
-                                      data-problem-set-assignment-form>
-                                    <input type="hidden" name="back_page" value="{{ back_page }}">
-                                    <input type="hidden" name="back_search" value="{{ back_search }}">
-                                    <input type="hidden" name="back_sort_by" value="{{ back_sort_by }}">
-                                    {% for category_slug in back_category_slugs %}
-                                        <input type="hidden" name="back_category_slugs" value="{{ category_slug }}">
-                                    {% endfor %}
-                                    <input type="hidden"
-                                           name="back_collection_slug"
-                                           value="{{ back_collection_slug }}">
-                                    <div class="mb-3">
-                                        <label class="form-label" for="assignment-class-select">Class</label>
-                                        <select class="form-select form-select-sm"
-                                                id="assignment-class-select"
-                                                data-assignment-class-select>
-                                            <option value="">Select a class</option>
-                                            {% for group in problem_set_assignments.eligible %}
-                                                <option value="{{ group.class_id }}">{{ group.class_name }}</option>
-                                            {% endfor %}
-                                        </select>
-                                    </div>
-                                    <div class="mb-3">
-                                        <label class="form-label" for="assignment-problem-set-select">Problem set</label>
-                                        <select class="form-select form-select-sm"
-                                                id="assignment-problem-set-select"
-                                                name="problem_set_id"
-                                                required
-                                                disabled
-                                                data-assignment-problem-set-select>
-                                            <option value="">Select a class first</option>
-                                        </select>
-                                    </div>
-                                    <button class="btn btn-primary btn-sm d-inline-flex align-items-center gap-1"
-                                            type="submit"
-                                            disabled
-                                            data-assignment-submit>
-                                        {{ render_icon(icon="add") }}
-                                        Add to problem set
-                                    </button>
-                                </form>
-                                <script type="application/json" id="problem-set-assignment-options">{{ problem_set_assignment_options | tojson }}</script>
-                            {% else %}
-                                <p class="text-muted small mb-0">No other open problem set is available in your ongoing classes.</p>
-                            {% endif %}
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </section>
-{% endif %}
+{% include "problems/_problem_set_assignment.html" %}
 {# ── Main resizable two-column layout ──────────────────────────────── #}
 <div class="arena-problem-workspace flex-grow-1" data-problem-workspace>
     {# ── Left: problem statement ──────────────────────────────────── #}
     <div id="problem-statement-panel" class="arena-problem-workspace-panel">
         <div class="arena-card h-100">
             {# Previous / Next problem navigation #}
-            <div class="d-flex justify-content-between align-items-center mb-3">
+            <div class="arena-problem-nav mb-3">
                 {% if prev_problem_url %}
                     <a href="{{ prev_problem_url }}"
-                       class="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1">
+                       class="arena-problem-nav-prev btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1">
                         {{ render_icon(icon="arrow_back") }}
                         #{{ prev_problem_number }}
                     </a>
-                {% else %}
-                    <span></span>
                 {% endif %}
                 {% if editorial_url %}
                     <a href="{{ editorial_url }}"
                        target="_blank"
                        rel="noopener"
-                       class="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1">
+                       class="arena-problem-nav-center btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1">
                         {{ render_icon(icon="menu_book") }}
                         Editorial
                     </a>
                 {% elif editorial_pending_ac %}
-                    <span class="text-muted small d-inline-flex align-items-center gap-1">
+                    <span class="arena-problem-nav-center text-muted small d-inline-flex align-items-center gap-1">
                         {{ render_icon(icon="lock") }}
                         Editorial available after AC
                     </span>
                 {% endif %}
                 {% if next_problem_url %}
                     <a href="{{ next_problem_url }}"
-                       class="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1">
+                       class="arena-problem-nav-next btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1">
                         #{{ next_problem_number }}
                         {{ render_icon(icon="arrow_forward") }}
                     </a>
@@ -358,7 +237,8 @@
             {% if problem.collection %}
                 <p class="text-muted small mb-2">
                     {{ render_icon(icon="collections_bookmark") }}
-                    Collection: {{ problem.collection.name }}
+                    Collection:
+                    <a href="{{ request.url_for('arena_collection_problem_list', slug=problem.collection.slug) }}">{{ problem.collection.name }}</a>
                 </p>
             {% endif %}
             {% if problem.categories %}
@@ -450,33 +330,31 @@
                 Download problem package
             </a>
             {# Previous / Next problem navigation #}
-            <div class="d-flex justify-content-between align-items-center mt-4 pt-3 border-top">
+            <div class="arena-problem-nav mt-4 pt-3 border-top">
                 {% if prev_problem_url %}
                     <a href="{{ prev_problem_url }}"
-                       class="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1">
+                       class="arena-problem-nav-prev btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1">
                         {{ render_icon(icon="arrow_back") }}
                         #{{ prev_problem_number }}
                     </a>
-                {% else %}
-                    <span></span>
                 {% endif %}
                 {% if editorial_url %}
                     <a href="{{ editorial_url }}"
                        target="_blank"
                        rel="noopener"
-                       class="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1">
+                       class="arena-problem-nav-center btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1">
                         {{ render_icon(icon="menu_book") }}
                         Editorial
                     </a>
                 {% elif editorial_pending_ac %}
-                    <span class="text-muted small d-inline-flex align-items-center gap-1">
+                    <span class="arena-problem-nav-center text-muted small d-inline-flex align-items-center gap-1">
                         {{ render_icon(icon="lock") }}
                         Editorial available after AC
                     </span>
                 {% endif %}
                 {% if next_problem_url %}
                     <a href="{{ next_problem_url }}"
-                       class="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1">
+                       class="arena-problem-nav-next btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1">
                         #{{ next_problem_number }}
                         {{ render_icon(icon="arrow_forward") }}
                     </a>
@@ -582,8 +460,8 @@
                             {% endif %}
                         </p>
                     {% endif %}
-                    {# Language selector and submit — inline #}
-                    <div class="d-flex align-items-center gap-2">
+                    {# Language selector, file upload and submit — inline #}
+                    <div class="d-flex flex-wrap align-items-center gap-2">
                         <select class="form-select form-select-sm arena-select-fit"
                                 id="language-select"
                                 name="language_id"
@@ -592,6 +470,7 @@
                                 <option value="{{ lang.id }}"
                                         data-ace-mode="{{ lang.ace_mode }}"
                                         data-stub="{{ lang.stub | e }}"
+                                        data-source-filename="{{ lang.source_filename }}"
                                         data-set-allowed="{{ '1' if lang.set_allowed else '0' }}"
                                         {% if prefill_language_id %}{% if prefill_language_id == lang.id %}selected{% endif %}
                                         {% elif current_user.preferred_language_id == lang.id %}
@@ -599,6 +478,17 @@
                                         {% endif %}>{{ lang.name }}</option>
                             {% endfor %}
                         </select>
+                        {# Read into the editor in the browser: it has no name and is never submitted. #}
+                        <input type="file"
+                               id="code-file-input"
+                               class="visually-hidden"
+                               aria-describedby="code-file-message">
+                        <label for="code-file-input"
+                               class="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1 mb-0 text-nowrap"
+                               title="Load a source file into the editor">
+                            {{ render_icon(icon="upload_file") }}
+                            Upload file
+                        </label>
                         <button type="button"
                                 id="submit-btn"
                                 class="btn btn-primary btn-sm ms-auto d-inline-flex align-items-center gap-1"
@@ -607,6 +497,10 @@
                             Submit
                         </button>
                     </div>
+                    <p id="code-file-message"
+                       class="text-danger small mb-0"
+                       role="alert"
+                       hidden></p>
                     <p id="language-policy-message"
                        class="text-danger small mb-0"
                        role="alert"
@@ -741,6 +635,47 @@
             </div>
         </div>
     </div>
+    {# ── Uploaded-file replacement confirmation modal ─────────────────────── #}
+    <div class="modal fade"
+         id="code-file-confirm-modal"
+         tabindex="-1"
+         aria-labelledby="code-file-confirm-modal-label"
+         aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="code-file-confirm-modal-label">
+                        {{ render_icon(icon="upload_file") }}
+                        Load File
+                    </h5>
+                    <button type="button"
+                            class="btn-close"
+                            data-bs-dismiss="modal"
+                            aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="mb-2">
+                        Load <span id="code-file-confirm-name" class="fw-semibold font-monospace"></span> into the editor?
+                    </p>
+                    <p class="text-danger small mb-0">
+                        {{ render_icon(icon="warning") }}
+                        Your current code will be replaced by the file's contents.
+                    </p>
+                </div>
+                <div class="modal-footer">
+                    <button type="button"
+                            class="btn btn-outline-secondary btn-sm"
+                            data-bs-dismiss="modal">Cancel</button>
+                    <button type="button"
+                            id="code-file-confirm-btn"
+                            class="btn btn-primary btn-sm d-inline-flex align-items-center gap-1">
+                        {{ render_icon(icon="check") }}
+                        Replace
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
 {% endif %}
 {% if current_user and current_user.id == problem.owner_id and current_user.role != 'ARENA_ADMIN' and not current_user.can_edit %}
     {# ── Problem removal request modal ────────────────────────────────────── #}
@@ -787,9 +722,6 @@
 {% endif %}
 {% endblock %}
 {% block extra_script %}
-    <script src="{{ request.url_for('static_vendor', path='echarts.min.js') }}"></script>
-    <script src="{{ request.url_for('static_shared_js', path='noca-echarts-theme.js') }}?v={{ app_version }}"></script>
-    <script src="{{ request.url_for('arena_static_js', path='arena-rating-history-chart.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('static_vendor', path='marked.min.js') }}"
             defer></script>
     <script src="{{ request.url_for('static_vendor', path='purify.min.js') }}"
@@ -804,6 +736,8 @@
             defer></script>
     {% if current_user %}
         <script src="{{ request.url_for('static_vendor', path='ace/ace.js') }}" defer></script>
+        <script src="{{ request.url_for('arena_static_js', path='problem-code-upload.js') }}?v={{ app_version }}"
+                defer></script>
         <script src="{{ request.url_for('arena_static_js', path='problem-code-editor.js') }}?v={{ app_version }}"
                 defer></script>
         <script src="{{ request.url_for('arena_static_js', path='problem-submit-modal.js') }}?v={{ app_version }}"

@@ -29,11 +29,12 @@ from starlette.responses import Response
 
 import arena.models.arena_problems  # noqa: F401
 import arena.models.arena_users  # noqa: F401
+from arena.config import settings as arena_settings
 from arena.middleware.auth_middleware import ArenaAuthMiddleware
 from arena.models.arena_problems import ArenaProblem, ArenaProblemCustomValidator
 from arena.models.arena_users import ArenaUser
 from arena.routes.admin_problem_validator import router as arena_admin_problem_validator_router
-from arena.services import admin_problem_interaction_service, admin_problem_service
+from arena.services import admin_problem_interaction_service, admin_problem_service, admin_problem_tc_service
 from arena.services.token_service import ArenaTokenAction
 from shared.db_schema.arena import arena_problems
 from shared.enumerations import (
@@ -130,6 +131,8 @@ def _token(app: FastAPI, user: ArenaUser) -> str:
 async def _interactive_problem_with_interaction(
     session: AsyncSession,
     owner: ArenaUser,
+    *,
+    validator_type: ProblemValidatorType = ProblemValidatorType.STANDARD,
 ) -> ArenaProblem:
     """Create an interactive problem carrying one sample interaction."""
     language = Language(
@@ -168,7 +171,7 @@ async def _interactive_problem_with_interaction(
         notes=None,
         license=None,
         category_ids=[],
-        validator_type=ProblemValidatorType.STANDARD,
+        validator_type=validator_type,
     )
     session.add(
         ArenaProblemCustomValidator(
@@ -366,3 +369,33 @@ async def test_removing_a_validator_invalidates_the_public_export(session: Async
     public_after, artifact_after = await _generations(session, problem.id)
     assert public_after == public_before + 1
     assert artifact_after == artifact_before
+
+
+@pytest.mark.asyncio
+async def test_removing_the_validator_disables_an_enabled_interactive_problem(session: AsyncSession) -> None:
+    """An interactive problem cannot judge without its validator, so removing it disables the problem."""
+    app = _build_app(session)
+    judge = await _judge(session)
+    problem = await _interactive_problem_with_interaction(
+        session, judge, validator_type=ProblemValidatorType.INTERACTIVE
+    )
+    problem.enabled = True
+    _case, write_files = await admin_problem_tc_service.create_testcase(
+        session,
+        problem,
+        input_content="secret",
+        output_content="",
+        is_sample=False,
+        testcase_dir=arena_settings.PROBLEM_TESTCASE_DIR,
+    )
+    await session.commit()
+    write_files()
+    problem_id = problem.id
+
+    response = await _post_remove(app, judge, problem_id, {"keep_interactions": "true"})
+
+    assert response.status_code == 303
+    session.expire_all()
+    reloaded = await session.get(ArenaProblem, problem_id)
+    assert reloaded is not None
+    assert reloaded.enabled is False

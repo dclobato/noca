@@ -47,6 +47,16 @@ class _RecordingDb:
     async def insert_solution_test_case_result(self, **kwargs: Any) -> None:
         self.case_results.append(kwargs)
 
+    async def open_judge_dispatch(self, **kwargs: Any) -> str:
+        self.calls.append(("history_open", kwargs))
+        return "dispatch-1"
+
+    async def mark_dispatch_cases_started(self, dispatch_id: str) -> None:
+        self.calls.append(("history_cases_started", {"dispatch_id": dispatch_id}))
+
+    async def record_standard_case_attempt(self, attempt: Any, **kwargs: Any) -> None:
+        self.calls.append(("history_case", {"attempt": attempt, **kwargs}))
+
     async def get_problem_limits(self, problem_id: str, language_id: str) -> Any:
         from autojudge.types import ProblemLimits
 
@@ -295,7 +305,15 @@ async def test_completed_run_touches_only_solution_test_accessors(monkeypatch: p
 
     await process_solution_test_job(_run(), db, _Pool(), {}, None, None, "worker-1", "worker-test:attempt-1")  # type: ignore[arg-type]
 
-    assert {call[0] for call in db.calls} <= {"dispatched", "running", "done", "failed"}
+    assert {call[0] for call in db.calls} <= {
+        "dispatched",
+        "running",
+        "done",
+        "failed",
+        "history_open",
+        "history_cases_started",
+        "history_case",
+    }
     assert db.outcome[0] == "done"
 
 
@@ -553,3 +571,23 @@ async def test_validator_that_fails_to_compile_fails_the_run(monkeypatch: pytest
     assert kind == "failed"
     assert "Custom validator compilation failed" in payload["error_message"]
     assert payload.get("verdict") is None
+
+
+async def test_an_ordinary_run_records_its_history_for_every_case(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Solution tests run every case, so every case carries a history row (#347)."""
+    _patch_common(monkeypatch)
+    _patch_cases(monkeypatch, [Verdict.AC, Verdict.WA, Verdict.AC])
+    db = _RecordingDb()
+
+    await process_solution_test_job(_run(), db, _Pool(), {}, None, None, "worker-1", "worker-test:attempt-1")  # type: ignore[arg-type]
+
+    [opened] = [call[1] for call in db.calls if call[0] == "history_open"]
+    assert (opened["attempt_target"], opened["owner_id"]) == ("solution_test", "run-1")
+    assert [call[0] for call in db.calls].index("history_open") == 1  # right after the claim
+    attempts = [result["case_attempt"] for result in db.case_results]
+    assert [(attempt.ordinal, attempt.result.verdict) for attempt in attempts] == [
+        (1, Verdict.AC),
+        (2, Verdict.WA),
+        (3, Verdict.AC),
+    ]
+    assert {attempt.dispatch_id for attempt in attempts} == {"dispatch-1"}

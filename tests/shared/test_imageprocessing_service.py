@@ -1,15 +1,15 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""Tests for content-based image type enforcement."""
+"""Tests for content-based image types and alpha-preserving upload processing."""
 
 from __future__ import annotations
 
 import io
-from base64 import b64encode
+from base64 import b64decode, b64encode
 
 import pytest
 from fastapi import UploadFile
@@ -119,3 +119,31 @@ def test_rejects_signature_and_decoded_format_disagreement(
 
     with pytest.raises(ImageProcessingError, match="does not match decoded format PNG"):
         service.process_base64(encoded)
+
+
+@pytest.mark.parametrize("image_format,mode", [("PNG", "RGBA"), ("PNG", "LA"), ("PNG", "P"), ("WEBP", "RGBA")])
+@pytest.mark.parametrize("ingestion", ["upload", "base64"])
+async def test_ingestion_and_thumbnails_preserve_alpha(image_format: str, mode: str, ingestion: str) -> None:
+    """All shared upload paths retain alpha, including palette and grayscale PNGs."""
+    source = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
+    for x in range(40, 89):
+        for y in range(40, 89):
+            source.putpixel((x, y), (255, 0, 0, 255))
+    source = source.convert(mode)
+    buffer = io.BytesIO()
+    source.save(buffer, format=image_format)
+    service = ImageProcessingService()
+    if ingestion == "upload":
+        result = await service.process_upload_image(
+            _upload(buffer.getvalue()), avatar_size=32, crop_aspect_ratio=True, aspect_width=1, aspect_height=1
+        )
+    else:
+        encoded = b64encode(buffer.getvalue()).decode("ascii")
+        result = service.process_base64("data:image/jpeg;base64," + encoded, avatar_size=32)
+    for encoded in (result.imagem_base64, result.avatar_base64):
+        with Image.open(io.BytesIO(b64decode(encoded))) as stored:
+            assert stored.format == image_format
+            alpha = stored.convert("RGBA").getchannel("A")
+            assert alpha.getextrema() == (0, 255)
+            assert alpha.getpixel((0, 0)) == 0
+            assert alpha.getpixel((stored.width // 2, stored.height // 2)) == 255

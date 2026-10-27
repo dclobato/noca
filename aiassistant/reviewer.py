@@ -139,6 +139,7 @@ _EXTENSION_FALLBACK: dict[str, str] = {
     # ".scala" needs no entry — OpenAI accepts it natively (see the supported set above).
     ".ml": ".txt",
     ".php": ".txt",
+    ".prg": ".txt",
 }
 
 

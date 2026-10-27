@@ -13,11 +13,11 @@ Provides:
 - process_submission_job()  — full compile → run → publish pipeline for one submission
 """
 
-import json
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 
 import docker
@@ -30,12 +30,13 @@ from autojudge.db import DatabaseAccess
 from autojudge.languages import LanguageConfig
 from autojudge.metrics import SUBMISSION_DURATION_SECONDS, TEST_CASES_RUN_TOTAL, VERDICTS_TOTAL
 from autojudge.pool import PoolExhaustedError, PoolManager, PoolShutdownError
-from autojudge.queue_ops import publish_verdict
+from autojudge.queue_ops import publish_verdict, refresh_job_progress
 from autojudge.runner import run_test_case
-from autojudge.runtime_utils import is_recoverable_isolate_runtime_error
+from autojudge.standard_case_attempts import CaseContainer, run_standard_case
 from autojudge.types import (
     ProblemLimits,
     QueuedSubmission,
+    QueueEntry,
     RepetitionCaseResult,
     SubmissionSource,
     case_budget_ms,
@@ -192,6 +193,7 @@ async def _run_repeated_test_case(
     stderr_excerpt = b""
     exit_code: int | None = None
     exit_signal: int | None = None
+    runs = 0
 
     for _ in range(max(1, limits.repetitions)):
         if remaining_budget_ms < 1:
@@ -205,6 +207,7 @@ async def _run_repeated_test_case(
                 exit_signal=exit_signal,
                 stdout_excerpt=stdout_excerpt,
                 stderr_excerpt=stderr_excerpt,
+                runs=runs,
             )
 
         run_limit_ms = remaining_budget_ms
@@ -227,6 +230,7 @@ async def _run_repeated_test_case(
             docker_client=docker_client,
             executor=executor,
         )
+        runs += 1
         exit_code = run_result.exit_code
         exit_signal = run_result.exit_signal
         stdout_excerpt = run_result.stdout_excerpt or stdout_excerpt
@@ -260,6 +264,7 @@ async def _run_repeated_test_case(
                 exit_signal=exit_signal,
                 stdout_excerpt=stdout_excerpt,
                 stderr_excerpt=stderr_excerpt,
+                runs=runs,
             )
 
     return RepetitionCaseResult(
@@ -272,6 +277,7 @@ async def _run_repeated_test_case(
         exit_signal=exit_signal,
         stdout_excerpt=stdout_excerpt,
         stderr_excerpt=stderr_excerpt,
+        runs=runs,
     )
 
 
@@ -285,6 +291,7 @@ async def process_submission_job(
     executor: ThreadPoolExecutor,
     worker_id: str,
     attempt_token: str,
+    queue_entry: QueueEntry | None = None,
 ) -> None:
     """
     Execute the full compile → run → publish pipeline for one submission.
@@ -300,13 +307,13 @@ async def process_submission_job(
         worker_id: Stable worker identity string.
         attempt_token: Attempt-scoped claim; every write below is fenced on it,
             so an attempt whose judgment was taken over writes nothing.
+        queue_entry: How the job reached the queue, recorded in the
+            diagnostics history; ``None`` means since its creation.
 
     Raises:
-        JudgmentOwnershipLost: If another attempt claims the judgment mid-run.
+        JudgmentOwnershipLost: If another attempt claims the judgment mid-run,
+            including when renewing its queue ownership between cases.
     """
-    from autojudge.runner import IsolateError  # avoid circular at module level
-
-    container_id: str | None = None
     judgment_id = submission.judgment_id
     submission_id = submission.submission_id
 
@@ -316,6 +323,13 @@ async def process_submission_job(
         attempt_token,
         contest_start_time=submission.contest_start_time,
     )
+    dispatch_id = await db.open_judge_dispatch(
+        domain="contest",
+        owner_id=judgment_id,
+        attempt_token=attempt_token,
+        queue_entry=queue_entry or QueueEntry(),
+    )
+    progress = partial(refresh_job_progress, valkey, job_id=judgment_id, lock_token=attempt_token)
 
     try:
         language = get_language(language_registry, submission.language_id)
@@ -430,6 +444,8 @@ async def process_submission_job(
         user_language_id=submission.language_id,
         per_language_limits=per_language_limits,
         attempt_token=attempt_token,
+        on_progress=progress,
+        dispatch_id=dispatch_id,
     )
     if interactive_result is not None:
         verdict = interactive_result.classification.verdict
@@ -499,8 +515,9 @@ async def process_submission_job(
         )
         return
 
+    case_container = CaseContainer(pool_manager, submission.language_id)
     try:
-        container_id = await pool_manager.acquire(submission.language_id)
+        case_container.container_id = await pool_manager.acquire(submission.language_id)
     except (PoolExhaustedError, PoolShutdownError) as exc:
         await db.set_judgment_failed(
             judgment_id,
@@ -513,11 +530,14 @@ async def process_submission_job(
     try:
         case_results: list[CaseResult] = []
         start_judge = time.monotonic()
+        await db.mark_dispatch_cases_started(dispatch_id)
 
         for ordinal, (input_data, expected_output) in enumerate(test_cases, start=1):
-            try:
-                repeated_result = await _run_repeated_test_case(
-                    container_id=container_id,
+            outcome = await run_standard_case(
+                ordinal=ordinal,
+                container=case_container,
+                run_repetitions=partial(
+                    _run_repeated_test_case,
                     language=language,
                     limits=limits,
                     artifact_data=compile_result.artifact_data or b"",
@@ -525,44 +545,21 @@ async def process_submission_job(
                     expected_output=expected_output,
                     docker_client=docker_client,
                     executor=executor,
-                )
-            except IsolateError as exc:
-                if not is_recoverable_isolate_runtime_error(exc):
-                    raise
-
-                logger.warning(
-                    "Recoverable isolate runtime failure while judging submission; "
-                    "recycling container and retrying current test case once."
-                )
-                logger.warning(
-                    json.dumps(
-                        {
-                            "submission_id": submission_id,
-                            "judgment_id": judgment_id,
-                            "problem_id": submission.problem_id,
-                            "language_id": submission.language_id,
-                            "container_id": container_id[:12] if container_id else None,
-                            "test_case_ordinal": ordinal,
-                            "error": str(exc),
-                        },
-                        indent=2,
-                    )
-                )
-                bad_container_id = container_id
-                container_id = None
-                with suppress(Exception):
-                    await pool_manager.release(bad_container_id)
-                container_id = await pool_manager.acquire(submission.language_id)
-                repeated_result = await _run_repeated_test_case(
-                    container_id=container_id,
-                    language=language,
-                    limits=limits,
-                    artifact_data=compile_result.artifact_data or b"",
-                    input_data=input_data,
-                    expected_output=expected_output,
-                    docker_client=docker_client,
-                    executor=executor,
-                )
+                ),
+                dispatch_id=dispatch_id,
+                record_attempt=partial(
+                    db.record_standard_case_attempt, domain="contest", owner_id=judgment_id, attempt_token=attempt_token
+                ),
+                on_progress=progress,
+                log_label="judging submission",
+                log_context={
+                    "submission_id": submission_id,
+                    "judgment_id": judgment_id,
+                    "problem_id": submission.problem_id,
+                    "language_id": submission.language_id,
+                },
+            )
+            repeated_result = outcome.result
 
             TEST_CASES_RUN_TOTAL.labels(language_id=submission.language_id).inc()
             await db.insert_test_result(
@@ -576,6 +573,7 @@ async def process_submission_job(
                 stdout_excerpt=repeated_result.stdout_excerpt,
                 stderr_excerpt=repeated_result.stderr_excerpt,
                 attempt_token=attempt_token,
+                case_attempt=outcome.attempt,
             )
             case_results.append(
                 CaseResult(
@@ -636,6 +634,6 @@ async def process_submission_job(
         )
         return
     finally:
-        if container_id is not None:
+        if case_container.container_id is not None:
             with suppress(Exception):
-                await pool_manager.release(container_id)
+                await pool_manager.release(case_container.container_id)

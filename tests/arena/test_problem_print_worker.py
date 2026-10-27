@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,7 @@ from shared.enumerations import ArenaRole
 from shared.services import render_pdf
 from shared.services.render_queue import RenderAttempt, dequeue_render, marker_key
 from shared.services.render_spool import RenderSpool
+from shared.services.valkey_service import WorkerClass, publish_worker_presence
 from tests.arena.test_arena_problem_detail_routes import (
     _build_problem_detail_app,
     _create_enabled_problem,
@@ -61,6 +63,13 @@ async def test_print_request_receives_real_worker_pdf_and_reuses_it(
     monkeypatch.setattr(settings, "SPOOL_DIR", tmp_path)
     runtime = _runtime(valkey_client)
     app.state.valkey_runtime = runtime
+    await publish_worker_presence(
+        runtime,
+        worker_class=WorkerClass.RENDERER,
+        worker_id="renderer-test",
+        started_at=datetime.now(UTC),
+        ttl_seconds=300,
+    )
     spool = RenderSpool(tmp_path)
     printer = PdfPrinter(sandbox=False, timeout_seconds=30, max_pages=5)
     try:
@@ -125,6 +134,13 @@ async def test_unfinished_job_returns_retry_response_without_shortening_queue_de
     monkeypatch.setattr(render_pdf, "_MAX_WAIT_SECONDS", 0.2)
     runtime = _runtime(valkey_client)
     app.state.valkey_runtime = runtime
+    await publish_worker_presence(
+        runtime,
+        worker_class=WorkerClass.RENDERER,
+        worker_id="renderer-test",
+        started_at=datetime.now(UTC),
+        ttl_seconds=300,
+    )
     spool = RenderSpool(tmp_path)
     async with AsyncClient(
         transport=ASGITransport(app=app),

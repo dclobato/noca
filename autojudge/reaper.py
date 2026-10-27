@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -17,8 +17,11 @@ contestant sees a spinner that never resolves.
 Solution
 --------
 The reaper runs as a coroutine alongside the worker slots. Every
-`reaper_interval_s` seconds it looks for jobs that have been in-flight
-longer than `reaper_stale_threshold_minutes` and requeues them. Profiling jobs
+`reaper_interval_s` seconds it looks for jobs whose inflight timestamp is older
+than `reaper_stale_threshold_minutes` and requeues them. Submissions and
+solution tests renew that timestamp and their owned lock before each case
+attempt, in both judge modes (interactive ones also after it). Profiling and
+validator-candidate jobs retain their dispatch timestamp. Profiling jobs
 use `profiling_reaper_stale_threshold_minutes` instead: they run the reference
 implementation once per repetition per test case, so they stay legitimately in
 flight far longer than any submission.
@@ -26,7 +29,7 @@ flight far longer than any submission.
 Data structures
 ---------------
   judge:queue:inflight       LIST   — judgment IDs currently being judged
-  judge:queue:inflight:times ZSET   — score=epoch_s, member=judgment_id
+  judge:queue:inflight:times ZSET   — score=dispatch/progress epoch_s, member=judgment_id
   judge:job:<id>             HASH   — lightweight retry metadata
   judge:queue:pending        LIST   — requeue destination for stale jobs
                                       (never priority, to avoid starving live submissions)

@@ -276,3 +276,31 @@
     color: var(--arena-on-surface);
     border: 1px solid var(--arena-outline-variant);
 }
+
+/* ============================================================
+   Previous / next problem navigation
+   ------------------------------------------------------------
+   Three fixed columns, so each control keeps its place whether or not
+   its neighbours render: the previous arrow on the left, the editorial
+   link in the middle, the next arrow on the right. A flex row needed an
+   empty placeholder in place of a missing previous arrow to hold that.
+   ============================================================ */
+.arena-problem-nav {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+}
+
+.arena-problem-nav-prev {
+    grid-column: 1;
+    justify-self: start;
+}
+
+.arena-problem-nav-center {
+    grid-column: 2;
+}
+
+.arena-problem-nav-next {
+    grid-column: 3;
+    justify-self: end;
+}

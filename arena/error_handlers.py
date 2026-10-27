@@ -36,6 +36,7 @@ from shared.error_handlers import (
     register_backend_error_handlers,
     request_accepts_html,
 )
+from shared.pdf_errors import PdfUnavailableError, create_pdf_exception_handler
 from shared.services.multipart_file_size import MultipartFileTooLargeError
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,7 @@ unexpected_exception_handler = _backend_handlers.unexpected
 def register_error_handlers(app: FastAPI) -> None:
     """Register all Arena HTTP and backend exception handlers."""
     register_backend_error_handlers(app, _backend_handlers)
+    app.add_exception_handler(PdfUnavailableError, create_pdf_exception_handler(_backend_config))
     app.add_exception_handler(ForceLogoutException, force_logout_handler)
     app.add_exception_handler(StarletteHTTPException, arena_starlette_404_handler)
     app.add_exception_handler(HTTPException, arena_http_exception_handler)

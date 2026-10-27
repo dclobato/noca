@@ -18,6 +18,9 @@
    Chief overrides have no such guard, so CJ stays. #}
 {% set shows_confirmations = not contest.autojudge_only %}
 {% from "_macros.html" import render_icon, sort_link %}
+{% from "_partials/judge_requeue_macros.html" import reaper_requeue_cell, reaper_requeue_footer, reaper_requeue_header %}
+{# Reaper requeue counts (#348): the routes fill this only for judges and above. #}
+{% set reaper_requeue_map = reaper_requeue_map | default({}) %}
 {% set runs_base_url = request.url_for('contest_runs', slug=contest.login_slug).include_query_params(
     filter_problem_id=filter_problem_id,
     filter_autojudge=filter_autojudge,
@@ -125,6 +128,7 @@
                                         Verdict
                                     {% endif %}
                                 </th>
+                                {% if is_judge_or_above %}<th class="text-center noca-col-7">{{ reaper_requeue_header() }}</th>{% endif %}
                                 {% if current_user.role == RoleEnum.TEAM.value %}<th class="text-center noca-col-4">Source</th>{% endif %}
                             </tr>
                         </thead>
@@ -310,6 +314,11 @@
                                             {% endif %}
                                         </div>
                                     </td>
+                                    {% if is_judge_or_above %}
+                                        <td class="text-center">
+                                            {{ reaper_requeue_cell(reaper_requeue_map.get(newest_judgment.id) if newest_judgment else none) }}
+                                        </td>
+                                    {% endif %}
                                     {% if current_user.role == RoleEnum.TEAM.value %}
                                         <td class="text-center">
                                             <a href="{{ request.url_for('submission_source_download', slug=contest.login_slug, submission_id=s.id) }}"
@@ -325,6 +334,7 @@
                 </div>
             </div>
         </div>
+        {% if is_judge_or_above %}{{ reaper_requeue_footer() }}{% endif %}
     {% else %}
         <div class="text-center text-muted py-5">
             {{ render_icon(icon="code", classes=["display-6", "d-block", "mb-2"]) }}

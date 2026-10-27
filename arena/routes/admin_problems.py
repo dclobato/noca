@@ -67,7 +67,7 @@ from arena.services.statement_language_service import (
 from shared.enumerations import ArenaEditorialReleasePolicy, StatementLanguage
 from shared.services.admin_audit import record_admin_action
 from shared.services.file_quarantine import FileQuarantineFinalizationError
-from shared.services.problem_definition_view import MOVED_TO_JUDGMENT
+from shared.services.problem_definition_view import MOVED_TO_JUDGMENT, judge_type_filter_options, safe_validator_type
 from shared.services.problem_export_cache import SAMPLE_CASES_SUFFIX, discard_cached_export, export_cache_dir
 from shared.services.rejudge_cooldown import acquire_rejudge_cooldown, release_rejudge_cooldown
 from shared.services.valkey_service.queue_ops import enqueue_arena_submission_job
@@ -101,6 +101,7 @@ async def admin_problem_list(
     status: str = "",
     enabled: str = "",
     editorial: str = "",
+    judge_type: str = "",
     current_user: ArenaUser = Depends(require_arena_problem_editor),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -112,6 +113,7 @@ async def admin_problem_list(
     # `enabled` stays accepted so bookmarked ?enabled=1|0 admin URLs keep filtering.
     effective_status = parse_status_filter(status or enabled)
     effective_editorial = parse_editorial_filter(editorial)
+    effective_judge_type = safe_validator_type(judge_type)
 
     # Unknown slug means "no such scope"; the admin list simply shows nothing
     # filtered rather than 404ing, because it is reached from a filter form.
@@ -126,6 +128,7 @@ async def admin_problem_list(
         collection_id=scoped_collection.id if scoped_collection else None,
         owner_id=owner_id if (is_adm and owner_id) else None,
         language=effective_language,
+        validator_type=effective_judge_type,
         status=effective_status,
         editorial=effective_editorial or None,
         sort_by=effective_sort,
@@ -150,6 +153,8 @@ async def admin_problem_list(
                 "selected_category_slugs": set(category_slugs or []),
                 "language": effective_language.value if effective_language else "",
                 "statement_languages": list(StatementLanguage),
+                "judge_type": effective_judge_type.value if effective_judge_type else "",
+                "judge_type_options": judge_type_filter_options(),
                 "selected_status": effective_status,
                 "selected_editorial": effective_editorial,
                 "editorial_release_policies": list(ArenaEditorialReleasePolicy),
@@ -181,6 +186,7 @@ async def admin_problem_new(
     language: str = "",
     status: str = "",
     editorial: str = "",
+    judge_type: str = "",
     next: str = Query(""),
     tab: str = Query(""),
     current_user: ArenaUser = Depends(require_arena_problem_editor),
@@ -206,6 +212,7 @@ async def admin_problem_new(
         language=language,
         status=status,
         editorial=editorial,
+        judge_type=judge_type,
         next_path=safe_next,
     )
     strategy = resolve_choice_or_redirect(request, flash, validator_type, return_query)
@@ -223,6 +230,7 @@ async def admin_problem_new(
         language=language,
         status=status,
         editorial=editorial,
+        judge_type=judge_type,
     )
     return render_problem_form(
         request,
@@ -259,6 +267,7 @@ async def admin_problem_new(
             language=language,
             status=status,
             editorial=editorial,
+            judge_type=judge_type,
         ),
         current_user=current_user,
         next_url=safe_next,
@@ -285,6 +294,7 @@ async def admin_problem_edit(
     language: str = "",
     status: str = "",
     editorial: str = "",
+    judge_type: str = "",
     next: str = Query(""),
     tab: str = Query(""),
     current_user: ArenaUser = Depends(require_arena_problem_editor),
@@ -322,6 +332,8 @@ async def admin_problem_edit(
         language=language,
         status=status,
         editorial=editorial,
+        judge_type=judge_type,
+        anchor=problem.id,
     )
     return render_problem_form(
         request,
@@ -363,6 +375,7 @@ async def admin_problem_edit(
             language=language,
             status=status,
             editorial=editorial,
+            judge_type=judge_type,
         ),
         problem_owner=problem_owner,
         deletion_blockers=deletion_blockers,
@@ -386,6 +399,7 @@ async def admin_problem_toggle_enabled(
     language: str = Query(""),
     status: str = Query(""),
     editorial: str = Query(""),
+    judge_type: str = Query(""),
     current_user: ArenaUser = Depends(require_arena_problem_editor),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -415,6 +429,7 @@ async def admin_problem_toggle_enabled(
             language=language,
             status=status,
             editorial=editorial,
+            judge_type=judge_type,
             anchor=problem.id,
         ),
         status_code=303,
@@ -428,6 +443,7 @@ async def admin_problem_set_enabled(
     flash: FlashDep,
     save_action: str = Form(""),
     next_url: str = Form(""),
+    done_url: str = Form(""),
     current_user: ArenaUser = Depends(require_arena_problem_editor),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -444,6 +460,8 @@ async def admin_problem_set_enabled(
         flash: Flash-message sink.
         save_action: The target state, ``enable`` or ``disable``.
         next_url: Same-origin path to return to; falls back to the problem list.
+        done_url: Same-origin path a successful change leaves for instead of
+            ``next_url``; a refused change still returns to ``next_url``.
         current_user: The acting problem editor.
         session: Open Arena session.
 
@@ -470,7 +488,7 @@ async def admin_problem_set_enabled(
     await session.commit()
     state = "enabled" if enable else "disabled"
     flash(f"Problem #{problem.arena_number} {state}.", FlashCategory.SUCCESS)
-    return RedirectResponse(url=back_url, status_code=303)
+    return RedirectResponse(url=safe_next_path(done_url) or back_url, status_code=303)
 
 
 @router.post("/problems/{problem_id}/delete", name="arena_admin_problem_delete")
@@ -489,6 +507,7 @@ async def admin_problem_delete(
     language: str = Form(""),
     status: str = Form(""),
     editorial: str = Form(""),
+    judge_type: str = Form(""),
     current_user: ArenaUser = Depends(require_arena_problem_editor),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -571,6 +590,7 @@ async def admin_problem_delete(
             language=language,
             status=status,
             editorial=editorial,
+            judge_type=judge_type,
         ),
         status_code=303,
     )

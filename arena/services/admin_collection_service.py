@@ -12,8 +12,8 @@ nullable ``arena_problems.collection_id`` column rather than a junction table.
 
 Slug normalization and the field-level rules come from
 :mod:`arena.services.taxonomy_validation`, shared with categories so the two
-taxonomies cannot drift apart on stop words or slug shape. A collection has
-no badge color: it is a name and a slug.
+taxonomies cannot drift apart on stop words or slug shape. Reference metadata
+and uploaded logos describe each collection without changing its membership.
 """
 
 from __future__ import annotations
@@ -25,8 +25,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_problems import ArenaCollection, ArenaProblem
 from arena.services.pagination_service import Pagination, PaginationParams
+from arena.services.reference_url_validation import validate_reference_url
 from arena.services.taxonomy_validation import validate_required_text, validate_slug
+from shared.problem_statement_markdown import validate_editorial_content
 
+DESCRIPTION_LENGTH_ERROR = "Description is required and must be at most 20,000 characters."
 DEFAULT_SORT = "name_asc"
 VALID_SORTS = frozenset({"name_asc", "name_desc", "problems_asc", "problems_desc"})
 
@@ -37,6 +40,8 @@ class CollectionFormData:
 
     name: str
     slug: str
+    description: str
+    url: str | None
 
 
 @dataclass(frozen=True)
@@ -45,6 +50,15 @@ class CollectionListItem:
 
     collection: ArenaCollection
     problem_count: int
+
+
+class CollectionValidationError(ValueError):
+    """A validation error tied to one collection form field."""
+
+    def __init__(self, field: str, message: str) -> None:
+        """Record the invalid field and the actionable validation message."""
+        super().__init__(message)
+        self.field = field
 
 
 async def _ensure_name_unique(session: AsyncSession, name: str, *, exclude_id: str | None = None) -> None:
@@ -70,6 +84,8 @@ async def validate_collection_data(
     *,
     name: str,
     slug: str,
+    description: str,
+    url: str | None = None,
     exclude_id: str | None = None,
 ) -> CollectionFormData:
     """Validate and normalize collection form input.
@@ -78,6 +94,8 @@ async def validate_collection_data(
         session: Active async database session.
         name: Raw collection name.
         slug: Raw collection slug.
+        description: Required Markdown reference description.
+        url: Optional HTTP(S) reference URL.
         exclude_id: Existing collection ID to ignore during uniqueness checks.
 
     Returns:
@@ -86,12 +104,27 @@ async def validate_collection_data(
     Raises:
         ValueError: If any field is invalid or not unique.
     """
-    normalized_name = validate_required_text(name, "Name")
-    normalized_slug = validate_slug(slug)
-
-    await _ensure_name_unique(session, normalized_name, exclude_id=exclude_id)
-    await _ensure_slug_unique(session, normalized_slug, exclude_id=exclude_id)
-    return CollectionFormData(name=normalized_name, slug=normalized_slug)
+    try:
+        normalized_name = validate_required_text(name, "Name")
+        await _ensure_name_unique(session, normalized_name, exclude_id=exclude_id)
+    except ValueError as exc:
+        raise CollectionValidationError("name", str(exc)) from exc
+    try:
+        normalized_slug = validate_slug(slug)
+        await _ensure_slug_unique(session, normalized_slug, exclude_id=exclude_id)
+    except ValueError as exc:
+        raise CollectionValidationError("slug", str(exc)) from exc
+    description = description.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not description or len(description) > 20_000:
+        raise CollectionValidationError("description", DESCRIPTION_LENGTH_ERROR)
+    errors = validate_editorial_content(description)
+    if errors:
+        raise CollectionValidationError("description", errors[0])
+    try:
+        normalized_url = validate_reference_url(url)
+    except ValueError as exc:
+        raise CollectionValidationError("url", str(exc)) from exc
+    return CollectionFormData(name=normalized_name, slug=normalized_slug, description=description, url=normalized_url)
 
 
 async def list_collections(session: AsyncSession) -> list[ArenaCollection]:
@@ -193,10 +226,12 @@ async def create_collection(
     *,
     name: str,
     slug: str,
+    description: str,
+    url: str | None = None,
 ) -> ArenaCollection:
     """Create and flush an Arena collection after validation."""
-    data = await validate_collection_data(session, name=name, slug=slug)
-    collection = ArenaCollection(name=data.name, slug=data.slug)
+    data = await validate_collection_data(session, name=name, slug=slug, description=description, url=url)
+    collection = ArenaCollection(name=data.name, slug=data.slug, description=data.description, url=data.url)
     session.add(collection)
     await session.flush()
     return collection
@@ -208,11 +243,17 @@ async def update_collection(
     *,
     name: str,
     slug: str,
+    description: str,
+    url: str | None = None,
 ) -> ArenaCollection:
     """Update and flush an Arena collection after validation."""
-    data = await validate_collection_data(session, name=name, slug=slug, exclude_id=collection.id)
+    data = await validate_collection_data(
+        session, name=name, slug=slug, description=description, url=url, exclude_id=collection.id
+    )
     collection.name = data.name
     collection.slug = data.slug
+    collection.description = data.description
+    collection.url = data.url
     await session.flush()
     return collection
 

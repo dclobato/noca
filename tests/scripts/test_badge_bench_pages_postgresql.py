@@ -109,13 +109,18 @@ async def test_every_page_is_explained_in_order_and_nothing_is_left(bench: Bench
     assert [page["index"] for page in pages] == list(range(len(pages)))
     assert sum(page["users"] for page in pages) == users
     assert all(a["last_user"] < b["first_user"] for a, b in zip(pages, pages[1:], strict=False))
-    # Every page has a prepared verdict and a separate literal diagnostic.
-    assert all(page["prepared"]["scans"] and page["literal"]["regime"] == "literal" for page in pages)
-    assert all(page["prepared"]["regime"] in ("custom", "generic") for page in pages)
+    # Every page was captured completely, as one light unit at the default interval size.
+    assert result["meta"]["read_range_rows"] == 20_000 and result["meta"]["read_ranges"] == 0
+    assert result["units"] == {"light": len(pages)} and result["pages_refused"] == []
+    _assert_captured(pages)
+    units = [unit for page in pages for unit in page["units"]]
+    # Every unit has a prepared verdict and a separate literal diagnostic.
+    assert all(unit["prepared"]["scans"] and unit["literal"]["regime"] == "literal" for unit in units)
+    assert all(unit["prepared"]["regime"] in ("custom", "generic") for unit in units)
     # The full pages reuse one prepared statement past its first five custom executions.
-    executions = Counter(page["prepared"]["statement"] for page in pages)
+    executions = Counter(unit["prepared"]["statement"] for unit in units)
     assert max(executions.values()) > 5
-    assert max(page["prepared"]["execution"] for page in pages) == max(executions.values())
+    assert max(unit["prepared"]["execution"] for unit in units) == max(executions.values())
     assert Path(result["meta"]["origin"]).is_relative_to(tree.path)
     assert result["tree"]["sha"] == tree.sha
     assert result["diagnostic"]
@@ -127,6 +132,39 @@ async def test_every_page_is_explained_in_order_and_nothing_is_left(bench: Bench
         await admin.close()
     assert f"noca_bench_{rid}_pages" not in names  # the clone is gone
     assert await _state_digest(bench, seed) == before  # and the seed is untouched
+
+
+def _assert_captured(pages: list[dict[str, Any]]) -> None:
+    """Every page captured all its units, and its units partition its rows."""
+    for page in pages:
+        capture = page["capture"]
+        assert capture["status"] == "complete", capture
+        assert capture["units_expected"] == capture["units_captured"] == len(page["units"]) > 0
+        assert [unit["ordinal"] for unit in page["units"]] == list(range(len(page["units"])))
+        for table in ("arena_submissions", "arena_submission_judgments"):
+            assert sum(unit["unit_rows"][table] for unit in page["units"]) == page["page_rows"][table]
+        assert page["records"] == page["page_rows"]["arena_submissions"]
+
+
+async def test_heavy_users_are_explained_unit_by_unit(bench: Bench, seed: str) -> None:  # noqa: F811
+    """With small intervals and metadata batches, every interval of every heavy user is captured and explained."""
+    rid = f"p{os.getpid()}_units"
+    tree = resolve_tree(None, None, bench.out_dir / "worktrees")
+    overrides = (BATCH_7, "arena_badge_read_ranges.READ_RANGE_ROWS=20", "arena_badge_read_ranges.RANGE_BATCH=2")
+    result = await explain_pages(bench, seed_db=seed, tree=tree, label=rid, limits=LIMITS, overrides=overrides)
+    assert result["outcome"] == "ok" and result["complete"], result.get("error")
+    meta = result["meta"]
+    assert (meta["read_range_rows"], meta["range_batch"]) == (20, 2) and meta["read_ranges"] > 0
+    assert meta["range_staging_seconds_diagnostic"] is not None
+    pages = result["pages"]
+    _assert_captured(pages)
+    assert result["units"]["heavy"] > result["units"].get("light", 0) > 0
+    assert result["metadata_batches"] > len(pages), "pages with more starts than one batch fetch several"
+    assert len(result["statements"]) == 2, "the light and the interval reads are prepared separately"
+    heavy = [unit for page in pages for unit in page["units"] if unit["kind"] == "heavy"]
+    assert all(unit["users"] == 1 for unit in heavy)
+    assert any(unit["lo"] is None for unit in heavy) and any(unit["hi"] is None for unit in heavy)
+    assert sum(page["capture"]["metadata_batches"] for page in pages) == result["metadata_batches"]
 
 
 async def test_a_failed_child_never_reports_an_earlier_runs_pages(

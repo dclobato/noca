@@ -22,8 +22,10 @@ from autojudge.db._base import (
     AttemptClaim,
     _utcnow,
 )
+from autojudge.db._judge_diagnostics import standard_case_attempt_insert
 from autojudge.operational import JudgeConfigurationError, OperationalFailureReason
 from autojudge.runtime_utils import decode_for_text_column
+from autojudge.standard_case_attempts import StandardCaseAttempt
 from autojudge.types import (
     ArenaQueuedTestCase,
     ArenaSubmissionRecoveryIdentity,
@@ -490,12 +492,14 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
         stdout_excerpt: bytes,
         stderr_excerpt: bytes,
         attempt_token: str | None = None,
+        case_attempt: StandardCaseAttempt | None = None,
     ) -> None:
         """Persist the first non-AC Arena test result for the owning attempt.
 
         Written only while this attempt still holds the judgment's claim, and
         tolerant of the attempt replaying its own write. See
-        ``_insert_result_row_once``.
+        ``_insert_result_row_once``. ``case_attempt``, the case's diagnostics
+        row, is written in the same transaction.
 
         Raises:
             JudgmentOwnershipLost: If another attempt has claimed the judgment.
@@ -523,6 +527,8 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
             volatile_columns=RESULT_VOLATILE_COLUMNS,
             claim=self._arena_claim(judgment_id, attempt_token),
         )
+        if case_attempt is not None:
+            await self._conn.execute(standard_case_attempt_insert(case_attempt))
         await self._conn.commit()
 
     @staticmethod

@@ -98,7 +98,7 @@ async def test_badge_loop_awards_on_startup(engine, session: AsyncSession) -> No
     stop = asyncio.Event()
     task = asyncio.create_task(
         run_badge_assignment_loop(
-            session_factory=factory,
+            engine=engine,
             interval_seconds=3600,  # would block without run_immediately
             stop_event=stop,
             logger=logging.getLogger("test-badge"),
@@ -196,7 +196,7 @@ async def test_badge_loop_startup_cycle_revokes_a_badge_nothing_earns(engine, se
     stop = asyncio.Event()
     task = asyncio.create_task(
         run_badge_assignment_loop(
-            session_factory=factory,
+            engine=engine,
             interval_seconds=3600,
             stop_event=stop,
             logger=logging.getLogger("test-badge"),

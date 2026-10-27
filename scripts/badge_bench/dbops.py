@@ -61,9 +61,19 @@ async def clone_database(conn: Any, gate: BenchGate, source: str, destination: s
 
 
 async def drop_database(conn: Any, gate: BenchGate, name: str) -> None:
-    """Drop a marked benchmark database, terminating its leftover sessions."""
+    """Drop a marked benchmark database, terminating its leftover sessions.
+
+    A plain ``DROP DATABASE`` runs first: PostgreSQL itself stops autovacuum
+    workers on the database and waits for them. ``WITH (FORCE)`` is kept for
+    leftover client sessions only, because on PostgreSQL 18 it must also signal
+    any autovacuum worker, which a role without ``pg_signal_autovacuum_worker``
+    may not do -- a freshly loaded clone often has one running.
+    """
     await gate.check(conn, name, exists=True)
-    await conn.execute(f'DROP DATABASE "{name}" WITH (FORCE)')
+    try:
+        await conn.execute(f'DROP DATABASE "{name}"')
+    except asyncpg.exceptions.ObjectInUseError:
+        await conn.execute(f'DROP DATABASE "{name}" WITH (FORCE)')
 
 
 async def list_databases(conn: Any, gate: BenchGate) -> tuple[list[str], list[str]]:

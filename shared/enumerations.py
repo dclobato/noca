@@ -191,6 +191,51 @@ class CustomValidatorCrashReason(StrEnum):
     WATCHDOG = "WATCHDOG"
 
 
+class DispatchState(StrEnum):
+    """Lifecycle of one recorded dispatch of a judgment or solution test."""
+
+    ACTIVE = "active"
+    COMPLETED = "completed"
+    INTERRUPTED = "interrupted"
+    ABANDONED = "abandoned"
+
+
+class DispatchEndReason(StrEnum):
+    """Why a recorded dispatch stopped.
+
+    ``JUDGE_FAILED`` means the pipeline itself persisted a ``FAILED`` status (no
+    verdict) and returned; ``ERROR`` means an exception ended the job.
+    """
+
+    VERDICT = "verdict"
+    VALIDATOR_FAILURE = "validator_failure"
+    JUDGE_FAILED = "judge_failed"
+    OWNERSHIP_LOST = "ownership_lost"
+    ERROR = "error"
+    SUPERSEDED = "superseded"
+
+
+class JudgeMode(StrEnum):
+    """Which judging pipeline a recorded dispatch ran."""
+
+    INTERACTIVE = "interactive"
+    STANDARD = "standard"
+
+
+class CaseFailureReason(StrEnum):
+    """Why a standard-judge case attempt ended without a verdict."""
+
+    ISOLATE_RUNTIME = "isolate_runtime"  # recoverable sandbox failure; the case was retried once
+    INTERNAL_ERROR = "internal_error"  # any other failure; it ended the dispatch
+
+
+class QueueEntrySource(StrEnum):
+    """Which event put a dispatch's job in the queue."""
+
+    CREATED = "created"
+    REAPER_REQUEUE = "reaper_requeue"
+
+
 class StatementLanguage(StrEnum):
     """Natural language a problem statement is written in (ISO 639-1)."""
 

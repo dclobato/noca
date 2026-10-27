@@ -13,17 +13,28 @@ connection comes only from the ``NOCA_DB_*`` variables the orchestrator set to t
 cloned benchmark database. Nothing else of the application is imported -- no
 configuration module, Valkey or mailer.
 
-The pass is exactly what the rating loop runs: ``compute_badge_awards(session,
-full_reconcile=True, now=...)`` followed by ``session.commit()``. Metrics stream to
-a JSON-lines side file: one line per finished top-level stage and per failed
-statement, flushed immediately, then a final ``result`` (or ``error``) line, so an
-interrupted pass still leaves evidence behind.
+Two modes run the full pass two ways (#323):
+
+* ``single`` (the default, and the #321/#322 cost reference): the caller-commits
+  path, ``compute_badge_awards(session, full_reconcile=True, now=...)`` followed by
+  ``session.commit()``, one transaction;
+* ``owned``: what the rating worker runs, ``run_badge_cycle(engine, FORCE_FULL,
+  now=...)``, which commits the pass page by page on its own connection. Each of
+  its physical transactions is recorded (:mod:`badge_bench.transactions`), and
+  ``pass_total`` is their sum; ``write_counts`` are what it committed. See
+  :mod:`badge_bench.modes`.
+
+Metrics stream to a JSON-lines side file: one line per finished top-level stage,
+per failed statement and, in ``owned`` mode, per transaction, flushed
+immediately, then a final ``result`` (or ``error``) line, so an interrupted pass
+still leaves evidence behind.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib
 import json
 import os
 import re
@@ -34,10 +45,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TextIO
 
+from . import steps
 from .metrics import SqlStats, StageTimer, install, read_rss_kb, select_targets
+from .modes import pending_after, run_owned, run_single
+from .steps import CYCLE
+from .transactions import TransactionLog
 
 _PREFIXES = ("shared.services.arena_badge", "shared.services.arena_notification_service")
 _ROOT = "shared.services.arena_badges"
+_ROOTS = {"single": _ROOT, "owned": CYCLE}  # the module whose calls ``minimal`` times
 
 
 class SideFile:
@@ -61,6 +77,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--side-file", required=True, type=Path)
     parser.add_argument("--expect-tree", required=True, type=Path, help="tree that must provide `shared`")
     parser.add_argument("--instrument", choices=("full", "minimal"), default="full")
+    parser.add_argument("--mode", choices=tuple(_ROOTS), default="single", help="single transaction, or owned cycle")
     parser.add_argument("--capture-sql", type=Path, default=None, help="write the slowest statements here")
     parser.add_argument(
         "--override",
@@ -133,22 +150,64 @@ def _verify_tree(expected: Path) -> str:
     return str(origin)
 
 
+async def _read_ranges() -> dict[str, Any] | None:
+    """Return the tree's bounded-read interval size and how many interval starts this data stages.
+
+    Counted after the timed pass, on its own engine, so neither its time nor its
+    statement reaches the pass's measurements; the pass reads no submission it
+    writes, so the count is the one the pass staged. Its own duration is
+    reported as ``count_seconds``, a reporting overhead outside every pass,
+    page and staging time. It still runs inside the child's timeout, so a pass
+    near the limit can finish and its result be lost to this query. ``None`` for
+    a tree without bounded reads.
+    """
+    try:
+        module = importlib.import_module("shared.services.arena_badge_read_ranges")
+    except ModuleNotFoundError:
+        return None
+    from sqlalchemy import func, select
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    started = time.perf_counter()
+    engine = create_async_engine(_database_url())
+    try:
+        async with engine.connect() as conn:
+            count = await conn.scalar(select(func.count()).select_from(module.read_ranges_select().subquery()))
+    finally:
+        await engine.dispose()
+    seconds = round(time.perf_counter() - started, 3)
+    return {
+        "read_range_rows": module.READ_RANGE_ROWS,
+        "range_batch": module.RANGE_BATCH,
+        "ranges": count,
+        "count_seconds": seconds,
+    }
+
+
 async def _run(args: argparse.Namespace, side: SideFile) -> dict[str, Any]:
     rss_start = read_rss_kb()
     from sqlalchemy import text
-    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+    from sqlalchemy.ext.asyncio import create_async_engine
 
     origin = _verify_tree(args.expect_tree)
     overrides = apply_overrides(args.override)
     badges = sys.modules[_ROOT]
+    if args.mode == "owned":
+        try:
+            importlib.import_module(CYCLE)
+        except ModuleNotFoundError:
+            raise RuntimeError(f"the tree under test has no owned badge cycle ({CYCLE})") from None
     rss_imported = read_rss_kb()
 
     timer = StageTimer()
     timer.on_top_level = lambda path, info: side.write("stage", {"path": path, **info})
-    targets = select_targets(_PREFIXES, _ROOT, minimal=args.instrument == "minimal")
+    targets = select_targets(_PREFIXES, _ROOTS[args.mode], minimal=args.instrument == "minimal")
     rebinds = install(timer, targets)
     stats = SqlStats(timer=timer, capture=args.capture_sql is not None)
     stats.on_failure = lambda failure: side.write("sql_error", failure)
+    log = TransactionLog(stats, on_record=lambda record: side.write("transaction", record))
+    if args.mode == "owned":
+        steps.install(log)  # after the timer, so its wrappers enclose the timer's
     engine = create_async_engine(_database_url(), pool_pre_ping=True)
     side.write(
         "meta",
@@ -157,6 +216,7 @@ async def _run(args: argparse.Namespace, side: SideFile) -> dict[str, Any]:
             "wrapped": len(targets),
             "rebinds": rebinds,
             "instrument": args.instrument,
+            "mode": args.mode,
             "overrides": overrides,
         },
     )
@@ -170,31 +230,38 @@ async def _run(args: argparse.Namespace, side: SideFile) -> dict[str, Any]:
             raise RuntimeError(f"connected to {server!r}, expected {os.environ['NOCA_DB_NAME']!r}")
         # Listen only after the warm-up, so dialect initialization is not counted.
         stats.attach(engine.sync_engine)
+        if args.mode == "owned":
+            log.attach(engine.sync_engine)
         rss_before = read_rss_kb()
         now = datetime.fromisoformat(args.now)
-        pass_started = time.perf_counter()
-        async with AsyncSession(engine, expire_on_commit=False) as session:
-            inserted = await badges.compute_badge_awards(session, full_reconcile=True, now=now)
-            commit_started = time.perf_counter()
-            await session.commit()
-            committed = time.perf_counter()
+        if args.mode == "owned":
+            measured = await run_owned(engine, log, now)
+            stats.detach(engine.sync_engine)  # the check below is not part of the pass
+            log.detach()
+            pending = await pending_after(engine)
+            if pending is not None:
+                raise RuntimeError(f"the owned cycle completed but left pass {pending} pending")
+        else:
+            measured = await run_single(engine, badges, now, stats)
     finally:
         await engine.dispose()
     if args.capture_sql is not None:
         args.capture_sql.write_text(json.dumps(stats.captures(), default=str), encoding="utf-8")
+    read_ranges = await _read_ranges()
     counts = timer.results.get("apply_badge_awards", {})
-    first_statement = stats.first_statement_at or pass_started
+    # The writer's returned totals: every attempt, rolled back or not. A single pass is
+    # one transaction, so they are its committed counts; an owned pass commits per page
+    # and reports its committed counts itself.
+    attempted = {name: counts.get(name) for name in ("inserted", "reanchored", "revoked")}
+    seconds = measured.pop("seconds")
     return {
+        "mode": args.mode,
         "overrides": overrides,
-        "inserted": inserted,
-        "write_counts": {name: counts.get(name) for name in ("inserted", "reanchored", "revoked")},
-        "seconds": {
-            "connect": round(connect_seconds, 4),
-            "pass_total": round(committed - pass_started, 4),
-            "compute": round(commit_started - pass_started, 4),
-            "commit": round(committed - commit_started, 4),
-            "transaction": round(committed - first_statement, 4),
-        },
+        "read_ranges": read_ranges,
+        "write_counts": attempted,
+        **measured,
+        "attempted_write_counts": attempted,
+        "seconds": {"connect": round(connect_seconds, 4), **seconds},
         "rss_kb": {
             "start": rss_start,
             "after_import": rss_imported,

@@ -233,6 +233,33 @@ async def test_a_create_never_reads_validator_fields(session: AsyncSession) -> N
     assert response.headers["location"].endswith(f"/admin/problems/{problem.id}/judgment/test-cases")
 
 
+@pytest.mark.asyncio
+async def test_a_create_carries_the_list_state_to_the_judgment_page(session: AsyncSession) -> None:
+    """The create form posts to a bare URL, so list state must be rebuilt from the body."""
+    client, _ = await _editor_client(session, "chooser13@test.example")
+    async with client:
+        response = await client.post(
+            "/admin/problems/new/standard",
+            data=_create_form(
+                title="Standard Keeps State",
+                return_page="3",
+                return_per_page="50",
+                return_sort_by="title_asc",
+                return_search="graph",
+                return_category_slugs="dp",
+            ),
+        )
+
+    assert response.status_code == 303
+    problem = (
+        await session.execute(select(ArenaProblem).where(ArenaProblem.title == "Standard Keeps State"))
+    ).scalar_one()
+    location = response.headers["location"]
+    assert f"/admin/problems/{problem.id}/judgment/test-cases?" in location
+    for fragment in ("page=3", "per_page=50", "search=graph", "sort_by=title_asc", "category_slugs=dp"):
+        assert fragment in location
+
+
 # ── The tabbed editor ────────────────────────────────────────────────────────
 
 

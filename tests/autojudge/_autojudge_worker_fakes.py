@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -152,8 +152,17 @@ class _FakeValkey:
     def pipeline(self) -> _FakePipeline:
         return _FakePipeline(self)
 
-    async def eval(self, script: str, numkeys: int, *keys_and_args: Any) -> str:
-        """Execute the claimed-job cleanup script used by dispatch tests."""
+    async def eval(self, script: str, numkeys: int, *keys_and_args: Any) -> str | int:
+        """Execute the claimed-job cleanup and progress-refresh scripts used by dispatch tests.
+
+        The progress refresh only checks that the attempt still owns the lock:
+        these tests drive the pipeline without a dequeue, so there is no inflight
+        entry to check. Its full semantics are tested against a real Valkey in
+        ``test_interactive_progress.py`` and ``test_standard_progress.py``.
+        """
+        if numkeys == 4 and "EXPIRE" in script:
+            lock_key, _inflight_key, _times_key, _job_key, _job_id, lock_token = keys_and_args[:6]
+            return 1 if self.data.get(lock_key) == lock_token else 0
         if numkeys != 4 or "not_owner" not in script:
             raise AssertionError("Fake Valkey received an unsupported Lua script")
         inflight_key, times_key, job_key, lock_key, job_id, lock_token = keys_and_args

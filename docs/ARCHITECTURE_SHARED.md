@@ -533,6 +533,26 @@ from the cause, the animator's requirement that an unknown slug, a disabled
 contest, and the control kill switch stay indistinguishable holds for the neutral
 body exactly as it did for the framework default.
 
+Web and Arena additionally opt renderer-backed PDF downloads into
+`shared.pdf_errors.PdfUnavailableError`. Its configured handler reuses the
+application's backend-error template for browser HTML navigation with a
+PDF-specific heading, safe detail, and retry action. Arena uses its 5xx
+capybara; Web stays text-only. Non-HTML and AJAX callers keep JSON details,
+and all supplied retry headers survive. This specific exception family
+leaves the generic handling above, unrelated service errors, and the other
+HTTP applications unchanged.
+
+Synchronous PDF producers use the shared renderer waiter to check the cache
+before any worker-presence query. Cache misses require at least one renderer
+with a valid live marker before materializing or queuing work. The shared
+`read_worker_availability` reader reuses existing presence keys and preserves
+three states: active, confirmed absent, and unknown after a failed read.
+Absent and unknown presence both refuse generation, with separate safe
+messages; unknown presence is never asserted to mean an absent worker.
+A one-second lookup cap consumes the existing overall request budget.
+Normal render waits still handle workers disappearing after the snapshot.
+This is a request-time check, not a new startup dependency or worker API.
+
 ## Bounded integer parameters
 
 Integer request parameters are bounded through `shared.http_params` (`DbId`,

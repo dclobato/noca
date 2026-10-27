@@ -4,6 +4,63 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [25.0.0] - 2026-10-27
+
+### ⚠ Breaking Changes
+
+- **autojudge,web,arena:** Judge diagnostics history and progress-based reaper recovery
+
+  the autojudge worker refuses to start unless
+  NOCA_JUDGE_REAPER_STALE_THRESHOLD_MINUTES * 60 exceeds
+  NOCA_JUDGE_CUSTOM_VALIDATOR_WATCHDOG_SECONDS + 30 s, and the default reaper
+  threshold rises from 5 to 10 minutes. See MIGRATE_BEFORE_v25.0.0.md.
+
+### Features
+
+- **shared:** Record durable badge pass progress and serialize badge cycles (#323)
+- **arena:** Allow resubmitting from AC submissions
+- **problem-package:** Accept .ans as an output extension
+- **shared:** Share the badge page body and lock its anchors through the commit (#323)
+- **shared:** Run the badge cycle on its own connection, one committed page at a time (#323)
+- **scripts:** Benchmark the owned badge cycle by physical transaction, and document it (#323)
+- **arena:** Filter problem lists by judge type (#337)
+- **arena:** Add collection metadata and scoped navigation (#336)
+- **arena:** Load a source file into the problem code editor
+- **arena:** Show favorite counts on problem lists
+- **languages:** Add Clipper (Harbour) judge language
+- **[BREAKING]** **autojudge,web,arena:** Judge diagnostics history and progress-based reaper recovery
+- **web,arena:** Show reaper requeue counts on the admin submission lists
+
+### Bug Fixes
+
+- **web:** Order upcoming contests by start time
+- **images:** Preserve transparency in image uploads
+- **arena:** Keep problem editor navigation and judgeability consistent
+- **shared:** Expire browser form drafts after 14 days
+- **arena:** Drop the difficulty sparkline from the problem detail header
+- **arena:** Highlight problem row when returning to list
+- **arena:** Keep the collection card link within the link contract
+- **web,arena:** Render PDF failures as HTML error pages (#346)
+- **shared:** Fail fast when PDF renderers are unavailable
+- **arena:** Repair PDF rendering integration tests
+
+### Performance
+
+- **shared:** Read each badge history page in bounded units (#322)
+- **arena:** Reuse cached solver counts in the public catalogue
+- **arena:** Cache favorite counts in the rating cycle (#343)
+
+### Documentation
+
+- Record the owned badge cycle's acceptance results and residual limits (#323)
+- **autojudge:** Document judge diagnostics storage cost
+
+### Build & CI
+
+- Limit pytest xdist workers to half of the cores
+
+
+
 ## [24.2.0] - 2026-10-22
 
 ### Features

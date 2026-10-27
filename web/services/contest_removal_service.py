@@ -14,7 +14,7 @@ from pathlib import Path
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql import Executable
+from sqlalchemy.sql import ColumnElement, Executable
 
 from shared.db_schema import (
     clarification_reads,
@@ -22,6 +22,8 @@ from shared.db_schema import (
     contest_languages,
     contests,
     human_submission_confirmations,
+    judge_case_attempts,
+    judge_dispatches,
     login_history,
     problem_categories_map,
     problem_custom_validators,
@@ -168,6 +170,17 @@ async def _collect_targets(session: AsyncSession, contest_id: str) -> ContestRem
     )
 
 
+async def _delete_judge_diagnostics(session: AsyncSession, owned: ColumnElement[bool]) -> None:
+    """Delete the judge diagnostics history of the given owners.
+
+    The foreign keys cascade, but deleting explicitly keeps removal independent
+    of whether the connection enforces them.
+    """
+    dispatch_ids = select(judge_dispatches.c.id).where(owned)
+    await session.execute(delete(judge_case_attempts).where(judge_case_attempts.c.dispatch_id.in_(dispatch_ids)))
+    await session.execute(delete(judge_dispatches).where(owned))
+
+
 async def _delete_contest_graph(session: AsyncSession, targets: ContestRemovalTargets) -> None:
     """Delete restrictive relationships before deleting the contest roots."""
     batch_ids = targets.batch_ids
@@ -195,6 +208,11 @@ async def _delete_contest_graph(session: AsyncSession, targets: ContestRemovalTa
     ):
         await session.execute(delete(table).where(table.c.judgment_id.in_(judgment_ids)))
     await session.execute(delete(verdict_overrides).where(verdict_overrides.c.submission_id.in_(submission_ids)))
+    await _delete_judge_diagnostics(
+        session,
+        (judge_dispatches.c.submission_judgment_id.in_(judgment_ids))
+        | (judge_dispatches.c.solution_test_run_id.in_(targets.solution_test_run_ids)),
+    )
     await session.execute(delete(submission_judgments).where(submission_judgments.c.id.in_(judgment_ids)))
     await session.execute(delete(submissions).where(submissions.c.id.in_(submission_ids)))
 

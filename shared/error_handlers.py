@@ -12,6 +12,7 @@ import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from html import escape
 from http import HTTPStatus
 from typing import Any, cast
 
@@ -128,7 +129,7 @@ def render_error_response(
         return HTMLResponse(html, status_code=status_code, headers=header_dict)
     except Exception:
         return HTMLResponse(
-            f"<html><body><h1>{status_code}</h1><p>{message}</p></body></html>",
+            f"<html><body><h1>{status_code}</h1><p>{escape(message)}</p></body></html>",
             status_code=status_code,
             headers=header_dict,
         )

@@ -12,29 +12,13 @@
 {% block nav_ranking_affiliations %}active{% endblock %}
 {% block content %}
     <div class="arena-ranking-page">
-        <header class="arena-ranking-header">
-            <div class="d-flex align-items-center gap-3 flex-grow-1 overflow-hidden">
-                {% if affiliation.logo_base64 %}
-                    {% set affiliation_logo_url = request.url_for('arena_affiliation_logo', affiliation_id=affiliation.id) %}
-                    <img src="{{ affiliation_logo_url }}"
-                         width="128"
-                         height="128"
-                         class="rounded object-fit-contain flex-shrink-0"
-                         alt="">
-                {% else %}
-                    <span class="arena-ranking-logo-placeholder" aria-hidden="true">{{ render_icon(icon="corporate_fare") }}</span>
-                {% endif %}
-                <div class="arena-ranking-heading">
-                    <h1 id="affiliation-user-ranking-title" class="text-break">{{ affiliation.name }}</h1>
-                    <p>Members ranked by rating</p>
-                </div>
-            </div>
-            <a href="{{ request.url_for("arena_ranking_affiliations") }}"
-               class="arena-ranking-back-link">
-                {{ render_icon(icon="arrow_back") }}
-                Affiliation Ranking
-            </a>
-        </header>
+        {% with identity_name=affiliation.name, identity_url=None,
+            identity_logo=request.url_for('arena_affiliation_logo', affiliation_id=affiliation.id) if affiliation.logo_base64 else None,
+            identity_icon="corporate_fare", identity_heading_id="affiliation-user-ranking-title",
+            identity_subtitle="Members ranked by rating",
+            identity_back_url=request.url_for('arena_ranking_affiliations'), identity_back_label="Affiliation Ranking" %}
+            {% include "_identity_header.html" %}
+        {% endwith %}
         <section class="arena-card arena-ranking-panel"
                  aria-labelledby="affiliation-user-ranking-title">
             <form method="get"

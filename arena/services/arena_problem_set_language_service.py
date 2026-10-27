@@ -75,6 +75,8 @@ class LanguageOption:
         ace_mode: Ace editor mode for syntax highlighting.
         stub: Default starter code.
         set_allowed: Whether the candidate problem set accepts it (True without a set).
+        source_filename: The file the judge compiles (``main.cpp``), whose extension
+            lets an uploaded source pick its language.
     """
 
     id: str
@@ -82,6 +84,7 @@ class LanguageOption:
     ace_mode: str
     stub: str
     set_allowed: bool
+    source_filename: str = ""
 
 
 @dataclass(frozen=True)
@@ -187,7 +190,9 @@ async def submission_language_choices(
     policy = await load_language_policy(session, problem_set_id) if problem_set_id is not None else None
     rows = (
         await session.execute(
-            select(_languages.c.id, _languages.c.name).where(_languages.c.active.is_(True)).order_by(_languages.c.name)
+            select(_languages.c.id, _languages.c.name, _languages.c.source_filename)
+            .where(_languages.c.active.is_(True))
+            .order_by(_languages.c.name)
         )
     ).all()
     options = [
@@ -197,6 +202,7 @@ async def submission_language_choices(
             ace_mode=ace_mode_for_language_id(row.id),
             stub=default_stub_for_language_id(row.id),
             set_allowed=policy is None or policy.allows(row.id),
+            source_filename=row.source_filename or "",
         )
         for row in rows
     ]

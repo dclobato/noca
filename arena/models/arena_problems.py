@@ -21,7 +21,7 @@ from math import exp
 from typing import TYPE_CHECKING
 
 from sqlalchemy import event
-from sqlalchemy.orm import Mapped, Session, relationship
+from sqlalchemy.orm import Mapped, Session, deferred, relationship
 
 from arena.database import ArenaBase
 from arena.models.mixins import BadgeColorMixin
@@ -223,7 +223,8 @@ class ArenaRatingProblem(ArenaBase):
 
     Tracks attempt/solve counts and provides derived metrics as computed
     properties. The ``rating_confidence`` score uses exponential decay and
-    approaches 100 as ``attempted_users`` grows past ~90.
+    approaches 100 as ``attempted_users`` grows past ~90. ``favorite_users``
+    is the rating cycle's cached favorite count, owner included.
     """
 
     __table__ = arena_problem_ratings_table
@@ -235,6 +236,7 @@ class ArenaRatingProblem(ArenaBase):
     total_tries_before_solve: Mapped[int]
     rating: Mapped[int]
     dta_rating_update: Mapped[datetime | None]
+    favorite_users: Mapped[int]
 
     problem: Mapped[ArenaProblem] = relationship(
         "ArenaProblem",
@@ -294,8 +296,8 @@ class ArenaCollection(ArenaBase):
     key on ``arena_problems`` rather than a junction table. Filtering by
     collection therefore narrows (AND) the category tag set, which ORs.
 
-    Deliberately plain: a collection is a name and a slug. It carries no badge
-    color, so nothing here renders as a colored pill the way a category does.
+    Reference metadata identifies the collection. Logo payloads are deferred
+    with raiseload: ordinary catalogue queries must never load image bytes.
     """
 
     __table__ = arena_collections_table
@@ -303,8 +305,20 @@ class ArenaCollection(ArenaBase):
     id: Mapped[str]
     name: Mapped[str]
     slug: Mapped[str]
+    url: Mapped[str | None]
+    description: Mapped[str]
+    logo_mime: Mapped[str | None]
+    logo_base64: Mapped[str | None] = deferred(arena_collections_table.c.logo_base64, raiseload=True)
+    logo_thumbnail_base64: Mapped[str | None] = deferred(
+        arena_collections_table.c.logo_thumbnail_base64, raiseload=True
+    )
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]
+
+    @property
+    def has_logo(self) -> bool:
+        """Report presence from MIME; the database requires matching payload nullability."""
+        return self.logo_mime is not None
 
     problems: Mapped[list[ArenaProblem]] = relationship(
         "ArenaProblem",

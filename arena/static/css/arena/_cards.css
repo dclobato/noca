@@ -57,6 +57,22 @@
     font-size: 2rem;
 }
 
+/* Clamp the rendered card preview without truncating Markdown or HTML. */
+.arena-collection-description-preview {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    max-height: 4.5em;
+    overflow: hidden;
+    line-height: 1.5;
+}
+
+/* Markdown links stay clickable above the card's stretched navigation link. */
+.arena-collection-description-preview a {
+    position: relative;
+    z-index: 2;
+}
+
 /* Rendered Markdown/LaTeX for sample test-case explanations: keep the block
    compact by trimming the trailing margin marked adds to the last paragraph. */
 .arena-tc-explanation > :last-child {
