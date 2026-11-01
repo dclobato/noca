@@ -6,98 +6,98 @@
   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 #}
 <section class="w-100">
-  {{ plain_heading('insights', 'Highlights') }}
-  <div class="noca-report-highlights">
-    <div class="noca-report-highlight-card">
-      {{ render_icon(icon="groups", classes="noca-report-highlight-icon") }}
-      <div class="noca-report-highlight-body">
-        <span class="noca-report-highlight-value">{{ r.highlights.active_teams.active }}</span>
-        <span class="noca-report-highlight-label">Active Teams</span>
-        <small class="noca-report-highlight-detail">
-          {{ "%.1f"|format(r.highlights.active_teams.pct) }}% of {{ r.highlights.active_teams.enrolled }} enrolled team{{ 's' if r.highlights.active_teams.enrolled != 1 else '' }}
-        </small>
-      </div>
-    </div>
-    <div class="noca-report-highlight-card noca-report-highlight-card--success">
-      {{ render_icon(icon="trending_up", classes="noca-report-highlight-icon") }}
-      <div class="noca-report-highlight-body">
-        <span class="noca-report-highlight-value">
-          {{ r.highlights.most_solved.problems | map(attribute="label") | join(", ") }}
-        </span>
-        <span class="noca-report-highlight-label">
-          Most Solved Problem{{ 's' if r.highlights.most_solved.problems | length > 1 else '' }}
-        </span>
-        <small class="noca-report-highlight-detail">
-          {{ r.highlights.most_solved.solved_teams }} team{{ 's' if r.highlights.most_solved.solved_teams != 1 else '' }} with {{ accept_label }}
-          ({{ "%.1f"|format(r.highlights.most_solved.pct_of_teams) }}% of active teams)
-        </small>
-      </div>
-    </div>
-    {% if r.highlights.least_solved %}
-      <div class="noca-report-highlight-card noca-report-highlight-card--warning">
-        {{ render_icon(icon="trending_down", classes="noca-report-highlight-icon") }}
-        <div class="noca-report-highlight-body">
-          <span class="noca-report-highlight-value">
-            {{ r.highlights.least_solved.problems | map(attribute="label") | join(", ") }}
-          </span>
-          <span class="noca-report-highlight-label">
-            Least Solved Problem{{ 's' if r.highlights.least_solved.problems | length > 1 else '' }}
-          </span>
-          <small class="noca-report-highlight-detail">
-            {{ r.highlights.least_solved.solved_teams }} team{{ 's' if r.highlights.least_solved.solved_teams != 1 else '' }} with {{ accept_label }}
-            ({{ "%.1f"|format(r.highlights.least_solved.pct_of_teams) }}% of active teams)
-          </small>
+    {{ plain_heading('insights', 'Highlights') }}
+    <div class="noca-report-highlights">
+        <div class="noca-report-highlight-card">
+            {{ render_icon(icon="groups", classes="noca-report-highlight-icon") }}
+            <div class="noca-report-highlight-body">
+                <span class="noca-report-highlight-value">{{ r.highlights.active_teams.active }}</span>
+                <span class="noca-report-highlight-label">Active Teams</span>
+                <small class="noca-report-highlight-detail">
+                    {{ "%.1f"|format(r.highlights.active_teams.pct) }}% of {{ r.highlights.active_teams.enrolled }} enrolled team{{ 's' if r.highlights.active_teams.enrolled != 1 else '' }}
+                </small>
+            </div>
         </div>
-      </div>
-    {% endif %}
-    {# Only while something is still unsolved: an empty card
+        <div class="noca-report-highlight-card noca-report-highlight-card--success">
+            {{ render_icon(icon="trending_up", classes="noca-report-highlight-icon") }}
+            <div class="noca-report-highlight-body">
+                <span class="noca-report-highlight-value">
+                    {{ r.highlights.most_solved.problems | map(attribute="label") | join(", ") }}
+                </span>
+                <span class="noca-report-highlight-label">
+                    Most Solved Problem{{ 's' if r.highlights.most_solved.problems | length > 1 else '' }}
+                </span>
+                <small class="noca-report-highlight-detail">
+                    {{ r.highlights.most_solved.solved_teams }} team{{ 's' if r.highlights.most_solved.solved_teams != 1 else '' }} with {{ accept_label }}
+                    ({{ "%.1f"|format(r.highlights.most_solved.pct_of_teams) }}% of active teams)
+                </small>
+            </div>
+        </div>
+        {% if r.highlights.least_solved %}
+            <div class="noca-report-highlight-card noca-report-highlight-card--warning">
+                {{ render_icon(icon="trending_down", classes="noca-report-highlight-icon") }}
+                <div class="noca-report-highlight-body">
+                    <span class="noca-report-highlight-value">
+                        {{ r.highlights.least_solved.problems | map(attribute="label") | join(", ") }}
+                    </span>
+                    <span class="noca-report-highlight-label">
+                        Least Solved Problem{{ 's' if r.highlights.least_solved.problems | length > 1 else '' }}
+                    </span>
+                    <small class="noca-report-highlight-detail">
+                        {{ r.highlights.least_solved.solved_teams }} team{{ 's' if r.highlights.least_solved.solved_teams != 1 else '' }} with {{ accept_label }}
+                        ({{ "%.1f"|format(r.highlights.least_solved.pct_of_teams) }}% of active teams)
+                    </small>
+                </div>
+            </div>
+        {% endif %}
+        {# Only while something is still unsolved: an empty card
            saying "none" would take a slot from a figure that has
            something to report. #}
-    {% if r.highlights.unsolved %}
-      <div class="noca-report-highlight-card noca-report-highlight-card--danger">
-        {{ render_icon(icon="lock", classes="noca-report-highlight-icon") }}
-        <div class="noca-report-highlight-body">
-          <span class="noca-report-highlight-value">{{ r.highlights.unsolved | map(attribute="label") | join(", ") }}</span>
-          <span class="noca-report-highlight-label">
-            Unsolved Problem{{ 's' if r.highlights.unsolved | length > 1 else '' }}
-          </span>
-          <small class="noca-report-highlight-detail">
-            {{ r.highlights.unsolved | length }} of {{ r.problems | length }} with no {{ accept_label }} yet
-          </small>
-        </div>
-      </div>
-    {% endif %}
-    <div class="noca-report-highlight-card noca-report-highlight-card--info">
-      {% if r.highlights.most_used_language %}
-        {% set top_lang = r.highlights.most_used_language.language %}
-        {% if top_lang.icon %}
-          <i class="{{ top_lang.icon }} noca-report-highlight-icon"></i>
-        {% else %}
-          {{ render_icon(icon="code", classes="noca-report-highlight-icon") }}
+        {% if r.highlights.unsolved %}
+            <div class="noca-report-highlight-card noca-report-highlight-card--danger">
+                {{ render_icon(icon="lock", classes="noca-report-highlight-icon") }}
+                <div class="noca-report-highlight-body">
+                    <span class="noca-report-highlight-value">{{ r.highlights.unsolved | map(attribute="label") | join(", ") }}</span>
+                    <span class="noca-report-highlight-label">
+                        Unsolved Problem{{ 's' if r.highlights.unsolved | length > 1 else '' }}
+                    </span>
+                    <small class="noca-report-highlight-detail">
+                        {{ r.highlights.unsolved | length }} of {{ r.problems | length }} with no {{ accept_label }} yet
+                    </small>
+                </div>
+            </div>
         {% endif %}
-        <div class="noca-report-highlight-body">
-          <span class="noca-report-highlight-value">{{ top_lang.name }}</span>
-          <span class="noca-report-highlight-label">Most Used Language</span>
-          <small class="noca-report-highlight-detail">
-            {{ r.highlights.most_used_language.count }} submission{{ 's' if r.highlights.most_used_language.count != 1 else '' }}
-            ({{ "%.1f"|format(r.highlights.most_used_language.pct) }}% of all submissions)
-          </small>
+        <div class="noca-report-highlight-card noca-report-highlight-card--info">
+            {% if r.highlights.most_used_language %}
+                {% set top_lang = r.highlights.most_used_language.language %}
+                {% if top_lang.icon %}
+                    <i class="{{ top_lang.icon }} noca-report-highlight-icon"></i>
+                {% else %}
+                    {{ render_icon(icon="code", classes="noca-report-highlight-icon") }}
+                {% endif %}
+                <div class="noca-report-highlight-body">
+                    <span class="noca-report-highlight-value">{{ top_lang.name }}</span>
+                    <span class="noca-report-highlight-label">Most Used Language</span>
+                    <small class="noca-report-highlight-detail">
+                        {{ r.highlights.most_used_language.count }} submission{{ 's' if r.highlights.most_used_language.count != 1 else '' }}
+                        ({{ "%.1f"|format(r.highlights.most_used_language.pct) }}% of all submissions)
+                    </small>
+                </div>
+            {% else %}
+                {{ render_icon(icon="code", classes="noca-report-highlight-icon") }}
+                <div class="noca-report-highlight-body">
+                    <span class="noca-report-highlight-value">-</span>
+                    <span class="noca-report-highlight-label">Most Used Language</span>
+                </div>
+            {% endif %}
         </div>
-      {% else %}
-        {{ render_icon(icon="code", classes="noca-report-highlight-icon") }}
-        <div class="noca-report-highlight-body">
-          <span class="noca-report-highlight-value">-</span>
-          <span class="noca-report-highlight-label">Most Used Language</span>
+        <div class="noca-report-highlight-card noca-report-highlight-card--brand">
+            {{ render_icon(icon="verified", classes="noca-report-highlight-icon") }}
+            <div class="noca-report-highlight-body">
+                <span class="noca-report-highlight-value">{{ "%.1f"|format(r.highlights.global_acceptance_pct) }}%</span>
+                <span class="noca-report-highlight-label">Global {{ accept_label }} Rate</span>
+                <small class="noca-report-highlight-detail">{{ r.total_accepted }} of {{ r.total_submissions }} judged submissions</small>
+            </div>
         </div>
-      {% endif %}
     </div>
-    <div class="noca-report-highlight-card noca-report-highlight-card--brand">
-      {{ render_icon(icon="verified", classes="noca-report-highlight-icon") }}
-      <div class="noca-report-highlight-body">
-        <span class="noca-report-highlight-value">{{ "%.1f"|format(r.highlights.global_acceptance_pct) }}%</span>
-        <span class="noca-report-highlight-label">Global {{ accept_label }} Rate</span>
-        <small class="noca-report-highlight-detail">{{ r.total_accepted }} of {{ r.total_runs }} judged runs</small>
-      </div>
-    </div>
-  </div>
 </section>

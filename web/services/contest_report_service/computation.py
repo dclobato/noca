@@ -121,13 +121,13 @@ def compute_contest_report(
     contest_end_seconds = contest.duration_minutes * 60
     nominal_windows = max(math.ceil(contest.duration_minutes / window_minutes), 1)
 
-    total_runs = 0
+    total_submissions = 0
     total_acpe = 0
 
     for submission, verdict in judged:
         label = pid_to_label[str(submission.problem_id)]
         language_id = str(submission.language_id)
-        total_runs += 1
+        total_submissions += 1
 
         by_problem[label] += 1
         problem_verdict[label][verdict.value] += 1
@@ -198,7 +198,7 @@ def compute_contest_report(
     problem_summary = [
         ProblemSummaryRow(
             problem=problem,
-            total_runs=by_problem[problem.label],
+            total_submissions=by_problem[problem.label],
             ac=CellValue(
                 count=ac_by_problem[problem.label],
                 pct=pct(ac_by_problem[problem.label], by_problem[problem.label]),
@@ -216,18 +216,18 @@ def compute_contest_report(
         for problem in problem_infos
     ]
 
-    runs_distribution = [
+    submissions_distribution = [
         DistributionRow(
             problem=problem,
             count=by_problem[problem.label],
-            pct=pct(by_problem[problem.label], total_runs),
+            pct=pct(by_problem[problem.label], total_submissions),
         )
         for problem in problem_infos
     ]
 
     # Distinct solving teams per problem, not accepted *submissions*: a team
     # that submits AC twice to the same problem (a cleaner rewrite, a second
-    # language) must not inflate this distribution, unlike the Runs
+    # language) must not inflate this distribution, unlike the Submissions
     # Distribution above which is deliberately submission-volume-based.
     solved_teams_by_problem = {problem.label: len(solve_records[problem.label]) for problem in problem_infos}
     total_solves = sum(solved_teams_by_problem.values())
@@ -244,20 +244,20 @@ def compute_contest_report(
         problem_infos,
         by_problem,
         problem_verdict,
-        total_runs,
+        total_submissions,
     )
     problem_language_table, problem_language_totals, language_totals = build_problem_language_table(
         problem_infos,
         language_infos,
         by_problem,
         problem_language,
-        total_runs,
+        total_submissions,
     )
     language_verdict_table, language_verdict_totals = build_language_verdict_table(
         language_infos,
         language_verdict,
         language_totals,
-        total_runs,
+        total_submissions,
     )
     team_rows = build_team_rows(problem_infos, team_total, team_accepted, team_problem_total, team_display_map)
     time_windows = build_time_windows(
@@ -288,7 +288,7 @@ def compute_contest_report(
         language_totals,
         active_teams,
         enrolled_teams,
-        total_runs,
+        total_submissions,
         total_acpe,
     )
 
@@ -296,10 +296,10 @@ def compute_contest_report(
         problems=problem_infos,
         languages=language_infos,
         accept_pe=accept_pe,
-        total_runs=total_runs,
+        total_submissions=total_submissions,
         total_accepted=total_acpe,
         problem_summary=problem_summary,
-        runs_distribution=runs_distribution,
+        submissions_distribution=submissions_distribution,
         accepted_distribution=accepted_distribution,
         problem_verdict=problem_verdict_table,
         problem_verdict_totals=problem_verdict_totals,

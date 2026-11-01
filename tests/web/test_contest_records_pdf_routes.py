@@ -25,24 +25,28 @@ from web.services.export_rate_limit import web_admin_export_rate_limit
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["clarifications", "submissions"])
+@pytest.mark.parametrize("kind", ["clarifications", "submissions", "users-per-site"])
 @pytest.mark.parametrize("role", list(RoleEnum))
+@pytest.mark.parametrize("base_url", ["", "https://exports.test/prefix/"])
 async def test_pdf_authorizes_admins_before_snapshot_and_releases_database(
-    kind: str, role: RoleEnum, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    kind: str, role: RoleEnum, base_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    contest = SimpleNamespace(login_slug="example", upcoming=False)
+    contest = SimpleNamespace(login_slug="example", upcoming=kind == "users-per-site")
     session = AsyncMock()
     app = FastAPI()
     app.include_router(routes.router)
+    app.add_api_route("/c/{slug}/login", lambda: None, name="contest_login_get")
     app.dependency_overrides[dependencies.get_contest_by_slug] = lambda: contest
     app.dependency_overrides[dependencies.get_db] = lambda: session
     app.dependency_overrides[web_admin_export_rate_limit] = lambda: None
     app.state.valkey_runtime = object()
     monkeypatch.setattr(dependencies, "get_actor_from_token", AsyncMock(return_value=SimpleNamespace(role=role)))
     monkeypatch.setattr(settings, "SPOOL_DIR", tmp_path)
+    monkeypatch.setattr(settings, "WEB_URL_BASE", base_url)
     spec = RenderJobSpec(RenderTemplate.CONTEST_RECORDS, data={"kind": kind, "rows": []})
     snapshot = AsyncMock(return_value=spec)
     monkeypatch.setattr(routes, "build_contest_records_spec", snapshot)
+    monkeypatch.setattr(routes, "build_users_per_site_report", snapshot)
     path = tmp_path / "report.pdf"
     path.write_bytes(b"%PDF-report")
 
@@ -54,12 +58,21 @@ async def test_pdf_authorizes_admins_before_snapshot_and_releases_database(
     waiter = AsyncMock(side_effect=wait)
     monkeypatch.setattr(routes, "ensure_render_pdf", waiter)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.get(f"/c/example/admin/export/{kind}.pdf")
+        response = await client.get(
+            "/c/example/admin/users-per-site-report"
+            if kind == "users-per-site"
+            else f"/c/example/admin/export/{kind}.pdf"
+        )
     if role in (RoleEnum.ADMIN, RoleEnum.UBERADMIN):
         assert response.status_code == 200
+        if kind == "users-per-site":
+            assert snapshot.await_args.args[2] == (base_url.rstrip("/") or "http://test") + "/c/example/login"
+        else:
+            assert snapshot.await_args.kwargs["base_url"] == (base_url or "http://test")
         assert response.headers["cache-control"] == "private, no-store"
         assert response.headers["content-type"] == "application/pdf"
-        assert f"example-{kind}.pdf" in response.headers["content-disposition"]
+        filename = "noca-users-per-site-example.pdf" if kind == "users-per-site" else f"example-{kind}.pdf"
+        assert filename in response.headers["content-disposition"]
         assert response.content == path.read_bytes()
     else:
         assert response.status_code == 403
@@ -68,13 +81,21 @@ async def test_pdf_authorizes_admins_before_snapshot_and_releases_database(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["clarifications", "submissions"])
-@pytest.mark.parametrize("scenario,status", [("upcoming", 403), ("disabled", 503), ("timeout", 503), ("spool", 503)])
+@pytest.mark.parametrize(
+    "kind,scenario,status",
+    [
+        (kind, scenario, status)
+        for kind in ("clarifications", "submissions", "users-per-site")
+        for scenario, status in (("upcoming", 403), ("disabled", 503), ("timeout", 503), ("spool", 503))
+        if kind != "users-per-site" or scenario != "upcoming"
+    ],
+)
 async def test_pdf_handles_start_gate_and_retryable_render_failures(
     kind: str, scenario: str, status: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = FastAPI()
     app.include_router(routes.router)
+    app.add_api_route("/c/{slug}/login", lambda: None, name="contest_login_get")
     ctx = SimpleNamespace(
         contest=SimpleNamespace(login_slug="example", upcoming=scenario == "upcoming"), session=AsyncMock()
     )
@@ -84,12 +105,17 @@ async def test_pdf_handles_start_gate_and_retryable_render_failures(
     monkeypatch.setattr(settings, "SPOOL_DIR", None if scenario == "disabled" else tmp_path)
     snapshot = AsyncMock(return_value=RenderJobSpec(RenderTemplate.CONTEST_RECORDS))
     monkeypatch.setattr(routes, "build_contest_records_spec", snapshot)
+    monkeypatch.setattr(routes, "build_users_per_site_report", snapshot)
     waiter = AsyncMock(
         side_effect=OSError("private path") if scenario == "spool" else RenderPdfError("Still rendering")
     )
     monkeypatch.setattr(routes, "ensure_render_pdf", waiter)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.get(f"/c/example/admin/export/{kind}.pdf")
+        response = await client.get(
+            "/c/example/admin/users-per-site-report"
+            if kind == "users-per-site"
+            else f"/c/example/admin/export/{kind}.pdf"
+        )
     assert response.status_code == status
     if scenario in ("timeout", "spool"):
         assert response.headers["retry-after"] == "5"
@@ -100,7 +126,7 @@ async def test_pdf_handles_start_gate_and_retryable_render_failures(
 
 
 @pytest.mark.parametrize("scenario", ["ready", "upcoming", "disabled"])
-def test_export_page_groups_three_reports_and_handles_unavailable_states(scenario: str) -> None:
+def test_export_page_groups_five_reports_and_handles_unavailable_states(scenario: str) -> None:
     root = Path(__file__).resolve().parents[2]
     env = Environment(
         loader=ChoiceLoader(
@@ -114,9 +140,11 @@ def test_export_page_groups_three_reports_and_handles_unavailable_states(scenari
 
     def url_for(name: str, **kwargs: str) -> str:
         paths = {
-            "contest_reports_pdf": "/c/example/reports/pdf",
+            "users_per_site_report": "/c/example/admin/users-per-site-report",
+            "contest_reports_pdf": "/c/example/stats/pdf",
             "export_clarifications_pdf": "/c/example/admin/export/clarifications.pdf",
             "export_submissions_pdf": "/c/example/admin/export/submissions.pdf",
+            "export_submissions_history_pdf": "/c/example/admin/export/submissions-history.pdf",
         }
         return paths.get(name, f"/stub/{name}")
 
@@ -131,12 +159,15 @@ def test_export_page_groups_three_reports_and_handles_unavailable_states(scenari
     )
     assert "Example &lt;contest&gt;" in html
     assert "Contest reports" in html
+    assert "Users per site" in html
     assert "Statistics" in html and "Clarifications" in html and "Submissions" in html
     if scenario == "ready":
-        assert '/c/example/reports/pdf"' in html
+        assert '/c/example/stats/pdf"' in html
         assert '/c/example/admin/export/clarifications.pdf"' in html
         assert '/c/example/admin/export/submissions.pdf"' in html
-        assert html.count('target="_blank"') == 3
+        assert html.count('target="_blank"') == 5
+        assert '/c/example/admin/users-per-site-report"' in html
     else:
-        assert html.count(" disabled") == 3
+        assert html.count(" disabled") == (4 if scenario == "upcoming" else 5)
+        assert ('/c/example/admin/users-per-site-report"' in html) == (scenario == "upcoming")
         assert '/c/example/admin/export/clarifications.pdf"' not in html

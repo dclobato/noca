@@ -248,6 +248,7 @@ class _JudgeDiagnosticsMixin(_DatabaseBase):
             )
         )
         await self._conn.commit()
+        await self._invalidate_history(dispatch_id=dispatch_id)
         return dispatch_id
 
     async def mark_dispatch_cases_started(self, dispatch_id: str) -> None:
@@ -258,6 +259,7 @@ class _JudgeDiagnosticsMixin(_DatabaseBase):
             .values(cases_started_at=_utcnow())
         )
         await self._conn.commit()
+        await self._invalidate_history(dispatch_id=dispatch_id)
 
     async def note_interactive_validator_failure(self, dispatch_id: str) -> None:
         """Record that the case loop ended because the validator failed twice.
@@ -274,6 +276,7 @@ class _JudgeDiagnosticsMixin(_DatabaseBase):
             .values(end_reason=DispatchEndReason.VALIDATOR_FAILURE.value)
         )
         await self._conn.commit()
+        await self._invalidate_history(dispatch_id=dispatch_id)
 
     async def close_judge_dispatch(self, attempt_token: str, outcome: DispatchOutcome) -> None:
         """Record the observed end of the dispatch stamped with ``attempt_token``.
@@ -323,6 +326,7 @@ class _JudgeDiagnosticsMixin(_DatabaseBase):
             .values(finished_at=_utcnow(), state=state, end_reason=end_reason)
         )
         await self._conn.commit()
+        await self._invalidate_history(attempt_token=attempt_token)
 
     @staticmethod
     def _owner_failed_under(attempt_token: str) -> ColumnElement[bool]:
@@ -393,6 +397,7 @@ class _JudgeDiagnosticsMixin(_DatabaseBase):
                     "the run was claimed by another attempt"
                 )
             await self._conn.commit()
+            await self._invalidate_history(attempt_token=attempt_token)
         except Exception:
             await self._conn.rollback()
             raise

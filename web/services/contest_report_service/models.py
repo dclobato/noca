@@ -48,7 +48,7 @@ class SolveMetrics:
     computed only from each team's first accepted submission, so a team's
     later re-submissions to an already-solved problem never contribute.
     ``first_solver_name`` is the display name (site-prefixed, same formatting
-    as the Runs by Team and Problem table) of whichever team's first accepted
+    as the Submissions by Team and Problem table) of whichever team's first accepted
     submission landed at ``first_solved_minutes``.
 
     ``dirt_ratio`` is the ICPC resolver "dirt" metric: the percentage of
@@ -74,7 +74,7 @@ class ProblemSummaryRow:
     """Row for the problem summary table."""
 
     problem: ProblemInfo
-    total_runs: int
+    total_submissions: int
     ac: CellValue
     ac_pe: CellValue | None
     solve_metrics: SolveMetrics
@@ -238,7 +238,7 @@ class Highlights:
     unsolved early on, and a single card would then list half the alphabet
     against a count of zero.
 
-    ``unsolved`` lists every problem with no accepted run, in ordinal order,
+    ``unsolved`` lists every problem with no accepted submission, in ordinal order,
     and is empty once the field has cracked them all. ``least_solved``
     therefore ranges over problems with *at least one* solve, and is ``None``
     when no problem has been solved at all -- in which case ``unsolved`` is
@@ -260,10 +260,10 @@ class ContestReport:
     problems: list[ProblemInfo]
     languages: list[LanguageInfo]
     accept_pe: bool
-    total_runs: int
+    total_submissions: int
     total_accepted: int
     problem_summary: list[ProblemSummaryRow]
-    runs_distribution: list[DistributionRow]
+    submissions_distribution: list[DistributionRow]
     accepted_distribution: list[DistributionRow]
     problem_verdict: dict[str, dict[str, CellValue]]
     problem_verdict_totals: dict[str, CellValue]

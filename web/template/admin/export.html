@@ -35,22 +35,25 @@
                         and reflects the current data, independently of filters on other pages.
                     </p>
                     {% if contest.upcoming %}
-                        <p class="text-muted small">Reports become available after the contest starts.</p>
-                    {% elif not pdf_configured %}
-                        <p class="text-muted small">PDF rendering is not configured.</p>
+                        <p class="text-muted small">
+                            Users per site is available before the contest starts. Other reports become available after it starts.
+                        </p>
                     {% endif %}
+                    {% if not pdf_configured %}<p class="text-muted small">PDF rendering is not configured.</p>{% endif %}
                     <ul class="list-group">
-                        {% for title, description, endpoint in [
-                            ("Statistics", "Contest analytics and charts. Requires judged submissions.", "contest_reports_pdf"),
-                            ("Clarifications", "All questions, answers, and announcements, including authors, private and hidden records.", "export_clarifications_pdf"),
-                            ("Submissions", "All team submissions with current AutoJudge, judge, chief judge, and final verdicts.", "export_submissions_pdf")
+                        {% for title, description, endpoint, available_before_start in [
+                            ("Users per site", "Contest rules and users grouped by site and role, including users with no site assigned.", "users_per_site_report", true),
+                            ("Statistics", "Contest analytics and charts. Requires judged submissions.", "contest_reports_pdf", false),
+                            ("Clarifications", "All questions, answers, and announcements, including authors, private and hidden records.", "export_clarifications_pdf", false),
+                            ("Submissions", "All team submissions with current AutoJudge, judge, chief judge, and final verdicts.", "export_submissions_pdf", false),
+                            ("Submission history", "Every judgment and dispatch, including retries, failures, human decisions, and rejudge reasons.", "export_submissions_history_pdf", false)
                             ] %}
                             <li class="list-group-item d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-3 py-3">
                                 <div>
                                     <h3 class="h6 mb-1">{{ title }}</h3>
                                     <p class="text-muted small mb-0">{{ description }}</p>
                                 </div>
-                                {% if not contest.upcoming and pdf_configured %}
+                                {% if pdf_configured and (available_before_start or not contest.upcoming) %}
                                     <a href="{{ request.url_for(endpoint, slug=contest.login_slug) }}"
                                        class="btn btn-outline-primary flex-shrink-0 py-2"
                                        target="_blank"

@@ -64,8 +64,10 @@ async def test_clarifications_include_private_hidden_unanswered_and_announcement
     await session.flush()
     spec = await build_contest_records_spec(session, running_contest, "clarifications", brand_name="NOCA")
     rows = spec.data["rows"]
-    assert [row["time"] for row in rows] == ["1:01", "2:00", "3:00"]
-    assert rows[0]["answered_time"] == "1:32"
+    assert [row["time"] for row in rows] == ["00:01:01", "00:02:00", "00:03:00"]
+    assert rows[0]["answered_time"] == "00:01:32"
+    assert rows[0]["minutes"] == rows[0]["answered_minutes"] == 1
+    assert [row["minutes"] for row in rows] == [1, 2, 3]
     assert rows[0]["hidden"] and not rows[0]["public"]
     assert rows[0]["author"] == "Team A (team_a)"
     assert rows[0]["answered_by"] == "Judge X (judge_x)"
@@ -147,7 +149,14 @@ async def test_submission_snapshot_uses_active_judgment_and_current_override_wit
         created_by_uberadmin_id=team_user.created_by_uberadmin_id,
         password_hash=team_user.password_hash,
     )
-    session.add_all([other_problem, other_team])
+    unsubmitted_problem = Problem(
+        contest_id=running_contest.id,
+        ordinal=2,
+        title="Unsubmitted <problem>",
+        color="#111111",
+        validator_type=contest_problem.validator_type,
+    )
+    session.add_all([other_problem, other_team, unsubmitted_problem])
     await session.flush()
     await _add_submission(session, problem=other_problem, team=other_team, language=language, seconds=170)
     await session.commit()
@@ -160,17 +169,30 @@ async def test_submission_snapshot_uses_active_judgment_and_current_override_wit
 
     event.listen(connection.sync_connection, "before_cursor_execute", capture)
     try:
-        spec = await build_contest_records_spec(session, running_contest, "submissions", brand_name="NOCA")
+        spec = await build_contest_records_spec(
+            session, running_contest, "submissions", brand_name="NOCA", base_url="https://contest.test/prefix/"
+        )
     finally:
         event.remove(connection.sync_connection, "before_cursor_execute", capture)
     assert all("source_code" not in statement for statement in statements)
     rows = spec.data["rows"]
     assert len(rows) == 2
-    assert rows[0]["time"] == "1:01" and rows[0]["language"] == "Python"
+    assert rows[0]["minutes"] == 1 and rows[0]["problem"] == "A"
+    assert rows[0]["url"] == f"https://contest.test/prefix/c/{running_contest.login_slug}/submissions/{first.id}/review"
+    assert spec.data["problems"] == [
+        {"letter": "A", "title": contest_problem.title},
+        {"letter": "B", "title": "Unsubmitted <problem>"},
+    ]
+    assert rows[0]["time"] == "00:01:01" and rows[0]["language"] == "Python - N/A"
     assert rows[0]["autojudge"] == "AC" and rows[0]["final"] == "WA"
-    assert rows[0]["judge1"] == "AC · Judge X (judge_x)"
-    assert rows[0]["judge2"] == "AC · Judge Y (judge_y)"
-    assert rows[0]["chief"] == "WA · Judge X (judge_x) (override)"
+    assert rows[0]["judge1"] == "AC"
+    assert rows[0]["judge2"] == "AC"
+    assert rows[0]["chief"] == "WA"
+    assert rows[0]["human_decisions"] == [
+        {"stage": "Judge 1", "verdict": "AC", "author": "Judge X (judge_x)"},
+        {"stage": "Judge 2", "verdict": "AC", "author": "Judge Y (judge_y)"},
+        {"stage": "Chief judge (override)", "verdict": "WA", "author": "Judge X (judge_x)"},
+    ]
     assert rows[1]["autojudge"] == rows[1]["final"] == rows[1]["judge1"] == "Pending"
 
 
@@ -194,7 +216,7 @@ async def test_autojudge_only_reports_human_stages_as_not_applicable(
     await _add_judgment(session, submission, status=JudgmentStatus.DONE, verdict=Verdict.AC, offset_seconds=1)
     spec = await build_contest_records_spec(session, running_contest, "submissions", brand_name="NOCA")
     row = spec.data["rows"][0]
-    assert row["judge1"] == row["judge2"] == row["chief"] == "Not applicable"
+    assert row["judge1"] == row["judge2"] == row["chief"] == "N/A"
 
 
 @pytest.mark.asyncio
@@ -220,5 +242,6 @@ async def test_chief_confirmation_keeps_its_verdict_and_identity(
     )
     spec = await build_contest_records_spec(session, running_contest, "submissions", brand_name="NOCA")
     row = spec.data["rows"][0]
-    assert row["chief"] == "WA · Judge X (judge_x)"
+    assert row["chief"] == "WA"
+    assert row["human_decisions"] == [{"stage": "Chief judge", "verdict": "WA", "author": "Judge X (judge_x)"}]
     assert row["final"] == "WA" and row["autojudge"] == "AC"

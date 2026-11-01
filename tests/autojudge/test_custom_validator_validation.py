@@ -13,6 +13,7 @@ from sqlalchemy import CheckConstraint, Table
 from autojudge import custom_validator_validation as validation
 from autojudge.db._custom_validator import _CustomValidatorMixin
 from autojudge.interactive_transcript import InteractiveTranscript, TranscriptLine
+from autojudge.operational import JudgeConfigurationError, OperationalFailureReason
 from autojudge.types import CompileResult
 from shared.db_schema import arena_submission_interactive_attempts, submission_interactive_attempts
 from shared.enumerations import (
@@ -47,7 +48,9 @@ def _connection(row: dict[str, object] | None) -> Mock:
     selected.mappings.return_value.one_or_none.return_value = row
     connection = Mock()
     connection.execute = AsyncMock(side_effect=[selected, Mock()])
+    connection.scalar = AsyncMock(return_value=None)
     connection.commit = AsyncMock()
+    connection.rollback = AsyncMock()
     return connection
 
 
@@ -100,6 +103,54 @@ async def test_unknown_language_rejects_matching_candidate() -> None:
     assert params["candidate_state"] == CustomValidatorCandidateState.INVALID
     assert "Unknown or inactive" in params["candidate_compile_log"]
     connection.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_active_language_missing_from_this_worker_is_operational() -> None:
+    """A registry snapshot that predates the language is the worker's gap, not the source's.
+
+    The candidate stays PENDING so another worker, or this one after a restart,
+    validates it; the reaper bounds how long that can take.
+    """
+    row = _pending_row()
+    row["candidate_language_id"] = "added-after-worker-start"
+    connection = _connection(row)
+    connection.scalar.return_value = True
+
+    with pytest.raises(JudgeConfigurationError) as raised:
+        await validation.process_custom_validator_validation(
+            validation_id="token",
+            domain="arena",
+            problem_id="problem",
+            candidate_token="token",
+            connection=connection,
+            language_registry=default_language_registry(),
+            docker_client=Mock(),
+            executor=Mock(),
+        )
+
+    assert raised.value.reason is OperationalFailureReason.MISSING_LANGUAGE
+    assert connection.execute.await_count == 1
+    connection.commit.assert_not_awaited()
+    connection.rollback.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_reaper_exhaustion_invalidates_without_blaming_the_source() -> None:
+    connection = Mock()
+    connection.execute = AsyncMock(return_value=Mock(rowcount=1))
+    connection.commit = AsyncMock()
+    db = _CustomValidatorMixin(connection)
+
+    rejected = await db.reject_exhausted_custom_validator_validation(
+        domain="arena", problem_id="problem", candidate_token="token"
+    )
+
+    assert rejected is True
+    params = connection.execute.await_args.args[0].compile().params
+    assert params["candidate_state"] == CustomValidatorCandidateState.INVALID
+    assert "The source was not found invalid" in params["candidate_compile_log"]
+    assert "upload it again" in params["candidate_compile_log"]
 
 
 @pytest.mark.asyncio

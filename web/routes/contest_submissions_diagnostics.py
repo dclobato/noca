@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import selectinload
 
-from shared.enumerations import JudgmentStatus, RoleEnum, Verdict
+from shared.enumerations import Verdict
 from shared.http_params import PageNumber
 from shared.services.judge_diagnostics_model import JudgmentDiagnostics
 from shared.services.judge_diagnostics_view import (
@@ -34,12 +34,10 @@ from shared.services.judge_diagnostics_view import (
 )
 from web.dependencies import ContestContext, ensure_allowed_role, get_contest_context
 from web.models import Submission, SubmissionJudgment
-from web.routes.contest_submissions_helpers import _html, load_submission_in_contest
-from web.services.judgment_utils import get_active_judgment
+from web.routes.contest_submissions_helpers import DIAGNOSTICS_ROLES, _html, load_submission_in_contest
+from web.services.judgment_utils import get_active_judgment, get_current_judgment
 
 router = APIRouter(prefix="/c/{slug}/submissions", tags=["contest_submissions"])
-
-DIAGNOSTICS_ROLES = (RoleEnum.UBERADMIN, RoleEnum.ADMIN, RoleEnum.JUDGE)
 
 
 def format_utc(value: datetime) -> str:
@@ -61,8 +59,7 @@ def diagnostics_judgment(submission: Submission) -> SubmissionJudgment | None:
     Returns:
         The judgment, or ``None`` when every judgment was superseded.
     """
-    candidates = [judgment for judgment in submission.judgments if judgment.status != JudgmentStatus.SUPERSEDED]
-    return max(candidates, key=lambda judgment: judgment.created_at) if candidates else None
+    return get_current_judgment(submission)
 
 
 def transcript_shown(submission: Submission, judgment: SubmissionJudgment) -> bool:

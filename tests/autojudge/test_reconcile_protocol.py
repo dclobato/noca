@@ -221,6 +221,7 @@ class _FakeDb:
     def __init__(self, kind: _Kind) -> None:
         self._kind = kind
         self.terminalized: list[str] = []
+        self.hold_tokens: list[str | None] = []
 
     def __getattr__(self, name: str) -> Any:
         if name not in _ACCESSORS:
@@ -237,6 +238,11 @@ class _FakeDb:
 
     async def reject_exhausted_custom_validator_validation(self, **kwargs: Any) -> bool:
         self.terminalized.append(str(kwargs.get("problem_id")))
+        return True
+
+    async def hold_exhausted_judgment(self, judgment_id: str, **kwargs: Any) -> bool:
+        self.terminalized.append(judgment_id)
+        self.hold_tokens.append(kwargs["expected_attempt_token"])
         return True
 
 
@@ -519,6 +525,29 @@ async def test_tombstoned_run_terminalizes_even_with_a_stale_lock(valkey_client:
     members = await _queue_members(valkey_client)
     assert all(members[key] == [] for key in (*ALL_QUEUE_KEYS, INFLIGHT_KEY))
     assert await valkey_client.exists(f"judge:lock:{kind.job_id}") == 0
+    assert await valkey_client.hgetall(f"{JOB_HASH_PREFIX}:{kind.job_id}") == {}
+
+
+async def test_exhausted_web_submission_is_held_with_the_dropped_claim_and_never_rebuilt(
+    valkey_client: Any,
+) -> None:
+    """The reaper's tombstone replaces the delete that used to hand a Web job a fresh budget."""
+    from autojudge.reaper import _reaper_cycle
+
+    kind = _submission_kind()
+    await valkey_client.rpush(INFLIGHT_KEY, kind.job_id)
+    await valkey_client.zadd(INFLIGHT_TIMES_KEY, {kind.job_id: time.time() - 3600})
+    await valkey_client.set(f"judge:lock:{kind.job_id}", "worker-a:dropped-token")
+    await _seed_hash(valkey_client, kind, requeue_count="3")
+
+    assert await _reaper_cycle(valkey_client) == (0, 1, 0)
+    db = _FakeDb(kind)
+    await reconcile_queue_state(db, valkey_client, phase="Periodic")  # type: ignore[arg-type]
+
+    assert db.terminalized == [kind.job_id]
+    assert db.hold_tokens == ["worker-a:dropped-token"]
+    members = await _queue_members(valkey_client)
+    assert all(members[key] == [] for key in (*ALL_QUEUE_KEYS, INFLIGHT_KEY))
     assert await valkey_client.hgetall(f"{JOB_HASH_PREFIX}:{kind.job_id}") == {}
 
 

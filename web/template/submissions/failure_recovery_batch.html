@@ -1,0 +1,165 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{% extends "_base.html" %}
+{% from "_macros.html" import render_flash_messages with context %}
+{% set batch = view.batch %}
+{% block title_suffix %}
+    - Recovery batch
+{% endblock title_suffix %}
+{% block flash %}
+    {{ render_flash_messages(auto_dismiss_success_ms=5000) }}
+{% endblock flash %}
+{% block content %}
+    <div class="px-4 py-4">
+        <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
+            <div>
+                <h1 class="h3 mb-0">
+                    Recovery batch
+                    {% if batch.status == 'COMPLETED' %}
+                        <span class="badge text-bg-success">Completed</span>
+                    {% else %}
+                        <span class="badge text-bg-secondary">Preview</span>
+                    {% endif %}
+                </h1>
+                <p class="text-muted mb-0">{{ contest.contest_name }}</p>
+            </div>
+            <a class="btn btn-secondary btn-sm"
+               href="{{ request.url_for('failure_recovery_list', slug=contest.login_slug) }}">Back to the list</a>
+        </div>
+        <dl class="row small">
+            <dt class="col-sm-3">Selection</dt>
+            <dd class="col-sm-9">
+                {{ 'The rows ticked on the list' if batch.selection_mode == 'rows' else 'All filtered results, every page' }}
+                (prepared {{ batch.created_at.strftime("%Y-%m-%d %H:%M") }}).
+            </dd>
+            <dt class="col-sm-3">Filters when prepared</dt>
+            <dd class="col-sm-9">
+                Problem: {{ problem_labels.get(batch.filters.get('problem_id') , 'all') }};
+                language: {{ batch.filters.get("language_id") or 'all' }};
+                condition: {{ batch.filters.get("condition") or 'failed and held' }}
+            </dd>
+            <dt class="col-sm-3">Judgments fixed</dt>
+            <dd class="col-sm-9">
+                <strong>{{ batch.selected_count }}</strong>. Failures that appear after this preview are not included.
+            </dd>
+            <dt class="col-sm-3">By condition</dt>
+            <dd class="col-sm-9">
+                {% for name, count in view.by_condition.items() %}
+                    {{ name | lower }}: {{ count }}
+                    {% if not loop.last %},{% endif %}
+                {% endfor %}
+            </dd>
+            <dt class="col-sm-3">By problem</dt>
+            <dd class="col-sm-9">
+                {% for name, count in view.by_problem.items() %}
+                    {{ name }}: {{ count }}
+                    {% if not loop.last %};{% endif %}
+                {% endfor %}
+            </dd>
+            <dt class="col-sm-3">By language</dt>
+            <dd class="col-sm-9">
+                {% for name, count in view.by_language.items() %}
+                    {{ name }}: {{ count }}
+                    {% if not loop.last %};{% endif %}
+                {% endfor %}
+            </dd>
+        </dl>
+        {% if batch.status == 'COMPLETED' %}
+            <div class="alert alert-info" role="status">
+                <strong>{{ batch.selected_count }}</strong> selected,
+                <strong>{{ batch.recovered_count }}</strong> recoveries registered,
+                <strong>{{ batch.skipped_count }}</strong> skipped.
+                A registered recovery means the new judgment was saved as queued in the database. It does not confirm that the job reached the queue (publishing may still be pending and is recovered automatically), nor that a verdict exists yet.
+                {% if view.by_skip_reason %}
+                    Skipped:
+                    {% for name, count in view.by_skip_reason.items() %}
+                        {{ name | replace('_', ' ') }}: {{ count }}
+                        {% if not loop.last %},{% endif %}
+                    {% endfor %}
+                {% endif %}
+                <div class="mt-2 mb-0">
+                    <span class="fw-semibold">Justification:</span> {{ batch.reason }}
+                </div>
+            </div>
+        {% elif is_author %}
+            <form method="post"
+                  action="{{ request.url_for('failure_recovery_confirm', slug=contest.login_slug, batch_id=batch.id) }}"
+                  class="card shadow-sm mb-3">
+                <div class="card-body">
+                    <label for="failure-recovery-reason" class="form-label fw-semibold">
+                        Justification (10 to 500 characters, recorded in the audit)
+                    </label>
+                    <textarea id="failure-recovery-reason"
+                              name="reason"
+                              class="form-control mb-2"
+                              rows="2"
+                              minlength="10"
+                              maxlength="500"
+                              required></textarea>
+                    <p class="small text-muted">
+                        Confirming recovers the {{ batch.selected_count }} judgments above that are still eligible.
+                        Ones already recovered or no longer failed or held are skipped and reported. The original
+                        submission time is kept.
+                    </p>
+                    <button type="submit" class="btn btn-danger btn-sm">Recover {{ batch.selected_count }} judgment(s)</button>
+                    <button type="submit"
+                            class="btn btn-link btn-sm"
+                            formnovalidate
+                            formaction="{{ request.url_for('failure_recovery_cancel', slug=contest.login_slug, batch_id=batch.id) }}">
+                        Discard preview
+                    </button>
+                </div>
+            </form>
+        {% else %}
+            <div class="alert alert-warning" role="status">
+                Only the person who prepared this preview can confirm it. Prepare your own from the list.
+            </div>
+        {% endif %}
+        <div class="table-responsive">
+            <table class="table table-sm align-middle">
+                <thead>
+                    <tr>
+                        <th scope="col">Submission</th>
+                        <th scope="col">Team</th>
+                        <th scope="col">Problem</th>
+                        <th scope="col">Language</th>
+                        <th scope="col">Condition</th>
+                        <th scope="col">Result</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in view.items.items %}
+                        <tr>
+                            <td>
+                                <a href="{{ request.url_for('submission_review', slug=contest.login_slug, submission_id=item.submission_id) }}">
+                                    <code>{{ item.submission_id[:8] }}</code>
+                                </a>
+                            </td>
+                            <td>{{ item.submission.team.fullname or item.submission.team.username }}</td>
+                            <td>{{ problem_labels.get(item.submission.problem_id, '') }}</td>
+                            <td>{{ item.submission.language.name }}</td>
+                            <td>{{ 'Failed' if item.observed_condition == 'FAILED' else 'Held' }}</td>
+                            <td>
+                                {% if item.result == 'RECOVERED' %}
+                                    Recovered
+                                {% elif item.result == 'SKIPPED' %}
+                                    Skipped: {{ (item.skip_reason or '') | replace('_', ' ') }}
+                                {% else %}
+                                    Pending
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% with pagination = view.items %}
+            {% include "_partials/pagination.html" %}
+        {% endwith %}
+    </div>
+{% endblock content %}

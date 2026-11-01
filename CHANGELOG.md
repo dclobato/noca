@@ -4,6 +4,55 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [26.0.0] - 2026-11-01
+
+### ⚠ Breaking Changes
+
+- **web,shared:** Flag reaper-closed tasks and show who finished a task (#360)
+
+  the contest backup format moves to version 9, whose
+  tasks.json rows must carry auto_concluded. This server still restores
+  versions 7 and 8 (their tasks restore as auto_concluded = false), but
+  an archive exported by this version is refused by servers that only
+  know version 8.
+- **web:** Rename Runs to Submissions across the contest UI
+
+  /c/{slug}/runs* addresses now return 404, with no
+  redirects or aliases. Deploy outside a running contest: open pages that
+  post to /runs/submit lose the submission. PAYLOAD_VERSION and
+  RENDER_TEMPLATE_VERSION bumps are pending for the bump-version release step.
+
+### Features
+
+- **[BREAKING]** **web,shared:** Flag reaper-closed tasks and show who finished a task (#360)
+- **web:** Recover FAILED judgments through the audited rejudge
+- **autojudge:** Bound retries and hold Web judgments on infrastructure failure
+- **web:** Flag failed and held judgments and recover them in batches
+- **web:** Show why a judgment failed on the submission review page
+- **web:** Filter Runs by judgment state
+- **web:** Add a Pending option to the Runs final-verdict filter
+- **web:** Add complete contest submission history PDFs
+- **web:** Export users by site as a paginated PDF report
+- **web:** Rename reports to stats and add responsive stacked charts
+- **[BREAKING]** **web:** Rename Runs to Submissions across the contest UI
+
+### Bug Fixes
+
+- **animator:** Fit the team photo modal to short viewports
+- **web:** Wrap long names in contest user lists
+- **web:** Stop promising a retry for FAILED judgments
+- **web:** Make the admin run total count submissions
+- **web:** Record rejudge requester and justification
+- **autojudge:** Keep worker-local failures from disabling Arena problems
+- **web:** Improve contest record PDF readability
+- **web:** Fold rejudge audit metadata into backup format version 9
+
+### Performance
+
+- **backup:** Resume services before archiving and checksums
+
+
+
 ## [25.0.0] - 2026-10-27
 
 ### ⚠ Breaking Changes

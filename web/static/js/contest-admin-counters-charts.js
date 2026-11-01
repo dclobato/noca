@@ -1,5 +1,5 @@
 // NOCA -- Next Online Contest Administrator
-// Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+// Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -86,7 +86,7 @@ document.addEventListener("DOMContentLoaded", function () {
         charts.push(chart);
     }
 
-    initChart("chart-counters-runs", data.runs);
+    initChart("chart-counters-submissions", data.submissions);
     initChart("chart-counters-tasks", data.tasks);
     initChart("chart-counters-clarifications", data.clarifications);
 

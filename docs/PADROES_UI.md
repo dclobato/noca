@@ -652,7 +652,7 @@ Duas variações já convivem no projeto; para telas novas, **prefira a variaç�
 
 **A) Parâmetro único combinado `sort_by="<campo>_<asc|desc>"`**
 Usado por `arena/template/admin/problem_list.html` e pelos exemplos novos abaixo
-(`web/template/contest/clarifications_list.html`, `web/template/contest/runs_list.html`).
+(`web/template/contest/clarifications_list.html`, `web/template/contest/submissions_list.html`).
 
 **B) Dois parâmetros separados `sort` + `direction`**
 Usado por `arena/template/classes/_manage_tab_problem_sets.html`,
@@ -688,7 +688,7 @@ estado.
 ```
 
 **Uso no template da tabela** (`web/template/contest/clarifications_list.html`,
-`web/template/contest/runs_list.html`):
+`web/template/contest/submissions_list.html`):
 
 ```jinja2
 {% from "_macros.html" import render_icon, sort_link %}
@@ -820,7 +820,7 @@ cada módulo tem tokens de cor próprios):
 |---|---|---|
 | `arena/template/admin/problem_list.html` | A (`sort_by`) | Referência original da variação A |
 | `web/template/contest/clarifications_list.html` | A (`sort_by`), via macro `sort_link` | Ordena por Time / Problem, tie-break por tempo |
-| `web/template/contest/runs_list.html` | A (`sort_by`), via macro `sort_link` | Idem, preserva `sort_by` no `hx-get` de polling |
+| `web/template/contest/submissions_list.html` | A (`sort_by`), via macro `sort_link` | Idem, preserva `sort_by` no `hx-get` de polling |
 | `arena/template/classes/_manage_tab_problem_sets.html` | B (`sort`/`direction`) | Macro `sort_link` local ao template (não compartilhado) |
 | `arena/template/admin/_user_login_history.html` | B, prefixado (`login_sort_dir`) | Evita colisão com outra tabela/aba na mesma página |
 
@@ -1927,7 +1927,8 @@ O papel, incluindo o rótulo, ícone, e cor do badge, também tem uma única fon
 `web/template_globals.py` declara os três mapas, e o macro `role_pill` em
 `_macros.html` lê os três juntos. O macro usa o predicado autoritativo
 `is_chief_judge()` por meio do global `noca_is_chief_judge` para aplicar o
-rótulo **Chief Judge** e definir a autoridade equivalente na lista de runs. Não
+rótulo **Chief Judge** e definir a autoridade equivalente na lista de
+submissions. Não
 redeclare mapas ou regras de autorização em uma página.
 
 Globals de autorização em Jinja usam o prefixo `noca_` e apontam diretamente
@@ -1980,9 +1981,8 @@ A faixa segue estas regras:
   `aria-current="page"`. A indicação nunca depende somente de cor.
 - A seção atual é decidida pelo caminho, não pelo nome do endpoint, porque oito
   handlers de contest se chamam `view` e o escopo da requisição expõe o nome da
-  função. Uma página cujo caminho não pertence ao prefixo do destino define
-  `contest_nav_section` no contexto da rota; a revisão de submissão usa
-  `contest_runs` para manter **Runs** marcado.
+  função. Uma seção também marca as próprias subpáginas, como a revisão de
+  submissão em `/c/{slug}/submissions/…`.
 - A entrada **Tasks** usa
   `noca_can_view_tasks(current_user, contest)`, que aponta para o predicado
   autoritativo `can_view_tasks()`. A navbar e o dashboard chamam esse mesmo
@@ -2041,7 +2041,7 @@ distinguir da faixa **Contest sections**. Fora de um contest, ele usa
 navegação.
 
 Uma página só usa breadcrumb quando possui um nível que a faixa não mostra. As
-seções de primeiro nível, como Score, Problems, Clarifications, Runs, Tasks, e
+seções de primeiro nível, como Score, Problems, Clarifications, Submissions, Tasks, e
 Solution tests, não usam breadcrumb porque ele repetiria a faixa.
 
 ---

@@ -127,8 +127,15 @@ The autojudge module is a separate async worker process that owns:
 **Job dispatch (`dispatch.py`):**
 - Routes one dequeued job to its pipeline by `JobKind`, owns the idempotency lock (`dispatch_job`)
 - Lock-and-run web-submission entry point used directly by tests (`process_job`)
-- On failure, persists a terminal FAILED verdict via a single kind-aware helper
-  (`_persist_job_failure`), handling the web→arena `LookupError` fallback
+- On an operational failure of a Web or Arena judgment, records the bounded retry or hold
+  (`_record_operational_failure`); a Web job that fails before its claim (the submission could not be
+  loaded) keeps its queue state for the reaper and spends no attempt; profiling and solution-test
+  persist a terminal FAILED verdict via a kind-aware helper (`_persist_job_failure`)
+- Contest progress checkpoints live in `submission_judgments.last_progress_at`
+  as well as the queue. Claims, compilation boundaries, and case checkpoints
+  use database wall time. An exhausted claim can place stale work on hold
+  without Valkey or dispatch diagnostics; the checkpoint writer and the hold
+  reader serialize on the judgment row and validate the attempt token.
 
 **Queue reconciliation (`reconcile.py`):**
 - Startup and periodic reconciliation (`reconcile_queue_state` / `reconcile_loop`):
@@ -206,7 +213,7 @@ The autojudge module is a separate async worker process that owns:
 - Suspicious signal kills (status `SG`, near-zero wall time, sub-MB memory, no stdout, no stderr)
   are treated as judge-environment failures, not contestant crashes: the runner raises a recoverable
   `IsolateError`, the job pipeline recycles the container and retries the test case once, and a second
-  occurrence marks the judgment FAILED instead of assigning the contestant a false RE verdict
+  occurrence is an operational failure (retry, then hold) instead of assigning the contestant a false RE verdict
 
 **Isolate sandbox (`sandbox.py`):**
 - Isolate box lifecycle: `_sync_isolate_init`, `_sync_isolate_cleanup`, `_sync_reset_run_artifacts`, `_sync_run_isolate`
@@ -791,7 +798,7 @@ This combination of contest scoping plus role checks is a central part of the ap
 The web module runs multiple async background reapers (long-lived coroutines) alongside the main FastAPI server. Each reaper runs in a separate `asyncio.Task` and manages a specific background processing concern:
 
 - **Clarification reaper (`clarification_reaper.py`):** Auto-answers leftover open clarifications once a contest is past; active clarification coordination uses Valkey TTL locks
-- **Task reaper (`task_reaper.py`):** Auto-concludes leftover tasks once a contest is past; active staff coordination uses Valkey TTL locks
+- **Task reaper (`task_reaper.py`):** Auto-concludes leftover tasks once a contest is past, flagging them `auto_concluded`; active staff coordination uses Valkey TTL locks
 - **Security events reaper (`shared.services.security_events_reaper`):** Deletes
   expired Web security events according to the configured retention period; the
   Web process scopes this pass to events whose module is `web`
@@ -990,9 +997,14 @@ second worker-concurrency slot. The bridge pumps both stdout-to-stdin directions
 propagates EOF, records bounded diagnostics, and destroys both containers.
 
 Only a validator signal, startup/communication failure, or emergency watchdog
-expiration is retryable. After two such attempts, an Arena validator becomes
-`RUNTIME_FAILED`: the problem is disabled, its queued judgments are failed and
-removed from Valkey, and its owner receives one idempotent notification. Clean
+expiration is retryable. After two such attempts, a failure local to the worker
+in either of them (container, Docker, or isolate errors, a broken bridge, and a
+validator killed by `SIGKILL` outside the watchdog) makes the case a typed
+operational failure that never disables a problem. Only two failures
+attributable to the validator make an Arena validator `RUNTIME_FAILED`: the
+problem is disabled, the triggering judgment and those still queued at that
+moment are held for operator recovery and removed from Valkey, and the owner
+and active Arena admins receive one notification per failing revision. Clean
 exit codes never trigger containment.
 
 In short, NOCA is a nine-process contest platform:

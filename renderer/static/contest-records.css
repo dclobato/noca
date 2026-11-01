@@ -91,9 +91,19 @@
   background: #eee;
 }
 
-.noca-records-table th:nth-child(2) {
-  width: 6%;
-}
+.noca-records-submissions-table th:nth-child(1) { width: 10%; white-space: nowrap; }
+.noca-records-submissions-table th:nth-child(2) { width: 9%; }
+.noca-records-submissions-table th:nth-child(3) { width: 5%; }
+.noca-records-submissions-table th:nth-child(4) { width: 22%; }
+.noca-records-submissions-table th:nth-child(5) { width: 24%; }
+.noca-records-submissions-table th:nth-child(n+6) { width: 6%; }
+.noca-records-submissions-table th:nth-child(6) { white-space: nowrap; }
+.noca-records-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.noca-records-minutes { display: block; font-size: 7pt; }
+.noca-records-problem-legend h2,
+.noca-records-decision-legend h2 { font-size: 13pt; margin: 6mm 0 2mm; break-after: avoid; }
+.noca-records-problems th:first-child { width: 10%; }
+.noca-records-id a { color: #174a80; text-decoration: underline; white-space: nowrap; }
 
 .noca-records-id {
   font-size: 7pt;
@@ -104,3 +114,8 @@
   display: block;
   font-size: 7pt;
 }
+
+.noca-records-human-decisions th:nth-child(1) { width: 10%; white-space: nowrap; }
+.noca-records-human-decisions th:nth-child(2) { width: 20%; }
+.noca-records-human-decisions th:nth-child(3) { width: 10%; }
+.noca-records-human-decisions th:nth-child(4) { width: 60%; }

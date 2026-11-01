@@ -195,15 +195,14 @@ async def test_cancelled_job_preserves_inflight_metadata_for_reaper(
     assert fake_valkey.data[inflight_times_key][j_id] == 123.0
 
 
-async def test_missing_testcase_file_sets_failed(
+async def test_missing_testcase_file_is_an_operational_retry(
     engine,
     session: AsyncSession,
     seed_data,
     monkeypatch,
 ):
-    """If test case files don't exist on disk, judgment should be FAILED."""
+    """Test case files missing on disk are a worker/asset problem: retried later, never FAILED."""
     j = seed_data["judgment"]
-    sub = seed_data["submission"]
     j_id = j.id
     fake_valkey = _FakeValkey()
 
@@ -216,40 +215,32 @@ async def test_missing_testcase_file_sets_failed(
         lambda pid: (_ for _ in ()).throw(FileNotFoundError(f"No dir for {pid}")),
     )
 
-    from autojudge.db import QueuedSubmission
-    from autojudge.worker import _process_job
+    from autojudge.worker import _dispatch_job
+    from shared.queue_schema import JobKind
 
-    qs = QueuedSubmission(
-        judgment_id=j_id,
-        submission_id=sub.id,
-        contest_id=seed_data["contest"].id,
-        contest_start_time=seed_data["contest"].start_time,
-        problem_id=seed_data["problem"].id,
-        team_id=sub.team_id,
-        language_id=sub.language_id,
-        source_code=sub.source_code,
-        autojudge_only=True,
-        accept_pe=False,
-        stop_updating_scoreboard=120,
-    )
     await session.close()
 
     async with open_db(engine) as db:
-        await _process_job(
-            submission=qs,
+        await _dispatch_job(
+            job_id=j_id,
+            job_kind=JobKind.SUBMISSION,
             db=db,
             valkey=fake_valkey,
             pool_manager=AsyncMock(),
             language_registry=default_language_registry(),
             docker_client=AsyncMock(),
             executor=None,
-            worker_id="test-worker",
+            wid="test-worker",
         )
 
     async with async_sessionmaker(engine, expire_on_commit=False)() as vs:
         j_reloaded = await vs.get(SubmissionJudgment, j_id)
-        assert j_reloaded.status == JudgmentStatus.FAILED
-        assert "No dir for" in j_reloaded.error_message
+        assert j_reloaded.status == JudgmentStatus.JUDGING
+        assert j_reloaded.error_message is None
+        assert j_reloaded.last_operational_reason == "asset_unavailable"
+        assert j_reloaded.operational_attempt_count == 1
+        assert j_reloaded.retry_not_before is not None
+        assert j_reloaded.held_at is None
 
 
 async def test_idempotency_lock_prevents_duplicate(
@@ -303,16 +294,15 @@ async def test_idempotency_lock_prevents_duplicate(
         assert j_reloaded.status == JudgmentStatus.QUEUED
 
 
-async def test_pool_exhausted_sets_failed(
+async def test_pool_exhausted_is_an_operational_retry(
     engine,
     session: AsyncSession,
     seed_data,
     monkeypatch,
     tmp_path,
 ):
-    """PoolExhaustedError should result in FAILED status."""
+    """PoolExhaustedError is infrastructure: the judgment is retried, not FAILED."""
     j = seed_data["judgment"]
-    sub = seed_data["submission"]
     problem = seed_data["problem"]
     j_id = j.id
     fake_valkey = _FakeValkey()
@@ -336,37 +326,27 @@ async def test_pool_exhausted_sets_failed(
     fake_pool = AsyncMock()
     fake_pool.acquire = AsyncMock(side_effect=PoolExhaustedError("python3"))
 
-    from autojudge.db import QueuedSubmission
-    from autojudge.worker import _process_job
+    from autojudge.worker import _dispatch_job
+    from shared.queue_schema import JobKind
 
-    qs = QueuedSubmission(
-        judgment_id=j_id,
-        submission_id=sub.id,
-        contest_id=seed_data["contest"].id,
-        contest_start_time=seed_data["contest"].start_time,
-        problem_id=problem.id,
-        team_id=sub.team_id,
-        language_id=sub.language_id,
-        source_code=sub.source_code,
-        autojudge_only=True,
-        accept_pe=False,
-        stop_updating_scoreboard=120,
-    )
     await session.close()
 
     async with open_db(engine) as db:
-        await _process_job(
-            submission=qs,
+        await _dispatch_job(
+            job_id=j_id,
+            job_kind=JobKind.SUBMISSION,
             db=db,
             valkey=fake_valkey,
             pool_manager=fake_pool,
             language_registry=default_language_registry(),
             docker_client=AsyncMock(),
             executor=None,
-            worker_id="test-worker",
+            wid="test-worker",
         )
 
     async with async_sessionmaker(engine, expire_on_commit=False)() as vs:
         j_reloaded = await vs.get(SubmissionJudgment, j_id)
-        assert j_reloaded.status == JudgmentStatus.FAILED
-        assert "python3" in j_reloaded.error_message
+        assert j_reloaded.status == JudgmentStatus.JUDGING
+        assert j_reloaded.last_operational_reason == "pool_exhausted"
+        assert j_reloaded.operational_attempt_count == 1
+        assert j_reloaded.held_at is None

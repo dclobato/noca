@@ -227,6 +227,11 @@ def _language_section(languages: Sequence[Language]) -> list[str]:
     return lines
 
 
+def build_rules_markdown(contest: Contest) -> str:
+    """Return the shared schedule and ranking rules for contest PDFs."""
+    return "\n".join(["# Contest rules", "", *_schedule_section(contest), *_scoring_section(contest)])
+
+
 def build_rules_spec(contest: Contest, languages: Sequence[Language]) -> RenderJobSpec:
     """Return the rules-and-languages page job.
 
@@ -237,11 +242,5 @@ def build_rules_spec(contest: Contest, languages: Sequence[Language]) -> RenderJ
     Returns:
         The rules render job.
     """
-    lines = [
-        "# Contest rules",
-        "",
-        *_schedule_section(contest),
-        *_scoring_section(contest),
-        *_language_section(languages),
-    ]
+    lines = [build_rules_markdown(contest), *_language_section(languages)]
     return RenderJobSpec(template=RenderTemplate.DOCUMENT, markdown="\n".join(lines))

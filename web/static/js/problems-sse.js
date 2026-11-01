@@ -4,7 +4,7 @@
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-// Problem-list live refresh: on any verdict SSE message (reusing the Runs
+// Problem-list live refresh: on any verdict SSE message (reusing the Submissions
 // page's stream), re-fetches the problem card grid via htmx and diffs each
 // card's own `data-viewer-status` before and after the swap. A problem that
 // just became "solved" celebrates via the shared NocaConfetti burst (see
@@ -16,11 +16,11 @@
 // The SSE payload itself is never inspected for verdict details: during a
 // scoreboard freeze it is intentionally stripped down to
 // {"kind": "verdict-update"} with no team/problem/verdict fields (see
-// contest_runs_helpers._shape_sse_payload), so trusting it here would either
-// miss real solves or -- worse -- leak a frozen one. Every non-ping message
-// instead triggers an unconditional refresh, and the *server-rendered* DOM
-// after the swap is the only source of truth, exactly like runs-sse.js
-// already does for the Runs page.
+// contest_submissions_events._shape_sse_payload), so trusting it here would
+// either miss real solves or -- worse -- leak a frozen one. Every non-ping
+// message instead triggers an unconditional refresh, and the *server-rendered*
+// DOM after the swap is the only source of truth, exactly like
+// submissions-sse.js already does for the Submissions page.
 (function () {
   function parseVerdictEvent(rawData) {
     if (rawData === 'ping') return null;
@@ -68,7 +68,7 @@
     refreshList();
   }
 
-  // Same contract as runs-sse.js: the browser retries transient failures,
+  // Same contract as submissions-sse.js: the browser retries transient failures,
   // NocaSse surfaces and retries a refused connection (429 from the SSE lease).
   if (window.NocaSse) {
     NocaSse.open(sseUrl, { onMessage: onVerdictMessage, onRecovered: refreshList });

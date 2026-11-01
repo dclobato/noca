@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
@@ -49,6 +49,8 @@ def create_worker_engine() -> AsyncEngine:
 @asynccontextmanager
 async def open_db(
     engine_or_conn: AsyncEngine | AsyncConnection | None = None,
+    *,
+    report_valkey: Any = None,
 ) -> AsyncIterator[DatabaseAccess]:
     """
     Async context manager yielding a DatabaseAccess instance.
@@ -59,6 +61,7 @@ async def open_db(
 
     Args:
         engine_or_conn: Engine or connection to use. Creates a new engine if None.
+        report_valkey: Optional runtime for post-commit Contest history invalidation.
 
     Yields:
         DatabaseAccess bound to the connection.
@@ -66,7 +69,7 @@ async def open_db(
     from autojudge.db.access import DatabaseAccess as _DatabaseAccess
 
     if isinstance(engine_or_conn, AsyncConnection):
-        yield _DatabaseAccess(engine_or_conn)
+        yield _DatabaseAccess(engine_or_conn, report_valkey)
         return
 
     engine = engine_or_conn
@@ -78,7 +81,7 @@ async def open_db(
 
     try:
         async with engine.connect() as conn:
-            yield _DatabaseAccess(conn)
+            yield _DatabaseAccess(conn, report_valkey)
     finally:
         if close_engine:
             await engine.dispose()

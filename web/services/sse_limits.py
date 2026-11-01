@@ -7,11 +7,11 @@
 """Concurrent-SSE-connection caps for the Web event streams.
 
 Both Web streams share one bucket, ``web:sse``, so a client's open
-``/c/{slug}/live/events`` and ``/c/{slug}/runs/events`` connections count
-against the same ``NOCA_WEB_SSE_MAX_PER_IP`` ceiling. The authenticated runs
-stream additionally holds a per-actor slot (``NOCA_WEB_SSE_MAX_PER_USER``),
-keyed on the stable ``User`` / ``UberAdmin`` id, so one account cannot spread
-its streams across addresses.
+``/c/{slug}/live/events`` and ``/c/{slug}/submissions/events`` connections count
+against the same ``NOCA_WEB_SSE_MAX_PER_IP`` ceiling. The authenticated
+submissions stream additionally holds a per-actor slot
+(``NOCA_WEB_SSE_MAX_PER_USER``), keyed on the stable ``User`` / ``UberAdmin`` id,
+so one account cannot spread its streams across addresses.
 
 Each dependency is a *yield* dependency: FastAPI runs its teardown only after
 the streamed response finishes, which for SSE is "the client disconnected", and
@@ -30,7 +30,7 @@ from shared.services.sse_connection_limit import SseSlotPolicy, sse_connection_s
 from web.config import settings
 from web.dependencies import ContestContext, get_contest_context
 
-__all__ = ["SSE_LIMIT_BUCKET", "SSE_LIMIT_DETAIL", "enforce_live_events_slots", "enforce_runs_events_slots"]
+__all__ = ["SSE_LIMIT_BUCKET", "SSE_LIMIT_DETAIL", "enforce_live_events_slots", "enforce_submissions_events_slots"]
 
 SSE_LIMIT_BUCKET = "web:sse"
 SSE_LIMIT_DETAIL = "Too many open contest event streams."
@@ -54,10 +54,10 @@ async def enforce_live_events_slots(request: Request) -> AsyncIterator[None]:
         yield
 
 
-async def enforce_runs_events_slots(
+async def enforce_submissions_events_slots(
     request: Request, ctx: ContestContext = Depends(get_contest_context)
 ) -> AsyncIterator[None]:
-    """Hold a per-IP and a per-actor slot for the runs stream until it ends.
+    """Hold a per-IP and a per-actor slot for the submissions stream until it ends.
 
     ``ctx`` is the same dependency the route declares; FastAPI resolves it once
     per request, so this adds no second authentication or database round trip.

@@ -199,7 +199,7 @@ async def load_team_status_board(
             report every signed-in team offline (presence disabled or no runtime).
 
     Returns:
-        The board. Sites with an empty seat come first, then the rest, each run
+        The board. Sites with an empty seat come first, then the rest, each
         in the enrolled-users page's order; teams that have no site form a
         trailing group. Inside a site the cards run offline, then never signed
         in, then online, and ties keep the enrolled page's order (full name,

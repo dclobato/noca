@@ -42,7 +42,7 @@ The closing states and reasons are:
 | State | Reason | Meaning |
 | --- | --- | --- |
 | `completed` | `verdict` | The verdict, including `CE`, was persisted. |
-| `interrupted` | `judge_failed` | The pipeline persisted `FAILED` (no verdict) and returned, for example a missing language, an unavailable validator, a test-file mismatch, or no container. |
+| `interrupted` | `judge_failed` | The pipeline persisted `FAILED` (no verdict) and returned: a problem without a usable custom validator, or a validator that fails to compile. A missing language, a test-file mismatch or no container are operational: they close as `error` and the judgment is retried or held. |
 | `interrupted` | `validator_failure` | Interactive only: the validator exited uncleanly twice on one case. |
 | `interrupted` | `ownership_lost` | Another attempt took the run over. |
 | `interrupted` | `error` | An exception ended the job, including a failed terminal write. |
@@ -237,3 +237,21 @@ payload carries no row content.
 - [Submission to verdict data flow](DATA_FLOW_FROM_SUBMISSION_TO_VERDICT.md)
 - [Autojudge architecture](ARCHITECTURE_AUTOJUDGE.md)
 - [Shared services: judge diagnostics read model](SHARED_SERVICES.md)
+
+
+## Complete contest history export
+
+The Web administrative `submissions-history.pdf` report includes every
+judgment and recorded dispatch, ordered chronologically. Shared
+`contest_history_dispatches.py` selects dispatches and their last case in two
+set queries. The last-case outcome is separate from the attempt outcome:
+only the completed dispatch whose claim matches the judgment can receive
+that judgment's AutoJudge verdict. An older attempt never receives a later
+verdict. Missing end times remain unavailable and have no execution duration.
+An active row that lost its claim is explicitly marked abandoned/unobserved.
+
+The worker invalidates the report generation after committed dispatch open,
+case-loop start, validator-failure notes, case writes, and dispatch close.
+Judgment state, operational retry, and hold commits invalidate it too.
+Arena and solution-test owners do not rotate Contest report generations.
+The normal submission diagnostics page retains its existing detailed reader.

@@ -36,7 +36,7 @@ from shared.app_logging import configure_logging, log_settings
 from shared.enumerations import Environment
 from shared.services.pdf_footer import stamp_footer
 from shared.services.render_queue import RenderAttempt, attempt_is_current, dequeue_render, finish_render
-from shared.services.render_spool import RenderJobSpec, RenderSpool, RenderSpoolError, is_render_hash
+from shared.services.render_spool import RenderJobSpec, RenderSpool, RenderSpoolError, RenderTemplate, is_render_hash
 from shared.services.startup_wait import wait_for_valkey
 from shared.services.valkey_service import (
     ValkeyRuntime,
@@ -141,7 +141,11 @@ async def process_job(
 
     try:
         spec = spool.load_job(render_hash)
-        pdf = _with_footer(await printer.print_page(build_page(spec)), spec)
+        if spec.template == RenderTemplate.SUBMISSIONS_HISTORY:
+            rendered = await printer.print_page(build_page(spec), enforce_page_limit=False)
+        else:
+            rendered = await printer.print_page(build_page(spec))
+        pdf = _with_footer(rendered, spec)
     except (RenderSpoolError, RenderError) as exc:
         logger.warning("Render %s failed: %s", render_hash, exc)
         if not await finish_render(valkey_runtime, attempt, error=str(exc), error_ttl_seconds=error_ttl_seconds):

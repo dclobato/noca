@@ -35,7 +35,7 @@ def build_contest_report_spec(contest: Contest, context: dict[str, Any], *, bran
         balloons[problem["label"]] = "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode("ascii")
     return RenderJobSpec(
         RenderTemplate.CONTEST_REPORT,
-        fields={"title": f"{contest.contest_name} - Reports", "layout_version": "2"},
+        fields={"title": f"{contest.contest_name} - Stats", "layout_version": "2"},
         data={
             "contest": {"contest_name": contest.contest_name},
             "report": context["report"],

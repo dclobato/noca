@@ -81,7 +81,7 @@ def test_build_time_windows_preserves_late_runs() -> None:
     """Submissions beyond nominal duration are not dropped; extra windows are kept."""
     window_all: defaultdict[int, int] = defaultdict(int)
     window_accepted: defaultdict[int, int] = defaultdict(int)
-    window_all[30] = 1  # 31st window (late run)
+    window_all[30] = 1  # 31st window (late submission)
     window_accepted[30] = 1
 
     windows = build_time_windows(600, window_all, window_accepted, window_minutes=20)
@@ -116,7 +116,7 @@ def _make_submission(
 
 
 def test_compute_contest_report_endpoint_clamping() -> None:
-    """A run at exact duration_minutes * 60 lands in the last nominal bucket, not a 31st."""
+    """A submission at exact duration_minutes * 60 lands in the last nominal bucket, not a 31st."""
     contest = SimpleNamespace(
         duration_minutes=600,  # 10 hours -> 20-minute windows, exactly 30 windows
         accept_pe=False,
@@ -144,7 +144,7 @@ def test_compute_contest_report_endpoint_clamping() -> None:
 
 
 def test_compute_contest_report_late_run_preserved() -> None:
-    """A run past duration_minutes * 60 creates an extra window and is not dropped."""
+    """A submission past duration_minutes * 60 creates an extra window and is not dropped."""
     contest = SimpleNamespace(
         duration_minutes=600,
         accept_pe=False,

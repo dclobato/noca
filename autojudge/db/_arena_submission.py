@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import timedelta
 from typing import Literal, cast
 
 from sqlalchemy import delete, or_, select, true, update
@@ -24,6 +23,7 @@ from autojudge.db._base import (
 )
 from autojudge.db._judge_diagnostics import standard_case_attempt_insert
 from autojudge.operational import JudgeConfigurationError, OperationalFailureReason
+from autojudge.recovery_policy import RETRY_EXHAUSTED_HOLD_REASON, is_exhausted, next_retry_at
 from autojudge.runtime_utils import decode_for_text_column
 from autojudge.standard_case_attempts import StandardCaseAttempt
 from autojudge.types import (
@@ -281,13 +281,13 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
             raise JudgmentOwnershipLost(f"Arena judgment {judgment_id} is no longer owned by this attempt")
 
         now = _utcnow()
-        held = int(attempt_count) >= max_requeues + 1
+        held = is_exhausted(int(attempt_count), max_requeues)
         values: dict[str, object] = {
             "last_operational_reason": reason,
-            "retry_not_before": None if held else now + timedelta(seconds=retry_delay_seconds),
+            "retry_not_before": None if held else next_retry_at(now, retry_delay_seconds),
         }
         if held:
-            values.update(held_at=now, hold_reason="retry_exhausted")
+            values.update(held_at=now, hold_reason=RETRY_EXHAUSTED_HOLD_REASON)
         await self._conn.execute(
             update(_arena_submission_judgment).where(self._claim_predicate(claim)).values(**values)
         )
@@ -305,7 +305,7 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
             )
             .values(
                 held_at=_utcnow(),
-                hold_reason="retry_exhausted",
+                hold_reason=RETRY_EXHAUSTED_HOLD_REASON,
                 retry_not_before=None,
                 attempt_token=None,
                 worker_id=None,

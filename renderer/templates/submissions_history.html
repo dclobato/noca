@@ -1,0 +1,214 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta name="description"
+              content="Complete administrative submission history">
+        <meta name="keywords" content="contest, submissions, judging, audit">
+        <title>{{ fields.title }}</title>
+        <link rel="stylesheet" href="/static/vendor/noca-fonts.css">
+        <link rel="stylesheet" href="/renderer/print.css">
+        <link rel="stylesheet" href="/renderer/submissions-history.css">
+        <script src="/renderer/print.js" defer></script>
+    </head>
+    <body class="noca-print noca-history">
+        <main>
+            <header>
+                <h1>{{ fields.title }}</h1>
+                <p>All sites · All judgments · Actual results, independent of scoreboard freeze</p>
+                <p>Generated {{ generated_at }}</p>
+            </header>
+            <h2>Summary</h2>
+            <dl class="history-summary">
+                {% for key, label in [('submissions', 'Submissions'), ('judgments', 'Judgments (all states)'), ('dispatches', 'Recorded dispatches'), ('problems', 'Submissions with problems (distinct union)'), ('historical_failure', 'Submissions with historical failure'), ('current_hold', 'Submissions currently held'), ('current_retry', 'Submissions currently awaiting operational retry'), ('rejudged', 'Rejudged submissions (distinct)')] %}
+                    <dt>{{ label }}</dt>
+                    <dd>
+                        {{ data.totals[key] }}
+                    </dd>
+                {% endfor %}
+                {% for origin, count in data.totals.origins.items() %}
+                    <dt>Rejudged — {{ origin.replace('_', ' ') }}</dt>
+                    <dd>
+                        {{ count }}
+                    </dd>
+                {% endfor %}
+            </dl>
+            <p>Problem types and rejudge origins may overlap. Each group counts distinct submissions.</p>
+            {% for row in data.rows %}
+                <article class="history-submission">
+                    <header>
+                        <h2>
+                            Submission {{ row.id }}
+                            <a href="{{ row.url }}"
+                               class="history-review-link"
+                               aria-label="Open submission {{ row.id }} review">
+                                <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>
+                            </a>
+                        </h2>
+                        <dl class="history-details">
+                            <dt>When....:</dt>
+                            <dd>
+                                {{ row.when }}
+                            </dd>
+                            <dt>Team....:</dt>
+                            <dd>
+                                {{ row.team }}
+                            </dd>
+                            <dt>Problem.:</dt>
+                            <dd>
+                                {{ row.problem }}
+                            </dd>
+                            <dt>Language:</dt>
+                            <dd>
+                                {{ row.language }}
+                            </dd>
+                        </dl>
+                    </header>
+                    {% for judgment in row.judgments %}
+                        <section class="history-judgment">
+                            <h3>Judgment {{ judgment.id }} (Status: {{ judgment.status }})</h3>
+                            <dl class="history-details">
+                                <dt>Created..........:</dt>
+                                <dd>
+                                    {{ judgment.created }}
+                                </dd>
+                                <dt>Finished.........:</dt>
+                                <dd>
+                                    {{ judgment.finished }}
+                                </dd>
+                                <dt>AutoJudge verdict:</dt>
+                                <dd>
+                                    {{ judgment.autojudge }}
+                                </dd>
+                                <dt>Final verdict....:</dt>
+                                <dd>
+                                    {{ judgment.final }}
+                                </dd>
+                            </dl>
+                            {% if judgment.historical_failure %}<p>Recorded terminal failure: FAILED</p>{% endif %}
+                            {% if judgment.hold %}<p>Hold: {{ judgment.hold }} · {{ judgment.held_at }}</p>{% endif %}
+                            <p>
+                                Operational attempts: {{ judgment.attempt_count }} · Last operational reason: {{ judgment.operational_reason }}
+                                <br>
+                                Retry eligibility: {{ judgment.retry_not_before }}
+                            </p>
+                            {% if judgment.error != 'N/A' %}<p class="history-text">Failure: {{ judgment.error }}</p>{% endif %}
+                            {% if judgment.compile_log != 'N/A' %}
+                                <pre class="history-text">Compilation: {{ judgment.compile_log }}</pre>
+                            {% endif %}
+                            <h4>Judging events and human decisions</h4>
+                            {% for event in judgment.events %}
+                                <div class="history-event">
+                                    <p class="history-event-title">
+                                        <strong>{{ event.status }}</strong> ({{ event.kind.replace('_', ' ') }}) - {{ event.time }}
+                                    </p>
+                                    {% set label_width = 17 if event.kind == 'rejudge' else 9 %}
+                                    <dl class="history-details history-event-details">
+                                        {% if event.actor_display %}
+                                            <dt>{{ 'Author'.ljust(label_width, '.') }}:</dt>
+                                            <dd>
+                                                {{ event.actor_display }}
+                                                {% if event.kind == 'rejudge' %}({{ event.actor_type }}; current role: {{ event.actor_role }}){% endif %}
+                                            </dd>
+                                        {% endif %}
+                                        {% if event.kind in ['rejudge', 'override', 'confirmation', 'chief_confirmation', 'hold'] or event.reason != 'Unavailable (legacy record)' %}
+                                            <dt>{{ 'Reason'.ljust(label_width, '.') }}:</dt>
+                                            <dd class="history-text">
+                                                {{- event.reason -}}
+                                            </dd>
+                                        {% endif %}
+                                        {% if event.verdict %}
+                                            <dt>{{ 'Verdict'.ljust(label_width, '.') }}:</dt>
+                                            <dd>
+                                                {{ event.verdict }}
+                                            </dd>
+                                        {% endif %}
+                                        {% if event.kind == 'rejudge' %}
+                                            <dt>{{ 'Origin'.ljust(label_width, '.') }}:</dt>
+                                            <dd>
+                                                {{ event.request_origin }}
+                                            </dd>
+                                            <dt>{{ 'Previous judgment'.ljust(label_width, '.') }}:</dt>
+                                            <dd>
+                                                {{ event.related_judgment_id or 'Unavailable (legacy record)' }}
+                                            </dd>
+                                            <dt>{{ 'New judgment'.ljust(label_width, '.') }}:</dt>
+                                            <dd>
+                                                {{ event.judgment_id }}
+                                            </dd>
+                                            {% if event.source_batch_id or event.recovery_batch_id %}
+                                                <dt>{{ 'Batch'.ljust(label_width, '.') }}:</dt>
+                                                <dd>
+                                                    {{ event.source_batch_id or event.recovery_batch_id }}
+                                                </dd>
+                                                <dt>{{ 'Batch created by'.ljust(label_width, '.') }}:</dt>
+                                                <dd>
+                                                    {{ event.batch_creator_display }}
+                                                </dd>
+                                            {% endif %}
+                                        {% endif %}
+                                    </dl>
+                                </div>
+                            {% else %}
+                                <p>No events recorded.</p>
+                            {% endfor %}
+                            <h4>Dispatches</h4>
+                            {% for dispatch in judgment.dispatches %}
+                                <div class="history-dispatch">
+                                    <h5>Dispatch {{ dispatch.id }}</h5>
+                                    <dl class="history-details history-dispatch-details">
+                                        <dt>Worker....:</dt>
+                                        <dd>
+                                            {{ dispatch.worker }}
+                                        </dd>
+                                        <dt>State.....:</dt>
+                                        <dd>
+                                            {{ dispatch.state | capitalize }} - {{ dispatch.end_reason }} - {{ dispatch.result }}
+                                        </dd>
+                                        <dt>Last case.:</dt>
+                                        <dd>
+                                            {% if dispatch.last_case %}
+                                                {{ dispatch.last_case.ordinal }}, attempt {{ dispatch.last_case.attempt }} - Result: {{ dispatch.last_case.verdict }} - Failure: {{ dispatch.last_case.failure }}
+                                            {% else %}
+                                                Not recorded
+                                            {% endif %}
+                                        </dd>
+                                        <dt>Queued....:</dt>
+                                        <dd>
+                                            {{ dispatch.queued }}
+                                        </dd>
+                                        <dt>Started...:</dt>
+                                        <dd>
+                                            {{ dispatch.started }}
+                                        </dd>
+                                        <dt>Finished..:</dt>
+                                        <dd>
+                                            {{ dispatch.finished }}
+                                        </dd>
+                                        <dt>Queue wait:</dt>
+                                        <dd>
+                                            {{ dispatch.queue_time }} · Execution: {{ dispatch.execution_time }}
+                                        </dd>
+                                    </dl>
+                                </div>
+                            {% else %}
+                                <p>{{ judgment.dispatch_notice }}</p>
+                            {% endfor %}
+                        </section>
+                    {% else %}
+                        <p>Awaiting dispatch · No judgment recorded</p>
+                    {% endfor %}
+                </article>
+            {% else %}
+                <p>No submissions recorded.</p>
+            {% endfor %}
+        </main>
+    </body>
+</html>

@@ -4,6 +4,8 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
+import logging
+
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi_flash import FlashCategory, FlashDep
@@ -20,10 +22,12 @@ from web.services.judging_service import (
     DecisiveConfirmationExistsError,
     JudgmentNotReadyError,
     NoFinalVerdictError,
+    RejudgeNotEligibleError,
     ReviewAcquisitionTimeoutError,
     ReviewAlreadyLockedError,
     ReviewLockUnavailableError,
     ReviewNotHeldByActorError,
+    StaleRejudgeOriginError,
     acquire_submission_review,
     can_confirm_verdict,
     can_supervise_judgment,
@@ -34,6 +38,8 @@ from web.services.judging_service import (
 )
 from web.services.judgment_utils import get_active_judgment
 from web.services.valkey_service import enqueue_job, publish_verdict
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/c/{slug}/submissions", tags=["contest_submissions"])
 
@@ -60,7 +66,7 @@ async def post_acquire_submission_review(
         raise HTTPException(status_code=403)
 
     review_url = str(request.url_for("submission_review", slug=ctx.contest.login_slug, submission_id=submission_id))
-    runs_url = str(request.url_for("contest_runs", slug=ctx.contest.login_slug))
+    submissions_url = str(request.url_for("contest_submissions", slug=ctx.contest.login_slug))
     submission = await load_submission_in_contest(
         ctx.session,
         submission_id,
@@ -70,12 +76,12 @@ async def post_acquire_submission_review(
     )
     if submission is None:
         flash("Submission not found for this contest.", FlashCategory.DANGER)
-        return RedirectResponse(url=runs_url, status_code=303)
+        return RedirectResponse(url=submissions_url, status_code=303)
 
     active_judgment = get_active_judgment(submission)
     if active_judgment is None:
         flash("Submission does not have an active judgment.", FlashCategory.DANGER)
-        return RedirectResponse(url=runs_url, status_code=303)
+        return RedirectResponse(url=submissions_url, status_code=303)
 
     if not request.app.state.valkey_runtime.is_available:
         flash("Lock service unavailable. Possible double work/rework.", FlashCategory.WARNING)
@@ -97,7 +103,7 @@ async def post_acquire_submission_review(
         return RedirectResponse(url=review_url, status_code=303)
     except ReviewAlreadyLockedError:
         flash("This submission review is already locked by another judge.", FlashCategory.WARNING)
-        return RedirectResponse(url=runs_url, status_code=303)
+        return RedirectResponse(url=submissions_url, status_code=303)
     except ReviewLockUnavailableError:
         flash("Lock service unavailable. Possible double work/rework.", FlashCategory.WARNING)
         return RedirectResponse(url=review_url, status_code=303)
@@ -121,7 +127,7 @@ async def post_release_submission_review(
     ensure_allowed_role(ctx.actor, (RoleEnum.UBERADMIN, RoleEnum.ADMIN, RoleEnum.JUDGE))
 
     review_url = str(request.url_for("submission_review", slug=ctx.contest.login_slug, submission_id=submission_id))
-    runs_url = str(request.url_for("contest_runs", slug=ctx.contest.login_slug))
+    submissions_url = str(request.url_for("contest_submissions", slug=ctx.contest.login_slug))
     submission = await load_submission_in_contest(
         ctx.session,
         submission_id,
@@ -130,12 +136,12 @@ async def post_release_submission_review(
     )
     if submission is None:
         flash("Submission not found for this contest.", FlashCategory.DANGER)
-        return RedirectResponse(url=runs_url, status_code=303)
+        return RedirectResponse(url=submissions_url, status_code=303)
 
     active_judgment = get_active_judgment(submission)
     if active_judgment is None:
         flash("Submission does not have an active judgment.", FlashCategory.DANGER)
-        return RedirectResponse(url=runs_url, status_code=303)
+        return RedirectResponse(url=submissions_url, status_code=303)
 
     force = can_supervise_judgment(ctx.actor, ctx.contest)
 
@@ -157,7 +163,7 @@ async def post_release_submission_review(
 
     await ctx.session.commit()
     flash("Review lock released.", FlashCategory.SUCCESS)
-    return RedirectResponse(url=runs_url, status_code=303)
+    return RedirectResponse(url=submissions_url, status_code=303)
 
 
 @router.post(
@@ -222,7 +228,7 @@ async def post_confirm_submission_verdict(
         if exc.status_code == 404:
             flash("Submission not found for this contest.", FlashCategory.DANGER)
             return RedirectResponse(
-                url=str(request.url_for("contest_runs", slug=ctx.contest.login_slug)),
+                url=str(request.url_for("contest_submissions", slug=ctx.contest.login_slug)),
                 status_code=303,
             )
         raise
@@ -277,8 +283,15 @@ async def post_rejudge_submission(
     flash: FlashDep,
     submission_id: str,
     ctx: ContestContext = Depends(get_contest_context),
+    reason: str = Form(""),
+    judgment_id: str = Form(""),
 ) -> Response:
-    """Supersede the current judgment and create a new queued judgment for rejudging."""
+    """Supersede the current judgment and create a new queued judgment.
+
+    Rejudges a ``DONE`` judgment with a verdict and recovers a ``FAILED`` one.
+    ``judgment_id`` is the judgment the page showed; the service revalidates it
+    under the submission lock.
+    """
     ensure_allowed_role(ctx.actor, (RoleEnum.JUDGE, RoleEnum.ADMIN, RoleEnum.UBERADMIN))
 
     review_url = str(request.url_for("submission_review", slug=ctx.contest.login_slug, submission_id=submission_id))
@@ -296,32 +309,60 @@ async def post_rejudge_submission(
             ctx.actor,
             ctx.contest,
             request.app.state.valkey_runtime,
+            reason=reason,
+            expected_judgment_id=judgment_id,
         )
+    except StaleRejudgeOriginError:
+        flash(
+            "This submission changed since the page was loaded. Refresh the review page to see its current judgment.",
+            FlashCategory.DANGER,
+        )
+        return RedirectResponse(url=review_url, status_code=303)
+    except RejudgeNotEligibleError:
+        flash("Cannot rejudge: the submission is still queued or being judged.", FlashCategory.DANGER)
+        return RedirectResponse(url=review_url, status_code=303)
     except NoFinalVerdictError:
-        flash("Cannot rejudge: the submission does not have a final verdict yet.", FlashCategory.DANGER)
+        flash("Cannot rejudge: the submission is awaiting human confirmation.", FlashCategory.DANGER)
         return RedirectResponse(url=review_url, status_code=303)
     except HTTPException as exc:
+        if exc.status_code == 400:
+            flash(str(exc.detail), FlashCategory.DANGER)
+            return RedirectResponse(url=review_url, status_code=303)
         if exc.status_code == 404:
             flash("Submission not found for this contest.", FlashCategory.DANGER)
             return RedirectResponse(
-                url=str(request.url_for("contest_runs", slug=ctx.contest.login_slug)),
+                url=str(request.url_for("contest_submissions", slug=ctx.contest.login_slug)),
                 status_code=303,
             )
         raise
 
     await ctx.session.commit()
-    await enqueue_job(
-        request.app.state.valkey_runtime,
-        JudgeJob(
-            judgment_id=new_judgment.id,
-            contest_id=str(ctx.contest.id),
-            submission_id=str(new_judgment.submission_id),
-            is_rejudge=True,
-            requeue_count=0,
-        ),
-        priority=True,
-    )
-    await invalidate_contest_result_caches(request.app.state.valkey_runtime, str(ctx.contest.id))
+    # The commit is authoritative. The runtime may only buffer the job, so a normal return does not prove it
+    # reached the queue: the message never claims delivery, and reconciliation re-enqueues the QUEUED judgment.
+    published = True
+    try:
+        await enqueue_job(
+            request.app.state.valkey_runtime,
+            JudgeJob(
+                judgment_id=new_judgment.id,
+                contest_id=str(ctx.contest.id),
+                submission_id=str(new_judgment.submission_id),
+                is_rejudge=True,
+                requeue_count=0,
+            ),
+            priority=True,
+        )
+    except Exception:
+        published = False
+        logger.exception("Rejudge %s committed but could not be published", new_judgment.id)
+    # The replaced result is stale whether or not the job was published.
+    try:
+        await invalidate_contest_result_caches(request.app.state.valkey_runtime, str(ctx.contest.id))
+    except Exception:
+        logger.exception("Rejudge %s committed but the result caches could not be invalidated", new_judgment.id)
 
-    flash("Submission queued for rejudging.", FlashCategory.SUCCESS)
+    flash(
+        "Rejudge registered; the new judgment is waiting to be processed.",
+        FlashCategory.SUCCESS if published else FlashCategory.WARNING,
+    )
     return RedirectResponse(url=review_url, status_code=303)

@@ -35,7 +35,7 @@
                 <a href="{{ request.url_for('contest_dashboard', slug=contest.login_slug) }}">Contest Dashboard</a>
             </li>
             <li class="breadcrumb-item">
-                <a href="{{ request.url_for('contest_runs', slug=contest.login_slug) }}">Runs</a>
+                <a href="{{ request.url_for('contest_submissions', slug=contest.login_slug) }}">Submissions</a>
             </li>
             <li class="breadcrumb-item active" aria-current="page">
                 Submission #{{ submission.id[:8] }}...{{ submission.id[-8:] }}
@@ -44,7 +44,7 @@
     </nav>
 {% endblock %}
 {% block content %}
-    <div class="container py-5">
+    <div class="container-fluid px-4 py-5">
         <div class="mb-4">
             <h1 class="h3 mb-1">Submission Review</h1>
             <p class="text-muted mb-0">
@@ -55,11 +55,11 @@
             </p>
         </div>
         <div class="row g-4">
-            <div class="col-lg-8">
+            <div class="col-lg-9">
                 <div class="card shadow-sm border-0 mb-4">
                     <div class="card-header p-0">
                         <div class="accordion" id="submission-review-accordion">
-                            <div class="accordion-item border-0">
+                            <div class="accordion-item border-0 bg-transparent">
                                 <h2 class="accordion-header d-flex align-items-center"
                                     id="source-code-heading">
                                     <button class="accordion-button collapsed fw-semibold bg-transparent shadow-none"
@@ -100,7 +100,7 @@
                     <div class="card shadow-sm border-0 mb-4">
                         <div class="card-header p-0">
                             <div class="accordion" id="compile-log-accordion">
-                                <div class="accordion-item border-0">
+                                <div class="accordion-item border-0 bg-transparent">
                                     <h2 class="accordion-header" id="compile-log-heading">
                                         <button class="accordion-button collapsed fw-semibold text-danger bg-transparent shadow-none"
                                                 type="button"
@@ -122,57 +122,7 @@
                         </div>
                     </div>
                 {% endif %}
-                <div class="card shadow-sm border-0 mb-4">
-                    <div class="card-header fw-semibold">Judging History</div>
-                    <div class="card-body p-0">
-                        <div class="table-responsive">
-                            <table class="table table-sm align-middle mb-0">
-                                <thead class="table-light">
-                                    <tr>
-                                        <th>Timestamp</th>
-                                        <th>Kind</th>
-                                        <th>Status</th>
-                                        <th>Verdict</th>
-                                        <th>Actor</th>
-                                        <th>Reason</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {% for entry in judging_history.entries %}
-                                        <tr>
-                                            <td class="small">
-                                                {% if entry.timestamp_seconds is not none %}
-                                                    {{ contest_minutes(entry.timestamp_seconds) }}'
-                                                {% else %}
-                                                    —
-                                                {% endif %}
-                                            </td>
-                                            <td>{{ entry.kind.replace('_', ' ') | title }}</td>
-                                            <td>
-                                                <span class="badge {{ judgmentstatus_badge_classes.get(entry.status.value, 'bg-secondary') }}">
-                                                    {{ judgmentstatus_labels.get(entry.status.value, entry.status.value) }}
-                                                </span>
-                                            </td>
-                                            <td>
-                                                {% if entry.verdict %}
-                                                    {{ verdict_badge(entry.verdict.value) }}
-                                                {% else %}
-                                                    <span class="text-muted">-</span>
-                                                {% endif %}
-                                            </td>
-                                            <td class="small">{{ entry.actor_display or 'system' }}</td>
-                                            <td class="small">{{ entry.reason or '-' }}</td>
-                                        </tr>
-                                    {% else %}
-                                        <tr>
-                                            <td colspan="6" class="text-center text-muted py-4">No judging history available.</td>
-                                        </tr>
-                                    {% endfor %}
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                </div>
+                {% include "submissions/_judging_history.html" %}
                 {% if can_see_test_results %}
                     <div class="card shadow-sm border-0">
                         <div class="card-header fw-semibold">
@@ -293,7 +243,7 @@
                     </div>
                 {% endif %}
             </div>
-            <div class="col-lg-4">
+            <div class="col-lg-3">
                 {% if not contest.autojudge_only and active_judgment %}
                     <div class="card shadow-sm border-0 mb-4">
                         <div class="card-header fw-semibold">Review Lock</div>
@@ -403,50 +353,8 @@
                         </table>
                     </div>
                 </div>
-                {% if can_rejudge %}
-                    <div class="card shadow-sm border-0 mb-4">
-                        <div class="card-header fw-semibold">Rejudge Submission</div>
-                        <div class="card-body">
-                            <p class="text-muted small mb-3">
-                                This will supersede the current judgment and restart the full autojudge and confirmation cycle.
-                            </p>
-                            <button type="button"
-                                    class="btn btn-warning w-100"
-                                    data-bs-toggle="modal"
-                                    data-bs-target="#rejudgeConfirmModal">Rejudge Submission</button>
-                        </div>
-                    </div>
-                    <div class="modal fade"
-                         id="rejudgeConfirmModal"
-                         tabindex="-1"
-                         aria-hidden="true">
-                        <div class="modal-dialog modal-dialog-centered">
-                            <div class="modal-content">
-                                <div class="modal-header">
-                                    <h2 class="modal-title fs-5">Confirm Rejudge</h2>
-                                    <button type="button"
-                                            class="btn-close"
-                                            data-bs-dismiss="modal"
-                                            aria-label="Close"></button>
-                                </div>
-                                <div class="modal-body">
-                                    This will supersede the current judgment
-                                    (final verdict: {{ verdict_badge(active_judgment.final_verdict.value) }})
-                                    and submit the submission for a new autojudge cycle. Are you sure?
-                                </div>
-                                <div class="modal-footer">
-                                    <button type="button"
-                                            class="btn btn-outline-secondary"
-                                            data-bs-dismiss="modal">Cancel</button>
-                                    <form method="post"
-                                          action="{{ request.url_for('submission_rejudge_post', slug=contest.login_slug, submission_id=submission.id) }}">
-                                        <button type="submit" class="btn btn-warning">Confirm Rejudge</button>
-                                    </form>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                {% endif %}
+                {% include "submissions/_operational_state.html" %}
+                {% include "submissions/_rejudge_controls.html" %}
                 {% if can_confirm %}
                     <div class="card shadow-sm border-0 mb-4">
                         <div class="card-header fw-semibold">Submit Confirmation</div>
@@ -508,7 +416,7 @@
                         <div class="card-header fw-semibold">Override Final Verdict</div>
                         <div class="card-body">
                             <form method="post"
-                                  action="{{ request.url_for('contest_runs_override', slug=contest.login_slug, submission_id=submission.id) }}"
+                                  action="{{ request.url_for('submission_override_post', slug=contest.login_slug, submission_id=submission.id) }}"
                                   id="override-form">
                                 <div class="mb-3">
                                     <label for="new_verdict" class="form-label">New verdict</label>

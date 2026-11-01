@@ -98,10 +98,15 @@ def test_compile_container_failures_are_operational(failure: Exception, reason: 
     assert exc_info.value.reason == reason
 
 
-async def test_broken_arena_validator_is_contained_without_exposing_compile_log(
+async def test_active_arena_validator_compile_failure_is_operational(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An active validator compile failure disables the problem with safe diagnostics."""
+    """The active revision already compiled once, so failing now is this worker's problem.
+
+    It must reach the bounded retry/hold path instead of disabling the problem,
+    and nothing contestant-visible is written: the compile log only reaches the
+    worker log through the operational error's message.
+    """
     from autojudge import arena_submission_job
 
     language_registry = default_language_registry()
@@ -125,27 +130,28 @@ async def test_broken_arena_validator_is_contained_without_exposing_compile_log(
             return_value=SimpleNamespace(
                 language=language_registry[language_id],
                 source_code="validator source",
-                compile_result=SimpleNamespace(success=False, artifact_data=None, compile_log="secret compiler path"),
+                compile_result=SimpleNamespace(
+                    success=False, exit_code=137, artifact_data=None, compile_log="secret compiler path"
+                ),
             )
         ),
     )
-    monkeypatch.setattr(arena_submission_job, "_remove_contained_jobs", AsyncMock())
     db = AsyncMock()
-    db.contain_arena_validator_crash.return_value = ["queued-judgment"]
 
-    await arena_submission_job.process_arena_submission_job(
-        submission=submission,
-        db=db,
-        valkey=AsyncMock(),
-        pool_manager=AsyncMock(),
-        language_registry=language_registry,
-        docker_client=AsyncMock(),
-        executor=AsyncMock(),
-        worker_id="worker-1",
-        attempt_token="attempt-1",
-    )
+    with pytest.raises(JudgeOperationalError) as exc_info:
+        await arena_submission_job.process_arena_submission_job(
+            submission=submission,
+            db=db,
+            valkey=AsyncMock(),
+            pool_manager=AsyncMock(),
+            language_registry=language_registry,
+            docker_client=AsyncMock(),
+            executor=AsyncMock(),
+            worker_id="worker-1",
+            attempt_token="attempt-1",
+        )
 
-    db.contain_arena_validator_crash.assert_awaited_once()
-    failure_message = db.set_arena_judgment_failed.await_args.args[1]
-    assert "secret compiler path" not in failure_message
-    assert failure_message == "Problem temporarily unavailable because its custom validator is invalid."
+    assert exc_info.value.reason == OperationalFailureReason.VALIDATOR_COMPILE
+    db.contain_arena_validator_crash.assert_not_awaited()
+    db.set_arena_judgment_failed.assert_not_awaited()
+    db.set_arena_judgment_done.assert_not_awaited()

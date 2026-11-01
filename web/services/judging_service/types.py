@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -42,12 +42,21 @@ class JudgingHistoryEntry(BaseModel):
     judgment_id: UUID
     status: JudgmentStatus
     verdict: Verdict | None
-    kind: Literal["auto", "rejudge", "override", "confirmation", "chief_confirmation"]
+    kind: Literal["auto", "rejudge", "override", "confirmation", "chief_confirmation", "hold"]
     actor_id: UUID | None
     actor_display: str | None
     timestamp: datetime
     timestamp_seconds: int | None
     reason: str | None
+    actor_role: str | None = None
+    actor_type: Literal["user", "uberadmin"] | None = None
+    related_judgment_id: UUID | None = None
+    source_batch_id: UUID | None = None
+    recovery_batch_id: UUID | None = None
+    request_origin: Literal["individual", "limit_change_batch", "failure_recovery_batch"] | None = None
+    legacy: bool = False
+    batch_creator_display: str | None = None
+    worker_name: str | None = None
 
 
 class JudgingHistoryResponse(BaseModel):

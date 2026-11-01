@@ -4,7 +4,7 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""Contest reports route — analytics dashboard for admin/judge users."""
+"""Contest stats route — analytics dashboard for admin/judge users."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from web.services.site_service import get_site_in_contest, list_contest_sites
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/c/{slug}/reports", tags=["contest_reports"])
+router = APIRouter(prefix="/c/{slug}/stats", tags=["contest_reports"])
 
 _ALLOWED = (RoleEnum.UBERADMIN, RoleEnum.ADMIN, RoleEnum.JUDGE)
 
@@ -49,7 +49,7 @@ async def view(
     ctx: ContestContext = Depends(get_contest_context),
     site: str | None = Query(default=None),
 ) -> HTMLResponse:
-    """Render the contest reports page with aggregated analytics.
+    """Render the contest stats page with aggregated analytics.
 
     `site` optionally scopes every figure on the page to one site's teams
     (an unrecognized or cross-contest id is silently treated as unscoped,
@@ -64,7 +64,7 @@ async def view(
         return _html(
             templates.TemplateResponse(
                 request,
-                "admin/reports.html",
+                "admin/stats.html",
                 {
                     "current_user": ctx.actor,
                     "contest": contest,
@@ -77,7 +77,7 @@ async def view(
         )
 
     context = await _report_context(request, ctx, site)
-    return _html(templates.TemplateResponse(request, "admin/reports.html", context))
+    return _html(templates.TemplateResponse(request, "admin/stats.html", context))
 
 
 async def _report_context(request: Request, ctx: ContestContext, site: str | None) -> dict[str, Any]:
@@ -142,21 +142,21 @@ async def pdf(
     Args:
         request: Current HTTP request.
         ctx: Authorized contest context and database session.
-        site: Optional site scope, validated just like the reports page.
+        site: Optional site scope, validated just like the stats page.
 
     Returns:
         An inline PDF from the renderer's content-addressed cache.
     """
     ensure_allowed_role(ctx.actor, _ALLOWED)
     if ctx.contest.upcoming:
-        raise HTTPException(status_code=403, detail="Reports are only available after the contest starts.")
+        raise HTTPException(status_code=403, detail="Stats are only available after the contest starts.")
     if settings.SPOOL_DIR is None:
         raise PdfUnavailableError(detail="PDF rendering is not configured.")
     context = await _report_context(request, ctx, site)
-    if context["report"]["total_runs"] == 0:
-        raise HTTPException(status_code=409, detail="No judged runs yet for this report.")
+    if context["report"]["total_submissions"] == 0:
+        raise HTTPException(status_code=409, detail="No judged submissions yet for this report.")
     spec = build_contest_report_spec(ctx.contest, context, brand_name=settings.BRAND_NAME)
-    filename = f"{ctx.contest.login_slug}-reports.pdf"
+    filename = f"{ctx.contest.login_slug}-stats.pdf"
     # Release the database connection before waiting on the isolated worker.
     await ctx.session.rollback()
     try:

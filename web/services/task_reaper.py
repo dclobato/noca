@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -78,6 +78,9 @@ async def conclude_finished_contest_tasks(
         task.staff_id = contest.owner_user_id
         task.finished_at = normalize_now_for_reference(current_time, task.created_at)
         task.finished_timestamp_seconds = compute_timestamp_seconds(contest.start_time, task.finished_at)
+        # The owner is recorded only so the row has a finisher; this flag is
+        # what tells the close apart from the owner finishing it by hand.
+        task.auto_concluded = True
         # An administrative close is not a handled service: clearing the
         # acquisition here keeps a task abandoned hours earlier from reporting
         # a multi-hour service time against whoever last held it.

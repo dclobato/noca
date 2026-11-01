@@ -391,12 +391,13 @@ async def test_a_replacement_judgment_ending_failed_withdraws_the_solve(engine, 
     assert await _solver_row(engine, problem.id, user.id) is None
 
 
-async def test_validator_containment_withdraws_the_solves_it_fails(engine, session: AsyncSession) -> None:
-    """Bulk-failing a problem's queued judgments must withdraw their solves too.
+async def test_validator_containment_holds_rejudges_without_withdrawing_solves(engine, session: AsyncSession) -> None:
+    """Containment holds a problem's queued judgments instead of failing them.
 
-    This is the wider case: a crashed validator fails every queued judgment for
-    the problem at once, which during an in-flight rejudge is every replacement
-    for every previously Accepted submission.
+    During an in-flight rejudge those are the replacements of previously
+    Accepted submissions. A hold produces no verdict, so like any other hold it
+    leaves the pair's solve as the pending rejudge left it; only a verdict, after
+    the operator resumes the judgment, may withdraw it.
     """
     problem, lang, user = await _seed_problem(session)
     submission = _add_submission(
@@ -426,14 +427,21 @@ async def test_validator_containment_withdraws_the_solves_it_fails(engine, sessi
     )
     await session.commit()
 
-    async with open_db(engine) as db:
-        await db.contain_arena_validator_crash(problem.id, triggering_judgment_id=str(uuid.uuid4()))
+    solver_before = await _solver_row(engine, problem.id, user.id)
 
+    async with open_db(engine) as db:
+        held_ids = await db.contain_arena_validator_crash(problem.id, triggering_judgment_id=str(uuid.uuid4()))
+
+    assert held_ids == [replacement.id]
     async with async_sessionmaker(engine, expire_on_commit=False)() as vs:
-        failed = await vs.get(ArenaSubmissionJudgment, replacement.id)
-        assert failed is not None
-        assert failed.status == JudgmentStatus.FAILED.value
-    assert await _solver_row(engine, problem.id, user.id) is None
+        held = await vs.get(ArenaSubmissionJudgment, replacement.id)
+        assert held is not None
+        assert held.status == JudgmentStatus.QUEUED.value
+        assert held.held_at is not None
+    solver_after = await _solver_row(engine, problem.id, user.id)
+    assert (solver_after is None) == (solver_before is None)
+    if solver_before is not None and solver_after is not None:
+        assert solver_after.solved_at == solver_before.solved_at
 
 
 async def test_reconcile_script_corrects_rows_written_before_the_judge_did(engine, session: AsyncSession) -> None:

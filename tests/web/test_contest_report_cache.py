@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -259,16 +260,16 @@ async def test_concurrent_first_reads_share_one_computation(
     assert results == [_page_data("shared")] * 3
 
 
-def test_payload_version_is_two() -> None:
-    """Cache schema version must be 2 to roll over long-contest bucket payloads."""
-    assert PAYLOAD_VERSION == 2
+def test_payload_version_is_three() -> None:
+    """Cache schema version must be 3 to roll over payloads written before the Submissions rename."""
+    assert PAYLOAD_VERSION == 3
 
 
 def test_chart_data_includes_time_window_minutes() -> None:
     """_chart_data must pass time_window_minutes to client payload."""
     report = SimpleNamespace(
         accept_pe=False,
-        runs_distribution=[],
+        submissions_distribution=[],
         accepted_distribution=[],
         time_windows=[],
         time_window_minutes=20,
@@ -277,3 +278,37 @@ def test_chart_data_includes_time_window_minutes() -> None:
     )
     chart = contest_report_cache._chart_data(report)
     assert chart["time_window_minutes"] == 20
+
+
+def _report_stub() -> SimpleNamespace:
+    """Minimal report shape accepted by ``_chart_data``."""
+    return SimpleNamespace(
+        accept_pe=False,
+        submissions_distribution=[],
+        accepted_distribution=[],
+        time_windows=[],
+        time_window_minutes=20,
+        problem_race=[],
+        performance=SimpleNamespace(solved_summary=None, solved_histogram=[]),
+    )
+
+
+def test_chart_data_exposes_only_submission_keys() -> None:
+    """The payload keys follow the rename; no ``run`` key survives (#371)."""
+    chart = contest_report_cache._chart_data(_report_stub())
+    assert "submissions_pie" in chart
+    assert [key for key in chart if "run" in key] == []
+
+
+def test_decode_rejects_a_pre_rename_payload_with_the_current_version() -> None:
+    """Old-shape entries carry the same version and must miss, not blank the page (#371)."""
+    payload = json.dumps({"version": PAYLOAD_VERSION, "report": {"total_runs": 3}, "chart_data": {"runs_pie": []}})
+    assert contest_report_cache._decode(payload) is None
+
+
+def test_decode_accepts_the_current_payload_shape() -> None:
+    payload = json.dumps(
+        {"version": PAYLOAD_VERSION, "report": {"total_submissions": 3}, "chart_data": {"submissions_pie": []}}
+    )
+    decoded = contest_report_cache._decode(payload)
+    assert decoded == ContestReportPageData(report={"total_submissions": 3}, chart_data={"submissions_pie": []})

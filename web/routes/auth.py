@@ -407,7 +407,7 @@ def _contest_login_redirect(request: Request, slug: str, safe_next: str | None) 
 
     The return page is carried as a query parameter, so it is encoded by the URL
     object rather than by hand: a destination of its own with more than one
-    parameter (`/c/demo/runs?status=done&lang=py`) would otherwise have its `&`
+    parameter (`/c/demo/submissions?status=done&lang=py`) would otherwise have its `&`
     read as the end of `next`, and the team would land on a truncated page.
     """
     login_url = request.url_for("contest_login_get", slug=slug)

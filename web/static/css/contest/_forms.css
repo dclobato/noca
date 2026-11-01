@@ -137,3 +137,8 @@ textarea.tc-content {
 .noca-role-matrix td.noca-role-matrix-current {
     font-weight: 600;
 }
+
+.rejudge-reason {
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+}

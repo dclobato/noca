@@ -73,6 +73,18 @@
              hx-swap="outerHTML"
              hx-select="#dashboard-live-counters"
              {% if current_user.role == RoleEnum.TEAM.value %}hx-select-oob="#dashboard-solved-problems"{% endif %}>
+            {% if failure_counts and failure_counts.total %}
+                <div class="alert alert-danger d-flex flex-wrap align-items-center gap-2 mb-4"
+                     role="alert">
+                    {{ render_icon(icon="error", filled=True) }}
+                    <span>
+                        <strong>{{ failure_counts.total }} submission(s) need an operator.</strong>
+                        {{ failure_counts.failed }} failed, {{ failure_counts.held }} held after the judge gave up.
+                    </span>
+                    <a class="btn btn-sm btn-danger ms-auto"
+                       href="{{ request.url_for('failure_recovery_list', slug=contest.login_slug) }}">Review and recover</a>
+                </div>
+            {% endif %}
             <div class="row g-4">
                 {# Start Now - admin, uberadmin, only when contest has not started yet #}
                 {% if current_user.role in [RoleEnum.ADMIN.value, RoleEnum.UBERADMIN.value] and not contest.is_running and not contest.is_past %}
@@ -120,9 +132,9 @@
                 {% if current_user.role in [RoleEnum.ADMIN.value, RoleEnum.UBERADMIN.value, RoleEnum.JUDGE.value, RoleEnum.TEAM.value] %}
                     {{ dashboard_card(request.url_for('contest_clarifications', slug=contest.login_slug) , "chat", "Clarifications", "Q & A", True, filled=True, counter=counters.clarifications_attention if counters and counters.clarifications_attention else none, counter_label="unread clarifications" if current_user.role == RoleEnum.TEAM.value else "unanswered clarifications") }}
                 {% endif %}
-                {# Runs - admin, uberadmin, judge, team #}
+                {# Submissions - admin, uberadmin, judge, team #}
                 {% if current_user.role in [RoleEnum.ADMIN.value, RoleEnum.UBERADMIN.value, RoleEnum.JUDGE.value, RoleEnum.TEAM.value] %}
-                    {{ dashboard_card(request.url_for('contest_runs', slug=contest.login_slug) , "terminal", "Runs", "Submission runs", True, filled=True, counter=counters.runs_without_verdict if counters and counters.runs_without_verdict else none) }}
+                    {{ dashboard_card(request.url_for('contest_submissions', slug=contest.login_slug) , "terminal", "Submissions", "Code submissions", True, filled=True, counter=counters.submissions_without_verdict if counters and counters.submissions_without_verdict else none) }}
                 {% endif %}
                 {# Tasks - admin, uberadmin, staff, chief judge, team #}
                 {% if noca_can_view_tasks(current_user, contest) %}
@@ -153,12 +165,12 @@
                     filled=True
                     ) }}
                 {% endif %}
-                {# Reports - admin, uberadmin, judge #}
+                {# Stats - admin, uberadmin, judge #}
                 {% if current_user.role in [RoleEnum.ADMIN.value, RoleEnum.UBERADMIN.value, RoleEnum.JUDGE.value, RoleEnum.STAFF.value] %}
                     {{ dashboard_card(request.url_for('contest_team_status', slug=contest.login_slug) , "sensors", "Team status", "Online, offline or no activity", True, filled=True) }}
                 {% endif %}
                 {% if current_user.role in [RoleEnum.ADMIN.value, RoleEnum.UBERADMIN.value, RoleEnum.JUDGE.value] %}
-                    {{ dashboard_card(request.url_for('contest_reports', slug=contest.login_slug) , "bar_chart", "Reports", "Analytics & exports", True, filled=True) }}
+                    {{ dashboard_card(request.url_for('contest_reports', slug=contest.login_slug) , "bar_chart", "Stats", "Analytics & exports", True, filled=True) }}
                 {% endif %}
                 {# Solution tests - admin, uberadmin, judge #}
                 {% if current_user.role in [RoleEnum.ADMIN.value, RoleEnum.UBERADMIN.value, RoleEnum.JUDGE.value] %}
@@ -168,7 +180,7 @@
                    (release scoreboard, release problem set, delete contest) behind
                    ordinary navigation, so it carries the same amber `consequential`
                    accent those actions use one click later, rather than looking like
-                   an ordinary navigation tile such as Score or Runs. #}
+                   an ordinary navigation tile such as Score or Submissions. #}
                 {% if current_user.role in [RoleEnum.ADMIN.value, RoleEnum.UBERADMIN.value] %}
                     {{ dashboard_card(request.url_for('view', slug=contest.login_slug) , "settings", "Administration", "Contest settings", True, filled=True, tone="consequential", kicker="Handle with care") }}
                 {% endif %}

@@ -104,10 +104,10 @@ def test_dashboard_card_tracks_the_reports_card_gate() -> None:
     """Both cards are gated on the same three roles; drift between them is a bug."""
     for role in (RoleEnum.UBERADMIN, RoleEnum.ADMIN, RoleEnum.JUDGE):
         markup = _render_dashboard(role)
-        assert ("Reports" in markup) == ("Solution tests" in markup)
+        assert ("Stats" in markup) == ("Solution tests" in markup)
     for role in (RoleEnum.STAFF, RoleEnum.TEAM, RoleEnum.USER):
         markup = _render_dashboard(role)
-        assert ("Reports" in markup) == ("Solution tests" in markup)
+        assert ("Stats" in markup) == ("Solution tests" in markup)
 
 
 def test_user_dashboard_only_exposes_score() -> None:
@@ -119,10 +119,10 @@ def test_user_dashboard_only_exposes_score() -> None:
     for hidden_title in (
         "Problems",
         "Clarifications",
-        "Runs",
+        "Submissions",
         "Tasks",
         "Problem set archive",
-        "Reports",
+        "Stats",
         "Solution tests",
         "Administration",
     ):

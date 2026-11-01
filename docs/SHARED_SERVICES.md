@@ -2091,7 +2091,7 @@ them via `request.url_for('static_shared_js', path='<file>.js')`.
 - `clipboard.js`: copies plain text through the modern Clipboard API with an
   HTTP-compatible fallback; exposes `window.NocaClipboard.copyText(text)`, which
   always returns a Promise.
-- `confetti-celebrate.js`: shared confetti burst used by the web runs page and the
+- `confetti-celebrate.js`: shared confetti burst used by the web submissions page and the
   Arena profile submissions tab. Exposes `NocaConfetti.celebrate(key, options?)`
   (timed two-sided burst, deduped per key) and `NocaConfetti.burst(options)` for an
   un-deduped one-shot; inert when the tsParticles confetti bundle is absent.
@@ -2599,7 +2599,8 @@ Canonical location:
 Main types:
 - `RenderTemplate` — the print templates the renderer knows: `document`, `cover`,
   `problem`, `contest_report`, `contest_records` (administrative
-  clarification and submission lists), `submission_evolution` (Arena's
+  clarification and submission lists), `submissions_history` (complete
+  administrative judging and dispatch history), `submission_evolution` (Arena's
   printable evolution of one student's solution to a problem), and
   `problem_set_report` (Arena's printable teacher problem set matrix)
 - `RenderJobSpec` — frozen dataclass with `template`, `markdown`, plain-text `fields`,
@@ -2630,9 +2631,11 @@ Notes:
   load; names must match `[a-z0-9][a-z0-9_-]*` with a png, jpg, gif, or webp extension
 - the hash covers the template, fields, data, image digests, Markdown, the footer, and
   `RENDER_TEMPLATE_VERSION`; the footer keys enter the manifest only when set, so a job
-  without a footer keeps the hash it had before footers existed; bump
-  that constant whenever a print template or `renderer/static/print.css` changes the
-  output, or stale PDFs keep being served
+  without a footer keeps the hash it had before footers existed; during
+  `bump-version`, increment that constant once if rendering changes since the
+  last release alter the output, or stale PDFs keep being served. Feature work
+  leaves it unchanged; the release audit includes templates, print CSS/JavaScript,
+  and the shared Markdown pipeline
 - every path accessor rejects a value that is not 64 lowercase hex characters, so a hash
   read from Valkey can never become a path outside the spool
 - field values are placed verbatim (escaped) by the templates; only `markdown` goes
@@ -2674,6 +2677,15 @@ The report presentation also shares
 `template/_partials/contest_report/`, `static/css/contest-report.css`, and
 `static/js/reports-charts.js` between Web and the renderer. The generic
 `template/_partials/icons.html` exports the existing `render_icon` macro.
+The solves-distribution table uses one row per problem, with solving-team
+counts and shares of total solves. Its three columns remain fixed as the
+problem count grows, including in PDFs, which cannot scroll horizontally.
+Both distribution sections share one responsive stacked-bar chart builder,
+`static/js/reports-distribution-chart.js`. On wide screens, a single vertical
+bar stands beside its table; below the table on smaller screens, it becomes
+horizontal. Both orientations preserve the totals, balloon colors, and problem
+order. The same builder renders vertical stacks in PDF, with chart height
+capped to keep long tables printable across pages.
 Problem Race preserves the chart background. Problem colors with less than
 3:1 contrast keep their original color with a contrasting
 outline on the curve and legend swatch, recalculated on theme changes. The
@@ -4126,7 +4138,7 @@ Contract:
 
 Consumers (one bucket per module, shared by all of that module's streams):
 - Web (`web/services/sse_limits.py`, bucket `web:sse`, knobs `NOCA_WEB_SSE_*`):
-  `GET /c/{slug}/live/events` (IP) and `GET /c/{slug}/runs/events` (IP + actor id,
+  `GET /c/{slug}/live/events` (IP) and `GET /c/{slug}/submissions/events` (IP + actor id,
   `User` or `UberAdmin`)
 - Arena (`arena/dependencies/sse_limits.py`, bucket `arena:sse`, knobs
   `NOCA_ARENA_SSE_*`): `GET /live/events` and `GET /user/submissions/status/events`
@@ -5835,3 +5847,26 @@ relaxed single-case imports reuse the open archive and validated names. A root
 `explanation.txt` can describe the one relaxed case, but competing numbered and
 legacy explanation representations fail. Routes flash parser warnings after a
 successful mutation. Missing numeric sample references are reported together.
+
+
+## Complete Contest history dispatch reader
+
+`contest_history_dispatches.load_contest_history_dispatches(session, contest_id)`
+returns every recorded Contest dispatch in chronological order, grouped by
+judgment ID. Two set queries scope through submissions and problems: one loads
+dispatches, and one ranks case attempts to return only the last case per
+dispatch. Tie breaks include finish/start time, ordinal, attempt, and row ID.
+No query runs per owner. Missing records and end times remain absent.
+
+The Web report combines these rows with the shared pure timestamp/claim rules.
+It never credits an abandoned dispatch with a later attempt's verdict. The
+new `RenderTemplate.SUBMISSIONS_HISTORY` (`submissions_history`) renders this
+complete administrative graph with normal content caching and timeout, but
+without the normal PDF page ceiling.
+
+The history data key is
+`noca:web:contest-report:history:v5:<contest_id>:<generation>`, with a 600-second
+TTL. It shares `contest_report_generation_key` and its purge lifecycle, so no
+new permanent key is created. Worker diagnostics and operational commits now
+rotate the same generation after committing. This also invalidates statistics
+page data. Cache failures never change committed judging outcomes.

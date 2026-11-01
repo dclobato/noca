@@ -9,11 +9,11 @@
 Its horizontal padding is the same on every page: four templates could once
 override it, so the bar sat at Bootstrap's 12px gutter on Scoreboard,
 Clarifications and one submission page and at the 24px `px-4` default
-everywhere else, and moving between Score and Runs visibly stepped it.
+everywhere else, and moving between Score and Submissions visibly stepped it.
 
 A page also only earns a breadcrumb when it has somewhere to go back to that
 the contest navigation band does not already show. The band marks the current
-section and links to the dashboard, so a two-item "Contest Dashboard > Runs"
+section and links to the dashboard, so a two-item "Contest Dashboard > Submissions"
 trail is a whole bar of chrome repeating what is directly above it.
 """
 
@@ -47,7 +47,7 @@ def test_no_page_overrides_the_bar_padding() -> None:
 _SECTION_PAGES = [
     "contest/clarifications.html",
     "contest/problems_list.html",
-    "contest/runs.html",
+    "contest/submissions.html",
     "contest/scoreboard.html",
     "contest/solution_tests.html",
     "contest/tasks.html",

@@ -391,6 +391,15 @@ tasks = Table(
         nullable=True,
         comment="Seconds since contest start when the task was finished.",
     ),
+    Column(
+        "auto_concluded",
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
+        comment="True when the task reaper closed the task after the contest ended, on behalf of the contest "
+        "owner, rather than a handler finishing it.",
+    ),
     Column("source_code", Text, nullable=False),
     Column(
         "source_hash",

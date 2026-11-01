@@ -227,7 +227,7 @@ async def _worker_loop(
             continue
 
         try:
-            async with open_db(db_engine) as db:
+            async with open_db(db_engine, report_valkey=valkey) as db:
                 await _dispatch_job(
                     job_id=job_id,
                     job_kind=kind,
@@ -369,7 +369,7 @@ async def run_worker() -> None:
             socket_connect_timeout=10,
         )
 
-        async with open_db(db_engine) as db:
+        async with open_db(db_engine, report_valkey=valkey) as db:
             await _reconcile_queue_state(db, valkey, phase="Startup")
 
         pause_flag = LivePauseFlag()

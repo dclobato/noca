@@ -108,9 +108,9 @@
     overflow: visible;
 }
 
-.noca-reports-pie-chart {
-    height: 65mm;
-    min-width: 0;
+.noca-report-stacked-chart {
+    height: 135mm;
+    min-height: 0;
 }
 
 .noca-report-distribution-chart,
@@ -118,7 +118,7 @@
     height: 90mm;
 }
 
-:is(.noca-reports-pie-chart, .noca-report-distribution, .noca-reports-time-chart) {
+:is(.noca-report-stacked-chart, .noca-report-distribution, .noca-reports-time-chart) {
     break-inside: avoid;
 }
 
@@ -129,21 +129,11 @@
     object-fit: contain;
 }
 
-/* Keep the problem summary and its chart together on ordinary contest sizes.
-   Large rosters still flow through as many pages as the table needs. */
-.noca-report-summary-section {
-    display: grid;
-    grid-template-columns: minmax(0, 190mm) minmax(0, 1fr);
-    gap: 0 5mm;
-    align-items: start;
-}
-
-.noca-report-summary-section h2 {
-    grid-column: 1 / -1;
-}
-
-.noca-report-summary-section .noca-reports-pie-chart {
-    align-self: center;
+/* Both distributions place their chart beside the table. Large tables keep
+   flowing across pages; the chart remains beside the first rows. */
+.noca-report-distribution-layout {
+    grid-template-columns: minmax(0, 1fr) 40mm;
+    gap: 5mm;
 }
 
 .noca-report-summary-section .noca-balloon-report {
@@ -162,12 +152,6 @@
 
 .noca-report-summary-section :is(th, td) {
     padding-block: 0.75mm;
-}
-
-.noca-report-summary-section .noca-th-vertical {
-    writing-mode: horizontal-tb;
-    transform: none;
-    white-space: normal;
 }
 
 .noca-report-summary-section .noca-problem-named {

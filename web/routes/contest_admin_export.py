@@ -5,7 +5,7 @@
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
 import logging
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
@@ -18,6 +18,9 @@ from web.dependencies import ContestAdminContext, get_contest_admin_context
 from web.routes.contest_admin_helpers import _html
 from web.services.contest_records_pdf_service import RecordsKind, build_contest_records_spec
 from web.services.export_rate_limit import web_admin_export_rate_limit
+from web.services.submissions_history_cache import get_submissions_history_data
+from web.services.submissions_history_report import submissions_history_spec
+from web.services.users_per_site_report_service import build_users_per_site_report
 
 router = APIRouter(prefix="/c/{slug}/admin", tags=["contest_admin"])
 logger = logging.getLogger(__name__)
@@ -42,14 +45,41 @@ async def export_page(
     )
 
 
-async def _records_pdf(request: Request, ctx: ContestAdminContext, kind: RecordsKind) -> FileResponse:
+async def _records_pdf(
+    request: Request, ctx: ContestAdminContext, kind: RecordsKind | Literal["submissions-history", "users-per-site"]
+) -> FileResponse:
     """Snapshot authorized records, release the transaction, and await the renderer."""
-    if ctx.contest.upcoming:
+    if kind != "users-per-site" and ctx.contest.upcoming:
         raise HTTPException(status_code=403, detail="Reports are only available after the contest starts.")
     if settings.SPOOL_DIR is None:
         raise PdfUnavailableError(detail="PDF rendering is not configured.")
-    spec = await build_contest_records_spec(ctx.session, ctx.contest, kind, brand_name=settings.BRAND_NAME)
-    filename = f"{ctx.contest.login_slug}-{kind}.pdf"
+    if kind == "users-per-site":
+        login_url_obj = request.url_for("contest_login_get", slug=ctx.contest.login_slug)
+        login_url = (
+            settings.WEB_URL_BASE.rstrip("/") + str(login_url_obj.path) if settings.WEB_URL_BASE else str(login_url_obj)
+        )
+        spec = await build_users_per_site_report(ctx.session, ctx.contest, login_url)
+    elif kind == "submissions-history":
+        data = await get_submissions_history_data(ctx.session, ctx.contest, request.app.state.valkey_runtime)
+        spec = submissions_history_spec(
+            ctx.contest,
+            data,
+            base_url=settings.WEB_URL_BASE or str(request.base_url).rstrip("/"),
+            brand_name=settings.BRAND_NAME,
+        )
+    else:
+        spec = await build_contest_records_spec(
+            ctx.session,
+            ctx.contest,
+            kind,
+            brand_name=settings.BRAND_NAME,
+            base_url=settings.WEB_URL_BASE or str(request.base_url).rstrip("/"),
+        )
+    filename = (
+        f"noca-users-per-site-{ctx.contest.login_slug}.pdf"
+        if kind == "users-per-site"
+        else f"{ctx.contest.login_slug}-{kind}.pdf"
+    )
     await ctx.session.rollback()
     try:
         path = await ensure_render_pdf(
@@ -102,6 +132,20 @@ async def submissions_pdf(
     return await _records_pdf(request, ctx, "submissions")
 
 
+@router.get(
+    "/export/submissions-history.pdf",
+    name="export_submissions_history_pdf",
+    response_class=FileResponse,
+    dependencies=[Depends(web_admin_export_rate_limit)],
+)
+async def submissions_history_pdf(
+    request: Request,
+    ctx: Annotated[ContestAdminContext, Depends(get_contest_admin_context)],
+) -> FileResponse:
+    """Export every judgment and recorded dispatch, including recovered failures."""
+    return await _records_pdf(request, ctx, "submissions-history")
+
+
 @router.get("/export-events", name="export_contest_timeline", dependencies=[Depends(web_admin_export_rate_limit)])
 async def export_contest_timeline(
     ctx: ContestAdminContext = Depends(get_contest_admin_context),
@@ -117,19 +161,15 @@ async def export_contest_timeline(
     )
 
 
-@router.get("/users-per-site-report", name="users_per_site_report", dependencies=[Depends(web_admin_export_rate_limit)])
+@router.get(
+    "/users-per-site-report",
+    name="users_per_site_report",
+    response_class=FileResponse,
+    dependencies=[Depends(web_admin_export_rate_limit)],
+)
 async def users_per_site_report(
     request: Request,
     ctx: ContestAdminContext = Depends(get_contest_admin_context),
-) -> Response:
-    """Download a markdown report of contest users grouped by site."""
-    from web.services.users_per_site_report_service import build_users_per_site_report
-
-    login_url_obj = request.url_for("contest_login_get", slug=ctx.contest.login_slug)
-    login_url = (settings.WEB_URL_BASE + str(login_url_obj.path)) if settings.WEB_URL_BASE else str(login_url_obj)
-    filename, content = await build_users_per_site_report(ctx.session, ctx.contest, login_url)
-    return Response(
-        content=content,
-        media_type="text/plain; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+) -> FileResponse:
+    """Open a PDF of contest rules and users grouped by site and role."""
+    return await _records_pdf(request, ctx, "users-per-site")

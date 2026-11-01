@@ -1,0 +1,85 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+<section class="w-100 noca-report-summary-section">
+    {{ section_heading('bar_chart', 'Submissions Distribution by Problem', 'report1-caption') }}
+    {% call caption_collapse("report1-caption") %}
+        <p class="text-muted small mb-3">
+            How the contest's total submission volume is split across problems. The percentage is
+            each problem's share of all judged submissions (sums to 100%); the stacked bar visualizes
+            the same split, colored by balloon. The columns to the right split submissions into
+            per-team and per-solve figures: <strong>Avg Submissions</strong> and
+            <strong>Median Submissions</strong> are the mean and median submission count per
+            team that attempted the problem; the remaining five (including
+            <strong>First Solver</strong>) are computed from each solving team's first accepted
+            submission only, so a "-" means nobody has solved the problem yet.
+            <strong>Dirt Ratio</strong> is the ICPC resolver metric: the share of solving teams'
+            submissions that were wrong before they solved it (pooled across every solver, not
+            averaged per team) — high dirt means the problem punishes small mistakes, low
+            dirt with few solves means it is hard to think through rather than to get exactly
+            right.
+        </p>
+    {% endcall %}
+    <div class="noca-report-distribution-layout">
+        <div class="overflow-auto d-flex justify-content-center noca-report-table">
+            <table class="table  table-bordered table-hover align-middle mb-0 w-auto">
+                <thead class="noca-reports-thead">
+                    <tr>
+                        <th class="align-bottom">Problem</th>
+                        <th class="noca-th-vertical">Submissions</th>
+                        <th class="noca-th-vertical">Avg Submissions</th>
+                        <th class="noca-th-vertical">Median Submissions</th>
+                        <th class="noca-th-vertical">Dirt Ratio</th>
+                        <th class="noca-th-vertical">Avg Time Solved</th>
+                        <th class="noca-th-vertical">Median Time Solved</th>
+                        <th class="noca-th-vertical">Time First Solved</th>
+                        <th class="align-bottom">First Solver</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in r.problem_summary %}
+                        <tr>
+                            <th>{{ problem_cell_named(row.problem) }}</th>
+                            <td class="text-end">
+                                {{ cv({"count": row.total_submissions, "pct": r.submissions_distribution[loop.index0].pct}) }}
+                            </td>
+                            <td class="text-end">{{ "%.2f"|format(row.solve_metrics.avg_submissions) }}</td>
+                            <td class="text-end">{{ "%.1f"|format(row.solve_metrics.median_submissions) }}</td>
+                            <td class="text-end">{{ pctval(row.solve_metrics.dirt_ratio) }}</td>
+                            <td class="text-end">{{ mins(row.solve_metrics.avg_time_solved) }}</td>
+                            <td class="text-end">{{ mins(row.solve_metrics.median_time_solved) }}</td>
+                            <td class="text-end">{{ mins_int(row.solve_metrics.first_solved_minutes) }}</td>
+                            <td class="text-nowrap">
+                                {% if row.solve_metrics.first_solver_name %}
+                                    {{ row.solve_metrics.first_solver_name }}
+                                {% else %}
+                                    <span class="text-muted">-</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+                <tfoot class="noca-reports-thead fw-semibold">
+                    <tr>
+                        <td>Total</td>
+                        <td class="text-end noca-reports-key-total">{{ r.total_submissions }}</td>
+                        <td class="text-end text-muted">-</td>
+                        <td class="text-end text-muted">-</td>
+                        <td class="text-end text-muted">-</td>
+                        <td class="text-end text-muted">-</td>
+                        <td class="text-end text-muted">-</td>
+                        <td class="text-end text-muted">-</td>
+                        <td class="text-muted">-</td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+        <div id="chart-submissions-dist" class="noca-report-stacked-chart">
+            <p class="text-muted small text-center noca-chart-placeholder">Chart unavailable — the table has the same figures.</p>
+        </div>
+    </div>
+</section>

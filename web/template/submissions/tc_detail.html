@@ -7,7 +7,7 @@
                 <a href="{{ request.url_for('contest_dashboard', slug=contest.login_slug) }}">Contest Dashboard</a>
             </li>
             <li class="breadcrumb-item">
-                <a href="{{ request.url_for('contest_runs', slug=contest.login_slug) }}">Runs</a>
+                <a href="{{ request.url_for('contest_submissions', slug=contest.login_slug) }}">Submissions</a>
             </li>
             <li class="breadcrumb-item">
                 <a href="{{ back_url }}">{{ back_label }}</a>

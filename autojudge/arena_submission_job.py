@@ -134,28 +134,14 @@ async def process_arena_submission_job(
     if prepared_validator is not None and (
         not prepared_validator.compile_result.success or prepared_validator.compile_result.artifact_data is None
     ):
-        logger.error(
-            "Active custom validator failed to compile for Arena problem '%s', judgment '%s': %s",
-            submission.problem_id,
-            judgment_id,
-            prepared_validator.compile_result.compile_log,
+        # The active revision compiled when it was validated, so the same source
+        # failing now points at this worker's image, toolchain, or resources --
+        # never proof that the problem is broken everywhere.
+        raise JudgeOperationalError(
+            OperationalFailureReason.VALIDATOR_COMPILE,
+            f"Active custom validator of Arena problem '{submission.problem_id}' failed to compile on this worker "
+            f"(exit {prepared_validator.compile_result.exit_code}): {prepared_validator.compile_result.compile_log}",
         )
-        queued_ids = await db.contain_arena_validator_crash(
-            submission.problem_id,
-            judgment_id,
-            attempt_token=attempt_token,
-            validator_language_id=prepared_validator.language.id,
-            validator_source=prepared_validator.source_code,
-            queued_message="Problem temporarily unavailable because its custom validator is invalid.",
-            owner_message="The active validator no longer compiles. Upload and validate new source.",
-        )
-        await _remove_contained_jobs(valkey, queued_ids)
-        await db.set_arena_judgment_failed(
-            judgment_id,
-            "Problem temporarily unavailable because its custom validator is invalid.",
-            attempt_token,
-        )
-        return
 
     compile_result = await compile_submission(
         SubmissionSource(
@@ -201,6 +187,8 @@ async def process_arena_submission_job(
     if interactive_result is not None:
         verdict = interactive_result.classification.verdict
         if verdict is None:
+            # Local causes were already raised as operational failures, so a
+            # verdictless result here is attributable to the validator itself.
             queued_ids = await db.contain_arena_validator_crash(
                 submission.problem_id,
                 judgment_id,
@@ -209,11 +197,6 @@ async def process_arena_submission_job(
                 validator_source=prepared_validator.source_code if prepared_validator is not None else None,
             )
             await _remove_contained_jobs(valkey, queued_ids)
-            await db.set_arena_judgment_failed(
-                judgment_id,
-                "Custom validator failed twice without a clean exit.",
-                attempt_token,
-            )
             return
         await db.set_arena_judgment_done(
             submission,

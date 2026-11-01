@@ -108,7 +108,7 @@ def _build_app(session: AsyncSession, ctx: ContestContext) -> FastAPI:
     @app.get("/c/{slug}/clarifications", name="contest_clarifications")
     @app.get("/c/{slug}/score", name="contest_score")
     @app.get("/c/{slug}/tasks", name="contest_tasks")
-    @app.get("/c/{slug}/runs", name="contest_runs")
+    @app.get("/c/{slug}/submissions", name="contest_submissions")
     async def _contest_stub(slug: str) -> dict[str, str]:
         return {"slug": slug}
 
@@ -800,7 +800,7 @@ async def test_access_is_permitted_in_every_contest_timing_state(
 ) -> None:
     """Staff may test a solution before, during, and after the contest.
 
-    Unlike Runs, there is no ``after-start`` restriction: a judge preparing a
+    Unlike the Submissions page, there is no ``after-start`` restriction: a judge preparing a
     problem needs this most before the contest opens.
     """
     from datetime import UTC, datetime, timedelta

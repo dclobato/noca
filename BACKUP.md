@@ -10,7 +10,7 @@ remote Restic repository.
 Run the scripts on the Docker Compose host. The host must meet these
 requirements:
 
-- Bash, Docker with the Compose plugin, GNU `tar`, `sha256sum`, `flock`, and
+- Bash, Docker with the Compose plugin, GNU `cp`, GNU `tar`, `sha256sum`, `flock`, and
   `realpath` are installed.
 - Restic is installed at `/opt/scripts/restic`, or `NOCA_RESTIC_BINARY` points
   to its executable.
@@ -24,7 +24,7 @@ requirements:
 - The Compose project defines services named `postgres` and `valkey`.
 - The configured S3 endpoint and bucket are reachable.
 - Sufficient local space is available for the database dump, Valkey RDB file,
-  and filesystem archive.
+  filesystem staging copy, and filesystem archive.
 
 The scripts set a restrictive `umask`, but the backup contains credentials,
 cryptographic configuration, and application data. Restrict access to the
@@ -72,15 +72,19 @@ The script performs these operations without prompting:
 
 1. Acquires an exclusive `.backup.lock` file in the backup root.
 2. Stops only the currently running `web`, `arena`, `autojudge`, `rating`,
-   `aiassistant`, and `healthmonitor` services to prevent application writes
-   during the backup.
+   `aiassistant`, `mailer`, `renderer`, `similarity`, and `healthmonitor`
+   services to prevent application writes during the capture.
 3. Creates a PostgreSQL custom-format dump and a global-role dump.
 4. Requests a consistent RDB snapshot from Valkey.
-5. Archives the bind-mounted data, `.env`, `.env.crypto`, and Compose file.
-6. Generates a manifest and SHA-256 checksums.
-7. Publishes the completed backup atomically under a UTC timestamp and updates
+5. Copies the bind-mounted data, environment files, and Compose file to a
+   private staging directory, preserving metadata and dereferencing
+   configuration symlinks. Uses reflinks when supported, with a full-copy
+   fallback on other filesystems.
+6. Restarts only the application services that were running before the backup.
+7. Archives the staged files, removes the staging copy, and generates a
+   manifest and SHA-256 checksums while the application services run.
+8. Publishes the completed backup atomically under a UTC timestamp and updates
    the `latest` symbolic link.
-8. Restarts only the application services that were running before the backup.
 9. Deletes the previous completed local backup, keeping only the newest one.
 10. Uploads the backup root to Restic with up to three attempts.
 11. Keeps seven daily, four weekly, and four monthly Restic snapshots.
@@ -89,6 +93,12 @@ If local backup creation fails after stopping application services, the exit
 trap attempts to restart those services and removes the incomplete staging
 directory. If the Restic upload fails, the completed local backup remains
 available and the script returns a nonzero exit status.
+
+The staging copy preserves the filesystem state captured while services are
+stopped. Archiving live directories after restarting would mix later file
+changes with the database backup. The pause still includes both database
+backups and the staging copy; without reflink support, that copy takes time
+proportional to the file data. Archiving and checksumming run after restart.
 
 ### Backup contents
 

@@ -162,6 +162,10 @@
                         hx-swap="innerHTML">Show cases</button>
             </div>
             <dl class="row small mb-0 mt-1">
+                <dt class="col-sm-4">Dispatch #</dt>
+                <dd class="col-sm-8">
+                    <code>{{ dispatch.id }}</code>
+                </dd>
                 <dt class="col-sm-4">Worker</dt>
                 <dd class="col-sm-8">
                     {{ dispatch.worker_id or "Not available" }}

@@ -8,13 +8,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
+from datetime import datetime
 from typing import Any, Literal
 
 from sqlalchemy import delete, select, update
 
 from autojudge.db._arena_solver import _ArenaSolverMixin
-from autojudge.db._base import AttemptClaim, _utcnow
+from autojudge.db._base import JUDGMENT_DISPATCHABLE_STATUSES, AttemptClaim, _utcnow
 from autojudge.db._judge_diagnostics import _JudgeDiagnosticsMixin
 from autojudge.interactive_metrics import CaseAttemptTiming
 from autojudge.runtime_utils import decode_for_text_column
@@ -30,6 +32,7 @@ from shared.db_schema import (
     arena_submission_interactive_attempts,
     arena_submission_judgments,
     arena_submissions,
+    arena_users,
     problem_custom_validators,
     problems,
     solution_test_case_results,
@@ -40,6 +43,7 @@ from shared.db_schema import (
 )
 from shared.enumerations import (
     ArenaNotificationKind,
+    ArenaRole,
     CustomValidatorActiveState,
     CustomValidatorCandidateState,
     JudgmentStatus,
@@ -47,7 +51,16 @@ from shared.enumerations import (
     Verdict,
 )
 from shared.queue_schema import CustomValidatorValidationJob
-from shared.services.arena_notification_service import create_arena_notification
+from shared.services.arena_notification_service import ArenaNotificationDraft, create_arena_notifications
+
+VALIDATOR_FAILURE_HOLD_REASON = "validator_failure"
+"""``hold_reason`` of Arena judgments held because their problem's validator failed."""
+
+
+def _validator_revision(language_id: str | None, source: str | None) -> str:
+    """Return a short stable digest naming one validator revision."""
+    digest = hashlib.sha256(f"{language_id or ''}\0{source or ''}".encode())
+    return digest.hexdigest()[:16]
 
 
 class _CustomValidatorMixin(_ArenaSolverMixin, _JudgeDiagnosticsMixin):
@@ -243,6 +256,8 @@ class _CustomValidatorMixin(_ArenaSolverMixin, _JudgeDiagnosticsMixin):
             result=result,
         )
         await self._conn.commit()
+        if domain != "arena":
+            await self._invalidate_history(judgment_id=judgment_id)
 
     async def _insert_solution_test_interactive_attempt(
         self,
@@ -351,7 +366,12 @@ class _CustomValidatorMixin(_ArenaSolverMixin, _JudgeDiagnosticsMixin):
         problem_id: str,
         candidate_token: str,
     ) -> bool:
-        """Mark a validation candidate invalid after repeated worker reaper drops."""
+        """Stop resurrecting a candidate whose validation workers kept dying.
+
+        The candidate becomes ``INVALID`` only so reconciliation stops requeueing
+        it -- there is no separate state for "never validated", by design. The
+        log says so: the source itself was never judged invalid.
+        """
         table = arena_problem_custom_validators if domain == "arena" else problem_custom_validators
         result = await self._conn.execute(
             update(table)
@@ -363,8 +383,8 @@ class _CustomValidatorMixin(_ArenaSolverMixin, _JudgeDiagnosticsMixin):
             .values(
                 candidate_state=CustomValidatorCandidateState.INVALID,
                 candidate_compile_log=(
-                    "Custom validator validation was abandoned after repeated worker "
-                    "timeouts or crashes. Upload the validator again to retry."
+                    "Validation did not finish: judge workers repeatedly timed out or crashed while "
+                    "validating this upload. The source was not found invalid; upload it again to retry."
                 ),
                 candidate_validated_at=_utcnow(),
                 updated_at=_utcnow(),
@@ -381,10 +401,31 @@ class _CustomValidatorMixin(_ArenaSolverMixin, _JudgeDiagnosticsMixin):
         attempt_token: str | None = None,
         validator_language_id: str | None = None,
         validator_source: str | None = None,
-        queued_message: str = "Custom validator disabled after repeated runtime failure.",
-        owner_message: str = "The validator failed twice without a clean exit. Upload new source.",
     ) -> list[str]:
-        """Disable the still-active broken validator and fail queued judgments."""
+        """Disable a validator that failed by its own fault and hold the affected work.
+
+        Callers reach this only for a failure attributable to the validator: local
+        worker causes are raised as operational failures before it. When the
+        still-active revision matches the failing one, the validator becomes
+        ``RUNTIME_FAILED``, the problem is disabled, its other ``QUEUED``
+        judgments are held, and the owner and every active Arena admin are
+        notified. The triggering judgment is held either way. Nothing gets a
+        verdict: held judgments resume through the operator hold recovery once
+        the validator is repaired and the problem re-enabled.
+
+        Args:
+            problem_id: Arena problem whose validator failed.
+            triggering_judgment_id: Judgment whose attempt observed the failure.
+            attempt_token: That attempt's claim; ``None`` skips the ownership check.
+            validator_language_id: Language of the failing revision, fencing out a newer one.
+            validator_source: Source of the failing revision, fencing out a newer one.
+
+        Returns:
+            list[str]: The queued judgments put on hold, for queue cleanup.
+
+        Raises:
+            JudgmentOwnershipLost: If ``attempt_token`` no longer owns the trigger.
+        """
         now = _utcnow()
         if attempt_token is not None:
             triggering_id = await self._conn.scalar(
@@ -413,58 +454,128 @@ class _CustomValidatorMixin(_ArenaSolverMixin, _JudgeDiagnosticsMixin):
             validator_predicates.append(arena_problem_custom_validators.c.active_language_id == validator_language_id)
         if validator_source is not None:
             validator_predicates.append(arena_problem_custom_validators.c.active_source == validator_source)
-        validator_update = await self._conn.execute(
-            update(arena_problem_custom_validators)
-            .where(*validator_predicates)
-            .values(active_state=CustomValidatorActiveState.RUNTIME_FAILED, updated_at=now)
-        )
-        if validator_update.rowcount == 0:
-            await self._conn.rollback()
-            return []
-        owner_id = await self._conn.scalar(
-            update(arena_problems)
-            .where(arena_problems.c.id == problem_id)
-            .values(enabled=False, updated_at=now)
-            .returning(arena_problems.c.owner_id)
-        )
-        queued_rows = await self._conn.execute(
-            select(arena_submission_judgments.c.id)
-            .select_from(
-                arena_submission_judgments.join(
-                    arena_submissions,
-                    arena_submissions.c.id == arena_submission_judgments.c.submission_id,
-                )
-            )
-            .where(
-                arena_submissions.c.problem_id == problem_id,
-                arena_submission_judgments.c.status == JudgmentStatus.QUEUED.value,
-                arena_submission_judgments.c.id != triggering_judgment_id,
-            )
-        )
-        queued_ids = [str(row.id) for row in queued_rows]
-        if queued_ids:
+        failed_revision = (
             await self._conn.execute(
-                update(arena_submission_judgments)
-                .where(arena_submission_judgments.c.id.in_(queued_ids))
-                .values(
-                    status=JudgmentStatus.FAILED.value,
-                    error_message=queued_message,
-                    finished_at=now,
+                update(arena_problem_custom_validators)
+                .where(*validator_predicates)
+                .values(active_state=CustomValidatorActiveState.RUNTIME_FAILED, updated_at=now)
+                .returning(
+                    arena_problem_custom_validators.c.active_language_id,
+                    arena_problem_custom_validators.c.active_source,
                 )
             )
-            # These judgments are now terminal without a verdict. Where one of
-            # them replaced an Accepted judgment for a rejudge, its pair no
-            # longer holds a live AC and must stop counting as solved.
-            await self.reconcile_arena_solvers_for_judgments(queued_ids)
-        if owner_id is not None:
-            await create_arena_notification(
-                self._conn,
-                user_id=str(owner_id),
-                notification_kind=ArenaNotificationKind.CUSTOM_VALIDATOR_DISABLED,
-                title="Custom validator disabled",
-                message=owner_message,
-                source_ref=f"custom-validator-disabled:{problem_id}",
-                context={"problem_id": problem_id, "judgment_id": triggering_judgment_id},
+        ).one_or_none()
+        queued_ids: list[str] = []
+        if failed_revision is not None:
+            problem = (
+                await self._conn.execute(
+                    update(arena_problems)
+                    .where(arena_problems.c.id == problem_id)
+                    .values(enabled=False, updated_at=now)
+                    .returning(arena_problems.c.owner_id, arena_problems.c.arena_number, arena_problems.c.title)
+                )
+            ).one_or_none()
+            queued_ids = await self._hold_queued_arena_judgments(problem_id, triggering_judgment_id, now)
+            if problem is not None:
+                await self._notify_arena_validator_disabled(
+                    problem_id=problem_id,
+                    owner_id=problem.owner_id,
+                    problem_label=f"#{problem.arena_number} — {problem.title}",
+                    revision=_validator_revision(failed_revision.active_language_id, failed_revision.active_source),
+                    triggering_judgment_id=triggering_judgment_id,
+                    held_count=len(queued_ids),
+                )
+        await self._conn.execute(
+            update(arena_submission_judgments)
+            .where(
+                arena_submission_judgments.c.id == triggering_judgment_id,
+                arena_submission_judgments.c.status.in_([status.value for status in JUDGMENT_DISPATCHABLE_STATUSES]),
+                arena_submission_judgments.c.held_at.is_(None),
             )
+            .values(
+                held_at=now,
+                hold_reason=VALIDATOR_FAILURE_HOLD_REASON,
+                retry_not_before=None,
+                attempt_token=None,
+                worker_id=None,
+            )
+        )
         await self._conn.commit()
         return queued_ids
+
+    async def _hold_queued_arena_judgments(
+        self, problem_id: str, triggering_judgment_id: str, now: datetime
+    ) -> list[str]:
+        """Hold the problem's other queued judgments without giving them a verdict.
+
+        One ``UPDATE`` carries the state predicates, so PostgreSQL rechecks them
+        on any row a concurrent worker changed: a judgment dispatched or
+        finished meanwhile is skipped rather than held in a terminal state.
+        Held rows stay non-terminal, so solver state is untouched, as for any hold.
+        """
+        held_rows = await self._conn.execute(
+            update(arena_submission_judgments)
+            .where(
+                arena_submission_judgments.c.submission_id.in_(
+                    select(arena_submissions.c.id).where(arena_submissions.c.problem_id == problem_id)
+                ),
+                arena_submission_judgments.c.status == JudgmentStatus.QUEUED.value,
+                arena_submission_judgments.c.held_at.is_(None),
+                arena_submission_judgments.c.id != triggering_judgment_id,
+            )
+            .values(held_at=now, hold_reason=VALIDATOR_FAILURE_HOLD_REASON, retry_not_before=None)
+            .returning(arena_submission_judgments.c.id)
+        )
+        return [str(row.id) for row in held_rows]
+
+    async def _notify_arena_validator_disabled(
+        self,
+        *,
+        problem_id: str,
+        owner_id: str | None,
+        problem_label: str,
+        revision: str,
+        triggering_judgment_id: str,
+        held_count: int,
+    ) -> None:
+        """Tell the owner and every active Arena admin that the problem was disabled.
+
+        The idempotency key carries the failing revision, so a repaired validator
+        that later fails again notifies again. An owner who is also an admin
+        receives only the owner's notification.
+        """
+        source_ref = f"custom-validator-disabled:{problem_id}:{revision}"
+        context = {"problem_id": problem_id, "judgment_id": triggering_judgment_id}
+        drafts: list[ArenaNotificationDraft] = []
+        if owner_id is not None:
+            drafts.append(
+                ArenaNotificationDraft(
+                    user_id=str(owner_id),
+                    notification_kind=ArenaNotificationKind.CUSTOM_VALIDATOR_DISABLED,
+                    title="Custom validator disabled",
+                    message="The validator failed twice without a clean exit. Upload new source.",
+                    source_ref=source_ref,
+                    context=context,
+                )
+            )
+        admin_ids = await self._conn.scalars(
+            select(arena_users.c.id).where(arena_users.c.role == ArenaRole.ARENA_ADMIN.value, arena_users.c.ativo)
+        )
+        admin_message = (
+            f'Problem "{problem_label}" was disabled because its custom validator failed twice without a clean '
+            f"exit. {held_count + 1} judgment(s) are on hold; resume them after the validator is repaired and the "
+            "problem is re-enabled."
+        )
+        drafts.extend(
+            ArenaNotificationDraft(
+                user_id=str(admin_id),
+                notification_kind=ArenaNotificationKind.CUSTOM_VALIDATOR_DISABLED,
+                title="Arena problem disabled",
+                message=admin_message,
+                source_ref=source_ref,
+                context=context,
+            )
+            for admin_id in admin_ids
+            if str(admin_id) != str(owner_id)
+        )
+        await create_arena_notifications(self._conn, drafts)

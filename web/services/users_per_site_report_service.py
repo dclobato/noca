@@ -1,27 +1,28 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""
-Generates a markdown-formatted report of contest users grouped by site.
-The report is intended for human review and later PDF conversion.
-"""
+"""Build the printable contest rules and user roster grouped by site and role."""
 
 from __future__ import annotations
 
+from collections import Counter
+from html import escape
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from shared.enumerations import RoleEnum
+from shared.services.render_spool import RenderJobSpec, RenderTemplate
+from web.config import settings
 from web.models.contest import Contest
 from web.models.users import User
-from web.services.assorted_utils import render_prettytable
+from web.services.problem_booklet.content import build_rules_markdown
 from web.services.site_service import list_contest_sites
+from web.version import APP_VERSION
 
-# Role display order for the "no site" section
 _ROLE_ORDER: list[RoleEnum] = [
     RoleEnum.ADMIN,
     RoleEnum.JUDGE,
@@ -39,51 +40,70 @@ _ROLE_SECTION_TITLES: dict[RoleEnum, str] = {
 }
 
 
-def _bool_label(value: bool) -> str:
-    """Return YES or NO string for a boolean value.
-
-    Args:
-        value: Boolean flag to convert.
-
-    Returns:
-        "YES" if value is True, "NO" otherwise.
-    """
-    return "YES" if value else "NO"
+def _text(value: str) -> str:
+    """Keep administrator-entered text literal in HTML blocks."""
+    return escape(value)
 
 
-def _location_display(user: User) -> str:
-    """Return the user's location or a placeholder when unset.
+def _summary_section(groups: list[tuple[str, list[User]]]) -> list[str]:
+    """Summarize each site's role counts and the contest-wide totals."""
+    rows: list[str] = []
+    totals: Counter[RoleEnum] = Counter()
+    for name, users in groups:
+        counts = Counter(user.role for user in users)
+        totals.update(counts)
+        cells = "".join(f"<td>{counts[role]}</td>" for role in _ROLE_ORDER)
+        rows.append(f'<tr><th scope="row">{_text(name)}</th>{cells}<td>{len(users)}</td></tr>')
+    headers = "".join(f'<th scope="col">{_ROLE_SECTION_TITLES[role]}</th>' for role in _ROLE_ORDER)
+    total_cells = "".join(f"<td>{totals[role]}</td>" for role in _ROLE_ORDER)
+    return [
+        '<h2 class="noca-print-users-site">Users by site and role</h2>',
+        "",
+        '<table class="noca-print-users-summary"><thead><tr><th scope="col">Site</th>'
+        + headers
+        + '<th scope="col">Total</th></tr></thead><tbody>'
+        + "".join(rows)
+        + '</tbody><tfoot><tr><th scope="row">Total</th>'
+        + total_cells
+        + f"<td>{sum(totals.values())}</td></tr></tfoot></table>",
+        "",
+    ]
 
-    Args:
-        user: Contest user whose location field is read.
 
-    Returns:
-        The location string if set, otherwise "Not assigned".
-    """
-    if user.location and user.location.strip():
-        return user.location.strip()
-    return "Not assigned"
-
-
-def _pipe_table(headers: list[str], rows: list[list[str]]) -> str:
-    """Render an ASCII table with PrettyTable.
-
-    Args:
-        headers: Column header names.
-        rows: Data rows, each a list of cell strings (same length as headers).
-
-    Returns:
-        Formatted ASCII table string (no trailing newline).
-    """
-    return render_prettytable(headers, rows)
+def _role_sections(users: list[User], chief_judge_id: str | None) -> list[str]:
+    """Build role headings and wrapping tables for one site's users."""
+    lines: list[str] = []
+    for role in _ROLE_ORDER:
+        role_users = [user for user in users if user.role == role]
+        lines.extend([f"### {_ROLE_SECTION_TITLES[role]} ({len(role_users)})", ""])
+        if not role_users:
+            lines.extend(["No users with this role in this site.", ""])
+            continue
+        rows = []
+        for user in role_users:
+            name = _text(user.fullname)
+            if user.id == chief_judge_id:
+                name += " <strong>(Chief judge)</strong>"
+            location = (user.location or "").strip() or "Not assigned"
+            rows.append(f"<tr><td>{_text(user.username)}</td><td>{name}</td><td>{_text(location)}</td></tr>")
+        lines.extend(
+            [
+                '<table class="noca-print-users-table"><thead><tr>'
+                "<th>Username</th><th>Fullname</th><th>Location</th></tr></thead><tbody>"
+                + "".join(rows)
+                + "</tbody></table>",
+                "",
+            ]
+        )
+    return lines
 
 
 async def build_users_per_site_report(
     session: AsyncSession,
     contest: Contest,
     login_url: str,
-) -> tuple[str, str]:
-    """Build a markdown report of contest users grouped by site.
+) -> RenderJobSpec:
+    """Snapshot users by site and role, preceded by the booklet's contest rules.
 
     Args:
         session: Database session for loading users and sites.
@@ -91,100 +111,40 @@ async def build_users_per_site_report(
         login_url: Absolute URL to the contest login page.
 
     Returns:
-        A tuple of (filename, markdown_text).
+        The document job for the shared PDF renderer.
     """
-    # Load all contest users with their site relationship, ordered by username
-    result = await session.execute(
-        select(User).options(selectinload(User.site)).where(User.contest_id == contest.id).order_by(User.username)
-    )
-    all_users: list[User] = list(result.scalars().all())
-
-    # Load sites ordered A-Z (by sitename_normalized)
+    result = await session.execute(select(User).where(User.contest_id == contest.id).order_by(User.username))
+    users = list(result.scalars().all())
     sites = await list_contest_sites(session, contest.id)
-
-    # Determine chief judge username
-    chief_judge_username: str | None = None
-    if contest.chief_judge_id:
-        for u in all_users:
-            if u.id == contest.chief_judge_id:
-                chief_judge_username = u.username
-                break
-
-    # Partition users by site
-    users_no_site = [u for u in all_users if u.site_id is None]
-    users_by_site_id: dict[str, list[User]] = {}
-    for site in sites:
-        users_by_site_id[site.id] = [u for u in all_users if u.site_id == site.id]
-
-    lines: list[str] = []
-
-    # ------------------------------------------------------------------ Header
-    start_str = contest.local_start_time.strftime("%Y-%m-%d %H:%M")
-    end_str = contest.local_end_time.strftime("%Y-%m-%d %H:%M")
-    tz = contest.contest_timezone
-
-    lines.append(f"# Contest {contest.contest_name} ({contest.login_slug})")
-    lines.append("")
-    lines.append(f"Login URL: {login_url}")
-    lines.append(f"Starts at: {start_str} {tz}")
-    lines.append(f"Duration: {contest.duration_minutes} minutes (expected to end at {end_str} {tz})")
-    lines.append("Rules:")
-    lines.append(f"- Are limits visible? **{_bool_label(contest.show_limits)}**")
-    lines.append(f"- Time penalty for WA, TLE, MLE, OLE: **{contest.wa_penalty} minutes**")
-    lines.append(f"- Compilation error adds penalty? **{_bool_label(contest.ce_adds_penalty)}**")
-    lines.append(f"- Presentation error counts as Accept? **{_bool_label(contest.accept_pe)}**")
-    lines.append("")
-
-    # ------------------------------------------------- Users with no site
-    lines.append("## Users with no site assigned")
-    lines.append("")
-
-    if not users_no_site:
-        lines.append("No users without a site assignment.")
+    users_no_site = [user for user in users if user.site_id is None]
+    groups = [("No site assigned", users_no_site)] + [
+        (site.sitename, [user for user in users if user.site_id == site.id]) for site in sites
+    ]
+    lines = [
+        f"<h1>Contest {_text(contest.contest_name)} ({_text(contest.login_slug)})</h1>",
+        "",
+        f"<p>Login URL: {_text(login_url)}</p>",
+        "",
+        build_rules_markdown(contest),
+        *_summary_section(groups),
+        '<h2 class="noca-print-users-site">Users with no site assigned</h2>',
+        "",
+    ]
+    if users_no_site:
+        lines.extend(_role_sections(users_no_site, contest.chief_judge_id))
     else:
-        # Sort by role order then username
-        role_index = {role: i for i, role in enumerate(_ROLE_ORDER)}
-        sorted_no_site = sorted(users_no_site, key=lambda u: (role_index.get(u.role, 99), u.username))
-        rows = [[u.role.value, u.username, u.fullname] for u in sorted_no_site]
-        lines.append("```text")
-        lines.append(_pipe_table(["Role", "Username", "Fullname"], rows))
-        lines.append("```")
-
-    lines.append("")
-
-    # ----------------------------------------------- Per-site sections
-    for site in sites:
-        site_users = users_by_site_id.get(site.id, [])
-        total = len(site_users)
-
-        lines.append(f"## Site: {site.sitename} ({total} users)")
-        lines.append("")
-
-        for role in _ROLE_ORDER:
-            role_users = sorted(
-                [u for u in site_users if u.role == role],
-                key=lambda u: u.username,
-            )
-            count = len(role_users)
-            section_title = _ROLE_SECTION_TITLES[role]
-
-            lines.append(f"### {section_title} ({count})")
-            lines.append("")
-
-            if role == RoleEnum.JUDGE:
-                cj_name = chief_judge_username if chief_judge_username else "none"
-                lines.append(f"- Chiefjudge: {cj_name}")
-                lines.append("")
-
-            if not role_users:
-                lines.append("No users with this role in this site")
-            else:
-                rows = [[u.username, u.fullname, _location_display(u)] for u in role_users]
-                lines.append("```text")
-                lines.append(_pipe_table(["Username", "Fullname", "Location"], rows))
-                lines.append("```")
-
-            lines.append("")
-
-    filename = f"noca-users-per-site-{contest.login_slug}.md"
-    return filename, "\n".join(lines)
+        lines.extend(["No users without a site assignment.", ""])
+    for name, site_users in groups[1:]:
+        lines.extend(
+            [
+                f'<h2 class="noca-print-users-site">Site: {_text(name)} ({len(site_users)} users)</h2>',
+                "",
+                *_role_sections(site_users, contest.chief_judge_id),
+            ]
+        )
+    return RenderJobSpec(
+        template=RenderTemplate.DOCUMENT,
+        markdown="\n".join(lines),
+        footer_credit=f"Powered by {settings.BRAND_NAME} v{APP_VERSION}",
+        number_pages=True,
+    )

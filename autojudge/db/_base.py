@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -89,8 +89,27 @@ class AttemptClaim:
 class _DatabaseBase:
     """Holds the async connection and shared private helpers for all DB mixins."""
 
-    def __init__(self, conn: AsyncConnection) -> None:
+    def __init__(self, conn: AsyncConnection, report_valkey: Any = None) -> None:
         self._conn = conn
+        self._report_valkey = report_valkey
+
+    async def _invalidate_history(
+        self,
+        *,
+        judgment_id: str | None = None,
+        dispatch_id: str | None = None,
+        attempt_token: str | None = None,
+    ) -> None:
+        """Rotate report generation only after the calling writer committed."""
+        from autojudge.db._history_invalidation import invalidate_history
+
+        await invalidate_history(
+            self._conn,
+            self._report_valkey,
+            judgment_id=judgment_id,
+            dispatch_id=dispatch_id,
+            attempt_token=attempt_token,
+        )
 
     @property
     def connection(self) -> AsyncConnection:

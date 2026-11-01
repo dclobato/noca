@@ -14,7 +14,7 @@ until confirmation.
 ```
 Team user
     │
-    │  POST /c/{slug}/runs/submit
+    │  POST /c/{slug}/submissions/submit
     │  multipart { problem_id, language_id, source_file }
     ▼
 Web route + submission service
@@ -118,14 +118,47 @@ attempt. New contest submissions and contest rejudge requests use
 mass rejudge actions (Web's limit-change batches, Arena's `rejudge-all`) are
 idempotent -- a batch row is consumed once, and Arena skips any submission
 whose judgment is still in flight -- and sit behind a per-problem cooldown, so
-a repeated request never stacks duplicate jobs on either queue.
-Broken problem assets transition the affected judgment to `FAILED` without a
-contestant verdict and contain the problem for administrator repair. Worker
-infrastructure failures follow a different path: the attempt aborts, no
+a repeated request never stacks duplicate jobs on either queue. A Web
+failure-recovery batch (below) is a third mass action: its successors go to the
+normal queue, so a recovery of hundreds of judgments never outranks new
+submissions.
+An interactive validator that fails by its own fault disables the problem for
+administrator repair and holds the triggering and queued judgments without a
+contestant verdict. Worker infrastructure failures follow a different path,
+including those met while running or compiling a validator: the attempt aborts, no
 completion event or notification is published, and the judgment remains
 non-terminal for bounded recovery. Dispatch resets partial case results before
 each retry. After retry exhaustion the judgment stays on an explicit operator
 hold rather than becoming `FAILED` or disappearing.
+
+A Contest (Web) judgment follows the same rules. `submission_judgments` carries
+its own attempt count, last operational reason, `retry_not_before`, `held_at`,
+`hold_reason`, and `last_progress_at`. Every dispatch spends one attempt in the claiming `UPDATE`,
+which also refuses a held judgment, one still inside its retry window, and one
+whose budget (`NOCA_JUDGE_REAPER_MAX_REQUEUE_COUNT` retries after the first
+attempt) is spent. A failure the attempt itself catches waits
+`NOCA_JUDGE_REAPER_STALE_THRESHOLD_MINUTES` from the failure; an abandoned
+attempt the reaper requeues is eligible at once, since the stale threshold
+already elapsed. Only two causes still end as `FAILED`: a problem without a usable
+custom validator and a validator that fails to compile. Everything else (missing
+language, pool, Docker, a test-file or database mismatch, a validator that
+exits uncleanly twice) is operational. A claim beyond the budget is refused without
+revoking a healthy last attempt. Exhaustion, in either the failing attempt or the
+reaper, ends in a hold with an `OPERATIONAL_HOLD` audit row and no verdict;
+the reaper leaves a `reaper_dropped` tombstone, with the dropped claim token,
+until the reconciler has persisted the hold. Staff see the state on the review
+page and in the judging history, and recover a held judgment through the same
+audited rejudge as a `FAILED` one. Teams never see it.
+
+The claim initializes `last_progress_at` using database wall time and clears
+the previous retry deadline. The worker renews durable progress between
+compilation phases and at the same case boundaries as its Valkey progress,
+before renewing the queue claim. An exhausted attempt whose checkpoint has
+expired can be held even after losing every queue key and its worker. Progress
+and hold serialize on the judgment row, fenced by the owning attempt token;
+recovery reads database wall time after acquiring that lock. A recent
+checkpoint preserves the healthy attempt. A missing checkpoint receives a full
+grace period, rather than using old start times or optional diagnostics.
 
 An Arena rejudge has a side effect beyond the verdict itself. Every Arena
 judgment that finishes with a verdict or `FAILED` reconciles the submitter's `arena_problem_solvers` row against
@@ -137,12 +170,13 @@ ordering, Full Clear, and the profile progress list all read it -- so a
 withdrawn AC must stop counting. Badges themselves are never taken back; see
 [ARENA_BADGES.md](ARENA_BADGES.md).
 
-The same reconciliation runs when a judgment reaches `FAILED`, both on the
-single-judgment path and on the validator-containment path that fails every
-queued judgment for a problem at once. `FAILED` is terminal and produces no
-verdict, so an Accepted judgment superseded for a rejudge that then failed
-would otherwise leave the pair counted as solved with nothing Accepted behind
-it.
+The same reconciliation runs when a judgment reaches `FAILED`. `FAILED` is
+terminal and produces no verdict, so an Accepted judgment superseded for a
+rejudge that then failed would otherwise leave the pair counted as solved with
+nothing Accepted behind it. Validator containment doesn't fail queued
+judgments: it holds them, which keeps them non-terminal, so like any hold it
+leaves the pair as the pending rejudge left it until a resumed judgment
+produces a verdict.
 
 The reconciliation runs on every finishing judgment, not only on a non-Accepted
 verdict, because a bulk rejudge supersedes each prior judgment and queues a
@@ -261,6 +295,77 @@ Human review and confirmation flow
 Submission is fully resolved
 ```
 
+## Rejudge requests and audit
+
+Failed and held Web judgments are surfaced to the chief judge and contest
+admins by a standing warning on the contest dashboard (`FAILED` and held counts,
+a link to the list; no email, no per-attempt notification, never shown to
+teams). The admin counters list held judgments apart from queued and running
+ones. A recovery batch recovers many of them at once; see
+[Failure-recovery batches](#failure-recovery-batches).
+
+The chief judge, a contest administrator, or an UberAdmin can request an
+individual rejudge after a final verdict exists, or recover a submission whose
+current judgment is `FAILED` (an internal failure with no verdict) or held
+by the judge after exhausting its attempts. The
+review page posts the judgment it showed; under a `FOR UPDATE` lock on the
+submission, shared with the limit-change batches, the service checks that it is
+still the current judgment, so a repeated, concurrent or outdated request
+creates no second replacement, even if the first one already finished. Queued,
+running and `DONE`-awaiting-confirmation judgments are refused. The failed
+judgment keeps its error, results and diagnostics as `SUPERSEDED`; the
+replacement keeps the submission's original time. The confirmation modal requires
+a reason, trimmed and validated server-side to 10–500 characters. The service
+marks the old judgment `SUPERSEDED`, creates its `QUEUED` replacement, and adds
+one `WEB` / `REJUDGE_REQUESTED` audit event in the same database transaction.
+The route commits before enqueueing the replacement in Valkey. If publishing
+fails the request stays registered and the reconciliation re-enqueues the
+`QUEUED` replacement, so nothing is orphaned.
+
+The event references the replacement, its predecessor, the submission, the
+request time and contest-relative time, and exactly one available identity
+(`actor_user_id` or `actor_uberadmin_id`). A limit-change batch supplies a fixed
+message and its batch ID instead of requiring an individual justification. Its
+requester is the authenticated actor who queues the batch, independently of the
+actor who originally changed the limits.
+
+### Failure-recovery batches
+
+From the failure list the operator selects ticked rows or all filtered results
+(every page). Preparing fixes that set on the server (`judgment_recovery_batches`
+and `judgment_recovery_batch_items`), so a later filter, page or new failure never
+changes it; failures that appear after the preview are not included. The preparer,
+and only the preparer, confirms with a 10–500 character justification.
+
+Confirmation locks the batch row (a repeat returns the saved result), then locks the
+submissions in id order and re-reads each origin: one that is no longer the current
+judgment, no longer failed or held, or changed condition is skipped with a reason,
+never replaced, and its successor is never substituted. Each remaining origin is
+recovered by the same code as the individual path. The item results, the successors,
+the `REJUDGE_REQUESTED` audit rows (`request_origin = failure_recovery_batch`,
+`recovery_batch_id`) and the `COMPLETED` batch commit together; an unexpected error
+rolls back all of it and leaves the batch `PREPARED`. The batch keeps each
+submission's original time. Only after the commit does the route release the review
+locks, enqueue the successors on the normal queue and invalidate the caches; if
+publishing fails the successors stay `QUEUED` in the database and the reconciliation
+re-enqueues them. A registered recovery means the new judgment exists and is queued,
+not that a verdict was produced. Unconfirmed previews older than seven days are
+deleted when a batch is next prepared or cancelled; completed batches are kept.
+
+The history shows the requester, reason, origin, previous/new judgment IDs,
+optional batch reference and creator, date, and contest time. The hook-created
+row for the replacement is represented by the request entry rather than shown
+a second time. The explicit event does not change exported timeline events.
+
+Legacy replacement judgments with a `SUPERSEDED` predecessor show unavailable
+requester/reason data; no backfill invents an identity. Available legacy batch
+associations identify the batch and its creator, not its requester. Initial
+submissions and automatic retries are not inferred to be rejudge requests.
+Deleted or non-restored actors are also shown as unavailable, never as system
+requesters. `request_origin` is stored separately from the nullable batch FK so
+the origin survives deletion of the batch. This is database atomicity; it does
+not make the PostgreSQL commit and Valkey operations a distributed transaction.
+
 ## Custom-validator branch
 
 Whether this branch applies is decided by the problem's **stored validation
@@ -287,8 +392,12 @@ export. The rule is one shared decision
 When a problem is interactive, submission and dispatch both require
 an active `VALID` revision. Autojudge reloads that revision at dispatch,
 compiles the validator first, and then compiles the contestant. Validator
-compilation or infrastructure failure ends as internal `FAILED`; contestant
-compilation still ends as `CE` once a validator artifact exists.
+compilation or infrastructure failure never becomes a contestant verdict: a
+contest judgment ends as internal `FAILED` when the validator cannot compile, and an Arena judgment follows the
+operational retry and hold, because the active revision already compiled when it
+was validated. Worker-local failures (pool, Docker, isolate, a missing language)
+follow the operational retry and hold in a Contest too. Contestant compilation still ends as `CE` once a validator
+artifact exists.
 
 Interactive judging reads test-case **input** but never expected output: the
 input parametrizes the validator. One container pair judges the whole
@@ -355,7 +464,13 @@ ambiguous and remains internal. The validator's exit settles the case: a
 contestant still running 2 s after it is terminated without changing the
 verdict, and because that kills its container, a following case runs on a fresh
 pair. Only an internal failure retries once, on a fresh container pair, for that
-case; a second internal Arena attempt activates crash containment. Diagnostics are available only through the existing
+case. If the retry also fails and either attempt failed for a worker-local
+reason (container, Docker, or isolate errors, a broken bridge, or a validator
+killed by `SIGKILL` outside the watchdog), the case becomes an operational
+failure, retried and eventually held in Arena and Contest alike. Only two internal
+Arena attempts that are both attributable to the validator activate crash
+containment; a Contest has no containment, so a validator that exits uncleanly
+twice also ends in the retry and hold. Diagnostics are available only through the existing
 authorized submission-detail/review pages.
 
 ## Key architectural decisions
@@ -421,3 +536,14 @@ APIs.
 A contest administrator or the chief judge can finalize immediately. Other
 judges require two confirmations that match the autojudge verdict. The data
 model records the confirmations and the derived final verdict.
+
+
+## Administrative history reports
+
+The complete submission-history PDF reads every judgment and recorded dispatch
+without applying scoreboard freeze. Its history builder is shared with the
+review page. Worker judgment, dispatch, case, retry, and hold commits rotate
+the report generation after commit; rollback does not invalidate it. Web
+commits cover human decisions and current identity metadata. No retry creates
+a new judgment: retries add dispatches, while audited rejudges create successor
+judgments. This report does not change verdict or queue ownership semantics.

@@ -95,17 +95,19 @@ from web.routes.contest_clarifications import router as contest_clarifications_r
 from web.routes.contest_clarifications_admin import router as contest_clarifications_admin_router
 from web.routes.contest_clarifications_judge import router as contest_clarifications_judge_router
 from web.routes.contest_clarifications_submit import router as contest_clarifications_submit_router
+from web.routes.contest_failure_recovery import router as contest_failure_recovery_router
+from web.routes.contest_failure_recovery_batches import router as contest_failure_recovery_batches_router
 from web.routes.contest_live_feed import router as contest_live_feed_router
 from web.routes.contest_problems import router as contest_problems_router
 from web.routes.contest_reports import router as contest_reports_router
-from web.routes.contest_runs import router as contest_runs_router
-from web.routes.contest_runs_events import router as contest_runs_events_router
-from web.routes.contest_runs_review import router as contest_runs_review_router
 from web.routes.contest_score import router as contest_score_router
 from web.routes.contest_solution_tests import router as contest_solution_tests_router
 from web.routes.contest_submissions import router as contest_submissions_router
+from web.routes.contest_submissions_actions import router as contest_submissions_actions_router
 from web.routes.contest_submissions_diagnostics import router as contest_submissions_diagnostics_router
+from web.routes.contest_submissions_events import router as contest_submissions_events_router
 from web.routes.contest_submissions_files import router as contest_submissions_files_router
+from web.routes.contest_submissions_listing import router as contest_submissions_listing_router
 from web.routes.contest_submissions_review import router as contest_submissions_review_router
 from web.routes.contest_tasks import router as contest_tasks_router
 from web.routes.contest_tasks_source import router as contest_tasks_source_router
@@ -293,7 +295,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         JudgmentStatus.DISPATCHED.value: "Dispatched",
         JudgmentStatus.JUDGING.value: "Judging",
         JudgmentStatus.DONE.value: "Done",
-        JudgmentStatus.FAILED.value: "Failed. Will retry",
+        JudgmentStatus.FAILED.value: "Failed",
         JudgmentStatus.SUPERSEDED.value: "Superseded by other judgment",
     }
     templates.env.globals["TaskType"] = TaskType
@@ -590,9 +592,11 @@ app.include_router(contest_clarifications_router)
 app.include_router(contest_clarifications_submit_router)
 app.include_router(contest_clarifications_judge_router)
 app.include_router(contest_clarifications_admin_router)
-app.include_router(contest_runs_router)
-app.include_router(contest_runs_review_router)
-app.include_router(contest_runs_events_router)
+app.include_router(contest_failure_recovery_router)
+app.include_router(contest_failure_recovery_batches_router)
+app.include_router(contest_submissions_listing_router)
+app.include_router(contest_submissions_actions_router)
+app.include_router(contest_submissions_events_router)
 app.include_router(contest_live_feed_router)
 app.include_router(contest_submissions_router)
 app.include_router(contest_submissions_review_router)

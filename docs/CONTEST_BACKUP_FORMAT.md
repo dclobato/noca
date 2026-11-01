@@ -1,4 +1,4 @@
-# Full Contest Backup Format (v7)
+# Full Contest Backup Format (v10)
 
 This document describes the portable ZIP archive produced by the Web
 `contest_backup_service` when an uberadmin exports a whole contest, and how the
@@ -106,7 +106,7 @@ offline-cracking/reuse warning.
 
 The importer applies these gates before it creates database rows or files.
 
-1. **Manifest gate:** a supported `format_version` (`8`, or `7` — see
+1. **Manifest gate:** a supported `format_version` (`9`, `8`, or `7` — see
    [Versioning](#versioning)), presence of all
    required JSON members, and every referenced per-problem folder.
 2. **Safe members:** reject path traversal, absolute names, drive letters,
@@ -146,14 +146,51 @@ like any judgment recorded before the history existed.
 
 ## Versioning
 
-The archive is versioned by `format_version` (currently `8`, `FORMAT_VERSION` in
-`web/services/contest_backup_service/models.py`). This server restores **versions 8
-and 7**; anything else is refused with a message naming the supported versions. Bump
+The archive is versioned by `format_version` (currently `9`, `FORMAT_VERSION` in
+`web/services/contest_backup_service/models.py`). This server restores **versions 9,
+8, and 7**; anything else is refused with a message naming the supported versions. Bump
 it on any breaking layout change and update this document.
 
 Accepting more than the current version is normally *not* what this format does, and
-version 8 is the stated exception -- see below for why it does not reopen the problem
-the single-version rule exists to prevent.
+versions 8 and 9 document the compatibility rules retained for older
+archives below. Missing nullable request metadata is preserved as unknown.
+
+### Version 9: rejudge request audit
+
+Version 9 adds `actor_uberadmin_id`, `related_judgment_id`, `source_batch_id`,
+`recovery_batch_id` and `request_origin` to judgment audit rows (`request_origin` is
+`individual`, `limit_change_batch` or `failure_recovery_batch`). Current archives must contain these
+columns. Versions 7 and 8 remain accepted with these fields omitted; their
+absence means the request metadata was not recorded, so no identity is inferred
+(`REJUDGE_AUDIT_VERSION`). Older servers reject version 9 rather than silently
+reading its new columns as an older format.
+
+Restoration builds the complete judgment ID map before restoring audit children
+and remaps `related_judgment_id` to another judgment of the same submission.
+The importer rejects dangling, self, or cross-submission predecessor links and
+simultaneous User/UberAdmin identities. Contest User actors are remapped as
+before. UberAdmins and batches (limit-change and failure-recovery) are not portable contest
+content: restoration clears `actor_uberadmin_id`, `source_batch_id` and
+`recovery_batch_id`, preserving the
+message, request origin, and timestamps. It never binds a restored audit to a
+global actor or batch from the source deployment. The UI marks unavailable
+requesters explicitly; the stored origin remains even when the batch ID is null.
+This metadata extension does not introduce a legacy backfill.
+
+### Version 9: automatically concluded tasks
+
+Version 9 also adds one column to every row in `tasks.json`: `auto_concluded`. It is `true`
+when the task reaper closed the task after the contest ended, recording the contest
+owner as the finisher, and `false` when a handler finished it (or it is still open).
+
+Versions 8 and 7 stay restorable, and unlike earlier column additions this one needs no
+inference: before version 9 the reaper recorded nothing that could be recovered, so an
+older archive's tasks restore as `false`, the column's server default. The only
+version-dependent step is the integrity check, which treats `auto_concluded` as an
+optional task column below version 9 (`TASK_AUTO_CONCLUDED_VERSION`); the restorer
+needs no branch, because a column absent from the row is omitted from the insert.
+Refusing versions 7 and 8 would have made every backup taken before the upgrade
+unrestorable.
 
 ### Version 8: per-run problem time limits
 
@@ -259,7 +296,7 @@ holding such an archive can tell what it is:
 | 4 | The stored `clarifications.is_announcement` flag, required as a row key. |
 | 5 | The `problems.public_export_generation` cache counter, required as a row key. |
 | 6 | The team session binding columns (`allow_concurrent_login`, `session_epoch`, `locked_ip`, `locked_at`) on every `users.json` row. |
-| 7 | The task and clarification service-time columns (`acquired_at`, `acquired_timestamp_seconds`). Still restorable: version 8 changed no columns. |
+| 7 | The task and clarification service-time columns (`acquired_at`, `acquired_timestamp_seconds`). Still restorable: version 8 changed no columns, and version 9's new columns default to `false` or `NULL`. |
 
 ### Why an archive states every column
 

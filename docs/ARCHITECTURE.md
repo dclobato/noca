@@ -87,7 +87,7 @@ owns only public navigation into an environment and has no data-plane access.
 
 Both public scoreboards (Web and animator) use the shared submission-time freeze
 rule. Earlier submissions can still receive verdicts during full silence.
-Private team Runs and dashboard results use the later `stop_answers_after`
+Private team Submissions and dashboard results use the later `stop_answers_after`
 submission deadline. An ended contest's final release reveals all results.
 Web caches include phase, scoring policy, and the shared result generation;
 cache loss does not change visibility.
@@ -199,11 +199,14 @@ Valkey at all. See [SHARED_SERVICES.md](SHARED_SERVICES.md).
 
 Runtime isolation:
 
-The PostgreSQL boundary also makes Arena judge recovery durable. Valkey owns the
+The PostgreSQL boundary also makes Arena and Contest judge recovery durable. Valkey owns the
 live claim and stale deadline, while PostgreSQL owns the attempt budget, retry
 deadline, and operator hold. If either service restarts, reconciliation rebuilds
 only judgments that PostgreSQL still permits; held judgments cannot be silently
 resurrected from missing queue state.
+Contest judgments also record progress using database wall time, under the
+same row lock as their hold decisions. Exhausted, abandoned attempts therefore
+converge to hold even if their worker and all Valkey state are lost together.
 
 - **web**: FastAPI server with async database and Valkey connections, serving HTTP requests (default port 8000)
 - **autojudge**: Independent async worker process with fixed-width concurrency, processing judge jobs

@@ -1,3 +1,9 @@
+#  NOCA -- Next Online Contest Administrator
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 from __future__ import annotations
 
 import hashlib
@@ -404,7 +410,7 @@ async def test_override_verdict_creates_override_and_updates_final_verdict(
         session,
         submission.id,
         Verdict.AC,
-        "Chief judge reviewed the run and accepted the answer.",
+        "Chief judge reviewed the submission and accepted the answer.",
         judge_user,
         running_contest,
     )
@@ -637,7 +643,7 @@ async def test_get_judging_history_forbidden_for_team_but_allowed_for_staff(
     assert len(history.entries) >= 1
 
 
-async def test_get_judging_history_filters_status_only_rows_and_skips_override_model_hook_duplicate(
+async def test_get_judging_history_keeps_status_transitions_and_skips_override_model_hook_duplicate(
     session: AsyncSession,
     running_contest,
     team_user: User,
@@ -705,7 +711,7 @@ async def test_get_judging_history_filters_status_only_rows_and_skips_override_m
         session,
         submission.id,
         Verdict.AC,
-        "Chief judge accepted the run after manual review.",
+        "Chief judge accepted the submission after manual review.",
         judge_user,
         running_contest,
     )
@@ -713,19 +719,21 @@ async def test_get_judging_history_filters_status_only_rows_and_skips_override_m
 
     history = await get_judging_history(session, submission.id, judge_user, running_contest)
 
-    # Chief confirmation appears explicitly between the override and the rejudge entries.
+    # Status transitions remain visible; a WEB verdict update is not a new rejudge request.
     assert [entry.kind for entry in history.entries] == [
         "override",
         "chief_confirmation",
-        "rejudge",
+        "auto",
+        "auto",
         "auto",
     ]
     assert history.entries[0].verdict == Verdict.AC
-    assert history.entries[0].reason == "Chief judge accepted the run after manual review."
-    assert history.entries[2].kind == "rejudge"
+    assert history.entries[0].reason == "Chief judge accepted the submission after manual review."
+    assert history.entries[2].kind == "auto"
     assert history.entries[2].verdict == Verdict.RE
     assert history.entries[3].kind == "auto"
-    assert history.entries[3].status == JudgmentStatus.DONE
+    assert history.entries[3].status == JudgmentStatus.JUDGING
+    assert history.entries[4].status == JudgmentStatus.DONE
 
 
 async def test_double_override_final_verdict_reflects_latest_override(
@@ -764,7 +772,7 @@ async def test_double_override_final_verdict_reflects_latest_override(
         session,
         submission.id,
         Verdict.AC,
-        "Chief judge accepted the run after manual review.",
+        "Chief judge accepted the submission after manual review.",
         judge_user,
         running_contest,
     )
@@ -955,7 +963,7 @@ async def test_double_override_separate_sessions(
         session,
         submission.id,
         Verdict.AC,
-        "Chief judge accepted the run after manual review.",
+        "Chief judge accepted the submission after manual review.",
         judge_user,
         running_contest,
     )
@@ -1460,10 +1468,26 @@ async def test_rejudge_submission_allows_chief_judge_and_admin_but_not_a_plain_j
     )
 
     with pytest.raises(HTTPException) as exc_info:
-        await rejudge_submission(session, submission.id, judge_user, running_contest, _LOCK_CLIENT)
+        await rejudge_submission(
+            session,
+            submission.id,
+            judge_user,
+            running_contest,
+            _LOCK_CLIENT,
+            reason="Review corrected inputs.",
+            expected_judgment_id=_judgment.id,
+        )
     assert exc_info.value.status_code == 403
 
-    admin_judgment = await rejudge_submission(session, submission.id, admin_user, running_contest, _LOCK_CLIENT)
+    admin_judgment = await rejudge_submission(
+        session,
+        submission.id,
+        admin_user,
+        running_contest,
+        _LOCK_CLIENT,
+        reason="Review corrected inputs.",
+        expected_judgment_id=_judgment.id,
+    )
     assert admin_judgment.status == JudgmentStatus.QUEUED
 
     chief_judge = await _make_user(
@@ -1493,6 +1517,8 @@ async def test_rejudge_submission_allows_chief_judge_and_admin_but_not_a_plain_j
         chief_judge,
         running_contest,
         _LOCK_CLIENT,
+        reason="Review corrected inputs.",
+        expected_judgment_id=_other_judgment.id,
     )
     assert chief_new_judgment.status == JudgmentStatus.QUEUED
 

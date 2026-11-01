@@ -98,8 +98,8 @@ ACCESS_AREAS: Final[tuple[AccessArea, ...]] = (
         },
     ),
     AccessArea(
-        key="runs",
-        label="Runs",
+        key="submissions",
+        label="Submissions",
         description="Submission stream and review.",
         rules={
             MatrixActor.UBERADMIN: _ALWAYS,
@@ -141,8 +141,8 @@ ACCESS_AREAS: Final[tuple[AccessArea, ...]] = (
     ),
     AccessArea(
         key="reports",
-        label="Reports",
-        description="Contest reports.",
+        label="Stats",
+        description="Contest statistics.",
         rules={
             MatrixActor.UBERADMIN: _ALWAYS,
             MatrixActor.ADMIN: _ALWAYS,

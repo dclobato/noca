@@ -203,31 +203,44 @@
    shot used to sit inside a 75vw frame that was mostly empty. `fit-content`
    takes the image's own intrinsic width, capped at 80% of the viewport (and at
    the viewport minus Bootstrap's gutters), with a floor so a small photo still
-   leaves room for the title and the close button. */
+   leaves room for the title and the close button.
+
+   The photo must also fit vertically, never scroll: it may use the viewport
+   height minus the dialog's margins and its chrome (header, body padding and,
+   when the clip player is shown, the player and its status line). Capping the
+   image's own height scales its width by the aspect ratio, so the fit-content
+   dialog narrows with it instead of leaving an empty band. */
 .team-media-dialog {
+    --team-media-chrome: 6.5rem;
+
     width: fit-content;
     min-width: min(20rem, calc(100vw - 2rem));
     max-width: min(80vw, calc(100vw - 2rem));
 }
 
+.team-media-dialog:has(.team-media-audio:not([hidden])) {
+    --team-media-chrome: 12.5rem;
+}
+
 .team-media-modal-body {
-    max-height: 80vh;
-    overflow-y: auto;
     text-align: center;
 }
 
 .team-media-photo {
     max-width: 100%;
+    max-height: calc(100dvh - 2 * var(--bs-modal-margin) - var(--team-media-chrome));
     height: auto;
     border-radius: 0.5rem;
 }
 
 /* With no photo of its own a team gets the vector placeholder, which has no
    meaningful intrinsic width to size the dialog by. It therefore asks for the
-   full 80% cap and the dialog's own max-width does the limiting. */
+   full 80% cap and the dialog's own max-width does the limiting; `contain`
+   keeps it undistorted when the height cap is the tighter one. */
 .team-media-photo--placeholder {
     width: 80vw;
     max-width: 100%;
+    object-fit: contain;
 }
 
 .team-media-photo-fallback {

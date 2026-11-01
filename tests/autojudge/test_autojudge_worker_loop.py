@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -12,6 +12,7 @@ at start-up, last-job presence publishing, and the periodic reconciler driver.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import pytest
@@ -107,7 +108,7 @@ async def test_reconcile_loop_runs_periodically_and_stops_on_shutdown(monkeypatc
     calls: list[str] = []
 
     @asynccontextmanager
-    async def _fake_open_db(_engine):
+    async def _fake_open_db(_engine: object, *, report_valkey: object = None) -> AsyncIterator[object]:
         yield object()
 
     async def _fake_reconcile(_db, _valkey, *, phase="Startup"):
@@ -146,7 +147,7 @@ async def test_worker_loop_publishes_last_job_after_dequeue(monkeypatch: pytest.
         published_last_jobs.append(worker_id)
 
     @asynccontextmanager
-    async def _fake_open_db(_engine: object):
+    async def _fake_open_db(_engine: object, *, report_valkey: object = None) -> AsyncIterator[object]:
         yield object()
 
     monkeypatch.setattr(worker_module, "dequeue_job_id", _fake_dequeue)

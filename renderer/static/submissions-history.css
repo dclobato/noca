@@ -1,0 +1,38 @@
+/*
+ * NOCA -- Next Online Contest Administrator
+ * Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ */
+
+.noca-history { font-size: 9pt; overflow-wrap: anywhere; }
+.noca-history h1 { font-size: 18pt; }
+.noca-history h2 { font-size: 13pt; }
+.noca-history h3 { font-size: 11pt; }
+.noca-history h4, .noca-history h5 { font-size: 9pt; }
+.noca-history :is(h1, h2, h3, h4, h5) { break-after: avoid; margin: 4mm 0 2mm; }
+.noca-history p { margin: 1.5mm 0; orphans: 3; widows: 3; }
+.history-summary { display: grid; grid-template-columns: 1fr 12mm; gap: 1mm 4mm; }
+.history-summary dt { font-weight: 400; }
+.history-summary dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.history-submission { break-before: page; }
+.history-submission header { break-inside: avoid; break-after: avoid; }
+.history-judgment { margin: 4mm 0 0 4mm; }
+.history-dispatch, .history-event { border-top: 1px solid #bbb; padding-top: 1mm; margin-top: 2mm; }
+.history-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.noca-history a { color: #174a80; text-decoration: underline; }
+
+.history-details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 1mm 2mm;
+  margin: 2mm 0;
+}
+.history-details dt { font-family: "IBM Plex Mono", monospace; font-weight: 400; }
+.history-details dd { margin: 0; min-width: 0; }
+.history-event-details,
+.history-dispatch-details { margin-left: 4mm; }
+.history-event-title { break-after: avoid; }
+.history-review-link { display: inline-block; margin-left: 1mm; text-decoration: none; }
+.history-review-link .material-symbols-outlined { font-size: 12pt; vertical-align: baseline; }

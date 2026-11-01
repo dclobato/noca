@@ -7,6 +7,10 @@
 #}
 {% from "_macros.html" import render_icon %}
 {% macro task_modal_button(t, finished=False, finish_url='', release_url='') %}
+    {# Who closed a finished task and when; tasks.js shows these only for finished ones. #}
+    {% set finisher = finisher_map.get(t.staff_id, {}) if finished and t.staff_id else {} %}
+    {% set finished_minute = contest_minutes(t.finished_timestamp_seconds) if finished and t.finished_timestamp_seconds is not none else '' %}
+    {% set finished_at = t.finished_at.strftime('%Y-%m-%d %H:%M:%S UTC') if finished and t.finished_at else '' %}
     <button type="button"
             class="btn {{ 'btn-outline-secondary' if finished else 'btn-primary' }} btn-sm"
             data-bs-toggle="modal"
@@ -14,6 +18,11 @@
             data-task-id="{{ t.id }}"
             data-task-type="{{ t.type }}"
             {% if finished %}data-task-finished="true"{% endif %}
+            data-finished-by-username="{{ finisher.get('username', '') | e }}"
+            data-finished-by-fullname="{{ finisher.get('fullname', '') | e }}"
+            data-finished-minute="{{ finished_minute }}"
+            data-finished-at="{{ finished_at }}"
+            data-auto-concluded="{{ 'true' if finished and t.auto_concluded else 'false' }}"
             data-team-name="{{ team_map.get(t.team_id, '?') | e }}"
             data-team-location="{{ team_location_map.get(t.team_id, '') | e }}"
             data-problem-label="{{ problem_map.get(t.problem_id, {}).get('label', '') | e if t.problem_id else '' }}"

@@ -224,7 +224,7 @@ async def test_list_contest_report_submissions_feeds_compute_contest_report(
     uberadmin: UberAdmin,
 ) -> None:
     """The query's output is consumable end-to-end by `compute_contest_report`,
-    including counting a team with no judged runs as still "active", and a
+    including counting a team with no judged submissions as still "active", and a
     team with no submissions at all as enrolled-but-not-active.
     """
     language = await _make_language(session)
@@ -252,7 +252,7 @@ async def test_list_contest_report_submissions_feeds_compute_contest_report(
     submission_b2 = await _add_submission(session, problem=problem, team=team_b, language=language, seconds=25)
     await _add_judgment(session, submission_b2, status=JudgmentStatus.DONE, verdict=Verdict.AC, offset_seconds=1)
 
-    # team_c submitted but has no judged run at all -- still "active".
+    # team_c submitted but has no judged submission at all -- still "active".
     submission_c = await _add_submission(session, problem=problem, team=team_c, language=language, seconds=30)
     await _add_judgment(session, submission_c, status=JudgmentStatus.FAILED, verdict=None, offset_seconds=1)
 
@@ -260,7 +260,7 @@ async def test_list_contest_report_submissions_feeds_compute_contest_report(
     problems = await list_contest_report_problems(session, running_contest)
     report = compute_contest_report(running_contest, rows, problems, [language], 4)
 
-    assert report.total_runs == 4
+    assert report.total_submissions == 4
     assert report.total_accepted == 3
     assert [p.label for p in report.highlights.most_solved.problems] == ["A"]
     assert report.highlights.most_solved.solved_teams == 2
@@ -269,7 +269,7 @@ async def test_list_contest_report_submissions_feeds_compute_contest_report(
     # appear, on the unsolved card rather than as the least-solved problem,
     # rather than being absent from the problem set entirely. "Least solved"
     # ranges over problems somebody actually solved, so here it is A, the
-    # only one with any accepted run at all.
+    # only one with any accepted submission at all.
     assert [p.label for p in report.highlights.unsolved] == ["B"]
     assert report.highlights.least_solved is not None
     assert [p.label for p in report.highlights.least_solved.problems] == ["A"]
@@ -280,7 +280,7 @@ async def test_list_contest_report_submissions_feeds_compute_contest_report(
 
     assert [p.label for p in report.problems] == ["A", "B"]
     assert report.problems[1].title == untouched_problem.title
-    assert report.problem_summary[1].total_runs == 0
+    assert report.problem_summary[1].total_submissions == 0
     assert report.problem_summary[1].ac.count == 0
     assert report.problem_summary[1].solve_metrics.dirt_ratio is None
     assert report.problem_summary[1].solve_metrics.first_solver_name is None

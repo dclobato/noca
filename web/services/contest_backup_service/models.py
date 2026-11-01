@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 #: Backup ZIP format version. Bump on any breaking layout change.
-FORMAT_VERSION = 8
+FORMAT_VERSION = 9
 
 #: Every archive version this server restores.
 #:
@@ -32,7 +32,22 @@ FORMAT_VERSION = 8
 #: the only difference is a single arithmetic conversion applied on restore. The
 #: alternative was making every backup taken before the upgrade unrestorable,
 #: which is far more destructive than the rule this exception costs.
-SUPPORTED_FORMAT_VERSIONS: tuple[int, ...] = (7, FORMAT_VERSION)
+#:
+#: Versions 7 and 8 stay admitted after version 9 added ``tasks.auto_concluded``
+#: and nullable rejudge request metadata, for the same reason. Neither needs
+#: inference for an older archive: the task reaper never recorded the flag, so
+#: every archived task restores as ``false`` (the column's server default), and
+#: earlier audits carry no recoverable request identity, so those columns
+#: restore as NULL. Only the row checks differ, by treating these columns as
+#: optional below version 9. Global actors and batches are deliberately not
+#: relinked on restore.
+SUPPORTED_FORMAT_VERSIONS: tuple[int, ...] = (7, 8, FORMAT_VERSION)
+
+#: First archive version containing explicit rejudge request metadata.
+REJUDGE_AUDIT_VERSION = 9
+
+#: First archive version whose ``tasks.json`` rows carry ``auto_concluded``.
+TASK_AUTO_CONCLUDED_VERSION = 9
 
 #: First archive version whose ``problem_language_limits.time_limit_ms`` is the
 #: limit for one repetition rather than the budget shared by all of them.

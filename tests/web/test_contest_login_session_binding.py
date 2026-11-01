@@ -140,7 +140,7 @@ async def test_a_refused_login_keeps_a_multi_parameter_return_page_intact(
     team_user.allow_concurrent_login = False
     team_user.locked_ip = _HOME_IP
     await session.commit()
-    next_url = f"/c/{running_contest.login_slug}/runs?status=done&lang=py"
+    next_url = f"/c/{running_contest.login_slug}/submissions?status=done&lang=py"
     app, _auth_service = _build_app(session)
     app.state.valkey_runtime = AuthFakeValkey()
 

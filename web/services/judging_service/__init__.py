@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -21,11 +21,13 @@ from .errors import (
     JudgmentNotDoneError,
     JudgmentNotReadyError,
     NoFinalVerdictError,
+    RejudgeNotEligibleError,
     ReviewAcquisitionTimeoutError,
     ReviewAlreadyLockedError,
     ReviewLockUnavailableError,
     ReviewNotHeldByActorError,
     SameVerdictError,
+    StaleRejudgeOriginError,
 )
 from .history import get_judging_history
 from .permissions import (
@@ -37,9 +39,9 @@ from .permissions import (
 )
 from .rejudge import (
     create_balloon_task_if_needed,
-    queue_limit_change_batch_rejudges,
     rejudge_submission,
 )
+from .rejudge_batch import queue_limit_change_batch_rejudges
 from .review import acquire_submission_review, confirm_verdict, release_submission_review
 from .types import (
     ContestSetChiefJudgeRequest,
@@ -62,11 +64,13 @@ __all__ = [
     "JudgmentNotDoneError",
     "JudgmentNotReadyError",
     "NoFinalVerdictError",
+    "RejudgeNotEligibleError",
     "ReviewAcquisitionTimeoutError",
     "ReviewAlreadyLockedError",
     "ReviewLockUnavailableError",
     "ReviewNotHeldByActorError",
     "SameVerdictError",
+    "StaleRejudgeOriginError",
     "VerdictOverrideRequest",
     "VerdictOverrideResponse",
     "acquire_submission_review",

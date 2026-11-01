@@ -23,9 +23,10 @@ the existing `min(NOCA_RENDER_JOB_TTL_SECONDS, 30)` request budget. A worker
 can disappear afterwards, so the normal bounded render wait still applies.
 
 This contract applies to `contest_reports_pdf`
-(`/c/{slug}/reports/pdf`), `export_clarifications_pdf`
-(`/c/{slug}/admin/export/clarifications.pdf`), and `export_submissions_pdf`
-(`/c/{slug}/admin/export/submissions.pdf`). The page uses the existing Web
+(`/c/{slug}/stats/pdf`), `export_clarifications_pdf`
+(`/c/{slug}/admin/export/clarifications.pdf`), `export_submissions_pdf`
+(`/c/{slug}/admin/export/submissions.pdf`), and `export_submissions_history_pdf`
+(`/c/{slug}/admin/export/submissions-history.pdf`). The page uses the existing Web
 text-only backend-error template. The asynchronous booklet status/flash
 flow remains unchanged.
 
@@ -140,13 +141,18 @@ The authenticated navbar polls the contest clock endpoint for a JSON snapshot.
 
 ## Contest Module Routes
 
+**Breaking rename (#371):** the submissions family answers
+`/c/{slug}/submissions*` with the `contest_submissions*` / `submission_*`
+names below; the former `/c/{slug}/runs*` addresses and `contest_runs*` names
+were removed and return `404`, with no redirect or alias.
+
 `contest_score` preserves `site_id` through whole-region HTMX refreshes: every
 30 s while running, every 60 s after an unreleased end, and no polling after
 final release. Both public scoreboards use the scoreboard submission deadline.
-`contest_runs` and `contest_runs_list` use the later full-silence submission
+`contest_submissions` and `contest_submissions_list` use the later full-silence submission
 deadline for TEAM results; eligible submissions can still settle. TEAM verdict
 and team-filter parameters do not query hidden outcomes. Dashboard solved and
-pending data follow the Runs visibility rule. URL names and paths are unchanged.
+pending data follow the Submissions visibility rule.
 
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
@@ -169,13 +175,13 @@ pending data follow the Runs visibility rule. URL names and paths are unchanged.
 | `GET /c/{slug}/clarifications/togglehide` | `contest_clarifications_togglehide` | `slug=` | `contest_clarifications_admin.py` |
 | `POST /c/{slug}/clarifications/togglehide` | `contest_clarifications_togglehide_submit` | `slug=` | `contest_clarifications_admin.py` |
 | `POST /c/{slug}/clarifications/releaselock` | `contest_clarifications_releaselock` | `slug=` | `contest_clarifications_admin.py` |
-| `GET /c/{slug}/runs/` | `contest_runs` | `slug=`, `sort_by=`, `filter_problem_id=`, `filter_autojudge=`, `filter_final_verdict=`, `filter_team_id=`, `queued_submission=` | `contest_runs.py` |
-| `GET /c/{slug}/runs/list` | `contest_runs_list` | `slug=`, `sort_by=`, `filter_problem_id=`, `filter_autojudge=`, `filter_final_verdict=`, `filter_team_id=` | `contest_runs.py` |
-| `GET /c/{slug}/runs/language-info` | `contest_runs_language_info` | `slug=` | `contest_runs.py` |
-| `GET /c/{slug}/runs/events` | `contest_runs_events` | `slug=` | `contest_runs_events.py` (answers `429` when the IP/actor already holds `NOCA_WEB_SSE_MAX_PER_*` open streams) |
-| `POST /c/{slug}/runs/submit` | `contest_runs_submit` | `slug=` | `contest_runs_review.py` |
-| `POST /c/{slug}/runs/{submission_id}/override` | `contest_runs_override` | `slug=`, `submission_id=` | `contest_runs_review.py` |
-| `GET /c/{slug}/runs/{submission_id}/judging-history` | `contest_runs_judging_history` | `slug=`, `submission_id=` | `contest_runs_events.py` |
+| `GET /c/{slug}/submissions/` | `contest_submissions` | `slug=`, `sort_by=`, `filter_problem_id=`, `filter_autojudge=`, `filter_final_verdict=`, `filter_judgment=`, `filter_team_id=`, `queued_submission=` | `contest_submissions_listing.py` |
+| `GET /c/{slug}/submissions/list` | `contest_submissions_list` | `slug=`, `sort_by=`, `filter_problem_id=`, `filter_autojudge=`, `filter_final_verdict=`, `filter_judgment=`, `filter_team_id=` | `contest_submissions_listing.py` |
+| `GET /c/{slug}/submissions/language-info` | `contest_submissions_language_info` | `slug=` | `contest_submissions_listing.py` |
+| `GET /c/{slug}/submissions/events` | `contest_submissions_events` | `slug=` | `contest_submissions_events.py` (answers `429` when the IP/actor already holds `NOCA_WEB_SSE_MAX_PER_*` open streams) |
+| `POST /c/{slug}/submissions/submit` | `contest_submissions_submit` | `slug=` | `contest_submissions_actions.py` |
+| `POST /c/{slug}/submissions/{submission_id}/override` | `submission_override_post` | `slug=`, `submission_id=` | `contest_submissions_actions.py` |
+| `GET /c/{slug}/submissions/{submission_id}/judging-history` | `submission_judging_history` | `slug=`, `submission_id=`; JSON includes rejudge actor/type, reason, origin, related judgment, batch/creator, and legacy marker | `contest_submissions_events.py` |
 | `GET /c/{slug}/live` | `contest_live` | `slug=` | `contest_live_feed.py` |
 | `GET /c/{slug}/live/feed.json` | `contest_live_feed` | `slug=` | `contest_live_feed.py` (`429` over `NOCA_WEB_PUBLIC_RATE_LIMIT_LIVE_FEED_*`) |
 | `GET /c/{slug}/live/events` | `contest_live_events` | `slug=` | `contest_live_feed.py` (answers `429` when the IP already holds `NOCA_WEB_SSE_MAX_PER_IP` open streams) |
@@ -188,8 +194,8 @@ pending data follow the Runs visibility rule. URL names and paths are unchanged.
 | `POST /c/{slug}/tasks/{task_id}/release` | `contest_tasks_release` | `slug=`, `task_id=` | `contest_tasks_staff.py` |
 | `GET /c/{slug}/tasks/{task_id}/source` | `contest_tasks_source` | `slug=`, `task_id=` | `contest_tasks_source.py` |
 | `GET /c/{slug}/tasks/{task_id}/printout` | `contest_tasks_printout` | `slug=`, `task_id=` | `contest_tasks_source.py` |
-| `GET /c/{slug}/reports/` | `contest_reports` | `slug=`, `site=` | `contest_reports.py` (generation-keyed 10-minute aggregate cache) |
-| `GET /c/{slug}/reports/pdf` | `contest_reports_pdf` | `slug=`, `site=` | `contest_reports.py` (private inline A4 landscape PDF, always light theme) |
+| `GET /c/{slug}/stats/` | `contest_reports` | `slug=`, `site=` | `contest_reports.py` (generation-keyed 10-minute aggregate cache) |
+| `GET /c/{slug}/stats/pdf` | `contest_reports_pdf` | `slug=`, `site=` | `contest_reports.py` (private inline A4 landscape PDF, always light theme) |
 | `GET /c/{slug}/team-status` | `contest_team_status` | `slug=`, `site=`, `show=` | `contest_team_status.py` |
 | `GET /c/{slug}/solution-tests/` | `contest_solution_tests` | `slug=` | `contest_solution_tests.py` |
 | `POST /c/{slug}/solution-tests/submit` | `contest_solution_tests_submit` | `slug=` | `contest_solution_tests.py` |
@@ -200,7 +206,12 @@ pending data follow the Runs visibility rule. URL names and paths are unchanged.
 | `POST /c/{slug}/submissions/{submission_id}/acquire-review` | `submission_acquire_review` | `slug=`, `submission_id=` | `contest_submissions_review.py` |
 | `POST /c/{slug}/submissions/{submission_id}/release-review` | `submission_release_review` | `slug=`, `submission_id=` | `contest_submissions_review.py` |
 | `POST /c/{slug}/submissions/{submission_id}/confirm` | `submission_confirm_post` | `slug=`, `submission_id=` | `contest_submissions_review.py` |
-| `POST /c/{slug}/submissions/{submission_id}/rejudge` | `submission_rejudge_post` | `slug=`, `submission_id=` | `contest_submissions_review.py` |
+| `POST /c/{slug}/submissions/{submission_id}/rejudge` | `submission_rejudge_post` | `slug=`, `submission_id=`; Form: required `reason` (trimmed, 10–500 characters) and required `judgment_id` (the judgment the page showed; a missing or outdated one is rejected). Also accepts a judgment held by the judge after exhausting its attempts | `contest_submissions_review.py` |
+| `GET /c/{slug}/submissions/failures` | `failure_recovery_list` | `slug=`; Query: `problem_id`, `language_id`, `condition`, `page` | `contest_failure_recovery.py` |
+| `POST /c/{slug}/submissions/failures/prepare` | `failure_recovery_prepare` | `slug=`; Form: `selection` (`rows`/`all_filtered`), `submission_ids`, `problem_id`, `language_id`, `condition` | `contest_failure_recovery.py` |
+| `GET /c/{slug}/submissions/failures/batches/{batch_id}` | `failure_recovery_batch` | `slug=`, `batch_id=`; Query: `page` | `contest_failure_recovery_batches.py` |
+| `POST /c/{slug}/submissions/failures/batches/{batch_id}/confirm` | `failure_recovery_confirm` | `slug=`, `batch_id=`; Form: required `reason` (10–500 characters) | `contest_failure_recovery_batches.py` |
+| `POST /c/{slug}/submissions/failures/batches/{batch_id}/cancel` | `failure_recovery_cancel` | `slug=`, `batch_id=` | `contest_failure_recovery_batches.py` |
 | `GET /c/{slug}/submissions/{submission_id}/source` | `submission_source_download` | `slug=`, `submission_id=` | `contest_submissions_files.py` |
 | `GET /c/{slug}/submissions/{submission_id}/test-cases/{test_case_id}/download` | `submission_test_case_download` | `slug=`, `submission_id=`, `test_case_id=` | `contest_submissions_files.py` |
 | `GET /c/{slug}/submissions/{submission_id}/validator-source` | `submission_validator_source_download` | `slug=`, `submission_id=` | `contest_submissions_files.py` |
@@ -229,8 +240,9 @@ credentials.
 | `GET /c/{slug}/admin/export` | `export_page` | `slug=` | `contest_admin_export.py` |
 | `GET /c/{slug}/admin/export/clarifications.pdf` | `export_clarifications_pdf` | `slug=` | `contest_admin_export.py` |
 | `GET /c/{slug}/admin/export/submissions.pdf` | `export_submissions_pdf` | `slug=` | `contest_admin_export.py` |
+| `GET /c/{slug}/admin/export/submissions-history.pdf` | `export_submissions_history_pdf` | `slug=` | `contest_admin_export.py` |
 | `GET /c/{slug}/admin/export-events` | `export_contest_timeline` | `slug=` | `contest_admin_export.py` |
-| `GET /c/{slug}/admin/users-per-site-report` | `users_per_site_report` | `slug=` | `contest_admin_export.py` |
+| `GET /c/{slug}/admin/users-per-site-report` | `users_per_site_report` | `slug=` | `contest_admin_export.py` (PDF; available before start) |
 | `POST /c/{slug}/admin/booklet` | `request_problem_booklet` | `slug=` | `contest_admin_booklet.py` (HTMX partial) |
 | `GET /c/{slug}/admin/booklet/status` | `problem_booklet_status` | `slug=` | `contest_admin_booklet.py` (HTMX partial) |
 | `GET /c/{slug}/admin/booklet.pdf` | `download_problem_booklet` | `slug=` | `contest_admin_booklet.py` (temporary-file stream) |
@@ -424,3 +436,18 @@ compressed, 64 MiB per expanded file, and 512 MiB expanded total. Upload help
 states these ceilings separately from the inline editing gate. Parser warnings
 are shown after the mutation succeeds. A relaxed single-case archive can also
 carry `explanation.txt`; competing explanation representations fail.
+
+`export_submissions_history_pdf` is an administrative, all-sites PDF available
+after contest start. It includes the complete judging and dispatch history,
+without freeze masking. Elapsed times and durations use
+`HH:MM:SS (XXX minutes)`, with truncated whole minutes. The review history response also exposes current
+requester roles and status-only transitions through the shared history builder.
+
+The record PDFs format elapsed times as `HH:MM:SS` and show truncated minutes
+on the next line, including clarification creation and answer times. The short
+submissions PDF links abbreviated Submission IDs to absolute review URLs, uses `N/A`
+for non-applicable decisions, and lists only problem letters in its submissions table.
+Its compact verdict columns leave more space for Language and Team. A separate
+human-decisions table preserves author/stage/verdict details by Submission ID, before
+the final legend mapping every contest problem letter to its title. Languages use
+`<name> - <version>` (or `N/A` for an unavailable version).

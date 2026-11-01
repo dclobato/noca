@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -27,6 +27,8 @@ class TaskView:
     staff_id: str | None
     problem_id: str | None
     finished_at: datetime.datetime | None
+    finished_timestamp_seconds: int | None
+    auto_concluded: bool
     acquired_at: datetime.datetime | None
     service_started_at: datetime.datetime | None
     source_size_bytes: int
@@ -51,6 +53,8 @@ def to_view(task: Task, *, actor_id: str | None) -> TaskView:
         staff_id=task.staff_id,
         problem_id=task.problem_id,
         finished_at=task.finished_at,
+        finished_timestamp_seconds=task.finished_timestamp_seconds,
+        auto_concluded=task.auto_concluded,
         acquired_at=None,
         service_started_at=task.acquired_at,
         source_size_bytes=task.source_size_bytes,

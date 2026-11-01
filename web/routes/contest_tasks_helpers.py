@@ -151,6 +151,10 @@ async def _build_template_context(ctx: ContestContext, request: Request) -> dict
         )
         for u in all_users
     }
+    # The finished-task modal names who closed it by both login and full name.
+    finisher_map: dict[str, dict[str, str]] = {
+        u.id: {"username": u.username, "fullname": u.fullname or ""} for u in all_users
+    }
     team_location_map: dict[str, str] = {u.id: (u.location or "") for u in all_users}
     rich_problem_map: dict[str, dict[str, str]] = {
         p.id: {"label": _label(p.ordinal), "title": p.title, "color": p.color} for p in problems
@@ -164,6 +168,7 @@ async def _build_template_context(ctx: ContestContext, request: Request) -> dict
         "can_force_release": can_force_release_tasks(ctx.actor),
         "team_map": team_map,
         "staff_map": staff_map,
+        "finisher_map": finisher_map,
         "team_location_map": team_location_map,
         "problem_map": rich_problem_map,
         "problem_color_map": rich_problem_color_map,

@@ -108,13 +108,14 @@ async def test_stale_job_hash_gone_is_noop(valkey_client):
 
 
 async def test_retry_exhaustion_marks_dropped(valkey_client):
-    """Job at max requeue count is dropped entirely (not requeued)."""
+    """A Web submission at max requeue count is tombstoned with its dropped claim token."""
     jid = "judgment-exhausted-1"
     job_key = f"{JOB_HASH_PREFIX}:{jid}"
 
     old_ts = time.time() - 600
     await valkey_client.zadd(INFLIGHT_TIMES_KEY, {jid: old_ts})
     await valkey_client.rpush(INFLIGHT_KEY, jid)
+    await valkey_client.set(f"judge:lock:{jid}", "worker-a:token-1")
     # requeue_count already at max (3)
     await valkey_client.hset(job_key, mapping={"requeue_count": "3", "judgment_id": jid})
 
@@ -132,11 +133,12 @@ async def test_retry_exhaustion_marks_dropped(valkey_client):
     inflight = await valkey_client.lrange(INFLIGHT_KEY, 0, -1)
     assert jid not in inflight
 
-    # Job hash deleted
-    exists = await valkey_client.exists(job_key)
-    assert exists == 0
+    # The hash survives as a tombstone: deleting it would let the reconciler rebuild the job
+    # with a fresh budget, so the database hold must be applied before it is cleared.
+    assert await valkey_client.hget(job_key, "reaper_dropped") in (b"true", "true")
+    assert await valkey_client.hget(job_key, "reaper_dropped_token") in (b"worker-a:token-1", "worker-a:token-1")
 
-    # Lock key also deleted
+    # Lock key deleted
     lock_exists = await valkey_client.exists(f"judge:lock:{jid}")
     assert lock_exists == 0
 

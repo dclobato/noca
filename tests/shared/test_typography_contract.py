@@ -164,7 +164,7 @@ def test_web_timers_opt_in_through_the_shared_class() -> None:
 
     timers = {
         "web/template/_partials/_navbar.html": 'id="contest-countdown"',
-        "web/template/contest/runs.html": 'id="refresh-timer"',
+        "web/template/contest/submissions.html": 'id="refresh-timer"',
         "web/template/contest/clarifications.html": 'id="refresh-timer"',
         "web/template/contest/tasks.html": 'id="refresh-timer"',
     }

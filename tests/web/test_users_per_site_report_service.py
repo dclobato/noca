@@ -1,11 +1,22 @@
+#  NOCA -- Next Online Contest Administrator
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 from __future__ import annotations
+
+from pathlib import Path
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.enumerations import RoleEnum
+from shared.services.render_spool import RenderTemplate
+from web.models.contest import Contest
 from web.models.site import Site
 from web.models.users import UberAdmin, User
+from web.services.problem_booklet.content import build_rules_markdown
 from web.services.site_service import normalize_site_name_key
 from web.services.users_per_site_report_service import build_users_per_site_report
 
@@ -48,9 +59,9 @@ async def _make_user(
 
 
 @pytest.mark.asyncio
-async def test_build_users_per_site_report_uses_ascii_table_blocks(
+async def test_build_users_per_site_report_groups_printable_tables(
     session: AsyncSession,
-    running_contest,
+    running_contest: Contest,
     uberadmin: UberAdmin,
 ) -> None:
     site = await _make_site(session, running_contest.id, "Campus A")
@@ -83,19 +94,137 @@ async def test_build_users_per_site_report_uses_ascii_table_blocks(
         site_id=site.id,
         location="Lab",
     )
+    await _make_site(session, running_contest.id, "Campus B")
+    await _make_user(
+        session,
+        running_contest.id,
+        uberadmin,
+        "aaa-team",
+        "Name <script>alert(1)</script> | $x$",
+        RoleEnum.TEAM,
+        site_id=site.id,
+        location="Room <A>",
+    )
     await session.commit()
 
-    filename, content = await build_users_per_site_report(session, running_contest, "https://example.test/login")
+    spec = await build_users_per_site_report(session, running_contest, "https://example.test/login")
+    content = spec.markdown
 
-    assert filename == f"noca-users-per-site-{running_contest.login_slug}.md"
-    assert "```text" in content
-    assert "+========" in content
-    assert "| Role" in content
-    assert "| Username" in content
-    assert "| TEAM" in content
-    assert "| team-no-site" in content
-    assert "## Site: Campus A (2 users)" in content
-    assert "- Chiefjudge: judge-chief" in content
-    assert "| judge-chief" in content
-    assert "| Judge Chief" in content
-    assert "| Room 101" in content
+    assert spec.template is RenderTemplate.DOCUMENT
+    assert spec.number_pages
+    assert "```text" not in content
+    assert '<table class="noca-print-users-table">' in content
+    assert "<th>Username</th>" in content
+    assert "<td>team-no-site</td>" in content
+    assert "Site: Campus A (3 users)" in content
+    assert "Site: Campus B (0 users)" in content
+    assert content.index("Site: Campus A") < content.index("Site: Campus B")
+    assert "Judge Chief <strong>(Chief judge)</strong>" in content
+    assert content.count("(Chief judge)") == 1
+    assert "<td>Room 101</td>" in content
+    assert "<td>Not assigned</td>" in content
+    assert "Name &lt;script&gt;alert(1)&lt;/script&gt; | $x$" in content
+    assert "<td>Room &lt;A&gt;</td>" in content
+    assert "<script>" not in content
+    assert content.index("https://example.test/login") < content.index(build_rules_markdown(running_contest))
+    assert content.index(build_rules_markdown(running_contest)) < content.index("Users by site and role")
+    assert content.index("Users by site and role") < content.index("Users with no site assigned")
+    assert (
+        '<th scope="row">No site assigned</th><td>0</td><td>0</td><td>0</td><td>1</td><td>0</td><td>1</td>' in content
+    )
+    assert '<th scope="row">Campus A</th><td>0</td><td>1</td><td>1</td><td>1</td><td>0</td><td>3</td>' in content
+    assert '<th scope="row">Campus B</th><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td>' in content
+    assert (
+        '<tfoot><tr><th scope="row">Total</th><td>0</td><td>1</td><td>1</td><td>2</td><td>0</td><td>4</td>' in content
+    )
+    assert content.index("### Judges (1)") < content.index("### Staff (1)") < content.rindex("### Teams (1)")
+
+
+@pytest.mark.asyncio
+async def test_users_pdf_preserves_rows_across_pages(
+    session: AsyncSession,
+    running_contest: Contest,
+    uberadmin: UberAdmin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify site page breaks, aligned columns, and complete paginated rows."""
+    import io
+
+    from playwright.async_api import Page
+    from pypdf import PdfReader
+
+    from renderer.browser import PdfPrinter
+    from renderer.page import build_page
+    from renderer.worker import _with_footer
+
+    site_a = await _make_site(session, running_contest.id, "Campus A")
+    site_b = await _make_site(session, running_contest.id, "Campus B")
+    for username, fullname, role, site_id in [
+        ("admin-a", "Administrator", RoleEnum.ADMIN, site_a.id),
+        ("judge-a", "Judge with a much longer full name", RoleEnum.JUDGE, site_a.id),
+        ("team-b", "Team at Campus B", RoleEnum.TEAM, site_b.id),
+    ]:
+        await _make_user(session, running_contest.id, uberadmin, username, fullname, role, site_id=site_id)
+    users = [
+        User(
+            username=f"roster-{i:03d}",
+            fullname=f"Full name {i:03d}",
+            role=RoleEnum.TEAM,
+            contest_id=running_contest.id,
+            location="Room 101",
+        )
+        for i in range(80)
+    ]
+    for user in users:
+        user.password_hash = "unused-test-password-hash"
+        user.created_by_uberadmin_id = uberadmin.id
+    session.add_all(users)
+    await session.flush()
+    spec = await build_users_per_site_report(session, running_contest, "https://example.test/login")
+    original_pdf = Page.pdf
+
+    async def check_columns_and_print(page: Page, **kwargs: object) -> bytes:
+        columns = await page.locator(".noca-print-users-table").evaluate_all(
+            """tables => tables.map(table => Array.from(table.querySelectorAll('th'), cell => {
+                const rect = cell.getBoundingClientRect();
+                return [rect.left, rect.width];
+            }).flat())"""
+        )
+        assert len(columns) == 4
+        for column in columns:
+            assert column == pytest.approx(columns[0], abs=0.1)
+            assert column[3] == pytest.approx(2 * column[1], abs=0.1)
+            assert column[5] == pytest.approx(column[1], abs=0.1)
+        return await original_pdf(page, **kwargs)
+
+    monkeypatch.setattr(Page, "pdf", check_columns_and_print)
+    printer = PdfPrinter(sandbox=False, timeout_seconds=30, max_pages=30)
+    try:
+        await printer.start()
+        pdf = _with_footer(await printer.print_page(build_page(spec)), spec)
+    finally:
+        await printer.stop()
+    (tmp_path / "users-per-site.pdf").write_bytes(pdf)
+    reader = PdfReader(io.BytesIO(pdf), strict=True)
+    assert len(reader.pages) > 1
+    page_texts = [page.extract_text() for page in reader.pages]
+    text = "\n".join(page_texts)
+    assert "https://example.test/login" in text
+    assert "Contest rules" in text
+    assert page_texts[1].startswith("Users by site and role")
+    assert "No site assigned" in page_texts[1]
+    assert "Campus A" in page_texts[1] and "Campus B" in page_texts[1]
+    assert "Total" in page_texts[1]
+    assert "Users with no site assigned" not in page_texts[1]
+    assert "Site: Campus A" not in page_texts[1]
+    for i in range(80):
+        assert text.count(f"roster-{i:03d}") == 1
+    for heading in ("Users with no site assigned", "Site: Campus A", "Site: Campus B"):
+        matches = [index for index, page in enumerate(page_texts) if heading in page]
+        assert len(matches) == 1
+        assert matches[0] > 0
+        assert page_texts[matches[0]].startswith(heading)
+    roster_pages = [page for page in page_texts if "roster-" in page]
+    assert len(roster_pages) > 1
+    assert all("Username" in page and "Fullname" in page and "Location" in page for page in roster_pages)

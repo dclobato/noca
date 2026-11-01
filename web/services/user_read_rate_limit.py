@@ -6,7 +6,7 @@
 
 """A loose per-actor ceiling on Web's contest reads and polled partials.
 
-This is a *ceiling*, not an emergency brake. Runs, tasks, clarifications, the
+This is a *ceiling*, not an emergency brake. Submissions, tasks, clarifications, the
 admin counters, the scoreboard and the job-status partials are all refreshed by
 HTMX on 5-60 second timers by every open browser in a contest, and each costs a
 bounded amount, so the budget sits roughly an order of magnitude above the

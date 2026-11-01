@@ -31,12 +31,12 @@ from web.dependencies import ContestContext
 from web.models.contest import Contest
 from web.models.submission import Submission
 from web.models.users import User
-from web.routes import contest_runs
-from web.routes.generaluser_dashboard import _build_runs_without_verdict_count, _build_team_solved_problems
+from web.routes import contest_submissions_listing
+from web.routes.generaluser_dashboard import _build_submissions_without_verdict_count, _build_team_solved_problems
 from web.services.assorted_utils import contest_minutes, contest_verdict_badge_class, format_site_identity
 from web.services.scoreboard import ScoreboardService
 from web.services.submission_service import list_submissions
-from web.services.team_result_visibility import team_run_views
+from web.services.team_result_visibility import team_submission_views
 from web.template_globals import register_template_globals
 
 pytestmark = pytest.mark.asyncio
@@ -57,7 +57,7 @@ class _Runtime:
 
 
 async def _scenario(session: AsyncSession, contest: Contest, team: User) -> list[Submission]:
-    """Create runs around both cutoffs, all finalized after full silence."""
+    """Create submissions around both cutoffs, all finalized after full silence."""
     contest.start_time = _BASE_TIME
     contest.stop_updating_scoreboard = 2
     contest.stop_answers_after = 3
@@ -90,7 +90,7 @@ async def test_late_verdicts_follow_submission_cutoffs_and_public_boards_agree(
     running_contest: Contest,
     team_user: User,
 ) -> None:
-    """An earlier run can settle during silence on both boards and team views."""
+    """An earlier submission can settle during silence on both boards and team views."""
     submissions = await _scenario(session, running_contest, team_user)
     ctx = ContestContext(contest=running_contest, session=session, actor=team_user)
     public = await ScoreboardService().compute_standings(running_contest, "public", session)
@@ -104,9 +104,9 @@ async def test_late_verdicts_follow_submission_cutoffs_and_public_boards_agree(
         ("B", True),
         ("C", True),
     ]
-    assert await _build_runs_without_verdict_count(ctx, team_user.id) == 1
+    assert await _build_submissions_without_verdict_count(ctx, team_user.id) == 1
     loaded = await list_submissions(session, running_contest, team_user)
-    views, first = await team_run_views(session, running_contest, loaded)
+    views, first = await team_submission_views(session, running_contest, loaded)
     assert all(views[sub.id].final_verdict == Verdict.AC for sub in submissions[:3])
     assert views[submissions[3].id].final_verdict is None
     assert all(row.autojudge_verdict is None for row in views.values())
@@ -119,16 +119,16 @@ async def test_late_verdicts_follow_submission_cutoffs_and_public_boards_agree(
     import web.models.contest as contest_module
 
     with patch.object(contest_module, "_match_datetime_kind", return_value=_BASE_TIME + timedelta(seconds=240)):
-        unreleased, _ = await team_run_views(session, running_contest, loaded)
+        unreleased, _ = await team_submission_views(session, running_contest, loaded)
         assert unreleased[submissions[3].id].final_verdict is None
     assert len(await _build_team_solved_problems(ctx, team_user.id)) == 4
-    assert await _build_runs_without_verdict_count(ctx, team_user.id) == 0
-    released, _ = await team_run_views(session, running_contest, loaded)
+    assert await _build_submissions_without_verdict_count(ctx, team_user.id) == 0
+    released, _ = await team_submission_views(session, running_contest, loaded)
     assert all(row.final_verdict == Verdict.AC for row in released.values())
 
 
 @pytest.mark.parametrize("path", ["/", "/list"])
-async def test_runs_html_and_spoofed_filters_hide_only_post_silence_results(
+async def test_submissions_html_and_spoofed_filters_hide_only_post_silence_results(
     session: AsyncSession,
     running_contest: Contest,
     team_user: User,
@@ -148,19 +148,19 @@ async def test_runs_html_and_spoofed_filters_hide_only_post_silence_results(
         judgmentstatus_labels={},
         judgmentstatus_badge_classes={},
     )
-    app.include_router(contest_runs.router)
+    app.include_router(contest_submissions_listing.router)
     app.state.valkey_runtime = _Runtime()
 
-    @app.get("/c/{slug}/runs/events", name="contest_runs_events")
-    @app.get("/c/{slug}/runs/submit", name="contest_runs_submit")
-    @app.get("/c/{slug}/runs/{submission_id}/source", name="submission_source_download")
+    @app.get("/c/{slug}/submissions/events", name="contest_submissions_events")
+    @app.get("/c/{slug}/submissions/submit", name="contest_submissions_submit")
+    @app.get("/c/{slug}/submissions/{submission_id}/source", name="submission_source_download")
     async def _stub() -> dict[str, str]:
-        """Provide ancillary route names needed by the real Runs template."""
+        """Provide ancillary route names needed by the real Submissions template."""
         return {}
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
         response = await client.get(
-            f"/c/{running_contest.login_slug}/runs{path}",
+            f"/c/{running_contest.login_slug}/submissions{path}",
             params={"filter_autojudge": "WA", "filter_final_verdict": "WA", "filter_team_id": "another-team"},
         )
     assert response.status_code == 200
@@ -181,7 +181,7 @@ async def test_hidden_result_changes_do_not_change_private_counters_or_shelf(
     running_contest: Contest,
     team_user: User,
 ) -> None:
-    """AC-to-WA changes on hidden runs cannot be probed through dashboard data."""
+    """AC-to-WA changes on hidden submissions cannot be probed through dashboard data."""
     submissions = await _scenario(session, running_contest, team_user)
     ctx = ContestContext(contest=running_contest, session=session, actor=team_user)
     before = await _build_team_solved_problems(ctx, team_user.id)
@@ -191,7 +191,7 @@ async def test_hidden_result_changes_do_not_change_private_counters_or_shelf(
         .values(final_verdict="WA")
     )
     assert await _build_team_solved_problems(ctx, team_user.id) == before
-    assert await _build_runs_without_verdict_count(ctx, team_user.id) == 1
+    assert await _build_submissions_without_verdict_count(ctx, team_user.id) == 1
 
 
 async def test_valkey_outage_does_not_change_public_result_visibility(

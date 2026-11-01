@@ -24,6 +24,8 @@ from web.services.clarification_service import (
 )
 from web.services.contest_service import build_contest_clock_payload, build_contest_rules_summary
 from web.services.first_solve_service import accepted_verdicts, first_accepted_submission_ids_by_problem
+from web.services.judging_service import can_supervise_judgment
+from web.services.judging_service.failure_selection import count_interventions
 from web.services.team_result_visibility import silence_cutoff, team_result_eligibility
 
 router = APIRouter(prefix="/c/{slug}", tags=["contest_dashboard"])
@@ -36,7 +38,7 @@ def _html(response: object) -> HTMLResponse:
 @dataclass(frozen=True)
 class DashboardCounters:
     clarifications_attention: int | None
-    runs_without_verdict: int | None
+    submissions_without_verdict: int | None
     tasks_pending: int | None
 
 
@@ -118,8 +120,8 @@ async def _build_team_solved_problems(ctx: ContestContext, team_id: str) -> list
     return solved_problems
 
 
-async def _build_runs_without_verdict_count(ctx: ContestContext, team_id: str | None = None) -> int:
-    """Count unresolved team runs while treating every withheld result as pending."""
+async def _build_submissions_without_verdict_count(ctx: ContestContext, team_id: str | None = None) -> int:
+    """Count unresolved team submissions while treating every withheld result as pending."""
     if team_id is not None:
         visible_final = (
             select(Submission.id)
@@ -196,12 +198,12 @@ async def dashboard(request: Request, ctx: ContestContext = Depends(get_contest_
         role = actor.role
 
         clarifications_attention: int | None = None
-        runs_without_verdict: int | None = None
+        submissions_without_verdict: int | None = None
         tasks_pending: int | None = None
 
         if role in (RoleEnum.ADMIN, RoleEnum.UBERADMIN, RoleEnum.JUDGE):
             clarifications_attention = await count_pending_clarifications(ctx.session, ctx.contest)
-            runs_without_verdict = await _build_runs_without_verdict_count(ctx)
+            submissions_without_verdict = await _build_submissions_without_verdict_count(ctx)
             tasks_pending = await _build_tasks_pending_count(ctx)
         elif role == RoleEnum.STAFF:
             tasks_pending = await _build_tasks_pending_count(ctx)
@@ -211,15 +213,20 @@ async def dashboard(request: Request, ctx: ContestContext = Depends(get_contest_
                 ctx.contest,
                 actor.id,
             )
-            runs_without_verdict = await _build_runs_without_verdict_count(ctx, actor.id)
+            submissions_without_verdict = await _build_submissions_without_verdict_count(ctx, actor.id)
             tasks_pending = await _build_tasks_pending_count(ctx, actor.id)
             solved_problems = await _build_team_solved_problems(ctx, actor.id)
 
         counters = DashboardCounters(
             clarifications_attention=clarifications_attention,
-            runs_without_verdict=runs_without_verdict,
+            submissions_without_verdict=submissions_without_verdict,
             tasks_pending=tasks_pending,
         )
+
+    # Staff-only standing warning (chief judge, contest admins, uberadmins): never shown to teams.
+    failure_counts = (
+        await count_interventions(ctx.session, ctx.contest) if can_supervise_judgment(actor, ctx.contest) else None
+    )
 
     return _html(
         templates.TemplateResponse(
@@ -229,6 +236,7 @@ async def dashboard(request: Request, ctx: ContestContext = Depends(get_contest_
                 "current_user": actor,
                 "contest": ctx.contest,
                 "counters": counters,
+                "failure_counts": failure_counts,
                 "solved_problems": solved_problems,
                 "rules": build_contest_rules_summary(ctx.contest),
             },

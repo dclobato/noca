@@ -325,12 +325,41 @@
 }
 
 
-.noca-reports-pie-chart {
+.noca-report-stacked-chart {
     width: 100%;
-    min-width: 500px;
-    height: 350px;
+    min-width: 0;
+    height: 10rem;
 }
 
 .noca-report-pdf-button {
     min-height: 2.75rem;
+}
+
+/* Keep each distribution's figures and chart together without squeezing the
+   nine-column runs table on smaller screens. */
+.noca-report-distribution-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    gap: 1.5rem;
+}
+
+/* The chart's vertical form follows the table height. The mobile form is a
+   compact horizontal stack below the table. Keep measured tables laid out. */
+.noca-report-distribution-layout > .noca-report-table {
+    min-width: 0;
+    content-visibility: visible;
+    contain-intrinsic-size: none;
+}
+
+@media (min-width: 1200px) {
+    .noca-report-distribution-layout {
+        grid-template-columns: minmax(0, max-content) 12rem;
+        justify-content: center;
+    }
+
+    .noca-report-stacked-chart {
+        height: 100%;
+        min-height: 21.875rem;
+    }
 }

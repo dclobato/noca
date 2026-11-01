@@ -49,9 +49,9 @@ def _chart_data(report: Any) -> dict[str, Any]:
     """Build the static chart payload from a freshly computed report."""
     accept_label = "AC + PE" if report.accept_pe else "AC"
     return {
-        "runs_pie": [
+        "submissions_pie": [
             {"value": row.count, "name": row.problem.label, "color": "#" + row.problem.color}
-            for row in report.runs_distribution
+            for row in report.submissions_distribution
         ],
         "accepted_pie": [
             {"value": row.count, "name": row.problem.label, "color": "#" + row.problem.color}
@@ -101,7 +101,13 @@ async def _compute_page_data(
 
 
 def _decode(value: Any) -> ContestReportPageData | None:
-    """Decode a cached payload, treating old or malformed data as a miss."""
+    """Decode a cached payload, treating old or malformed data as a miss.
+
+    Besides the envelope version, the required keys of the current payload
+    shape must be present: an entry written before a field rename (for example
+    ``total_runs``/``runs_pie`` before ``total_submissions``/``submissions_pie``)
+    carries the same version and would otherwise surface a broken page.
+    """
     try:
         payload = json.loads(value)
         if not isinstance(payload, dict) or payload.get("version") != PAYLOAD_VERSION:
@@ -109,6 +115,8 @@ def _decode(value: Any) -> ContestReportPageData | None:
         report = payload["report"]
         chart_data = payload["chart_data"]
         if not isinstance(report, dict) or not isinstance(chart_data, dict):
+            return None
+        if "total_submissions" not in report or "submissions_pie" not in chart_data:
             return None
         return ContestReportPageData(report=report, chart_data=chart_data)
     except KeyError, TypeError, ValueError:

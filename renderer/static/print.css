@@ -90,6 +90,68 @@ body.noca-print {
   max-width: 100%;
 }
 
+/* The user roster gives every site its own page and a distinct heading. */
+.noca-print-markdown h2.noca-print-users-site {
+  background: var(--bs-tertiary-bg);
+  border-bottom: 1px solid var(--bs-border-color);
+  break-before: page;
+  font-size: 17pt;
+  font-weight: 700;
+  margin: 0 0 1rem;
+  padding: 0.6rem 0.75rem;
+}
+
+/* All role tables share column boundaries, even with very different content.
+   Long rosters flow across pages at row boundaries with repeated headers. */
+.noca-print-markdown :is(table.noca-print-users-table, table.noca-print-users-summary) {
+  break-inside: auto;
+  table-layout: fixed;
+  width: 100%;
+}
+
+.noca-print-users-table th:nth-child(1),
+.noca-print-users-table th:nth-child(3) {
+  width: 25%;
+}
+
+.noca-print-users-table th:nth-child(2) {
+  width: 50%;
+}
+
+:is(.noca-print-users-table, .noca-print-users-summary) :is(th, td) {
+  overflow-wrap: anywhere;
+}
+
+:is(.noca-print-users-table, .noca-print-users-summary) tr {
+  break-inside: avoid;
+}
+
+:is(.noca-print-users-table, .noca-print-users-summary) thead {
+  display: table-header-group;
+}
+
+.noca-print-users-summary {
+  font-size: 9pt;
+}
+
+.noca-print-users-summary thead th:first-child {
+  width: 34%;
+}
+
+.noca-print-users-summary thead th:not(:first-child) {
+  width: 11%;
+}
+
+.noca-print-users-summary tr > :not(:first-child) {
+  text-align: right;
+}
+
+.noca-print-users-summary tfoot {
+  background: var(--bs-tertiary-bg);
+  display: table-row-group;
+  font-weight: 700;
+}
+
 /* ----- Contest timing timeline -----
  * The print counterpart of web/template/_timing_timeline.html, with the same
  * phase colours from shared/static/css/tokens.css. Producers draw the bar as

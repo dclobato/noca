@@ -92,9 +92,9 @@ def _build_app(session: AsyncSession) -> tuple[FastAPI, AuthenticationService]:
         """The public page a refused session lands on, showing why it got there."""
         return {"messages": FlashService(request).get_flashed_messages(with_categories=True)}
 
-    @app.get("/c/{slug}/runs", name="contest_runs")
+    @app.get("/c/{slug}/submissions", name="contest_submissions")
     async def _runs(slug: str) -> dict[str, str]:
-        return {"page": "runs"}
+        return {"page": "submissions"}
 
     @app.get("/profile", name="profile_get")
     async def _profile(user: User = Depends(get_request_user)) -> dict[str, str]:
@@ -148,7 +148,7 @@ async def test_a_bound_team_is_allowed_from_its_own_seat(
         base_url="http://testserver",
         cookies={AUTH_COOKIE: _token(auth_service, team_user, epoch=4)},
     ) as client:
-        response = await client.get(f"/c/{running_contest.login_slug}/runs")
+        response = await client.get(f"/c/{running_contest.login_slug}/submissions")
 
     assert response.status_code == 200
 
@@ -169,7 +169,7 @@ async def test_a_copied_cookie_does_not_work_from_another_address(
         base_url="http://testserver",
         cookies={AUTH_COOKIE: _token(auth_service, team_user, epoch=1)},
     ) as client:
-        response = await client.get(f"/c/{running_contest.login_slug}/runs", follow_redirects=False)
+        response = await client.get(f"/c/{running_contest.login_slug}/submissions", follow_redirects=False)
         assert response.headers["location"] == f"/c/{running_contest.login_slug}/login"
         landing = await client.get(response.headers["location"])
 
@@ -192,7 +192,7 @@ async def test_a_superseded_session_is_signed_out_on_its_next_request(
         base_url="http://testserver",
         cookies={AUTH_COOKIE: _token(auth_service, team_user, epoch=6)},
     ) as client:
-        response = await client.get(f"/c/{running_contest.login_slug}/runs", follow_redirects=False)
+        response = await client.get(f"/c/{running_contest.login_slug}/submissions", follow_redirects=False)
         landing = await client.get(response.headers["location"])
 
     assert response.status_code == 302
@@ -230,7 +230,7 @@ async def test_a_rejected_session_is_not_handed_a_fresh_cookie(
         base_url="http://testserver",
         cookies={AUTH_COOKIE: token},
     ) as client:
-        response = await client.get(f"/c/{running_contest.login_slug}/runs", follow_redirects=False)
+        response = await client.get(f"/c/{running_contest.login_slug}/submissions", follow_redirects=False)
 
     assert response.status_code == 302
     assert _refreshed_cookie(response) is None
@@ -283,7 +283,7 @@ async def test_the_first_request_after_the_start_binds_the_seat_with_no_login(
         base_url="http://testserver",
         cookies={AUTH_COOKIE: _token(auth_service, team_user, epoch=0)},
     ) as client:
-        response = await client.get(f"/c/{running_contest.login_slug}/runs")
+        response = await client.get(f"/c/{running_contest.login_slug}/submissions")
 
     assert response.status_code == 200
     bound = await session.scalar(select(users_t.c.locked_ip).where(users_t.c.id == team_user.id))
@@ -351,6 +351,6 @@ async def test_staff_are_governed_by_their_role_not_by_the_flag(
         base_url="http://testserver",
         cookies={AUTH_COOKIE: _token(auth_service, judge, epoch=1)},
     ) as client:
-        response = await client.get(f"/c/{running_contest.login_slug}/runs")
+        response = await client.get(f"/c/{running_contest.login_slug}/submissions")
 
     assert response.status_code == 200, "a stale epoch and a foreign binding are both ignored for staff"

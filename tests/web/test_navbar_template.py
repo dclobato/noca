@@ -38,7 +38,7 @@ NAVBAR_ENDPOINTS: dict[str, set[RoleEnum]] = {
     "contest_score": set(RoleEnum),
     "contest_problems": {role for role in RoleEnum if role is not RoleEnum.USER},
     "contest_clarifications": {RoleEnum.ADMIN, RoleEnum.UBERADMIN, RoleEnum.JUDGE, RoleEnum.TEAM},
-    "contest_runs": {RoleEnum.ADMIN, RoleEnum.UBERADMIN, RoleEnum.JUDGE, RoleEnum.TEAM},
+    "contest_submissions": {RoleEnum.ADMIN, RoleEnum.UBERADMIN, RoleEnum.JUDGE, RoleEnum.TEAM},
     "contest_tasks": {RoleEnum.UBERADMIN, RoleEnum.ADMIN, RoleEnum.STAFF, RoleEnum.TEAM},
     "contest_team_status": {RoleEnum.UBERADMIN, RoleEnum.ADMIN, RoleEnum.JUDGE, RoleEnum.STAFF},
     "contest_reports": {RoleEnum.ADMIN, RoleEnum.UBERADMIN, RoleEnum.JUDGE},
@@ -122,16 +122,10 @@ def _render_nav(
     user: Any,
     contest: Any,
     request: Any | None = None,
-    contest_nav_section: str | None = None,
 ) -> str:
     """Render the contest navigation band, which lives below the navbar."""
     template = _env().get_template("_partials/_contest_nav.html")
-    return template.render(
-        request=request or _Request(),
-        current_user=user,
-        contest=contest,
-        contest_nav_section=contest_nav_section,
-    )
+    return template.render(request=request or _Request(), current_user=user, contest=contest)
 
 
 @pytest.mark.parametrize("role", list(RoleEnum))
@@ -351,7 +345,16 @@ def test_every_destination_is_visible_with_a_label_and_none_are_hidden_in_a_menu
     html = _render_nav(_user(RoleEnum.ADMIN), _contest())
 
     assert "dropdown" not in html
-    for label in ("Score", "Problems", "Clarifications", "Runs", "Tasks", "Team status", "Reports", "Administration"):
+    for label in (
+        "Score",
+        "Problems",
+        "Clarifications",
+        "Submissions",
+        "Tasks",
+        "Team status",
+        "Stats",
+        "Administration",
+    ):
         assert f">{label}</span>" in html
 
 
@@ -369,7 +372,7 @@ def _request_at(path: str) -> Any:
 
 
 def test_the_current_destination_is_marked_active() -> None:
-    html = _render_nav(_user(RoleEnum.TEAM), _contest(), request=_request_at("/contest_runs/slug"))
+    html = _render_nav(_user(RoleEnum.TEAM), _contest(), request=_request_at("/contest_submissions/slug"))
 
     assert 'aria-current="page"' in html
     assert html.count("is-current") >= 1
@@ -380,7 +383,7 @@ def test_only_the_current_destination_is_marked() -> None:
 
     Eight contest handlers are named `view`, and the endpoint function name is
     what the request scope exposes, so name matching marked the Administration
-    entry on Scoreboard, Problems, Runs and everywhere else.
+    entry on Scoreboard, Problems, Submissions and everywhere else.
     """
     html = _render_nav(_user(RoleEnum.ADMIN), _contest(), request=_request_at("/contest_score/slug"))
 
@@ -396,22 +399,18 @@ def test_a_sub_page_keeps_its_section_marked() -> None:
     assert "/contest_problems/slug" in html.split('aria-current="page"')[0]
 
 
-def test_submission_review_marks_runs_from_its_section_hint() -> None:
-    html = _render_nav(
-        _user(RoleEnum.JUDGE),
-        _contest(),
-        request=_request_at("/c/slug/submissions/submission-1/review"),
-        contest_nav_section="contest_runs",
-    )
+def test_submission_review_is_marked_by_its_section_path() -> None:
+    """The review page sits under the section prefix, so no hint is needed."""
+    html = _render_nav(_user(RoleEnum.JUDGE), _contest(), request=_request_at("/contest_submissions/slug/review"))
 
     assert html.count('aria-current="page"') == 1
     marked = html.split('aria-current="page"')[0]
-    assert marked.rsplit("href=", 1)[-1].startswith('"/contest_runs/slug"')
+    assert marked.rsplit("href=", 1)[-1].startswith('"/contest_submissions/slug"')
 
 
 def test_the_dashboard_does_not_match_every_page_below_it() -> None:
     """The contest root is a prefix of every other destination."""
-    html = _render_nav(_user(RoleEnum.TEAM), _contest(), request=_request_at("/contest_runs/slug"))
+    html = _render_nav(_user(RoleEnum.TEAM), _contest(), request=_request_at("/contest_submissions/slug"))
 
     dashboard_chunk = html.split("Dashboard")[0]
     assert 'aria-current="page"' not in dashboard_chunk

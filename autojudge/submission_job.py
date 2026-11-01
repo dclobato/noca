@@ -25,10 +25,15 @@ import valkey.asyncio as aiovalkey
 
 from autojudge.compiler import compile_submission
 from autojudge.config import settings
-from autojudge.custom_validator_submission import prepare_custom_validator, run_custom_validator_submission
+from autojudge.custom_validator_submission import (
+    CustomValidatorUnavailableError,
+    prepare_custom_validator,
+    run_custom_validator_submission,
+)
 from autojudge.db import DatabaseAccess
 from autojudge.languages import LanguageConfig
 from autojudge.metrics import SUBMISSION_DURATION_SECONDS, TEST_CASES_RUN_TOTAL, VERDICTS_TOTAL
+from autojudge.operational import JudgeConfigurationError, JudgeOperationalError, OperationalFailureReason
 from autojudge.pool import PoolExhaustedError, PoolManager, PoolShutdownError
 from autojudge.queue_ops import publish_verdict, refresh_job_progress
 from autojudge.runner import run_test_case
@@ -322,6 +327,8 @@ async def process_submission_job(
         worker_id,
         attempt_token,
         contest_start_time=submission.contest_start_time,
+        max_requeues=settings.REAPER_MAX_REQUEUE_COUNT,
+        stale_after_seconds=settings.REAPER_STALE_THRESHOLD_MINUTES * 60,
     )
     dispatch_id = await db.open_judge_dispatch(
         domain="contest",
@@ -329,18 +336,16 @@ async def process_submission_job(
         attempt_token=attempt_token,
         queue_entry=queue_entry or QueueEntry(),
     )
-    progress = partial(refresh_job_progress, valkey, job_id=judgment_id, lock_token=attempt_token)
+
+    async def progress() -> None:
+        """Persist attempt progress before renewing its disposable queue claim."""
+        await db.refresh_judgment_progress(judgment_id, attempt_token)
+        await refresh_job_progress(valkey, job_id=judgment_id, lock_token=attempt_token)
 
     try:
         language = get_language(language_registry, submission.language_id)
     except KeyError as exc:
-        await db.set_judgment_failed(
-            judgment_id,
-            str(exc),
-            contest_start_time=submission.contest_start_time,
-            attempt_token=attempt_token,
-        )
-        return
+        raise JudgeConfigurationError(OperationalFailureReason.MISSING_LANGUAGE, str(exc)) from exc
 
     try:
         limits = await db.get_problem_limits(submission.problem_id, submission.language_id)
@@ -353,7 +358,9 @@ async def process_submission_job(
             docker_client=docker_client,
             executor=executor,
         )
-    except Exception as exc:
+    except CustomValidatorUnavailableError as exc:
+        # The problem itself has no usable validator: staff must fix it, so this is
+        # not a failure a retry could cure. Any other error here is operational.
         await db.set_judgment_failed(
             judgment_id,
             f"Custom validator unavailable: {exc}",
@@ -372,6 +379,7 @@ async def process_submission_job(
         )
         return
 
+    await db.refresh_judgment_progress(judgment_id, attempt_token)
     compile_result = await compile_submission(
         SubmissionSource(
             judgment_id=judgment_id,
@@ -383,6 +391,7 @@ async def process_submission_job(
         executor,
     )
 
+    await db.refresh_judgment_progress(judgment_id, attempt_token)
     if not compile_result.success:
         VERDICTS_TOTAL.labels(verdict=Verdict.CE.value, language_id=submission.language_id).inc()
         await db.set_judgment_done(
@@ -419,44 +428,44 @@ async def process_submission_job(
             per_language_limits = await db.get_problem_effective_limits_by_language(submission.problem_id)
             interactive_inputs = _load_test_case_inputs(submission.problem_id)
         except (FileNotFoundError, LookupError, ValueError) as exc:
-            await db.set_judgment_failed(
-                judgment_id,
-                str(exc),
-                contest_start_time=submission.contest_start_time,
-                attempt_token=attempt_token,
-            )
-            return
+            raise JudgeConfigurationError(OperationalFailureReason.ASSET_UNAVAILABLE, str(exc)) from exc
 
-    interactive_result, _ = await run_custom_validator_submission(
-        domain="contest",
-        judgment_id=judgment_id,
-        problem_id=submission.problem_id,
-        contestant_language=language,
-        contestant_artifact=compile_result.artifact_data or b"",
-        limits=limits,
-        test_cases=interactive_inputs,
-        db=db,
-        pool_manager=pool_manager,
-        language_registry=language_registry,
-        docker_client=docker_client,
-        executor=executor,
-        prepared=prepared_validator,
-        user_language_id=submission.language_id,
-        per_language_limits=per_language_limits,
-        attempt_token=attempt_token,
-        on_progress=progress,
-        dispatch_id=dispatch_id,
-    )
+    try:
+        interactive_result, _ = await run_custom_validator_submission(
+            domain="contest",
+            judgment_id=judgment_id,
+            problem_id=submission.problem_id,
+            contestant_language=language,
+            contestant_artifact=compile_result.artifact_data or b"",
+            limits=limits,
+            test_cases=interactive_inputs,
+            db=db,
+            pool_manager=pool_manager,
+            language_registry=language_registry,
+            docker_client=docker_client,
+            executor=executor,
+            prepared=prepared_validator,
+            user_language_id=submission.language_id,
+            per_language_limits=per_language_limits,
+            attempt_token=attempt_token,
+            on_progress=progress,
+            dispatch_id=dispatch_id,
+        )
+    except CustomValidatorUnavailableError as exc:
+        await db.set_judgment_failed(
+            judgment_id,
+            f"Custom validator unavailable: {exc}",
+            contest_start_time=submission.contest_start_time,
+            attempt_token=attempt_token,
+        )
+        return
     if interactive_result is not None:
         verdict = interactive_result.classification.verdict
         if verdict is None:
-            await db.set_judgment_failed(
-                judgment_id,
+            raise JudgeOperationalError(
+                OperationalFailureReason.VALIDATOR_ABNORMAL_EXIT,
                 "Custom validator failed twice without a clean exit.",
-                contest_start_time=submission.contest_start_time,
-                attempt_token=attempt_token,
             )
-            return
         await db.set_judgment_done(
             judgment_id,
             verdict=verdict,
@@ -495,37 +504,24 @@ async def process_submission_job(
     try:
         test_cases = _load_test_cases(submission.problem_id)
     except (FileNotFoundError, ValueError) as exc:
-        await db.set_judgment_failed(
-            judgment_id,
-            str(exc),
-            contest_start_time=submission.contest_start_time,
-            attempt_token=attempt_token,
-        )
-        return
+        raise JudgeConfigurationError(OperationalFailureReason.ASSET_UNAVAILABLE, str(exc)) from exc
 
     test_case_ids = await db.get_test_case_id_map(submission.problem_id)
     if len(test_case_ids) < len(test_cases):
-        await db.set_judgment_failed(
-            judgment_id,
+        raise JudgeConfigurationError(
+            OperationalFailureReason.ASSET_UNAVAILABLE,
             f"Filesystem/DB mismatch: {len(test_cases)} test files on disk "
             f"but only {len(test_case_ids)} test_case rows in DB for "
             f"problem '{submission.problem_id}'.",
-            contest_start_time=submission.contest_start_time,
-            attempt_token=attempt_token,
         )
-        return
 
     case_container = CaseContainer(pool_manager, submission.language_id)
     try:
         case_container.container_id = await pool_manager.acquire(submission.language_id)
-    except (PoolExhaustedError, PoolShutdownError) as exc:
-        await db.set_judgment_failed(
-            judgment_id,
-            str(exc),
-            contest_start_time=submission.contest_start_time,
-            attempt_token=attempt_token,
-        )
-        return
+    except PoolExhaustedError as exc:
+        raise JudgeOperationalError(OperationalFailureReason.POOL_EXHAUSTED, str(exc)) from exc
+    except PoolShutdownError as exc:
+        raise JudgeOperationalError(OperationalFailureReason.POOL_SHUTDOWN, str(exc)) from exc
 
     try:
         case_results: list[CaseResult] = []
@@ -625,14 +621,10 @@ async def process_submission_job(
                 ),
             )
         await invalidate_contest_result_caches(valkey, submission.contest_id)
-    except (PoolExhaustedError, PoolShutdownError) as exc:
-        await db.set_judgment_failed(
-            judgment_id,
-            str(exc),
-            contest_start_time=submission.contest_start_time,
-            attempt_token=attempt_token,
-        )
-        return
+    except PoolExhaustedError as exc:
+        raise JudgeOperationalError(OperationalFailureReason.POOL_EXHAUSTED, str(exc)) from exc
+    except PoolShutdownError as exc:
+        raise JudgeOperationalError(OperationalFailureReason.POOL_SHUTDOWN, str(exc)) from exc
     finally:
         if case_container.container_id is not None:
             with suppress(Exception):

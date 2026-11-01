@@ -7,29 +7,30 @@
 #}
 <!DOCTYPE html>
 <html lang="en" data-bs-theme="light" data-noca-report-print>
-  <head>
-    <meta charset="utf-8">
-    <title>{{ fields.title }}</title>
-    <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
-    <link rel="stylesheet" href="/static/vendor/noca-fonts.css">
-    <link rel="stylesheet" href="/static/vendor/devicon.min.css">
-    <link rel="stylesheet" href="/static/shared-css/common.css">
-    <link rel="stylesheet" href="/static/shared-css/contest-report.css">
-    <link rel="stylesheet" href="/renderer/contest-report.css">
-    <script src="/static/vendor/echarts.min.js" defer></script>
-    <script src="/static/js/noca-echarts-theme.js" defer></script>
-    <script src="/static/js/reports-charts.js" defer></script>
-    <script src="/renderer/contest-report.js" defer></script>
-  </head>
-  <body class="noca-contest-report-print">
-    {% set contest = data.contest %}
-    {% set report = data.report %}
-    {% set chart_data = data.chart_data %}
-    {% set selected_site_name = data.selected_site_name %}
-    {% set report_site_label = data.site_label or data.selected_site_name or "All sites" %}
-    {% set all_verdicts = data.all_verdicts %}
-    {% set balloon_urls = data.balloon_urls %}
-    {% set print_report = true %}
-    {% include "_partials/contest_report/body.html" %}
-  </body>
+    <head>
+        <meta charset="utf-8">
+        <title>{{ fields.title }}</title>
+        <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
+        <link rel="stylesheet" href="/static/vendor/noca-fonts.css">
+        <link rel="stylesheet" href="/static/vendor/devicon.min.css">
+        <link rel="stylesheet" href="/static/shared-css/common.css">
+        <link rel="stylesheet" href="/static/shared-css/contest-report.css">
+        <link rel="stylesheet" href="/renderer/contest-report.css">
+        <script src="/static/vendor/echarts.min.js" defer></script>
+        <script src="/static/js/noca-echarts-theme.js" defer></script>
+        <script src="/static/js/reports-distribution-chart.js" defer></script>
+        <script src="/static/js/reports-charts.js" defer></script>
+        <script src="/renderer/contest-report.js" defer></script>
+    </head>
+    <body class="noca-contest-report-print">
+        {% set contest = data.contest %}
+        {% set report = data.report %}
+        {% set chart_data = data.chart_data %}
+        {% set selected_site_name = data.selected_site_name %}
+        {% set report_site_label = data.site_label or data.selected_site_name or "All sites" %}
+        {% set all_verdicts = data.all_verdicts %}
+        {% set balloon_urls = data.balloon_urls %}
+        {% set print_report = true %}
+        {% include "_partials/contest_report/body.html" %}
+    </body>
 </html>

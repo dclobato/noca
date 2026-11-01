@@ -1,0 +1,37 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{# Staff-only: the judge's failure and infrastructure-recovery state. Teams never see it. #}
+{% if operational_state == 'failed' %}
+    <div class="alert alert-danger" role="alert">
+        <strong>Judging failed.</strong>
+        The judge hit an internal error and assigned no verdict. This is not the team's fault.
+        {% if current_judgment.error_message %}
+            <div class="mt-2 small">Cause:</div>
+            <pre class="mb-0 small text-wrap">{{ current_judgment.error_message }}</pre>
+        {% endif %}
+        {% if can_rejudge %}
+            <div class="mt-2">
+                Fix the cause, then use <em>Recover Submission</em> below.
+            </div>
+        {% endif %}
+    </div>
+{% elif operational_state == 'held' %}
+    <div class="alert alert-danger" role="alert">
+        <strong>Waiting for an operator.</strong>
+        The judge gave up on this judgment after {{ current_judgment.operational_attempt_count }} attempt(s)
+        because of an infrastructure problem ({{ current_judgment.last_operational_reason or current_judgment.hold_reason }}).
+        No verdict was assigned. Fix the cause, then use <em>Recover Submission</em> below.
+    </div>
+{% elif operational_state == 'retrying' %}
+    <div class="alert alert-warning" role="alert">
+        <strong>Retrying.</strong>
+        The last attempt hit an infrastructure problem ({{ current_judgment.last_operational_reason }}). The judge
+        will try again automatically
+        ({{ current_judgment.operational_attempt_count }} attempt(s) so far).
+    </div>
+{% endif %}

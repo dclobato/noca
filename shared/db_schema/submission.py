@@ -19,6 +19,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy import Enum as SAEnum
 
@@ -116,6 +117,28 @@ submission_judgments = Table(
             "was taken over by a reaper requeue cannot mutate the run."
         ),
     ),
+    Column(
+        "operational_attempt_count",
+        Integer,
+        nullable=False,
+        server_default=text("0"),
+        comment="Durable number of judge attempts claimed for infrastructure recovery.",
+    ),
+    Column(
+        "last_operational_reason",
+        String(32),
+        nullable=True,
+        comment="Low-cardinality reason for the latest infrastructure failure; never a traceback.",
+    ),
+    Column("retry_not_before", DateTime(timezone=True), nullable=True),
+    Column("last_progress_at", DateTime(timezone=True), nullable=True),
+    Column("held_at", DateTime(timezone=True), nullable=True),
+    Column(
+        "hold_reason",
+        String(32),
+        nullable=True,
+        comment="Machine-readable reason for an operator-recoverable hold.",
+    ),
     Column("started_at", DateTime(timezone=True), nullable=True),
     Column("finished_at", DateTime(timezone=True), nullable=True),
     Column("created_at", DateTime(timezone=True), default=_utcnow, nullable=False),
@@ -124,6 +147,13 @@ submission_judgments = Table(
         Integer,
         nullable=True,
         comment="Seconds since contest start when this judgment was created. Null for pre-migration rows.",
+    ),
+    Index(
+        "ix_submission_judgments_recoverable",
+        "status",
+        "retry_not_before",
+        postgresql_where=text("status IN ('QUEUED', 'DISPATCHED', 'JUDGING') AND held_at IS NULL"),
+        sqlite_where=text("status IN ('QUEUED', 'DISPATCHED', 'JUDGING') AND held_at IS NULL"),
     ),
 )
 
@@ -259,6 +289,37 @@ submission_judgment_audit = Table(
         index=True,
     ),
     Column("actor_user_id", String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
+    Column(
+        "actor_uberadmin_id", String(36), ForeignKey("uber_admins.id", ondelete="SET NULL"), nullable=True, index=True
+    ),
+    Column(
+        "related_judgment_id",
+        String(36),
+        ForeignKey("submission_judgments.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    ),
+    Column(
+        "source_batch_id",
+        String(36),
+        ForeignKey("problem_limit_change_batches.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    ),
+    Column(
+        "recovery_batch_id",
+        String(36),
+        ForeignKey("judgment_recovery_batches.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    ),
+    # Origin survives deletion of the optional batch references.
+    Column("request_origin", String(24), nullable=True),
+    CheckConstraint("actor_user_id IS NULL OR actor_uberadmin_id IS NULL", name="ck_judgment_audit_actor_exclusive"),
+    CheckConstraint(
+        "request_origin IS NULL OR request_origin IN ('individual', 'limit_change_batch', 'failure_recovery_batch')",
+        name="ck_judgment_audit_origin",
+    ),
     Column("event_source", String(20), nullable=False),
     Column("event_type", String(40), nullable=False),
     Column(

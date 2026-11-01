@@ -1,15 +1,15 @@
 // NOCA -- Next Online Contest Administrator
-// Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+// Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
 /**
- * Client-side reordering for the "Runs by Team and Problem" report table.
+ * Client-side reordering for the "Submissions by Team and Problem" report table.
  *
  * The table body (#team-problem-body) holds one <tr> per team, each carrying
- *   - data-total:    integer count of judged runs (busiest-first default)
- *   - data-ac-count: integer count of accepted runs
+ *   - data-total:    integer count of judged submissions (busiest-first default)
+ *   - data-ac-count: integer count of accepted submissions
  *   - data-name:     lower-cased team display name
  *
  * Header buttons (.noca-team-sort) declare a data-sort-key of "name", "total"

@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -226,3 +226,166 @@ async def test_list_submission_teams_excludes_teams_without_submissions(
 
     assert [team.id for team in teams] == [team_user.id]
     assert another_team_user.id not in {team.id for team in teams}
+
+
+@pytest.mark.asyncio
+async def test_list_submissions_not_done_filter_uses_latest_judgment_status(
+    session: AsyncSession,
+    running_contest: Contest,
+    uberadmin: UberAdmin,
+    team_user: User,
+    contest_problem: Problem,
+) -> None:
+    """``not_done`` keeps submissions whose newest judgment is queued, failed or held, never a finished one."""
+    language = await _make_language(session)
+    done, _ = await _make_submission(
+        session,
+        problem=contest_problem,
+        team=team_user,
+        language=language,
+        created_at=_BASE_TIME,
+        autojudge_verdict=Verdict.AC,
+        final_verdict=Verdict.AC,
+    )
+    failed, failed_judgment = await _make_submission(
+        session,
+        problem=contest_problem,
+        team=team_user,
+        language=language,
+        created_at=_BASE_TIME + timedelta(minutes=1),
+        autojudge_verdict=Verdict.WA,
+        final_verdict=Verdict.WA,
+    )
+    failed_judgment.status = JudgmentStatus.FAILED
+    recovered, _ = await _make_submission(
+        session,
+        problem=contest_problem,
+        team=team_user,
+        language=language,
+        created_at=_BASE_TIME + timedelta(minutes=2),
+        autojudge_verdict=Verdict.WA,
+        final_verdict=Verdict.WA,
+    )
+    # An old failure followed by a finished judgment is no longer a problem.
+    session.add(
+        SubmissionJudgment(
+            submission_id=recovered.id,
+            status=JudgmentStatus.FAILED,
+            created_at=_BASE_TIME - timedelta(minutes=5),
+        )
+    )
+    held, held_judgment = await _make_submission(
+        session,
+        problem=contest_problem,
+        team=team_user,
+        language=language,
+        created_at=_BASE_TIME + timedelta(minutes=3),
+        autojudge_verdict=Verdict.AC,
+        final_verdict=Verdict.AC,
+    )
+    held_judgment.status = JudgmentStatus.QUEUED
+    held_judgment.held_at = _BASE_TIME
+    await session.flush()
+
+    everything = await list_submissions(session, running_contest, uberadmin, "time_asc")
+    not_done = await list_submissions(
+        session, running_contest, uberadmin, "time_asc", filters=SubmissionFilters(judgment_state="not_done")
+    )
+
+    assert [s.id for s in everything] == [done.id, failed.id, recovered.id, held.id]
+    assert [s.id for s in not_done] == [failed.id, held.id]
+
+
+@pytest.mark.asyncio
+async def test_list_submissions_pending_human_filter_keeps_done_judgments_without_final_verdict(
+    session: AsyncSession,
+    running_contest: Contest,
+    uberadmin: UberAdmin,
+    team_user: User,
+    contest_problem: Problem,
+) -> None:
+    """``pending_human`` is a finished judgment nobody has decided yet, not a queued or failed one."""
+    language = await _make_language(session)
+    decided, _ = await _make_submission(
+        session,
+        problem=contest_problem,
+        team=team_user,
+        language=language,
+        created_at=_BASE_TIME,
+        autojudge_verdict=Verdict.AC,
+        final_verdict=Verdict.AC,
+    )
+    awaiting, awaiting_judgment = await _make_submission(
+        session,
+        problem=contest_problem,
+        team=team_user,
+        language=language,
+        created_at=_BASE_TIME + timedelta(minutes=1),
+        autojudge_verdict=Verdict.WA,
+        final_verdict=Verdict.WA,
+    )
+    queued, queued_judgment = await _make_submission(
+        session,
+        problem=contest_problem,
+        team=team_user,
+        language=language,
+        created_at=_BASE_TIME + timedelta(minutes=2),
+        autojudge_verdict=Verdict.AC,
+        final_verdict=Verdict.AC,
+    )
+    queued_judgment.status = JudgmentStatus.QUEUED
+    await session.flush()
+    await session.execute(
+        update(submission_judgments_table)
+        .where(submission_judgments_table.c.id.in_([awaiting_judgment.id, queued_judgment.id]))
+        .values(final_verdict=None)
+    )
+
+    pending = await list_submissions(
+        session, running_contest, uberadmin, "time_asc", filters=SubmissionFilters(judgment_state="pending_human")
+    )
+    not_done = await list_submissions(
+        session, running_contest, uberadmin, "time_asc", filters=SubmissionFilters(judgment_state="not_done")
+    )
+
+    assert decided.id not in {s.id for s in pending}
+    assert [s.id for s in pending] == [awaiting.id]
+    assert [s.id for s in not_done] == [queued.id]
+
+
+@pytest.mark.asyncio
+async def test_list_submissions_final_pending_filter_keeps_every_judgment_without_final_verdict(
+    session: AsyncSession,
+    running_contest: Contest,
+    uberadmin: UberAdmin,
+    team_user: User,
+    contest_problem: Problem,
+) -> None:
+    """``final_pending`` is any newest judgment with no final verdict: awaiting a human, queued or failed."""
+    language = await _make_language(session)
+    ids: dict[str, str] = {}
+    judgments: dict[str, SubmissionJudgment] = {}
+    for index, name in enumerate(("decided", "awaiting", "queued")):
+        submission, judgment = await _make_submission(
+            session,
+            problem=contest_problem,
+            team=team_user,
+            language=language,
+            created_at=_BASE_TIME + timedelta(minutes=index),
+            autojudge_verdict=Verdict.AC,
+            final_verdict=Verdict.AC,
+        )
+        ids[name], judgments[name] = submission.id, judgment
+    judgments["queued"].status = JudgmentStatus.QUEUED
+    await session.flush()
+    await session.execute(
+        update(submission_judgments_table)
+        .where(submission_judgments_table.c.id.in_([judgments["awaiting"].id, judgments["queued"].id]))
+        .values(final_verdict=None)
+    )
+
+    pending = await list_submissions(
+        session, running_contest, uberadmin, "time_asc", filters=SubmissionFilters(final_pending=True)
+    )
+
+    assert [s.id for s in pending] == [ids["awaiting"], ids["queued"]]

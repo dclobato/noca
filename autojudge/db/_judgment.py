@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -19,7 +19,10 @@ from datetime import datetime, timedelta
 from sqlalchemy import delete, or_, select, true
 from sqlalchemy.exc import IntegrityError
 
-from autojudge.db._base import JUDGMENT_DISPATCHABLE_STATUSES, AttemptClaim, _DatabaseBase, _utcnow
+from autojudge.db._base import JUDGMENT_DISPATCHABLE_STATUSES, AttemptClaim, _utcnow
+from autojudge.db._judgment_progress import progress_clock
+from autojudge.db._judgment_recovery import _JudgmentRecoveryMixin
+from autojudge.recovery_policy import max_attempts as claim_ceiling
 from autojudge.types import JobNotDispatchable, JudgmentOwnershipLost, QueuedSubmission
 from shared.db_schema import submission_interactive_attempts as _submission_interactive_attempt
 from shared.db_schema import submission_judgments as _submission_judgment
@@ -32,7 +35,7 @@ from shared.timing import compute_timestamp_seconds
 logger = logging.getLogger(__name__)
 
 
-class _JudgmentMixin(_DatabaseBase):
+class _JudgmentMixin(_JudgmentRecoveryMixin):
     """Judgment status transitions and related task creation."""
 
     async def set_judgment_dispatched(
@@ -41,6 +44,8 @@ class _JudgmentMixin(_DatabaseBase):
         worker_id: str,
         attempt_token: str,
         contest_start_time: datetime | None = None,
+        max_requeues: int | None = None,
+        stale_after_seconds: float | None = None,
     ) -> None:
         """
         Mark judgment as picked up by this attempt (DISPATCHED) and claim it.
@@ -62,22 +67,48 @@ class _JudgmentMixin(_DatabaseBase):
             worker_id: Stable worker identity string.
             attempt_token: Attempt-scoped claim for this dispatch.
             contest_start_time: Used for audit timestamp_seconds computation.
+            max_requeues: Retries allowed after the initial attempt. When given,
+                the claim also spends one unit of the durable attempt budget and is
+                refused once the budget is spent. A refusal never revokes the attempt
+                that owns the row: the judgment is held only when that attempt
+                provably ended (it recorded its failure, its dispatch closed, or its
+                progress checkpoint expired). A held judgment, or one waiting for its
+                ``retry_not_before``, is never claimable.
+            stale_after_seconds: Maximum inactivity before an exhausted attempt
+                can be held, even if its Valkey state was lost.
 
         Raises:
-            LookupError: If the judgment already reached a terminal status.
+            JobNotDispatchable: If the judgment is terminal, held, waiting for its
+                retry window, or out of attempt budget.
         """
         now = _utcnow()
         state = await self._get_judgment_state(judgment_id)
+        budget_fence = (
+            [_submission_judgment.c.operational_attempt_count < claim_ceiling(max_requeues)]
+            if max_requeues is not None
+            else []
+        )
         result = await self._conn.execute(
             _submission_judgment.update()
             .where(
                 _submission_judgment.c.id == judgment_id,
                 _submission_judgment.c.status.in_(JUDGMENT_DISPATCHABLE_STATUSES),
+                _submission_judgment.c.held_at.is_(None),
+                or_(
+                    _submission_judgment.c.retry_not_before.is_(None),
+                    _submission_judgment.c.retry_not_before <= now,
+                ),
+                *budget_fence,
             )
             .values(
                 status=JudgmentStatus.DISPATCHED,
                 worker_id=worker_id,
                 attempt_token=attempt_token,
+                operational_attempt_count=_submission_judgment.c.operational_attempt_count + 1,
+                last_progress_at=progress_clock(self._conn),
+                # The previous failure's deadline has served its purpose (this claim passed it). Keeping it
+                # would read as "this attempt already failed" to the refused-claim hold. The reason stays.
+                retry_not_before=None,
                 started_at=now,
                 finished_at=None,
                 autojudge_verdict=None,
@@ -92,6 +123,13 @@ class _JudgmentMixin(_DatabaseBase):
         )
         if result.rowcount == 0:
             await self._conn.rollback()
+            if max_requeues is not None and await self._hold_if_last_attempt_ended(
+                judgment_id,
+                max_requeues=max_requeues,
+                contest_start_time=contest_start_time,
+                stale_after_seconds=stale_after_seconds,
+            ):
+                raise JobNotDispatchable(f"Judgment {judgment_id} spent its attempt budget and its last attempt ended")
             raise JobNotDispatchable(f"Judgment {judgment_id} is no longer dispatchable (status {state['status']})")
 
         await self._conn.execute(
@@ -112,6 +150,7 @@ class _JudgmentMixin(_DatabaseBase):
             contest_start_time=contest_start_time,
         )
         await self._conn.commit()
+        await self._invalidate_history(judgment_id=judgment_id)
 
     async def set_judgment_judging(
         self,
@@ -151,6 +190,7 @@ class _JudgmentMixin(_DatabaseBase):
             contest_start_time=contest_start_time,
         )
         await self._conn.commit()
+        await self._invalidate_history(judgment_id=judgment_id)
 
     async def set_judgment_done(
         self,
@@ -221,6 +261,7 @@ class _JudgmentMixin(_DatabaseBase):
             contest_start_time=contest_start_time,
         )
         await self._conn.commit()
+        await self._invalidate_history(judgment_id=judgment_id)
 
     async def set_judgment_failed(
         self,
@@ -269,6 +310,7 @@ class _JudgmentMixin(_DatabaseBase):
             .where(
                 _submission_judgment.c.id == judgment_id,
                 _submission_judgment.c.status.in_(JUDGMENT_DISPATCHABLE_STATUSES),
+                _submission_judgment.c.held_at.is_(None),
                 claim_filter,
             )
             .values(status=JudgmentStatus.FAILED, error_message=error_message, finished_at=now)
@@ -280,6 +322,7 @@ class _JudgmentMixin(_DatabaseBase):
                 error_message,
             )
             await self._conn.commit()
+            await self._invalidate_history(judgment_id=judgment_id)
             return
         await self._insert_judgment_audit(
             judgment_id=judgment_id,
@@ -293,6 +336,7 @@ class _JudgmentMixin(_DatabaseBase):
             contest_start_time=contest_start_time,
         )
         await self._conn.commit()
+        await self._invalidate_history(judgment_id=judgment_id)
 
     async def create_balloon_task_if_needed(
         self,

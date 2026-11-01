@@ -59,6 +59,8 @@ def _task(**overrides: object) -> TaskView:
         "staff_id": None,
         "problem_id": None,
         "finished_at": None,
+        "finished_timestamp_seconds": None,
+        "auto_concluded": False,
         "acquired_at": None,
         "service_started_at": None,
         "source_size_bytes": 0,

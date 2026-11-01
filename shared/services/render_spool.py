@@ -49,9 +49,9 @@ from typing import Any
 
 from shared.services.durable_fs import fsync_directory, write_file_durably
 
-#: Bump whenever the renderer's page templates or print CSS change the output,
+#: At release, bump once through bump-version if rendering changes the output,
 #: so every cached PDF built from the old templates stops matching.
-RENDER_TEMPLATE_VERSION = "5"
+RENDER_TEMPLATE_VERSION = "6"
 
 JOB_MANIFEST_NAME = "job.json"
 JOB_MARKDOWN_NAME = "index.md"
@@ -76,6 +76,7 @@ class RenderTemplate(StrEnum):
     PROBLEM = "problem"
     CONTEST_REPORT = "contest_report"
     CONTEST_RECORDS = "contest_records"
+    SUBMISSIONS_HISTORY = "submissions_history"
     SUBMISSION_EVOLUTION = "submission_evolution"
     PROBLEM_SET_REPORT = "problem_set_report"
 

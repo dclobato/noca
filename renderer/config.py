@@ -93,7 +93,7 @@ class Settings(BaseSettings):
         default=100,
         ge=1,
         le=2000,
-        description="Rendered PDFs with more pages than this are rejected instead of cached.",
+        description="PDF page ceiling, except complete administrative submission-history reports.",
     )
     RENDERER_ERROR_TTL_SECONDS: int = Field(
         default=600,

@@ -109,7 +109,7 @@ async def _seed_language(session: AsyncSession) -> None:
 
 
 async def _seed_contest(session: AsyncSession, uberadmin: UberAdmin) -> Contest:
-    """Seed a finished contest with all five roles, sites, problem, and a run."""
+    """Seed a finished contest with all five roles, sites, problem, and a submission."""
     await _seed_language(session)
     start = datetime.now(UTC) - timedelta(hours=5)
     contest = Contest(

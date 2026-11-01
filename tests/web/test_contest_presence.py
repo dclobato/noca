@@ -100,7 +100,7 @@ def _build_app(session: AsyncSession) -> tuple[FastAPI, AuthenticationService]:
     async def _clock(slug: str) -> dict[str, str]:
         return {"page": "clock"}
 
-    @app.post("/c/{slug}/runs", name="contest_runs_submit")
+    @app.post("/c/{slug}/submissions", name="contest_submissions_submit")
     async def _submit(slug: str) -> dict[str, str]:
         return {"page": "submit"}
 
@@ -230,7 +230,7 @@ async def test_a_write_request_does_not_mark(session: AsyncSession, running_cont
         base_url="http://testserver",
         cookies={AUTH_COOKIE: _token(auth_service, team_user)},
     ) as client:
-        await client.post(f"/c/{running_contest.login_slug}/runs")
+        await client.post(f"/c/{running_contest.login_slug}/submissions")
 
     assert valkey.marked == []
 

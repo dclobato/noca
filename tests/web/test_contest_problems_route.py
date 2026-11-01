@@ -77,10 +77,10 @@ def _build_app(ctx: ContestContext) -> FastAPI:
 
     @app.get("/c/{slug}", name="contest_dashboard")
     @app.get("/c/{slug}/clock", name="contest_clock")
-    @app.get("/c/{slug}/runs/events", name="contest_runs_events")
+    @app.get("/c/{slug}/submissions/events", name="contest_submissions_events")
     async def _contest_stub(slug: str = "") -> dict[str, str]:
         """Provide contest route names used by the base template and the
-        live-refresh wiring (SSE endpoint reused from the Runs page)."""
+        live-refresh wiring (SSE endpoint reused from the Submissions page)."""
         return {"slug": slug}
 
     @app.get("/assets/balloon/{color}", name="balloon")
@@ -411,7 +411,7 @@ async def test_live_refresh_wiring_present_for_team_on_running_contest(
     assert 'id="problems-list"' in html
     assert "hx-get" in html
     assert "verdict-update" in html
-    assert "/runs/events" in html
+    assert "/submissions/events" in html
     assert f'data-problem-id="{problem.id}"' in html
     assert 'data-viewer-status="solved"' in html
 

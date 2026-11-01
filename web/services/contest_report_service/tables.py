@@ -35,7 +35,7 @@ def build_problem_verdict_table(
     problem_infos: list[ProblemInfo],
     by_problem: defaultdict[str, int],
     problem_verdict: defaultdict[str, defaultdict[str, int]],
-    total_runs: int,
+    total_submissions: int,
 ) -> tuple[dict[str, dict[str, CellValue]], dict[str, CellValue]]:
     """Build the problem-by-verdict cross-table and totals."""
     table: dict[str, dict[str, CellValue]] = {}
@@ -54,7 +54,7 @@ def build_problem_verdict_table(
     for verdict in ALL_VERDICTS:
         totals[verdict.value] = CellValue(
             count=verdict_totals[verdict.value],
-            pct=pct(verdict_totals[verdict.value], total_runs),
+            pct=pct(verdict_totals[verdict.value], total_submissions),
         )
 
     return table, totals
@@ -65,7 +65,7 @@ def build_problem_language_table(
     language_infos: list[LanguageInfo],
     by_problem: defaultdict[str, int],
     problem_language: defaultdict[str, defaultdict[str, int]],
-    total_runs: int,
+    total_submissions: int,
 ) -> tuple[dict[str, dict[str, CellValue]], dict[str, CellValue], defaultdict[str, int]]:
     """Build the problem-by-language cross-table and totals."""
     table: dict[str, dict[str, CellValue]] = {}
@@ -84,7 +84,7 @@ def build_problem_language_table(
     for language in language_infos:
         totals[language.id] = CellValue(
             count=language_totals[language.id],
-            pct=pct(language_totals[language.id], total_runs),
+            pct=pct(language_totals[language.id], total_submissions),
         )
 
     return table, totals, language_totals
@@ -94,7 +94,7 @@ def build_language_verdict_table(
     language_infos: list[LanguageInfo],
     language_verdict: defaultdict[str, defaultdict[str, int]],
     language_totals: defaultdict[str, int],
-    total_runs: int,
+    total_submissions: int,
 ) -> tuple[dict[str, dict[str, CellValue]], dict[str, CellValue]]:
     """Build the language-by-verdict cross-table and totals."""
     table: dict[str, dict[str, CellValue]] = {}
@@ -113,7 +113,7 @@ def build_language_verdict_table(
     for verdict in ALL_VERDICTS:
         totals[verdict.value] = CellValue(
             count=verdict_totals[verdict.value],
-            pct=pct(verdict_totals[verdict.value], total_runs),
+            pct=pct(verdict_totals[verdict.value], total_submissions),
         )
 
     return table, totals
@@ -290,7 +290,7 @@ def build_highlights(
     language_totals: defaultdict[str, int],
     active_teams: int,
     enrolled_teams: int,
-    total_runs: int,
+    total_submissions: int,
     total_accepted: int,
 ) -> Highlights:
     """Build the top-of-page highlight cards.
@@ -334,7 +334,7 @@ def build_highlights(
         most_used_language = LanguageHighlight(
             language=top_language,
             count=top_count,
-            pct=pct(top_count, total_runs),
+            pct=pct(top_count, total_submissions),
         )
 
     return Highlights(
@@ -346,7 +346,7 @@ def build_highlights(
         least_solved=least_solved,
         unsolved=unsolved_problems,
         most_used_language=most_used_language,
-        global_acceptance_pct=pct(total_accepted, total_runs),
+        global_acceptance_pct=pct(total_accepted, total_submissions),
         active_teams=ActiveTeamsHighlight(
             active=active_teams,
             enrolled=enrolled_teams,

@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -8,7 +8,7 @@
 
 `contest_report_service` aggregates purely in memory and is documented as
 doing no I/O of its own; this module is where that I/O lives. It exists
-because `submission_service.list_submissions` -- built for the Runs page --
+because `submission_service.list_submissions` -- built for the Submissions page --
 loads full `Submission` ORM rows (including `source_code`, judgment
 confirmations, and verdict overrides) that the report never reads. At a few
 thousand submissions that waste is negligible, but a busy contest can clear

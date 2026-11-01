@@ -1,0 +1,172 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{% extends "_base.html" %}
+{% from "_macros.html" import render_flash_messages, render_icon with context %}
+{% block title_suffix %}
+    - Failed and held judgments
+{% endblock title_suffix %}
+{% block flash %}
+    {{ render_flash_messages(auto_dismiss_success_ms=5000) }}
+{% endblock flash %}
+{% block content %}
+    <div class="px-4 py-4">
+        <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
+            <div>
+                <h1 class="h3 mb-0">Failed and held judgments</h1>
+                <p class="text-muted mb-0">{{ contest.contest_name }}</p>
+            </div>
+            <a class="btn btn-secondary btn-sm"
+               href="{{ request.url_for('contest_submissions', slug=contest.login_slug) }}">Back to submissions</a>
+        </div>
+        <p class="small text-muted">
+            Current judgments that need an operator: <strong>{{ counts.failed }}</strong> failed,
+            <strong>{{ counts.held }}</strong> held after the judge gave up. Teams never see these states.
+            Queued, running and retrying judgments are not listed.
+        </p>
+        <form method="get"
+              class="d-flex flex-wrap gap-2 align-items-end mb-3"
+              id="failure-filter-form">
+            <div>
+                <label for="failure-filter-problem" class="form-label small mb-0">Problem</label>
+                <select id="failure-filter-problem"
+                        name="problem_id"
+                        class="form-select form-select-sm">
+                    <option value="">All problems</option>
+                    {% for problem in problems %}
+                        <option value="{{ problem.id }}"
+                                {% if problem.id == filters.problem_id %}selected{% endif %}>
+                            {{ problem_labels[problem.id] }}
+                        </option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div>
+                <label for="failure-filter-language" class="form-label small mb-0">Language</label>
+                <select id="failure-filter-language"
+                        name="language_id"
+                        class="form-select form-select-sm">
+                    <option value="">All languages</option>
+                    {% for language in languages %}
+                        <option value="{{ language.id }}"
+                                {% if language.id == filters.language_id %}selected{% endif %}>
+                            {{ language.name }}
+                        </option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div>
+                <label for="failure-filter-condition" class="form-label small mb-0">Condition</label>
+                <select id="failure-filter-condition"
+                        name="condition"
+                        class="form-select form-select-sm">
+                    <option value="">Failed and held</option>
+                    {% for item in conditions %}
+                        <option value="{{ item }}"
+                                {% if item == filters.condition %}selected{% endif %}>
+                            {{ 'Failed' if item == 'FAILED' else 'Held' }}
+                        </option>
+                    {% endfor %}
+                </select>
+            </div>
+            <button type="submit" class="btn btn-secondary btn-sm">{{ render_icon(icon="filter_list") }} Filter</button>
+            <a class="btn btn-link btn-sm {% if not filters_active %}disabled{% endif %}"
+               href="{{ request.url_for('failure_recovery_list', slug=contest.login_slug) }}"
+               {% if not filters_active %}aria-disabled="true" tabindex="-1"{% endif %}>Clear filters</a>
+        </form>
+        {% if failures.total == 0 %}
+            <div class="alert alert-success" role="status">No failed or held judgments match.</div>
+        {% else %}
+            <form method="post"
+                  id="failure-select-form"
+                  action="{{ request.url_for('failure_recovery_prepare', slug=contest.login_slug) }}"
+                  data-total="{{ failures.total }}">
+                <input type="hidden"
+                       name="problem_id"
+                       value="{{ filters.problem_id or '' }}">
+                <input type="hidden"
+                       name="language_id"
+                       value="{{ filters.language_id or '' }}">
+                <input type="hidden" name="condition" value="{{ filters.condition or '' }}">
+                <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+                    <button type="submit"
+                            name="selection"
+                            value="rows"
+                            class="btn btn-primary btn-sm"
+                            id="failure-prepare-rows"
+                            disabled>Review ticked rows</button>
+                    <button type="submit"
+                            name="selection"
+                            value="all_filtered"
+                            class="btn btn-outline-primary btn-sm">
+                        Review all {{ failures.total }} filtered result(s), every page
+                    </button>
+                    <span class="small text-muted"
+                          id="failure-selection-status"
+                          aria-live="polite">
+                        0 ticked on this page. Ticking rows selects only those rows; the second button selects every page.
+                    </span>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle">
+                        <thead>
+                            <tr>
+                                <th scope="col">
+                                    <input type="checkbox"
+                                           class="form-check-input"
+                                           id="failure-select-page"
+                                           aria-label="Tick every row on this page">
+                                </th>
+                                <th scope="col">Submission</th>
+                                <th scope="col">Team</th>
+                                <th scope="col">Problem</th>
+                                <th scope="col">Language</th>
+                                <th scope="col">Condition</th>
+                                <th scope="col">Since</th>
+                                <th scope="col">Reason</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for row in failures.items %}
+                                <tr>
+                                    <td>
+                                        <input type="checkbox"
+                                               class="form-check-input failure-row-check"
+                                               name="submission_ids"
+                                               value="{{ row.submission_id }}"
+                                               aria-label="Tick submission {{ row.submission_id[:8] }}">
+                                    </td>
+                                    <td>
+                                        <a href="{{ request.url_for('submission_review', slug=contest.login_slug, submission_id=row.submission_id) }}">
+                                            <code>{{ row.submission_id[:8] }}</code>
+                                        </a>
+                                    </td>
+                                    <td>{{ row.team }}</td>
+                                    <td>{{ row.problem }}</td>
+                                    <td>{{ row.language }}</td>
+                                    <td>
+                                        <span class="badge {{ 'text-bg-danger' if row.condition == 'FAILED' else 'text-bg-warning' }}">
+                                            {{ 'Failed' if row.condition == 'FAILED' else 'Held' }}
+                                        </span>
+                                    </td>
+                                    <td>{{ row.judgment_at.strftime("%Y-%m-%d %H:%M") }}</td>
+                                    <td class="small text-break">{{ row.reason or '—' }}</td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </form>
+            {% with pagination = failures %}
+                {% include "_partials/pagination.html" %}
+            {% endwith %}
+        {% endif %}
+    </div>
+{% endblock content %}
+{% block extra_script %}
+    <script src="{{ request.url_for('static_js', path='failure-recovery-select.js') }}?v={{ app_version }}"></script>
+{% endblock extra_script %}

@@ -175,12 +175,37 @@ candidate token, which the worker re-checks before promoting or updating a revis
     - companion probes intentionally do not handle the blocked operation and therefore expect the contestant-visible outcome `RE`
   - `uv run scripts/autojudge/smoke_test_judge.py` validates per-language integration through the same judge path using real sample solutions and test cases. It is the compatibility check for runtime wiring, compile/run images, and language-specific execution details.
 - The reaper scans stale inflight jobs and requeues them up to a configured retry limit.
-- Arena operational failures preserve the inflight claim instead of writing
-  `FAILED`. Each dispatch increments a PostgreSQL attempt counter before running
+- Operational failures of Arena and Contest judgments preserve the inflight claim
+  instead of writing `FAILED`. Each dispatch increments a PostgreSQL attempt counter before running
   contestant code. The reaper retries stale work after the configured delay; at
   exhaustion it leaves a Valkey tombstone until reconciliation has persisted an
   operator-recoverable PostgreSQL hold. The reconciler excludes holds and honors
-  `retry_not_before`, including after restart or Valkey loss.
+  `retry_not_before`, including after restart or Valkey loss. Contest
+  (`submission`) jobs leave the same tombstone, plus `reaper_dropped_token` (the
+  claim the reaper dropped), so the reconciler holds the judgment only while that
+  attempt, or nobody, still owns it. Previously the hash of an exhausted Contest
+  job was deleted and the reconciler rebuilt the job with a fresh budget.
+  Phantom jobs (a hash with no database row) now leave an inert tombstone;
+  that is the same residue Arena and solution tests already have.
+- A Contest claim beyond the budget preserves a healthy last attempt. It
+  applies hold only after a recorded failure, a closed dispatch, or expiry of
+  the judgment's durable `last_progress_at` checkpoint. The claim initializes
+  this checkpoint; the worker renews it between compilation phases and before
+  each case attempt (also after interactive transcripts), before renewing the
+  Valkey claim. Checkpoints and hold decisions lock the same judgment row and
+  validate attempt ownership. Both measure progress with PostgreSQL wall time,
+  read after acquiring the row lock. No process heartbeat renews progress.
+  Losing Valkey and crashing the last worker therefore still converges to an
+  audited hold after the stale threshold and a reconciliation pass. Missing
+  checkpoints receive a full grace period from database time; diagnostics and
+  old `started_at` values never substitute for progress. The stale threshold
+  must exceed the longest legitimate interval between checkpoints. A Contest
+  job that fails before its claim keeps its queue state and spends no attempt.
+- A Contest hold has no command: staff use *Recover Submission* on the review
+  page. Deploy it as the Arena support was: pause intake, migrate, replace every
+  worker, resume. See the `MIGRATE_BEFORE_` runbook of the release; judgments that
+  were in flight at migration time and have no dispatch audit are held as
+  `budget_unknown` for review.
 - `scripts/arena/recover_judgments.py --list-held` inventories holds. An explicit
   `--resume JUDGMENT_ID --apply` clears one active hold under the Arena account,
   submission, and judgment locks, commits, and then enqueues it. A failed enqueue
@@ -452,7 +477,11 @@ validator). This section covers the worker side.
 Custom validator candidates share the profiling-priority queue. The worker
 loads the globally active language registry, compiles the candidate in a
 disposable compile container, caps diagnostics, and promotes only the matching
-candidate token. Unknown or inactive languages produce an `INVALID` candidate.
+candidate token. Languages that are unknown or inactive in the database produce
+an `INVALID` candidate. A language that is active but missing from this
+worker's registry, which is loaded at startup, is a `missing_language`
+operational failure instead: the job stays claimed for the reaper to requeue,
+so another worker or a restarted one validates it.
 
 Interactive verdicts use the validator's clean exit code: `0` is `AC`, `1` is
 `WA`, `2` is `TLE`, and `4` is `PE`. Any other clean exit is contestant `RE`.
@@ -530,12 +559,22 @@ Pending validation jobs are durable database state. Reconciliation recreates a
 missing profiling-queue job, and the reaper requeues stale validation work up
 to the ordinary retry ceiling. A validation that exhausts its retries is
 flagged (`reaper_dropped`) rather than silently discarded: the reconciler then
-marks the matching pending candidate `INVALID` with an explanatory compile log
-so the uploader can stage it again. Token matching suppresses results from
-removed or superseded candidates.
+marks the matching pending candidate `INVALID` so it stops being requeued. Its
+compile log states that the workers failed, not the source, and that uploading
+it again retries. No separate candidate state exists for this case. Token
+matching suppresses results from removed or superseded candidates.
 
 Arena crash containment applies only after two attempts at the same test case
-without a clean validator exit. It marks the active revision `RUNTIME_FAILED`,
-disables the problem, fails and dequeues other queued judgments, and emits one
-owner notification. Clean undocumented exits, contestant failures/limits, and
-pre-interaction compilation failures do not create strikes.
+without a clean validator exit, and only when the failure is attributable to the
+validator. `autojudge/interactive_failure.py` raises worker-local causes as
+operational failures first: container, pool, image, Docker, or isolate errors
+(`pool_*`, `missing_image`, `interaction`), a failed bridge or missing validator
+metadata (`interaction`), and a validator killed by `SIGKILL` outside the
+watchdog (`validator_killed`). Containment marks the matching active revision
+`RUNTIME_FAILED`, disables the problem, holds the triggering judgment and the
+other queued ones with `hold_reason='validator_failure'`, dequeues them, and
+notifies the owner and every active `ARENA_ADMIN`. The notification key carries
+a digest of the failing revision, so a repaired validator that fails again
+notifies again. Clean undocumented exits, contestant failures/limits, and
+compilation failures do not create strikes; an active revision that fails to
+compile is a `validator_compile` operational failure.

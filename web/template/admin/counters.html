@@ -1,4 +1,9 @@
 {% extends "_base.html" %}
+{# NOCA -- Next Online Contest Administrator
+   Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+   This program is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. #}
 {% from "_macros.html" import admin_breadcrumb, render_icon with context %}
 {% block extra_head %}
     <script src="{{ request.url_for('static_vendor', path='echarts.min.js') }}"
@@ -24,7 +29,7 @@
             <div class="col-12 col-lg-6">
                 <div class="card shadow-sm h-100">
                     <div class="card-header fw-semibold d-flex justify-content-between align-items-center">
-                        <span>Runs</span>
+                        <span>Submissions</span>
                         {{ render_icon(icon="terminal", filled=True, classes="fs-5 text-muted") }}
                     </div>
                     <div class="card-body py-2">
@@ -32,33 +37,50 @@
                             <tbody>
                                 <tr>
                                     <th scope="row">Total</th>
-                                    <td class="text-end">{{ counters.runs.total }}</td>
+                                    <td class="text-end">{{ counters.submissions.total }}</td>
                                 </tr>
                                 <tr>
                                     <th scope="row">On queue for autojudge</th>
-                                    <td class="text-end">{{ counters.runs.on_queue_autojudge }}</td>
+                                    <td class="text-end">{{ counters.submissions.on_queue_autojudge }}</td>
                                 </tr>
                                 <tr>
                                     <th scope="row">Autojudging</th>
-                                    <td class="text-end">{{ counters.runs.autojudging }}</td>
+                                    <td class="text-end">{{ counters.submissions.autojudging }}</td>
                                 </tr>
                                 <tr>
                                     <th scope="row">Autojudge finished</th>
-                                    <td class="text-end">{{ counters.runs.autojudge_finished }}</td>
+                                    <td class="text-end">{{ counters.submissions.autojudge_finished }}</td>
                                 </tr>
                                 <tr>
-                                    <th scope="row">On human review queue</th>
-                                    <td class="text-end">{{ counters.runs.on_human_review_queue }}</td>
+                                    <th scope="row" class="ps-4">On human review queue</th>
+                                    <td class="text-end">{{ counters.submissions.on_human_review_queue }}</td>
                                 </tr>
                                 <tr>
-                                    <th scope="row">Done</th>
-                                    <td class="text-end">{{ counters.runs.done }}</td>
+                                    <th scope="row" class="ps-4">Done</th>
+                                    <td class="text-end">{{ counters.submissions.done }}</td>
+                                </tr>
+                                <tr>
+                                    <th scope="row">Failed</th>
+                                    <td class="text-end">{{ counters.submissions.failed }}</td>
+                                </tr>
+                                <tr>
+                                    <th scope="row">Held (waiting for an operator)</th>
+                                    <td class="text-end">{{ counters.submissions.held }}</td>
+                                </tr>
+                                <tr class="text-muted">
+                                    <th scope="row">Superseded judgments (rejudges)</th>
+                                    <td class="text-end">{{ counters.submissions.superseded }}</td>
                                 </tr>
                             </tbody>
                         </table>
-                        <div id="chart-counters-runs"
+                        <p class="small text-muted mt-2 mb-0">
+                            Total counts submissions. Total = On queue for autojudge + Autojudging + Autojudge finished + Failed + Held.
+                            Autojudge finished = On human review queue + Done.
+                            Superseded judgments were replaced by rejudges and are not part of the total.
+                        </p>
+                        <div id="chart-counters-submissions"
                              class="noca-counters-chart mt-3"
-                             aria-label="Runs stacked chart"></div>
+                             aria-label="Submissions stacked chart"></div>
                     </div>
                 </div>
             </div>
@@ -197,13 +219,15 @@
     <script id="contest-admin-counters-chart-data" type="application/json">
     {% set task_unclassified = counters.tasks.total - counters.tasks.done %}
     {{ {
-      "runs": {
-        "category": "Runs",
+      "submissions": {
+        "category": "Submissions",
         "segments": [
-          {"name": "On queue for autojudge", "value": counters.runs.on_queue_autojudge},
-          {"name": "Autojudging", "value": counters.runs.autojudging},
-          {"name": "On human review queue", "value": counters.runs.on_human_review_queue},
-          {"name": "Done", "value": counters.runs.done}
+          {"name": "On queue for autojudge", "value": counters.submissions.on_queue_autojudge},
+          {"name": "Autojudging", "value": counters.submissions.autojudging},
+          {"name": "On human review queue", "value": counters.submissions.on_human_review_queue},
+          {"name": "Done", "value": counters.submissions.done},
+          {"name": "Failed", "value": counters.submissions.failed},
+          {"name": "Held", "value": counters.submissions.held}
         ]
       },
       "tasks": {

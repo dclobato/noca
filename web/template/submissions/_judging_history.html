@@ -1,0 +1,112 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+<div class="card shadow-sm border-0 mb-4">
+    <div class="card-header p-0">
+        <div class="accordion" id="judging-history-accordion">
+            <div class="accordion-item border-0 bg-transparent">
+                <h2 class="accordion-header" id="judging-history-heading">
+                    <button class="accordion-button collapsed fw-semibold bg-transparent shadow-none"
+                            type="button"
+                            data-bs-toggle="collapse"
+                            data-bs-target="#judging-history-collapse"
+                            aria-expanded="false"
+                            aria-controls="judging-history-collapse">Judging History</button>
+                </h2>
+                <div id="judging-history-collapse"
+                     class="accordion-collapse collapse"
+                     aria-labelledby="judging-history-heading"
+                     data-bs-parent="#judging-history-accordion">
+                    <div class="accordion-body bg-body p-0">
+                        <div class="table-responsive">
+                            <table class="table table-sm align-middle mb-0">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>Timestamp</th>
+                                        <th>Kind / origin</th>
+                                        <th>Status</th>
+                                        <th>Verdict</th>
+                                        <th>Actor</th>
+                                        <th>Reason</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {% for entry in judging_history.entries %}
+                                        <tr>
+                                            <td class="small">
+                                                <div>{{ entry.timestamp.strftime("%Y-%m-%d %H:%M:%S") }} UTC</div>
+                                                {% if entry.timestamp_seconds is not none %}
+                                                    {{ contest_minutes(entry.timestamp_seconds) }}'
+                                                {% else %}
+                                                    —
+                                                {% endif %}
+                                            </td>
+                                            <td class="small">
+                                                {{ entry.kind.replace('_', ' ') | title }}
+                                                <div class="text-break">
+                                                    Judgment #: <code>{{ entry.judgment_id }}</code>
+                                                </div>
+                                                {% if entry.kind == 'rejudge' %}
+                                                    <div class="text-muted">
+                                                        {{ 'Limit-change batch' if entry.request_origin == 'limit_change_batch' else 'Failure-recovery batch' if entry.request_origin == 'failure_recovery_batch' else 'Individual' if entry.request_origin == 'individual' else 'Origin unavailable (legacy record)' }}
+                                                    </div>
+                                                    <div class="text-break">
+                                                        Previous Judgment #: <code>{{ entry.related_judgment_id or 'unavailable' }}</code>
+                                                    </div>
+                                                    {% if entry.source_batch_id %}
+                                                        <div class="text-break">
+                                                            Batch: <code>{{ entry.source_batch_id }}</code>
+                                                        </div>
+                                                    {% endif %}
+                                                    {% if entry.recovery_batch_id %}
+                                                        <div>
+                                                            Recovery batch: <code>{{ entry.recovery_batch_id }}</code>
+                                                        </div>
+                                                    {% endif %}
+                                                    {% if entry.batch_creator_display %}<div>Batch created by: {{ entry.batch_creator_display }}</div>{% endif %}
+                                                {% endif %}
+                                            </td>
+                                            <td>
+                                                <span class="badge {{ judgmentstatus_badge_classes.get(entry.status.value, 'bg-secondary') }}">
+                                                    {{ judgmentstatus_labels.get(entry.status.value, entry.status.value) }}
+                                                </span>
+                                            </td>
+                                            <td>
+                                                {% if entry.verdict %}
+                                                    {{ verdict_badge(entry.verdict.value) }}
+                                                {% else %}
+                                                    <span class="text-muted">-</span>
+                                                {% endif %}
+                                            </td>
+                                            <td class="small">
+                                                {{ entry.actor_display or ('Unavailable (legacy record)' if entry.legacy else 'Unavailable (removed or not restored)' if entry.kind == 'rejudge' else 'system') }}
+                                                {% if entry.actor_type %}({{ entry.actor_type }}){% endif %}
+                                            </td>
+                                            <td class="small rejudge-reason">
+                                                {#- pre-line keeps newlines, so trim the template's own around the reason -#}
+                                                {%- if entry.worker_name -%}
+                                                    {%- set reason_parts = entry.reason.split(entry.worker_name, 1) -%}
+                                                    {{- reason_parts[0] -}}<code>{{ entry.worker_name }}</code>{{- reason_parts[1] -}}
+                                                {%- else -%}
+                                                    {{- entry.reason or ('Unavailable (legacy record)' if entry.legacy else 'Unavailable' if entry.kind == 'rejudge' else '-') -}}
+                                                {%- endif -%}
+                                            </td>
+                                        </tr>
+                                    {% else %}
+                                        <tr>
+                                            <td colspan="6" class="text-center text-muted py-4">No judging history available.</td>
+                                        </tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>

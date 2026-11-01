@@ -156,7 +156,7 @@ def test_non_contest_navigation_has_an_accurate_landmark_name() -> None:
 def test_the_current_section_is_announced_not_only_coloured() -> None:
     from tests.web.test_navbar_template import _request_at
 
-    html = _render_nav(_user(RoleEnum.TEAM), _contest(), request=_request_at("/contest_runs/slug"))
+    html = _render_nav(_user(RoleEnum.TEAM), _contest(), request=_request_at("/contest_submissions/slug"))
 
     assert 'aria-current="page"' in html
     assert "(current section)" in html

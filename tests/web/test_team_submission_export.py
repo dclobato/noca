@@ -196,11 +196,11 @@ def _build_dashboard_app(ctx: ContestContext) -> FastAPI:
     @app.get("/c/{slug}/score", name="contest_score")
     @app.get("/c/{slug}/problems", name="contest_problems")
     @app.get("/c/{slug}/clarifications", name="contest_clarifications")
-    @app.get("/c/{slug}/runs", name="contest_runs")
+    @app.get("/c/{slug}/submissions", name="contest_submissions")
     @app.get("/c/{slug}/tasks", name="contest_tasks")
     @app.get("/c/{slug}/submissions/download-all", name="team_submissions_download")
     @app.get("/problem-set/{slug}.zip", name="problem_set_download")
-    @app.get("/c/{slug}/reports", name="contest_reports")
+    @app.get("/c/{slug}/stats", name="contest_reports")
     @app.get("/c/{slug}/team-status", name="contest_team_status")
     @app.get("/c/{slug}/solution-tests", name="contest_solution_tests")
     async def _contest_stub(slug: str) -> dict[str, str]:

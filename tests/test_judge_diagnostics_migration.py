@@ -106,7 +106,9 @@ def _exercise(connection: Connection, savepoint: Callable[[], Any], schema: str 
 def test_the_revision_replaces_the_unreleased_interactive_one() -> None:
     """A single head, parented on the revision before ``202610250002``, which is gone."""
     scripts = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
-    assert scripts.get_heads() == [REVISION]
+    # One head, with this revision in its history; later revisions may follow it.
+    assert len(scripts.get_heads()) == 1
+    assert any(script.revision == REVISION for script in scripts.walk_revisions())
     assert _migration().down_revision == "202610250001"
     assert all(script.revision != REPLACED for script in scripts.walk_revisions())
     assert all(REPLACED not in (script.down_revision or ()) for script in scripts.walk_revisions())

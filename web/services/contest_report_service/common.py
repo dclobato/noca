@@ -42,7 +42,7 @@ def pct(count: int, total: int) -> float:
 
 
 def compute_time_window_minutes(duration_minutes: int) -> int:
-    """Compute the histogram bucket width in minutes for Runs by Time.
+    """Compute the histogram bucket width in minutes for Submissions by Time.
 
     Contests up to 5h (300 minutes) use 10-minute buckets.
     Longer contests choose the smallest multiple of 10 minutes that keeps

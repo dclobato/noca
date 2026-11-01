@@ -180,6 +180,21 @@ interpolation from the shell/project-root `.env`, not `env_file`, and
 Read [environment layering](docs/ENV_LAYERS.md) and run
 `uv run pytest tests/test_env_layers.py` for configuration changes.
 
+## Version changes
+
+Keep application versions and internal cache, format, protocol, and rules
+version constants unchanged during feature work. Defer their increments to
+the [bump-version skill](.claude/skills/bump-version/SKILL.md), which audits the
+complete release diff and increments each affected marker once before the
+release checks. Identify pending version changes in the feature's handoff.
+Prepare compatibility handling and tests with the feature; a deferred increment
+does not permit redefining an already released format or protocol version.
+
+The [internal version inventory](.claude/skills/bump-version/references/internal-versions.md)
+lists the markers and their triggers. Historical compatibility thresholds stay
+fixed; dependency pins, encryption-key versions, and per-user session counters
+follow their own update or rotation workflows, not application releases.
+
 ## Documentation impact
 
 Review documentation impact for every change. Update every applicable document

@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -17,8 +17,9 @@ from sqlalchemy import select, update
 
 from autojudge.compiler import compile_submission
 from autojudge.languages import LanguageConfig
+from autojudge.operational import JudgeConfigurationError, OperationalFailureReason
 from autojudge.types import SubmissionSource
-from shared.db_schema import arena_problem_custom_validators, problem_custom_validators
+from shared.db_schema import arena_problem_custom_validators, languages, problem_custom_validators
 from shared.enumerations import CustomValidatorActiveState, CustomValidatorCandidateState
 
 _LOG_LIMIT = 16_384
@@ -54,6 +55,14 @@ async def process_custom_validator_validation(
         return
     language = language_registry.get(row["candidate_language_id"])
     if language is None:
+        if await _language_is_active(connection, row["candidate_language_id"]):
+            # The registry is a snapshot taken at worker startup: an active
+            # language missing from it is this worker's gap, not the source's.
+            await connection.rollback()
+            raise JudgeConfigurationError(
+                OperationalFailureReason.MISSING_LANGUAGE,
+                f"Validator language '{row['candidate_language_id']}' is active but missing from this worker",
+            )
         await _reject(connection, table, problem_id, candidate_token, "Unknown or inactive validator language.")
         return
     result = await compile_submission(
@@ -88,6 +97,12 @@ async def process_custom_validator_validation(
         )
     )
     await connection.commit()
+
+
+async def _language_is_active(connection: Any, language_id: str) -> bool:
+    """Report whether the language registry of record lists ``language_id`` as active."""
+    active = await connection.scalar(select(languages.c.active).where(languages.c.id == language_id))
+    return bool(active)
 
 
 async def _reject(connection: Any, table: Any, problem_id: str, token: str, log: str) -> None:

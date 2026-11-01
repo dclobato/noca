@@ -57,6 +57,7 @@ from .arena import (
 from .clarification import clarification_reads, clarifications
 from .contest import contest_languages, contests, site_secrets, sites, tasks
 from .judge_diagnostics import judge_case_attempts, judge_dispatches
+from .judgment_recovery import judgment_recovery_batch_items, judgment_recovery_batches
 from .language import languages
 from .problem import (
     problem_categories,
@@ -141,6 +142,8 @@ __all__ = [
     "problem_categories_map",
     "problem_language_limits",
     "problem_custom_validators",
+    "judgment_recovery_batch_items",
+    "judgment_recovery_batches",
     "problem_limit_change_batch_languages",
     "problem_limit_change_batch_submissions",
     "problem_limit_change_batches",

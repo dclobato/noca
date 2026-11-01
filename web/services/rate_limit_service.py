@@ -223,7 +223,7 @@ async def check_solution_test_rate_limit(
 
     Returns:
         A tuple of (allowed, next_allowed_at). ``next_allowed_at`` is None when
-        allowed, otherwise the earliest datetime a new run may be started.
+        allowed, otherwise the earliest datetime a new attempt may be started.
     """
     actor_column = (
         solution_test_runs.c.triggered_by_uberadmin_id

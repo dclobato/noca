@@ -151,7 +151,8 @@ def build_submission_events(
                         sequence=sequence,
                         actor="System",
                         what=(
-                            f"Autojudge starts judging queued run for {context.problem_ref}, {context.submission_ref}"
+                            f"Autojudge starts judging queued submission for "
+                            f"{context.problem_ref}, {context.submission_ref}"
                         ),
                         kind=EventKind.AUTOJUDGE_START,
                     )
@@ -176,7 +177,7 @@ def build_submission_events(
                         sequence=sequence,
                         actor="System",
                         what=(
-                            f"Autojudge ends judging queued run with {verdict_label} for "
+                            f"Autojudge ends judging queued submission with {verdict_label} for "
                             f"{context.problem_ref}, {context.submission_ref}"
                         ),
                         kind=EventKind.AUTOJUDGE_END,

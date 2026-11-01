@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -13,7 +13,7 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy import and_, func, or_, select
 
-from shared.enumerations import JudgmentStatus
+from shared.enumerations import TERMINAL_JUDGMENT_STATUSES, JudgmentStatus
 from shared.services.lock_service import get_locks
 from web.dependencies import ContestAdminContext
 from web.models.clarification import Clarification
@@ -81,8 +81,15 @@ def _is_actor_password_valid(actor: User | UberAdmin, password: str) -> bool:
 
 
 @dataclass(frozen=True)
-class RunCounters:
-    """Aggregated run counters shown in contest admin metrics page."""
+class SubmissionCounters:
+    """Aggregated submission counters shown in contest admin metrics page.
+
+    ``total`` counts submissions. Every submission has exactly one judgment that is not
+    ``SUPERSEDED`` (recovering a ``FAILED`` judgment supersedes it), so the other buckets,
+    ``superseded`` excluded, add up to it. ``superseded`` counts the judgments that
+    rejudges replaced and is informational. ``held`` counts non-terminal judgments the
+    judge gave up on; they are not in ``on_queue_autojudge`` or ``autojudging``.
+    """
 
     total: int
     on_queue_autojudge: int
@@ -90,6 +97,9 @@ class RunCounters:
     autojudge_finished: int
     on_human_review_queue: int
     done: int
+    superseded: int
+    failed: int
+    held: int
 
 
 @dataclass(frozen=True)
@@ -128,42 +138,60 @@ class QueueCounters:
 class ContestAdminCounters:
     """All counter groups rendered on contest admin counters page."""
 
-    runs: RunCounters
+    submissions: SubmissionCounters
     tasks: TaskCounters
     clarifications: ClarificationCounters
     announcements_total: int
     queue_sizes: QueueCounters
 
 
-async def _build_run_counters(ctx: ContestAdminContext) -> RunCounters:
-    """Build run counters scoped to one contest."""
+async def _build_submission_counters(ctx: ContestAdminContext) -> SubmissionCounters:
+    """Build submission counters scoped to one contest."""
     result = await ctx.session.execute(
         select(
             SubmissionJudgment.status,
             SubmissionJudgment.final_verdict,
+            SubmissionJudgment.held_at.is_not(None),
             func.count(),
         )
         .join(Submission, SubmissionJudgment.submission_id == Submission.id)
         .join(Problem, Submission.problem_id == Problem.id)
         .where(Problem.contest_id == ctx.contest.id)
-        .group_by(SubmissionJudgment.status, SubmissionJudgment.final_verdict)
+        .group_by(SubmissionJudgment.status, SubmissionJudgment.final_verdict, SubmissionJudgment.held_at.is_not(None))
     )
 
-    total = 0
+    total = int(
+        (
+            await ctx.session.execute(
+                select(func.count())
+                .select_from(Submission)
+                .join(Problem, Submission.problem_id == Problem.id)
+                .where(Problem.contest_id == ctx.contest.id)
+            )
+        ).scalar_one()
+    )
     on_queue_autojudge = 0
     autojudging = 0
     autojudge_finished = 0
     on_human_review_queue = 0
     done = 0
+    superseded = 0
+    failed = 0
+    held = 0
 
-    for status, final_verdict, count in result.all():
+    for status, final_verdict, is_held, count in result.all():
         current = int(count)
-        total += current
 
-        if status == JudgmentStatus.QUEUED:
+        if is_held and status not in TERMINAL_JUDGMENT_STATUSES:
+            held += current
+        elif status == JudgmentStatus.QUEUED:
             on_queue_autojudge += current
         elif status in (JudgmentStatus.DISPATCHED, JudgmentStatus.JUDGING):
             autojudging += current
+        elif status == JudgmentStatus.SUPERSEDED:
+            superseded += current
+        elif status == JudgmentStatus.FAILED:
+            failed += current
 
         if status == JudgmentStatus.DONE:
             autojudge_finished += current
@@ -172,13 +200,16 @@ async def _build_run_counters(ctx: ContestAdminContext) -> RunCounters:
             else:
                 done += current
 
-    return RunCounters(
+    return SubmissionCounters(
         total=total,
         on_queue_autojudge=on_queue_autojudge,
         autojudging=autojudging,
         autojudge_finished=autojudge_finished,
         on_human_review_queue=on_human_review_queue,
         done=done,
+        superseded=superseded,
+        failed=failed,
+        held=held,
     )
 
 
@@ -284,12 +315,12 @@ async def _build_queue_counters(request: Request, ctx: ContestAdminContext) -> Q
 
 async def _build_contest_admin_counters(request: Request, ctx: ContestAdminContext) -> ContestAdminCounters:
     """Build all counter groups needed by the counters page."""
-    runs = await _build_run_counters(ctx)
+    submissions = await _build_submission_counters(ctx)
     tasks = await _build_task_counters(request, ctx)
     clarifications, announcements_total = await _build_clarification_counters(ctx)
     queue_sizes = await _build_queue_counters(request, ctx)
     return ContestAdminCounters(
-        runs=runs,
+        submissions=submissions,
         tasks=tasks,
         clarifications=clarifications,
         announcements_total=announcements_total,

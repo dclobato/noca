@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -72,6 +72,12 @@ class SubmissionJudgment(Base):
     error_message: Mapped[str | None]
     worker_id: Mapped[str | None]
     attempt_token: Mapped[str | None]
+    operational_attempt_count: Mapped[int]
+    last_operational_reason: Mapped[str | None]
+    retry_not_before: Mapped[datetime | None]
+    last_progress_at: Mapped[datetime | None]
+    held_at: Mapped[datetime | None]
+    hold_reason: Mapped[str | None]
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
     created_at: Mapped[datetime]
@@ -185,6 +191,11 @@ class SubmissionJudgmentAudit(Base):
     judgment_id: Mapped[str]
     submission_id: Mapped[str]
     actor_user_id: Mapped[str | None]
+    actor_uberadmin_id: Mapped[str | None]
+    related_judgment_id: Mapped[str | None]
+    source_batch_id: Mapped[str | None]
+    recovery_batch_id: Mapped[str | None]
+    request_origin: Mapped[str | None]
     event_source: Mapped[str]
     event_type: Mapped[str]
     from_status: Mapped[JudgmentStatus | None]

@@ -59,9 +59,11 @@ and `RENDER_TEMPLATE_VERSION`. Because the key is content-derived:
   asking again.
 - A repeat request for cached content never reaches Chromium.
 
-Bump `RENDER_TEMPLATE_VERSION` in `shared/services/render_spool.py` whenever a
-print template or `renderer/static/print.css` changes the output. Otherwise,
-PDFs built from the old templates keep being served.
+During `bump-version`, increment `RENDER_TEMPLATE_VERSION` in
+`shared/services/render_spool.py` once if rendering changes since the last
+release alter the output. This includes templates, print CSS/JavaScript, and
+the shared Markdown pipeline. Leave the constant unchanged during feature
+work. Without the release increment, cached PDFs can retain the old output.
 
 A producer writes the job directory as a temporary sibling, flushes it, and
 renames it into place before it enqueues, so the renderer never sees a partial
@@ -145,7 +147,8 @@ browser disconnects. For each job, the worker:
 2. Serves the page and its assets, and waits for the page to set
    `data-noca-render` on its root element.
 3. Prints to A4 with `page.pdf()` and rejects output longer than
-   `NOCA_RENDERER_MAX_PAGES`.
+   `NOCA_RENDERER_MAX_PAGES`, except the complete administrative
+   `submissions_history` template, which has no page ceiling.
 4. Stamps the footer the job asks for, if any, with
    `shared/services/pdf_footer.py`: `footer_credit` bottom left on every page,
    and, with `number_pages`, the page number bottom right when the PDF has more
@@ -196,6 +199,10 @@ for fonts, verifies every chart mounted, freezes charts as PNG images, and
 waits for all images to decode before signalling completion. Chart failures
 fail the job instead of publishing a PDF with placeholders.
 
+Distribution sections use a single vertical stacked bar beside the table,
+through the same `reports-distribution-chart.js` builder as Web. The print
+stylesheet caps chart height to fit a landscape page when a table is longer.
+
 Each report section starts on a new page. Charts and table rows stay intact;
 large tables continue with repeated headers. Collapsed explanatory captions
 stay collapsed, matching the initial HTML view. The problem summary places
@@ -244,3 +251,17 @@ directories, staging directories, and temporary files older than a day go too:
 a job outlives its deadline only when nobody is waiting for it, and a new
 request for the same content refreshes the job's age. Deleting the spool's
 contents by hand is still always safe; a missing PDF is re-rendered.
+
+
+## Complete submission history template
+
+`submissions_history` is a plain-data administrative template supplied by Web.
+It renders nested submissions, judgments, human decisions, and dispatches on
+portrait pages, with escaped text and absolute review links. Each submission
+starts on a new page; its heading includes a review-link icon, and labeled
+metadata and event details flow below it. It uses
+only renderer-owned CSS and the existing print completion script.
+`process_job` disables the page-count ceiling for this template alone through
+`PdfPrinter.print_page(..., enforce_page_limit=False)`. The normal rendering
+timeout, retry/error handling, content hash, and PDF cache still apply. Other
+templates retain `NOCA_RENDERER_MAX_PAGES`.

@@ -14,13 +14,6 @@ document.addEventListener("DOMContentLoaded", async function () {
             var chart = window.echarts && window.echarts.getInstanceByDom(element);
             if (!chart) throw new Error("Report chart could not be rendered: " + element.id);
             chart.resize();
-            if (chart.getOption().series[0].type === "pie") {
-                chart.setOption({ series: [{
-                    radius: ["25%", "50%"],
-                    label: { fontSize: 10 },
-                    labelLine: { length: 8, length2: 8 }
-                }] });
-            }
             var image = document.createElement("img");
             image.src = chart.getDataURL({ type: "png", pixelRatio: 2, backgroundColor: "#ffffff" });
             image.alt = element.getAttribute("aria-label") || "Report chart";

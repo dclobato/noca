@@ -9,12 +9,12 @@
  *
  * Expects a <script id="report-chart-data" type="application/json"> element
  * containing a JSON object with the following keys:
- *   - runs_pie:      [{value, name, color}, ...]
+ *   - submissions_pie:      [{value, name, color}, ...]
  *   - accepted_pie:  [{value, name, color}, ...]
  *   - time_labels:   ["0-10", "10-20", ...]
- *   - time_all:      [count, ...]   (total runs per window; cumulative is
+ *   - time_all:      [count, ...]   (total submissions per window; cumulative is
  *                                   derived client-side)
- *   - time_accepted: [count, ...]   (accepted runs per window; cumulative
+ *   - time_accepted: [count, ...]   (accepted submissions per window; cumulative
  *                                   is derived client-side)
  *   - time_window_minutes: bucket width in minutes (e.g. 10, 20, 480)
  *   - accept_label:  "AC" or "AC + PE"
@@ -91,7 +91,7 @@ document.addEventListener("DOMContentLoaded", function () {
     // so a running contest marks where "now" is and shades everything past
     // it. `position` and `end` are in the coordinate space of the axis this
     // is bound to, which is why the caller supplies them: the race chart's
-    // x axis is already in minutes, while the runs-by-time chart is a
+    // x axis is already in minutes, while the submissions-by-time chart is a
     // category axis whose hidden twin this converts minutes into.
     //
     // It draws through an empty line series of its own rather than through
@@ -150,44 +150,8 @@ document.addEventListener("DOMContentLoaded", function () {
         el.textContent = "";
     }
 
-    // ── Helper: build a pie chart option ──────────────────────────────────
-    // Text (labels, legend, tooltip) comes from the noca-light/noca-dark
-    // theme NocaECharts registers, so it stays legible and updates on theme
-    // toggle without this file tracking it.
-    function pieOption(title, items) {
-        return {
-            tooltip: {
-                trigger: "item",
-                formatter: "{b}: {c} ({d}%)",
-            },
-            series: [
-                {
-                    name: title,
-                    type: "pie",
-                    radius: ["30%", "65%"],
-                    avoidLabelOverlap: true,
-                    itemStyle: {
-                        borderRadius: 4,
-                        borderColor: "#fff",
-                        borderWidth: 2,
-                    },
-                    label: {
-                        formatter: "{b}\n{d}%",
-                    },
-                    data: items.map(function (item) {
-                        return {
-                            value: item.value,
-                            name: item.name,
-                            itemStyle: { color: item.color },
-                        };
-                    }),
-                },
-            ],
-        };
-    }
-
     // ── Helper: build a stacked bar chart option ──────────────────────────
-    // Total bar height is the window's run volume, split into accepted and
+    // Total bar height is the window's submission volume, split into accepted and
     // non-accepted (rejected) segments. When `cumulativeAll` and/or
     // `cumulativeAccepted` are provided, line series are added on a
     // right-hand Y-axis showing cumulative counts through each window.
@@ -200,14 +164,14 @@ document.addEventListener("DOMContentLoaded", function () {
             {
                 name: acceptLabel,
                 type: "bar",
-                stack: "runs",
+                stack: "submissions",
                 data: accepted,
                 itemStyle: { color: colors.accepted },
             },
             {
                 name: "Non-" + acceptLabel,
                 type: "bar",
-                stack: "runs",
+                stack: "submissions",
                 data: rejected,
                 itemStyle: { color: colors.rejected },
             },
@@ -215,14 +179,14 @@ document.addEventListener("DOMContentLoaded", function () {
         var yAxis = [
             {
                 type: "value",
-                name: "Runs",
+                name: "Submissions",
                 minInterval: 1,
             },
         ];
         var hasOverlay = false;
         if (cumulativeAll && cumulativeAll.length > 0) {
             series.push({
-                name: "Cumulative runs",
+                name: "Cumulative submissions",
                 type: "line",
                 yAxisIndex: 1,
                 smooth: true,
@@ -257,7 +221,7 @@ document.addEventListener("DOMContentLoaded", function () {
         }
         var legendData = [acceptLabel, "Non-" + acceptLabel];
         if (cumulativeAll && cumulativeAll.length > 0) {
-            legendData.push("Cumulative runs");
+            legendData.push("Cumulative submissions");
         }
         if (cumulativeAccepted && cumulativeAccepted.length > 0) {
             legendData.push("Cumulative " + acceptLabel);
@@ -628,21 +592,12 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
-    // ── Pie charts ───────────────────────────────────────────────────────
-    var runsPieEl = document.getElementById("chart-runs-dist");
-    if (data.runs_pie && data.runs_pie.length > 0) {
-        mount(runsPieEl, function () {
-            return pieOption("Runs", data.runs_pie);
-        });
-    }
-
-    var acceptedPieEl = document.getElementById("chart-accepted-dist");
+    // ── Problem distributions: one responsive stacked bar per table ──────
     var acceptLabel = data.accept_label || "AC";
-    if (data.accepted_pie && data.accepted_pie.length > 0) {
-        mount(acceptedPieEl, function () {
-            return pieOption(acceptLabel + " Solves", data.accepted_pie);
-        });
-    }
+    NocaReportDistribution.mount(document.getElementById("chart-submissions-dist"), "Submissions", data.submissions_pie);
+    NocaReportDistribution.mount(
+        document.getElementById("chart-accepted-dist"), acceptLabel + " Solves", data.accepted_pie
+    );
 
     // ── Problem Race chart ─────────────────────────────────────────────────
     var problemRaceEl = document.getElementById("chart-problem-race");
@@ -670,8 +625,8 @@ document.addEventListener("DOMContentLoaded", function () {
         });
     }
 
-    // ── Stacked bar chart (runs by time, AC vs non-AC) ────────────────────
-    var runsTimeEl = document.getElementById("chart-runs-time");
+    // ── Stacked bar chart (submissions by time, AC vs non-AC) ────────────────────
+    var runsTimeEl = document.getElementById("chart-submissions-time");
     if (data.time_labels && data.time_all && data.time_accepted) {
         mount(runsTimeEl, function () {
             var rejected = data.time_all.map(function (total, i) {

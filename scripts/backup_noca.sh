@@ -124,8 +124,10 @@ service_exists() {
 start_stopped_services() {
     if ((${#STOPPED_SERVICES[@]} > 0)); then
         log "Restarting application services"
-        "${COMPOSE[@]}" up -d "${STOPPED_SERVICES[@]}" || \
+        if ! "${COMPOSE[@]}" up -d "${STOPPED_SERVICES[@]}"; then
             log "ERROR: failed to restart one or more application services"
+            return 1
+        fi
         STOPPED_SERVICES=()
     fi
 }
@@ -196,7 +198,7 @@ apply_restic_retention() {
 
 cleanup() {
     local exit_status=$?
-    start_stopped_services
+    start_stopped_services || exit_status=1
     if [[ -n "${STAGING_DIR:-}" && -d "$STAGING_DIR" ]]; then
         rm -rf -- "$STAGING_DIR"
     fi
@@ -208,6 +210,7 @@ BACKUP_ROOT="${NOCA_BACKUP_DIR:-$PROJECT_DIR/backups}"
 
 require_command docker
 require_command tar
+require_command cp
 require_command sha256sum
 require_command flock
 require_command "$RESTIC_BINARY"
@@ -299,11 +302,26 @@ fi
 "${COMPOSE[@]}" cp "valkey:$VALKEY_RDB_PATH" "$STAGING_DIR/valkey.rdb"
 "${COMPOSE[@]}" exec -T valkey rm -f -- "$VALKEY_RDB_PATH"
 
-log "Archiving Noca filesystem data"
+# Keep a private copy of the cut: archiving live paths after restarting would
+# mix database state with files written after the dump. Reflinks avoid copying
+# file contents on supporting filesystems; other filesystems use a full copy.
+log "Staging Noca filesystem data"
+FILESYSTEM_STAGE="$STAGING_DIR/filesystem"
+mkdir -- "$FILESYSTEM_STAGE"
+(
+    cd "$PROJECT_DIR"
+    cp --archive --parents --reflink=auto -- "${FILESYSTEM_DATA_PATHS[@]}" "$FILESYSTEM_STAGE/"
+    cp --archive --parents --dereference --reflink=auto -- \
+        "${FILESYSTEM_CONFIG_PATHS[@]}" "$FILESYSTEM_STAGE/"
+)
+start_stopped_services
+
+log "Archiving staged Noca filesystem data"
 tar --create --file="$STAGING_DIR/filesystem.tar" --acls --xattrs \
-    --numeric-owner --directory="$PROJECT_DIR" -- "${FILESYSTEM_DATA_PATHS[@]}"
+    --numeric-owner --directory="$FILESYSTEM_STAGE" -- "${FILESYSTEM_DATA_PATHS[@]}"
 tar --append --file="$STAGING_DIR/filesystem.tar" --acls --xattrs --dereference \
-    --numeric-owner --directory="$PROJECT_DIR" -- "${FILESYSTEM_CONFIG_PATHS[@]}"
+    --numeric-owner --directory="$FILESYSTEM_STAGE" -- "${FILESYSTEM_CONFIG_PATHS[@]}"
+rm -rf -- "$FILESYSTEM_STAGE"
 
 cat >"$STAGING_DIR/MANIFEST" <<EOF
 backup_format=$BACKUP_FORMAT_VERSION
@@ -319,7 +337,6 @@ EOF
 mv -- "$STAGING_DIR" "$FINAL_DIR"
 STAGING_DIR=""
 ln -sfn -- "$TIMESTAMP" "$BACKUP_ROOT/latest"
-start_stopped_services
 prune_old_backups
 upload_backups_to_restic
 apply_restic_retention

@@ -30,6 +30,7 @@ import docker
 from autojudge.compiler import compile_submission
 from autojudge.config import settings
 from autojudge.db import DatabaseAccess
+from autojudge.interactive_failure import interactive_operational_failure
 from autojudge.interactive_metrics import CaseAttemptTiming, elapsed_ms
 from autojudge.interactive_runner import (
     InteractiveAttemptResult,
@@ -38,6 +39,7 @@ from autojudge.interactive_runner import (
 )
 from autojudge.interactive_timeouts import INTERACTIVE_WATCHDOG_GRACE_SECONDS
 from autojudge.interactive_verdict import InteractiveVerdict
+from autojudge.operational import JudgeConfigurationError, JudgeOperationalError, OperationalFailureReason
 from autojudge.pool import PoolManager
 from autojudge.types import (
     CompileResult,
@@ -142,6 +144,8 @@ async def prepare_custom_validator(
     Raises:
         CustomValidatorUnavailableError: If the problem is interactive but has no
             active valid revision, or its strategy is unsupported.
+        JudgeConfigurationError: If this worker's registry lacks the validator's
+            language -- a local configuration gap, not a problem defect.
     """
     state = await db.get_custom_validator_dispatch_state(domain, problem_id)
     if not isinstance(state, CustomValidatorDispatchState):
@@ -153,7 +157,10 @@ async def prepare_custom_validator(
     if state.active is None:
         message = "This interactive problem has no active valid validator revision."
         raise CustomValidatorUnavailableError(message)
-    language = get_language(language_registry, state.active.language_id)
+    try:
+        language = get_language(language_registry, state.active.language_id)
+    except KeyError as exc:
+        raise JudgeConfigurationError(OperationalFailureReason.MISSING_LANGUAGE, str(exc)) from exc
     compile_result = await compile_submission(
         SubmissionSource(judgment_id, f"validator-{judgment_id}", state.active.source_code),
         language,
@@ -272,20 +279,31 @@ async def _judge_test_case(
     validator_environment: dict[str, str],
     on_progress: Callable[[], Awaitable[None]] | None,
     dispatch_id: str | None,
-) -> InteractiveAttemptResult:
+) -> tuple[InteractiveAttemptResult, JudgeOperationalError | None]:
     """Run one test case, retrying once when the validator does not exit cleanly.
+
+    Each attempt is classified on its own. A verdictless case is blamed on the
+    validator only when both attempts failed by its fault: one local failure
+    (see :mod:`autojudge.interactive_failure`) makes the whole case an
+    operational failure, even if the other attempt crashed the validator.
 
     ``dispatch_id`` enables the per-attempt metrics row. Its duration starts
     before acquiring the container pair and ends once the result is finalized,
     so it excludes the progress refresh and the database write.
+
+    Returns:
+        The final attempt's result, and the latest local failure among the
+        attempts when the case ended without a verdict, else ``None``.
     """
     result = _crash_result(RuntimeError("No interactive attempt ran."))
+    operational_failure: JudgeOperationalError | None = None
     for attempt_number in (1, 2):
         if on_progress is not None:
             await on_progress()
         started_at = datetime.now(UTC)
         started = time.monotonic()
         acquire_ms = 0
+        infrastructure_error: BaseException | None = None
         try:
             contestant_container, validator_container = await containers.acquire()
             acquire_ms = elapsed_ms(started)
@@ -307,6 +325,11 @@ async def _judge_test_case(
             )
         except Exception as exc:
             result = _crash_result(exc)
+            infrastructure_error = exc
+        attempt_failure = interactive_operational_failure(result, infrastructure_error)
+        if attempt_failure is not None:
+            attempt_failure.__cause__ = infrastructure_error
+            operational_failure = attempt_failure
         case_timing = None
         if dispatch_id is not None:
             case_timing = CaseAttemptTiming(
@@ -338,7 +361,10 @@ async def _judge_test_case(
             break
         # An unclean exit leaves both containers killed, so a retry needs a fresh pair.
         await containers.discard()
-    return result
+    if result.classification.verdict is not None:
+        # The retry recovered from the earlier failure.
+        return result, None
+    return result, operational_failure
 
 
 async def run_custom_validator_submission(
@@ -386,6 +412,10 @@ async def run_custom_validator_submission(
 
     Raises:
         CustomValidatorUnavailableError: If the problem has no test cases.
+        JudgeOperationalError: If a case ended without a verdict for a reason
+            local to this worker, after its retry; see
+            :mod:`autojudge.interactive_failure`. A validator-attributable
+            failure is returned as a verdictless result instead.
     """
     if prepared is None:
         return None, None
@@ -413,11 +443,12 @@ async def run_custom_validator_submission(
     if dispatch_id is not None:
         await db.mark_dispatch_cases_started(dispatch_id)
     result = _crash_result(RuntimeError("No interactive attempt ran."))
+    operational_failure: JudgeOperationalError | None = None
     worst_wall_time_ms: int | None = None
     worst_memory_kb: int | None = None
     try:
         for ordinal, testcase_input in test_cases:
-            result = await _judge_test_case(
+            result, operational_failure = await _judge_test_case(
                 domain=domain,
                 judgment_id=judgment_id,
                 attempt_target=attempt_target,
@@ -441,6 +472,9 @@ async def run_custom_validator_submission(
                 break
     finally:
         await containers.discard()
+    if operational_failure is not None:
+        # Its cause was attached when the attempt failed.
+        raise operational_failure
     if dispatch_id is not None and result.classification.verdict is None:
         try:
             await db.note_interactive_validator_failure(dispatch_id)

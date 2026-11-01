@@ -93,20 +93,21 @@ async def _judge(
         pool.acquire = AsyncMock(side_effect=["container-1", "container-2", "container-3"])
         pool.release = AsyncMock()
 
-    from autojudge.worker import _process_job
+    from autojudge.worker import _dispatch_job
+    from shared.queue_schema import JobKind
 
-    queued = _queued(seed)
     await session.close()
     async with open_db(engine) as db:
-        await _process_job(
-            submission=queued,
+        await _dispatch_job(
+            job_id=seed["judgment"].id,
+            job_kind=JobKind.SUBMISSION,
             db=db,
             valkey=_FakeValkey(),
             pool_manager=pool,
             language_registry=default_language_registry(),
             docker_client=AsyncMock(),
             executor=None,
-            worker_id="worker-1",
+            wid="worker-1",
         )
     return pool
 
@@ -201,16 +202,16 @@ async def test_a_compile_error_records_a_dispatch_that_never_reached_its_cases(
     assert cases == []
 
 
-async def test_a_persisted_failure_closes_the_dispatch_as_judge_failed(
+async def test_an_asset_mismatch_closes_the_dispatch_in_error_and_keeps_the_judgment_retryable(
     engine, session: AsyncSession, seed_data, monkeypatch, tmp_path
 ) -> None:
-    """Three test files on disk but two test-case rows: the pipeline persists FAILED and returns."""
+    """Three test files on disk but two test-case rows: an asset problem, retried instead of FAILED."""
     judgment_id = seed_data["judgment"].id
     await _judge(engine, session, seed_data, monkeypatch, tmp_path, runs=[], cases=3)
 
-    assert await _status(engine, judgment_id) == JudgmentStatus.FAILED
+    assert await _status(engine, judgment_id) == JudgmentStatus.JUDGING
     [dispatch], cases = await _history(engine, judgment_id)
-    assert (dispatch["state"], dispatch["end_reason"]) == ("interrupted", "judge_failed")
+    assert (dispatch["state"], dispatch["end_reason"]) == ("interrupted", "error")
     assert dispatch["finished_at"] is not None
     assert cases == []
 
@@ -286,8 +287,8 @@ async def test_a_failed_reacquisition_keeps_only_the_first_attempt(
     pool.release = AsyncMock()
     await _judge(engine, session, seed_data, monkeypatch, tmp_path, runs=[IsolateError(RECOVERABLE)], pool=pool)
 
-    assert await _status(engine, judgment_id) == JudgmentStatus.FAILED
+    assert await _status(engine, judgment_id) == JudgmentStatus.JUDGING
     [dispatch], cases = await _history(engine, judgment_id)
-    assert dispatch["end_reason"] == "judge_failed"
+    assert dispatch["end_reason"] == "error"
     assert [(case["attempt_number"], case["failure_reason"]) for case in cases] == [(1, "isolate_runtime")]
     assert [call.args[0] for call in pool.release.await_args_list] == ["container-1"]

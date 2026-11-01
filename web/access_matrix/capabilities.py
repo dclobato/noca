@@ -190,8 +190,8 @@ _VERDICTS = CapabilityGroup(
     label="Verdicts",
     capabilities=(
         Capability(
-            key="verdict_submit_run",
-            label="Submit a run",
+            key="verdict_submit_code",
+            label="Submit code",
             grants=_grants(team=_YES),
         ),
         Capability(
@@ -250,7 +250,7 @@ _ADMINISTRATION = CapabilityGroup(
         ),
         Capability(
             key="admin_reports",
-            label="Reports",
+            label="Stats",
             grants=_grants(uberadmin=_YES, admin=_YES, chief_judge=_YES, judge=_YES),
         ),
     ),

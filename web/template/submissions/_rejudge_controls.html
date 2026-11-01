@@ -1,0 +1,94 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{% if can_rejudge %}
+    <div class="card shadow-sm border-0 mb-4">
+        <div class="card-header fw-semibold">
+            {% if current_judgment.final_verdict is none %}
+                Recover Submission
+            {% else %}
+                Rejudge Submission
+            {% endif %}
+        </div>
+        <div class="card-body">
+            <p class="text-muted small mb-3">
+                {% if current_judgment.final_verdict is none %}
+                    The judge failed internally and produced no verdict. A new judgment will replace it and run the
+                    full autojudge and confirmation cycle again.
+                {% else %}
+                    This will supersede the current judgment and restart the full autojudge and confirmation cycle.
+                {% endif %}
+            </p>
+            <button type="button"
+                    class="btn btn-warning w-100"
+                    data-bs-toggle="modal"
+                    data-bs-target="#rejudgeConfirmModal">
+                {% if current_judgment.final_verdict is none %}
+                    Recover Submission
+                {% else %}
+                    Rejudge Submission
+                {% endif %}
+            </button>
+        </div>
+    </div>
+    <div class="modal fade"
+         id="rejudgeConfirmModal"
+         tabindex="-1"
+         aria-hidden="true"
+         aria-labelledby="rejudge-modal-title">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h2 id="rejudge-modal-title" class="modal-title fs-5">
+                        {% if current_judgment.final_verdict is none %}
+                            Confirm Recovery
+                        {% else %}
+                            Confirm Rejudge
+                        {% endif %}
+                    </h2>
+                    <button type="button"
+                            class="btn-close"
+                            data-bs-dismiss="modal"
+                            aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    {% if current_judgment.final_verdict is none %}
+                        This will supersede the failed judgment, which keeps its error and diagnostics in the
+                        history, and submit the submission for a new autojudge cycle. Are you sure?
+                    {% else %}
+                        This will supersede the current judgment
+                        (final verdict: {{ verdict_badge(current_judgment.final_verdict.value) }})
+                        and submit the submission for a new autojudge cycle. Are you sure?
+                    {% endif %}
+                    <form id="rejudge-form"
+                          method="post"
+                          action="{{ request.url_for('submission_rejudge_post', slug=contest.login_slug, submission_id=submission.id) }}">
+                        <input type="hidden" name="judgment_id" value="{{ current_judgment.id }}">
+                        <label for="rejudge-reason" class="form-label mt-3">Reason for rejudge</label>
+                        <textarea id="rejudge-reason"
+                                  name="reason"
+                                  class="form-control"
+                                  rows="3"
+                                  minlength="10"
+                                  maxlength="500"
+                                  required
+                                  aria-describedby="rejudge-reason-help"></textarea>
+                        <div id="rejudge-reason-help" class="form-text">
+                            Explain the decision in 10 to 500 characters. This reason is recorded in the judging history.
+                        </div>
+                    </form>
+                </div>
+                <div class="modal-footer">
+                    <button type="button"
+                            class="btn btn-outline-secondary"
+                            data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-warning" form="rejudge-form">Confirm Rejudge</button>
+                </div>
+            </div>
+        </div>
+    </div>
+{% endif %}

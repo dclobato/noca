@@ -198,5 +198,5 @@ async def test_participant_lists_never_carry_the_count(session: AsyncSession) ->
     ]
     assert sorted(path.relative_to(_TEMPLATE_ROOT).as_posix() for path in participant_templates) == [
         "arena/template/admin/dashboard_submissions.html",
-        "web/template/contest/runs_list.html",
+        "web/template/contest/submissions_list.html",
     ]

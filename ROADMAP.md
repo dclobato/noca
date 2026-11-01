@@ -155,8 +155,7 @@ for both the standard and interactive judges: every case attempt renews the
 job's ownership, so a long judgment that keeps advancing is no longer requeued,
 and administrators see queue time, per-dispatch duration, discarded work, and
 per-case wall time on the submission page and the reaper requeue count on the
-submission lists. What remains of that work is its integrated validation in
-production after deployment.
+submission lists.
 
 Still open is periodic pruning of that history, whose tables otherwise grow with
 every judged case; it is deferred rather than scheduled. APL remains an idea
@@ -164,6 +163,42 @@ rather than an accepted contract.
 
 [Open `autojudge` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=48&state=open) ·
 [`custom-validator`](https://git.lobato.org:10880/dclobato/noca/issues?labels=55&state=open)
+
+## Judgment failures and recovery
+
+An infrastructure failure no longer ends a Web contest judgment as a terminal
+`FAILED`. Operational failures get a bounded, persistent retry budget and then
+an explicit hold, and administrators recover `FAILED` and held judgments through
+the audited rejudge, individually or in batches, with each replacement recorded
+as a successor of the judgment it supersedes. What keeps the two open items from
+closing is confirming that the scoreboard, balloons, human confirmation, caches,
+freeze, and silence all keep their rules through a recovery.
+
+The accepted follow-on lets the chief judge and contest administrators suspend
+and later release a problem's dispatches with a justification, while
+submissions keep arriving and stay pending; its detailed criteria are still to
+be written, and it carries no module label, so it is found by title. Beside it
+sits an idea, not a contract: whether a broken test case may be corrected during
+a contest with a mandatory rejudge, the way limits already can, or whether a
+manual verdict override stays the only remedy.
+
+[Open `web` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=50&state=open) ·
+[`autojudge`](https://git.lobato.org:10880/dclobato/noca/issues?labels=48&state=open) ·
+[`problem-editor`](https://git.lobato.org:10880/dclobato/noca/issues?labels=59&state=open)
+
+## Backup downtime
+
+The backup script stops the application while it captures PostgreSQL, Valkey,
+and the application files, and that pause grows with the data. Archiving and
+checksums already run after the services resume. The open item takes the rest
+out of the pause: a coordinated, drained window in which a PostgreSQL exported
+snapshot, a confirmed Valkey capture point, and a file snapshot are fixed
+together, with serialization, copying, and upload after the restart. It weighs
+LVM, ZFS/Btrfs, reflinks, pre-copying, and PostgreSQL physical backups, and
+requires a full restore test and a portable fallback for hosts without
+snapshots.
+
+[Open `shared` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=49&state=open)
 
 ## Document rendering
 

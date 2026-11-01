@@ -67,11 +67,9 @@ class TestLockUnit:
 
         lock_held_at_dispatch: list[bool] = []
 
-        async def _spy_dispatched(self, judgment_id, worker_id, attempt_token, contest_start_time=None):
+        async def _spy_dispatched(self, judgment_id, worker_id, attempt_token, **kwargs):
             lock_held_at_dispatch.append(lock_key in fake_valkey.data)
-            return await original_dispatched(
-                self, judgment_id, worker_id, attempt_token, contest_start_time=contest_start_time
-            )
+            return await original_dispatched(self, judgment_id, worker_id, attempt_token, **kwargs)
 
         monkeypatch.setattr(_db_module.DatabaseAccess, "set_judgment_dispatched", _spy_dispatched)
 

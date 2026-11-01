@@ -142,8 +142,8 @@ def is_current_destination(request: Request, url: str, exact: bool = False) -> b
     Matching is by path, not by endpoint function name. Eight contest handlers
     are named ``view`` -- their routes carry distinct explicit names, but the
     function name is what the request scope exposes -- so name matching lit up
-    the Administration entry on Scoreboard, Problems, Runs and every other page
-    with a handler of that name.
+    the Administration entry on Scoreboard, Problems, Submissions and every
+    other page with a handler of that name.
 
     A section also matches its own sub-pages, so opening a single problem keeps
     Problems marked. `exact` disables that for a destination that is a prefix of

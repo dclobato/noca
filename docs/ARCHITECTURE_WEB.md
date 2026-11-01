@@ -104,7 +104,7 @@ going to run anyway.
 Two consequences are accepted rather than mitigated. A forgotten background tab
 *can* still bind the address if it is also the session that logged in last, and
 the recourse is the administrator's release rather than an endpoint allowlist or
-an explicit activation step. And an open Runs SSE stream resolves its actor once,
+an explicit activation step. And an open Submissions SSE stream resolves its actor once,
 at connection time, so a superseded session keeps that read-only feed until it
 reconnects.
 
@@ -144,7 +144,7 @@ sitting, refusing every team from a seat it never sat in. A reaper
 (`web/services/session_lock_reaper.py`, on the same `run_reaper_loop` used by the
 task and clarification reapers) therefore releases the bindings of ended
 contests. It clears the address only and never bumps the epoch: there is nothing
-left to supersede, and bumping would sign out teams still reading their runs and
+left to supersede, and bumping would sign out teams still reading their submissions and
 the final scoreboard. It works per contest rather than per user, so a cycle costs
 the same whatever the roster size. Like every other in-process reaper it is
 opt-in, since the stale binding it prevents only arises when a contest is re-run
@@ -375,7 +375,7 @@ With `NOCA_SPOOL_DIR` unset, the card reports that rendering is not configured.
 
 ## Contest report PDFs
 
-The Reports page offers **Generate PDF** for its selected site scope. Web
+The Stats page offers **Generate PDF** for its selected site scope. Web
 checks the same admin/judge permissions and report-start gate as the HTML
 report, snapshots its aggregated data, and submits a `contest_report` job to
 the shared render spool. It releases the database transaction before the
@@ -384,13 +384,22 @@ a private inline PDF or a retryable `503`; empty scopes return `409`.
 
 The renderer reads no contest tables. It reuses the report partials under
 `shared/template/_partials/contest_report`, the shared report stylesheet, and
-`shared/static/js/reports-charts.js`. Its report template fixes the theme to
+`shared/static/js/reports-charts.js` and the responsive distribution builder
+`shared/static/js/reports-distribution-chart.js`. Its report template fixes the theme to
 light and the page size to A4 landscape. Each section starts on a new page;
 charts stay intact, while long tables repeat their headers across pages.
 
-The admin **Export** page groups three independent PDF actions: the existing
-all-sites statistics report, all clarifications and announcements, and all
-team submissions with current judging decisions. The Reports page retains its
+The admin **Export** page groups five independent PDF actions: users per site,
+all-sites statistics, all clarifications and announcements, all team submissions
+with current judging decisions, and complete submission history. The user
+roster is available before contest start and replaces the admin dashboard's
+direct download action. It uses the document template, shares schedule and
+ranking content with the problem booklet, and groups users by site and role.
+A summary page between the rules and detailed rosters counts users by site and
+role, including unassigned users, with totals. Each site starts on a new page
+with a shaded heading; fixed column widths align the role tables across the
+entire roster.
+The Stats page retains its
 site-scoped PDF shortcut and existing judge access. Detailed record PDFs use
 admin authorization because they expose author and judge identities, private
 clarifications, and hidden records. They become available after contest start;
@@ -400,7 +409,11 @@ empty record sets produce explicit empty reports.
 source code. It uses the existing active-judgment selection and includes only
 that attempt's human confirmations and latest chief override. The renderer
 prints clarification text on flowing A4 portrait pages and submission tables
-on A4 landscape pages with repeated headers. It adds the actual UTC rendering
+on A4 landscape pages with repeated headers. Both record PDFs show elapsed
+time as HH:MM:SS with truncated minutes underneath. Submission rows abbreviate
+Submission IDs with absolute review links, use problem letters with a final problem
+legend, display language name/version with ` - `, and show `N/A` for unused
+human stages. It adds the actual UTC rendering
 time, footer, and page numbers. Identical content reuses the cached document;
 the printed generation time therefore remains the cached PDF's rendering time.
 Both routes release the transaction before the same bounded renderer wait.
@@ -460,7 +473,7 @@ The runs live in their **own** tables (`solution_test_runs`,
 `solution_test_case_results`) rather than behind an `is_test` flag on
 `submissions`. A flag would make correctness depend on every present and future
 consumer remembering `WHERE is_test = false`, and a single missed filter silently
-corrupts standings. Separate tables make leakage into standings, balloons, Runs,
+corrupts standings. Separate tables make leakage into standings, balloons, Submissions,
 reports, feeds, and exports **structurally impossible** rather than test-enforced.
 The worker enforces the same boundary by signature: `process_solution_test_job`
 takes no Valkey handle, so it cannot publish a verdict event, invalidate the
@@ -488,8 +501,8 @@ and are **excluded from contest backups** exactly as Auto-Limit profiling runs a
 
 The public Web and animator boards withhold submissions after
 `stop_updating_scoreboard`; verdicts for earlier submissions remain live during
-full silence. Team Runs remain live until `stop_answers_after`, then withhold
-only later submissions. `team_result_visibility.py` supplies sanitized Runs
+full silence. Team Submissions remain live until `stop_answers_after`, then withhold
+only later submissions. `team_result_visibility.py` supplies sanitized Submissions
 result objects and the dashboard's SQL eligibility predicate. The solved shelf,
 first-solve stars, pending counter, HTML attributes, and forged query filters
 follow that same private rule. Final release after the end removes it.
@@ -514,3 +527,58 @@ The local-only explanation policy is enforced before the complete action saves;
 422 responses retain submitted source and sparse indices. Large cases retain
 the offline ZIP workflow. Public samples keep their existing visibility and
 rendering rules; interactive case explanations remain notes for judges.
+
+
+## Complete submission history PDF
+
+The administrative `submissions-history.pdf` export shares the judging-history
+batch loader and interpretation with submission review. It reads all judgments,
+including FAILED and SUPERSEDED, and joins recorded dispatches and their last
+cases through shared set-based diagnostics queries. It never applies scoreboard
+freeze rules. Rejudge actors, current roles, both batch creators, and reasons
+come from the existing audit graph; no parallel audit source is introduced.
+
+Its data cache uses a separate history key and the existing report generation.
+Web session commits invalidate metadata, identities, and human decisions;
+worker commit owners invalidate dispatch, case, retry, hold, and result writes.
+Operational changes therefore also invalidate the statistics report cache.
+Web releases the transaction before waiting for a `submissions_history` render
+job. The PDF flows on portrait pages without a page-count ceiling, retaining
+the normal renderer timeout and retry behavior. Deploy the updated renderer
+before exposing the new action; older workers do not know this template.
+
+## Terminology: remaining Run/Runs uses (#371)
+
+The Web module names a code submission **Submission**, one judgment of it
+**Judgment**, and one operational execution attempt **Dispatch**. The former
+`/c/{slug}/runs*` family, the `contest_runs*` endpoint names, and every
+submission-named artifact (templates, scripts, chart keys, counters, report
+fields) were renamed accordingly; the old URLs answer `404` with no redirect.
+"Run"/"runs" survives only in these classified uses:
+
+**Execution (a run is an execution, not a submission):**
+
+- Solution tests: `SolutionTestRun`, `solution_test_runs`,
+  `solution_test_case_results`, `run_id`, `RUNS_PER_PAGE`,
+  `list_solution_test_runs_paginated`, `create_solution_test_run`,
+  `_solution_test_status.html`, the "Run solution test" button, "Showing your
+  own runs", and the `runs` pagination variable on the solution-tests pages.
+- Language compile/run commands: `run_cmd`, `run_image`,
+  `SHOW_COMPILE_RUN_CMDS`, and the "Run:" label of the language-info partial.
+- Auto-Limit profiling runs: `ProfilingRun`, `profiling_runs`, and the
+  "profiling run(s)" wording on the Limits tab and the contest import page.
+- The `running` state of a judgment in the "Judgment" filter
+  ("Not done (pending, running, failed, held)").
+- "Run(s)" as a verb in docstrings and comments ("the contest runs", "the
+  check runs before...", `run_reaper_loop`, "run the migration").
+
+**Other meaning:**
+
+- "Running total" (cumulative) in the `submissions_time.html` legend and the
+  corresponding chart series ("Cumulative submissions").
+- The "Not run yet" overlay label in `shared/static/js/reports-charts.js`:
+  contest time that has not elapsed, shaded past "now" on the time axes.
+
+**Out of scope:** Arena, autojudge, rating, animator, and the database schema
+(`solution_test_runs`, `profiling_runs` tables, their indexes and constraints,
+`per_run_time_limit` columns).

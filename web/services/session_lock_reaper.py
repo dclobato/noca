@@ -21,7 +21,7 @@ administrator performs mid-contest bumps it, because the sessions bound to the
 old address must be superseded or the first of them re-binds it. After the end
 there is nothing to supersede: the policy no longer governs those sessions, and
 bumping would sign out every team of a finished contest while they are still
-reading their runs and the final scoreboard.
+reading their submissions and the final scoreboard.
 
 **It works per contest, not per user.** The bound-user population of a large
 contest is every team it has, so the cycle asks which *contests* still hold a

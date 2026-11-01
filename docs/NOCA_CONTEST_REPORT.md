@@ -1,8 +1,8 @@
-# Contest reports page
+# Contest stats page
 
-The contest reports page (`/c/{slug}/reports`) is the analytics dashboard for a
+The contest stats page (`/c/{slug}/stats`) is the analytics dashboard for a
 single contest. It aggregates every judged submission into a set of summary
-tables and charts so admins and judges can see, at a glance, how many runs each
+tables and charts so admins and judges can see, at a glance, how many submissions each
 problem received, how they were verdicted, which languages contestants used, and
 how activity was spread across teams and time.
 
@@ -14,12 +14,12 @@ numbers are computed, and how to read the cells.
 Access is limited to the **uberadmin**, **admin**, and **judge** roles for the
 contest. The page also has two empty states:
 
-- If the contest has not started yet, the page shows "Reports are only available
+- If the contest has not started yet, the page shows "Stats are only available
   after the contest starts."
 - If the contest has started but nothing has been judged, it shows "No judged
   submissions yet."
 
-## What counts as a "run"
+## What counts as a "submission"
 
 Every table and chart is built from the same population of submissions, computed
 in `web/services/contest_report_service/computation.py`:
@@ -27,8 +27,8 @@ in `web/services/contest_report_service/computation.py`:
 - A submission is counted only when its **active judgment** is complete
   (`JudgmentStatus.DONE`) and has a final verdict. Pending, in-flight, or
   superseded judgments are ignored.
-- "Runs" therefore means **judged runs**. The total appears throughout as
-  `total_runs`.
+- "Submissions" therefore means **judged submissions**. The total appears throughout as
+  `total_submissions`.
 - Problems are labeled by their contest ordinal (A, B, C, and so on) and carry
   their balloon color; languages carry their registry name and icon.
 
@@ -66,76 +66,86 @@ The page renders eight reports, top to bottom. Above the first one, a
 A transposed summary table — one column per problem, plus a **Total** column —
 with one row per metric:
 
-- **Runs:** total judged runs for the problem.
+- **Submissions:** total judged submissions for the problem.
 - **AC:** accepted count for the problem. The percentage is the problem's AC
-  rate (AC divided by that problem's runs).
+  rate (AC divided by that problem's submissions).
 - **AC + PE:** shown only when the contest accepts PE, using the same
   denominator.
 
-The **Total** column totals the runs, AC, and (when shown) AC + PE across all
+The **Total** column totals the submissions, AC, and (when shown) AC + PE across all
 problems.
 
-### 2. Runs distribution by problem
+### 2. Submissions distribution by problem
 
-Shows how the contest's total run volume is split across problems, as both a
-table and a pie chart.
+Shows how the contest's total submission volume is split across problems, as both a
+table and a single stacked bar.
 
-- **Runs:** judged runs for the problem.
-- **% Total:** the problem's share of `total_runs` (all judged runs in the
+- **Submissions:** judged submissions for the problem.
+- **% Total:** the problem's share of `total_submissions` (all judged submissions in the
   contest). The column sums to 100%.
 
-The accompanying pie chart uses each problem's balloon color for its slice.
+The stacked bar uses one segment per problem, colored like its balloon. On
+wide screens it stands vertically beside the table and follows the table's
+height. On smaller screens it moves below the table and becomes horizontal.
+Segments follow the table order from top to bottom vertically and from left
+to right horizontally. Hovering a segment shows its count and percentage.
 
-### 3. `AC + PE` runs distribution by problem
+### 3. `AC + PE` solves distribution by problem
 
-The same as report 2, but restricted to accepted runs.
+Shows distinct solving teams per problem. Multiple accepted submissions by
+the same team for the same problem count as one solve.
 
-- The count column is labeled `AC` or `AC + PE`.
-- **% Total:** the problem's share of all accepted runs in the contest. The
+- Each problem occupies one row, with **Teams Solved** and **% Total** columns.
+- **% Total:** the problem's share of all team/problem solves in the contest. The
   column sums to 100%.
+- The footer totals solves across problems. A team that solves several
+  problems contributes once to each of those problems.
 
-This report also has a pie chart colored by problem.
+This report uses the same responsive stacked-bar layout as the submissions
+section. The table keeps one problem per row on screen and in the PDF.
+PDFs use vertical stacked bars beside the tables, capped to fit a landscape
+page when a long table continues onto subsequent pages.
 
-### 4. Runs by problem and verdict
+### 4. Submissions by problem and verdict
 
 A cross-table with one row per problem and one column per verdict (AC, WA, TLE,
 and so on, from the full verdict list).
 
-- Each cell is the count of runs for that problem with that verdict, and the
-  percentage is that verdict's share of the problem's runs (the row).
-- The **Total** column is the problem's total runs.
+- Each cell is the count of submissions for that problem with that verdict, and the
+  percentage is that verdict's share of the problem's submissions (the row).
+- The **Total** column is the problem's total submissions.
 - The footer row totals each verdict column across all problems, with each
-  percentage being that verdict's share of `total_runs`.
+  percentage being that verdict's share of `total_submissions`.
 
-Use this table to see, per problem, where runs landed: how many were accepted
+Use this table to see, per problem, where submissions landed: how many were accepted
 versus wrong-answer, timed out, and so on.
 
-### 5. Runs by problem and language
+### 5. Submissions by problem and language
 
 A cross-table with one row per problem and one column per active language.
 
-- Each cell is the count of runs for that problem in that language; the
-  percentage is that language's share of the problem's runs (the row).
-- The **Total** column is the problem's total runs.
+- Each cell is the count of submissions for that problem in that language; the
+  percentage is that language's share of the problem's submissions (the row).
+- The **Total** column is the problem's total submissions.
 - The footer totals each language column across all problems, with each
-  percentage being that language's share of `total_runs`.
+  percentage being that language's share of `total_submissions`.
 
 This shows the language mix contestants chose for each problem.
 
-### 6. Runs by language and verdict
+### 6. Submissions by language and verdict
 
 A cross-table with one row per language and one column per verdict.
 
-- Each cell is the count of runs in that language with that verdict; the
-  percentage is that verdict's share of the language's runs (the row).
-- The **Total** column is the language's total runs.
+- Each cell is the count of submissions in that language with that verdict; the
+  percentage is that verdict's share of the language's submissions (the row).
+- The **Total** column is the language's total submissions.
 - The footer totals each verdict column across all languages, with each
-  percentage being that verdict's share of `total_runs`.
+  percentage being that verdict's share of `total_submissions`.
 
 Use this to compare how different languages fared: for example, whether one
 language shows a higher timeout rate.
 
-### 7. Runs by team and problem
+### 7. Submissions by team and problem
 
 A team-by-problem matrix. Each row is one participating team, sorted by total
 submissions in descending order, so the busiest teams appear first.
@@ -144,24 +154,24 @@ submissions in descending order, so the busiest teams appear first.
   for example `[Site name] Team full name (username)`. When the team has no
   site, the bracketed prefix is omitted; when it has no full name, the username
   is used as the display name.
-- Each problem column is the count of that team's runs against the problem; the
-  percentage is that problem's share of the **team's** total runs (the row).
-- **Total:** the team's total judged runs across all problems.
-- **`AC` / `AC + PE`:** how many of the team's runs were accepted, as a share of
-  the team's total runs.
+- Each problem column is the count of that team's submissions against the problem; the
+  percentage is that problem's share of the **team's** total submissions (the row).
+- **Total:** the team's total judged submissions across all problems.
+- **`AC` / `AC + PE`:** how many of the team's submissions were accepted, as a share of
+  the team's total submissions.
 
 Reading across a row tells you how a team spread its attempts among the
-problems; the accepted column tells you how many of all its runs succeeded.
+problems; the accepted column tells you how many of all its submissions succeeded.
 
 The **Team**, **Total**, and **`AC` / `AC + PE`** headers are buttons that
-re-sort the table in the browser: by team name (A to Z), by total runs
+re-sort the table in the browser: by team name (A to Z), by total submissions
 (busiest first, the default), or by acceptance rate. The acceptance-rate
 ordering ranks teams by the Wilson score lower bound of their accepted share,
 a sample-size-aware rate, so a lucky 1/1 does not outrank a solid 40/50.
 
-### 8. Runs by time
+### 8. Submissions by time
 
-A stacked bar chart of all judged runs bucketed into time windows based
+A stacked bar chart of all judged submissions bucketed into time windows based
 on each submission's contest-relative timestamp. For contests lasting up to
 5 hours (<= 300 minutes), 10-minute windows are used. For longer contests,
 the window width is dynamically set to the smallest multiple of 10 minutes
@@ -170,13 +180,13 @@ that keeps the number of nominal buckets bounded at 30 (`ceil(duration_minutes /
 Submissions without a valid non-negative contest timestamp are excluded from the
 chart. Submissions submitted at the exact contest duration endpoint
 (`timestamp_seconds == duration_minutes * 60`) are included in the final nominal
-bucket. Each bar's total height is that window's run volume, split into an
+bucket. Each bar's total height is that window's submission volume, split into an
 accepted segment (`AC`, or `AC + PE` when the contest accepts PE) and a
 non-accepted segment, so you can see when accepted solutions arrived relative to
 overall submission activity.
 
 The nominal windows span the contest duration (`ceil(duration_minutes / window_minutes)`
-windows), extended with extra windows when a run's timestamp lands beyond the
+windows), extended with extra windows when a submission's timestamp lands beyond the
 nominal contest duration.
 
 ## Where the code lives
@@ -186,6 +196,7 @@ nominal contest duration.
 - Shared verdict list and helpers: `web/services/contest_report_service/common.py`
 - Table builders and DTOs: `web/services/contest_report_service/tables.py` and
   `models.py`
-- Template: `web/template/admin/reports.html`
-- Charts: `web/static/js/reports-charts.js` (rendered with ECharts)
+- Template: `web/template/admin/stats.html`
+- Charts: `shared/static/js/reports-charts.js` (rendered with ECharts)
+- Responsive distribution bars: `shared/static/js/reports-distribution-chart.js`
 - Team-table sorting: `web/static/js/reports-team-sort.js`

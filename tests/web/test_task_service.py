@@ -453,6 +453,9 @@ async def test_acquire_persists_acquisition_time_and_survives_finish(
     assert finished.finished_at is not None
     assert finished.acquired_at is not None
     assert finished.acquired_at <= finished.finished_at
+    # A handler's finish is never an automatic close.
+    await session.refresh(finished)
+    assert finished.auto_concluded is False
 
 
 async def test_reacquire_overwrites_the_previous_handlers_acquisition_time(

@@ -34,7 +34,9 @@ class _Request:
         return f"/{name}/{suffix}" if suffix else f"/{name}"
 
 
-def _render_dashboard(role: RoleEnum, solved_problems: list[DashboardSolvedProblem]) -> str:
+def _render_dashboard(
+    role: RoleEnum, solved_problems: list[DashboardSolvedProblem], failure_counts: object | None = None
+) -> str:
     """Render the dashboard with the minimum template context."""
     env = Environment(
         loader=FileSystemLoader([str(_ROOT / "web" / "template"), str(_ROOT / "shared" / "template")]),
@@ -87,6 +89,7 @@ def _render_dashboard(role: RoleEnum, solved_problems: list[DashboardSolvedProbl
         counters=None,
         rules=rules,
         solved_problems=solved_problems,
+        failure_counts=failure_counts,
     )
 
 

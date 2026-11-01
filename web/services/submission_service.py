@@ -53,6 +53,9 @@ class SubmissionRateLimitError(Exception):
         self.next_allowed_at = next_allowed_at
 
 
+JudgmentFilter = Literal["not_done", "pending_human"]
+
+
 @dataclass(frozen=True, slots=True)
 class SubmissionFilters:
     """Optional server-side filters for contest submission lists."""
@@ -61,6 +64,10 @@ class SubmissionFilters:
     team_id: str | None = None
     autojudge_verdict: Verdict | None = None
     final_verdict: Verdict | None = None
+    final_pending: bool = False
+    """Keep only submissions whose newest judgment has no final verdict yet, whatever the reason."""
+    judgment_state: JudgmentFilter | None = None
+    """``not_done``: newest judgment is not ``DONE``; ``pending_human``: ``DONE`` but no final verdict yet."""
 
 
 @dataclass(slots=True)
@@ -205,7 +212,7 @@ _ALLOWED_SUBMISSION_SORTS: frozenset[str] = frozenset({"time_asc", "time_desc", 
 
 
 def normalize_submission_sort(value: str | None) -> SubmissionSort:
-    """Normalize a runs list ``sort_by`` query parameter."""
+    """Normalize a submissions list ``sort_by`` query parameter."""
     if value in _ALLOWED_SUBMISSION_SORTS:
         return cast(SubmissionSort, value)
     return "time_desc"
@@ -229,7 +236,12 @@ def _apply_submission_filters(stmt: Select[tuple[Submission]], filters: Submissi
     if filters.team_id:
         stmt = stmt.where(Submission.team_id == filters.team_id)
 
-    if filters.autojudge_verdict is None and filters.final_verdict is None:
+    if (
+        filters.autojudge_verdict is None
+        and filters.final_verdict is None
+        and not filters.final_pending
+        and filters.judgment_state is None
+    ):
         return stmt
 
     latest_judgment_id = (
@@ -245,11 +257,18 @@ def _apply_submission_filters(stmt: Select[tuple[Submission]], filters: Submissi
         stmt = stmt.where(SubmissionJudgment.autojudge_verdict == filters.autojudge_verdict)
     if filters.final_verdict is not None:
         stmt = stmt.where(SubmissionJudgment.final_verdict == filters.final_verdict)
+    if filters.final_pending:
+        stmt = stmt.where(SubmissionJudgment.final_verdict.is_(None))
+    if filters.judgment_state == "not_done":
+        stmt = stmt.where(SubmissionJudgment.status != JudgmentStatus.DONE)
+    elif filters.judgment_state == "pending_human":
+        # The same rule that makes a judgment eligible for human review (`judging_service.review`).
+        stmt = stmt.where(SubmissionJudgment.status == JudgmentStatus.DONE, SubmissionJudgment.final_verdict.is_(None))
     return stmt
 
 
 async def list_submission_teams(session: AsyncSession, contest: Contest) -> list[User]:
-    """Return contest teams that have submissions for the Runs filter."""
+    """Return contest teams that have submissions for the Submissions filter."""
     stmt = (
         select(User)
         .join(Submission, Submission.team_id == User.id)

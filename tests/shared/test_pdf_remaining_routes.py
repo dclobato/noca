@@ -64,9 +64,9 @@ async def test_each_pdf_route_family_renders_browser_outages(
             session=session,
         )
         app.dependency_overrides[get_contest_context] = lambda: ctx
-        monkeypatch.setattr(route, "_report_context", AsyncMock(return_value={"report": {"total_runs": 1}}))
+        monkeypatch.setattr(route, "_report_context", AsyncMock(return_value={"report": {"total_submissions": 1}}))
         spec_builder, ensure, error = "build_contest_report_spec", "ensure_render_pdf", RenderPdfError
-        url = "/c/example/reports/pdf"
+        url = "/c/example/stats/pdf"
     elif family == "problem_print":
         monkeypatch.setattr(route, "get_enabled_problem_by_number", AsyncMock(return_value=(object(), None)))
         monkeypatch.setattr(route, "build_problem_print_spec", AsyncMock(return_value=object()))

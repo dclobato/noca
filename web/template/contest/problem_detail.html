@@ -71,10 +71,10 @@
         </div>
         {# Quick submit form: source file + language only (problem is fixed to this page) #}
         {% if current_user.role == RoleEnum.TEAM.value and contest.is_running %}
-            <script id="runs-limits-data" type="application/json">{{ submit_limits | tojson }}</script>
-            <script id="runs-lang-map" type="application/json">{{ lang_map | tojson }}</script>
-            <script id="runs-lang-icon-map" type="application/json">{{ lang_icon_map | tojson }}</script>
-            <script id="runs-problem-labels" type="application/json">{{ problem_labels | tojson }}</script>
+            <script id="submissions-limits-data" type="application/json">{{ submit_limits | tojson }}</script>
+            <script id="submissions-lang-map" type="application/json">{{ lang_map | tojson }}</script>
+            <script id="submissions-lang-icon-map" type="application/json">{{ lang_icon_map | tojson }}</script>
+            <script id="submissions-problem-labels" type="application/json">{{ problem_labels | tojson }}</script>
             <script id="quick-submit-lang-ext" type="application/json">{{ lang_ext_map | tojson }}</script>
             <div class="card shadow-sm mb-4">
                 <div class="card-header p-0">
@@ -90,9 +90,9 @@
                 </div>
                 <div id="quick-submit-collapse" class="collapse show">
                     <div class="card-body">
-                        <form id="runs-submit-form"
+                        <form id="submissions-submit-form"
                               method="post"
-                              action="{{ request.url_for('contest_runs_submit', slug=contest.login_slug) }}"
+                              action="{{ request.url_for('contest_submissions_submit', slug=contest.login_slug) }}"
                               enctype="multipart/form-data">
                             <input type="hidden" name="problem_id" value="{{ problem.id }}">
                             <div class="row g-3 mb-3">
@@ -307,14 +307,14 @@
     </div>
     {% if current_user.role == RoleEnum.TEAM.value and contest.is_running %}
         <div class="modal fade"
-             id="runs-confirm-modal"
+             id="submissions-confirm-modal"
              tabindex="-1"
-             aria-labelledby="runs-confirm-modal-label"
+             aria-labelledby="submissions-confirm-modal-label"
              aria-hidden="true">
             <div class="modal-dialog">
                 <div class="modal-content">
                     <div class="modal-header">
-                        <h5 class="modal-title" id="runs-confirm-modal-label">Confirm Submission</h5>
+                        <h5 class="modal-title" id="submissions-confirm-modal-label">Confirm Submission</h5>
                         <button type="button"
                                 class="btn-close"
                                 data-bs-dismiss="modal"
@@ -371,7 +371,7 @@
                 defer></script>
     {% endif %}
     {% if current_user.role == RoleEnum.TEAM.value and contest.is_running %}
-        <script src="{{ request.url_for('static_js', path='runs-submit-confirm.js') }}?v={{ app_version }}"
+        <script src="{{ request.url_for('static_js', path='submissions-submit-confirm.js') }}?v={{ app_version }}"
                 defer></script>
         <script src="{{ request.url_for('static_shared_js', path='language-file-accept.js') }}?v={{ app_version }}"
                 defer></script>

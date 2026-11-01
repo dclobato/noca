@@ -4,7 +4,7 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""Submission-time visibility for the team's Runs page and dashboard."""
+"""Submission-time visibility for the team's Submissions page and dashboard."""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -19,7 +19,7 @@ from web.services.first_solve_service import first_accepted_submission_ids_by_pr
 
 
 @dataclass(frozen=True, slots=True)
-class TeamRunResult:
+class TeamSubmissionResult:
     """The only judgment fields sent to a team, including HTML data attributes."""
 
     status: JudgmentStatus
@@ -45,21 +45,21 @@ def team_result_eligibility(contest: Contest) -> ColumnElement[bool]:
     return Submission.timestamp_seconds <= contest.stop_answers_after * 60
 
 
-async def team_run_views(
+async def team_submission_views(
     session: AsyncSession, contest: Contest, submissions: list[Submission]
-) -> tuple[dict[str, TeamRunResult], set[str]]:
-    """Keep eligible verdicts live and mask every field on post-silence runs."""
+) -> tuple[dict[str, TeamSubmissionResult], set[str]]:
+    """Keep eligible verdicts live and mask every field on post-silence submissions."""
     cutoff_seconds = contest.stop_answers_after * 60 if silence_cutoff(contest) is not None else None
     first = await first_accepted_submission_ids_by_problem(session, contest, submitted_before_seconds=cutoff_seconds)
-    results: dict[str, TeamRunResult] = {}
+    results: dict[str, TeamSubmissionResult] = {}
     for submission in submissions:
         if cutoff_seconds is not None and submission.timestamp_seconds > cutoff_seconds:
-            results[str(submission.id)] = TeamRunResult(JudgmentStatus.JUDGING, None)
+            results[str(submission.id)] = TeamSubmissionResult(JudgmentStatus.JUDGING, None)
             continue
         newest = max(submission.judgments, key=lambda row: (row.created_at, row.id), default=None)
         verdict = newest.final_verdict if newest is not None else None
         status = newest.status if newest is not None else JudgmentStatus.QUEUED
         if status == JudgmentStatus.DONE and verdict is None:
             status = JudgmentStatus.JUDGING
-        results[str(submission.id)] = TeamRunResult(status, verdict)
+        results[str(submission.id)] = TeamSubmissionResult(status, verdict)
     return results, set(first.values())

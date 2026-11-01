@@ -705,8 +705,15 @@ Internal structure:
 - `chief_judge.py` — chief-judge assignment, listing, and removal rules
 - `review.py` — review lock acquisition/release and human confirmations
 - `verdicts.py` — verdict override flow
-- `history.py` — audit-log to history-response assembly
-- `rejudge.py` — rejudge queuing and balloon side effects
+- `history.py` — shared audit-log interpretation for review pages and reports
+- `history_data.py` — fixed-count set queries for submissions, judgments, decisions, actors, and batches
+- `rejudge.py` — individual rejudge/`FAILED`/held-judgment recovery, submission lock, transactional request audit, and balloon side effects
+- `rejudge_batch.py` — rejudge of the pending rows of a problem limit-change batch
+- `failure_selection.py` — the single definition of a *current* judgment that needs an operator (`FAILED` without verdict, or held), shared by list, counters, dashboard warning, preview and execution
+- `failure_recovery_prepare.py` — prepares/cancels failure-recovery batches and prunes abandoned previews
+- `failure_recovery_confirm.py` — confirms a prepared batch: revalidation under lock and one-transaction recovery
+- `failure_recovery_view.py` — paginated read models for the failure list and the batch preview/result
+- `rejudge_history.py` — explicit/legacy request provenance and separate batch creator resolution
 
 Main types:
 - `VerdictOverrideRequest`
@@ -721,7 +728,9 @@ Main types:
 - `ChiefJudgeRemovalBlockedError`
 - `AlreadyConfirmedError`
 - `JudgmentNotReadyError`
-- `NoFinalVerdictError` — rejudge attempted when active judgment has no final verdict
+- `NoFinalVerdictError` — rejudge attempted when the current `DONE` judgment has no final verdict (awaits human confirmation)
+- `RejudgeNotEligibleError` — the current judgment is queued or in progress and the judge has not given up on it (held)
+- `StaleRejudgeOriginError` — the judgment the requester saw is no longer the current one
 - `ReviewAlreadyLockedError`
 - `ReviewLockUnavailableError`
 - `ReviewNotHeldByActorError`
@@ -734,9 +743,15 @@ Main entrypoints:
 - `get_chief_judge_admin_panel(session, contest) -> ChiefJudgeAdminPanel` — returns current chief judge, assignable judges, and whether removal is allowed (`can_remove` is only true for a judgeless contest with no override history)
 - `remove_chief_judge(session, contest, requesting_user) -> Contest` — owner or UberAdmin only; blocked once the current chief judge has executed any verdict override in the contest, and refused with `400` while the contest still has judges (chief-judge invariant)
 - `override_verdict(session, submission_id, new_verdict, reason, actor, contest) -> VerdictOverride` — chief judge or ADMIN; contest-scoped DONE-only override; creates the `VerdictOverride` row and relies on the submission model hook to update `SubmissionJudgment.final_verdict`
-- `get_judging_history(session, submission_id, requesting_user, contest) -> JudgingHistoryResponse` — assembles audit-derived auto/rejudge rows plus explicit override rows, excluding status-only transitions
-- `rejudge_submission(session, submission_id, actor, contest, lock_client=None) -> SubmissionJudgment` — chief judge, ADMIN or UBERADMIN; supersedes the active judgment, force-releases its Valkey review lock when available, and creates a new `QUEUED` judgment
-- `queue_limit_change_batch_rejudges(session, batch, contest, actor, lock_client, *, language_id=None) -> list[SubmissionJudgment]` — ADMIN/UBERADMIN only; re-reads the batch rows `FOR UPDATE` (so two overlapping requests serialize and the loser finds them already `QUEUED`), requeues the pending ones and marks drifted rows as `STALE`
+- `get_judging_history(session, submission_id, requesting_user, contest) -> JudgingHistoryResponse` — assembles audit-derived status/verdict-change rows, explicit rejudge requests and overrides. Includes request actor/type/current role, reason, origin, predecessor/replacement IDs, batch reference/creator, legacy unavailability and `worker_name` (read back from the autojudge's "Worker <name> dispatched judgment" message, so the review page can render it as code); lists `OPERATIONAL_HOLD` rows (kind `hold`, staff only, since the history is never served to teams); preserves other status-only transitions, including FAILED before SUPERSEDED, and suppresses the replacement hook-created duplicate
+- `lock_submission_for_rejudge(session, submission_id, contest) -> Submission | None` — locks the contest submission `FOR UPDATE` and reloads its judgments under the lock; shared by the individual and batch paths so they serialize
+- `rejudge_submission(session, submission_id, actor, contest, lock_client=None, *, reason, expected_judgment_id) -> SubmissionJudgment` — chief judge, ADMIN or UBERADMIN; locks the submission, requires `expected_judgment_id` to still be the current judgment (`get_current_judgment`, which includes `FAILED`), recovers a `FAILED` judgment without a verdict or a non-terminal one the judge held after exhausting its attempts (`is_held_judgment`), or rejudges a `DONE` one with a final verdict, supersedes it, force-releases its Valkey review lock when available, and creates a new `QUEUED` judgment with an atomic `REJUDGE_REQUESTED` event. Requires a trimmed 10–500 character reason; audit identity supports both User and UberAdmin
+- `queue_limit_change_batch_rejudges(session, batch, contest, actor, lock_client, *, language_id=None) -> list[SubmissionJudgment]` — ADMIN/UBERADMIN only; re-reads the batch rows `FOR UPDATE` (so two overlapping requests serialize and the loser finds them already `QUEUED`), then locks the submissions in id order like the individual path, requeues the pending ones and marks drifted rows as `STALE`
+- `count_interventions(session, contest, filters=None) -> InterventionCounts` / `list_intervention_ids(...)` / `intervention_entities_query(...)` (`failure_selection.py`) — current judgments needing intervention, split into `FAILED` (no verdict) and held. A submission counts by its newest non-`SUPERSEDED` judgment, never by a historical failure; held is a non-terminal judgment with `held_at`, so it is not also counted as queued or running. `condition_of(judgment)` is the Python-side twin used under lock
+- `prepare_recovery_batch(session, contest, actor, *, filters, submission_ids) -> JudgmentRecoveryBatch` — chief judge, ADMIN or UBERADMIN; persists the fixed set of `(submission, origin judgment, observed condition)` items (`rows`: only ticked submissions that still need intervention, so client ids never widen the set; `all_filtered`: every match of the filters across all pages) and prunes the contest's `PREPARED` previews older than `PREPARED_BATCH_TTL` (7 days, a product rule, no setting). The preparer is the only actor who may confirm. Nothing is superseded or published
+- `confirm_recovery_batch(session, contest, actor, batch_id, *, reason) -> RecoveryOutcome` — locks the batch `FOR UPDATE` (a completed batch returns its persisted result with no successors), requires the author and permission, then locks the submissions in id order like the limit-change batch and re-reads each origin: an origin that is no longer the current judgment (`already_recovered`/`missing`), no longer needs intervention (`no_longer_eligible`) or changed condition (`condition_changed`) is `SKIPPED` with its reason; the rest go through `queue_rejudge_for_loaded_submission` (the individual path's code) with `recovery_batch_id` and `release_review_lock=False`. Everything, including the item results and `COMPLETED`, is one transaction; an unexpected error propagates and rolls all of it back, leaving the batch `PREPARED`. No Valkey or queue call happens in the service
+- `cancel_recovery_batch(session, contest, actor, batch_id) -> bool` — deletes an unconfirmed preview (author only)
+- `release_review_locks(lock_client, contest, judgment_ids)` / `normalize_rejudge_reason(reason)` (`rejudge.py`) — shared by the individual and batch paths
 - `confirm_verdict(session, submission_id, verdict, judge, contest, lock_client) -> HumanSubmissionConfirmation` — JUDGE or ADMIN; creates a human confirmation for the active `DONE` judgment; requires the caller to hold the review lock when Valkey is available; the submission model hook derives `final_verdict` from confirmations
 - `can_confirm_verdict(actor, contest) -> bool` / `confirmation_is_decisive(actor, contest) -> bool` / `can_override_verdict(actor, contest) -> bool` / `is_chief_judge(actor, contest) -> bool` — the single source of truth the routes and templates share. The chief-authority pair (chief judge **and contest admins**, from `chief_judge_permissions.py`) cast decisive confirmations and may override; uberadmins may do neither, since `human_submission_confirmations.judge_id` and `verdict_overrides.overridden_by` are foreign keys into `users`
 - `create_balloon_task_if_needed(session, submission_id, contest) -> Task | None` — idempotent balloon creation after accepted final verdict; skipped if the scoreboard is frozen or a balloon-like task already exists for the same (team, problem) pair; creates `FIRST_BALLOON` for the earliest accepted submission on the problem and `BALLOON` otherwise
@@ -747,7 +762,7 @@ Reuse this module when:
 - implementing manual verdict confirmation for non-`autojudge_only` contests
 - rendering first-solve balloon highlights in tasks, runs, or scoreboard views
 - implementing the review lock lifecycle (acquire/release/force-release)
-- presenting or returning authoritative submission judging history
+- presenting or returning authoritative submission judging history, including request reason, actor type, origin, old/new judgment links, optional batch reference/creator, and explicit legacy unavailability
 - triggering rejudges
 - queuing bulk rejudges from running-contest problem-limit changes
 
@@ -768,8 +783,13 @@ Notes:
 - `confirm_verdict` raises `ReviewNotHeldByActorError` when the caller does not hold the review lock
 - `confirm_verdict` raises `DecisiveConfirmationExistsError` when a decisive (chief or admin) confirmation already settled the judgment
 - `remove_chief_judge` raises `ChiefJudgeRemovalBlockedError` when the current chief judge has already executed an override in the contest
-- `rejudge_submission` raises `NoFinalVerdictError` when the active judgment has no final verdict yet
+- `rejudge_submission` raises `StaleRejudgeOriginError` for an outdated origin, `NoFinalVerdictError` for a `DONE` judgment awaiting confirmation and `RejudgeNotEligibleError` for a queued or running one; a missing `expected_judgment_id` is a 400
+- `judgment_utils.get_current_judgment` returns the newest non-`SUPERSEDED` judgment, `FAILED` included, with a deterministic `(created_at, id)` tie-break; `get_active_judgment` keeps excluding `FAILED`
+- a failure-recovery batch stores its items in `judgment_recovery_batch_items` (`UNIQUE(batch_id, submission_id)`); its audit rows carry `request_origin = failure_recovery_batch` and `recovery_batch_id`, never the limit-change `source_batch_id`
+- the batch routes publish after the commit: release the review locks of the superseded origins, enqueue each successor on the **normal** queue with `is_rejudge=True` (so a mass recovery never outranks new submissions), then invalidate the result caches; each step is best effort because the autojudge reconciliation re-enqueues a `QUEUED` judgment missing from the queue
 - `queue_limit_change_batch_rejudges` is intentionally idempotent at the batch-row level: rows are processed once into `QUEUED` or `STALE`, under a row lock so concurrency cannot break that
+- batch requests record the actor who queues the batch, separately from its creator; no individual justification is required
+- explicit request metadata is committed with supersession and replacement; history suppresses its hook-created duplicate and never attributes missing requester information to the system
 - the routes that call it add the throttled password reconfirmation, the batch-wide per-problem cooldown (`shared/services/rejudge_cooldown.py`, `NOCA_WEB_REJUDGE_COOLDOWN_SECONDS`) and the warning-severity `admin_action` audit row; none of that lives in the service
 - override authority lives in the `web.models.submission` hook; this service only inserts `VerdictOverride`
 - TEAM callers are forbidden from judging-history and review access; STAFF may fetch history JSON but cannot access the HTML review page
@@ -825,7 +845,7 @@ Do not reimplement:
 ## `team_result_visibility.py`
 
 Purpose:
-- apply the team's submission-time silence boundary to Runs and dashboard data
+- apply the team's submission-time silence boundary to Submissions and dashboard data
 - provide sanitized result objects for visible badges and HTML data attributes
 
 Main entrypoints:
@@ -1067,9 +1087,9 @@ Provides:
   `SSE_TRUSTED_CIDRS`) so tests can monkeypatch the knobs
 - `enforce_live_events_slots(request)` — yield dependency holding a per-IP slot
   for `GET /c/{slug}/live/events`
-- `enforce_runs_events_slots(request, ctx)` — yield dependency holding a per-IP
+- `enforce_submissions_events_slots(request, ctx)` — yield dependency holding a per-IP
   and a per-actor slot (`ctx.actor.id`, `User` or `UberAdmin`) for
-  `GET /c/{slug}/runs/events`; depends on the same `get_contest_context` the
+  `GET /c/{slug}/submissions/events`; depends on the same `get_contest_context` the
   route declares, so FastAPI resolves it once
 
 Behavior notes:
@@ -1268,7 +1288,7 @@ Purpose:
 Runs live in `solution_test_runs` / `solution_test_case_results` rather than behind a flag on
 `submissions`. A flag would make correctness depend on every present and future consumer
 remembering `WHERE is_test = false`, and one missed filter silently corrupts standings.
-Separate tables make leakage into standings, balloons, Runs, reports, feeds, and exports
+Separate tables make leakage into standings, balloons, Submissions, reports, feeds, and exports
 **structurally impossible** rather than test-enforced.
 
 The run status reuses `JudgmentStatus` (`QUEUED/DISPATCHED/JUDGING/DONE/FAILED`) instead of a
@@ -1311,7 +1331,7 @@ Purpose:
 Main types:
 - `DuplicateSubmissionError`
 - `SubmissionRateLimitError`
-- `SubmissionFilters` — optional Problem, Team, Autojudge verdict, and Final verdict predicates for server-side Runs filtering
+- `SubmissionFilters` — optional Problem, Team, Autojudge verdict, and Final verdict predicates for server-side Submissions filtering
 
 Main entrypoints:
 - `list_submissions(session, contest, actor, sort_by="time_desc", *, filters=None) -> list[Submission]` — applies role visibility, optional `SubmissionFilters`, and Time or Problem SQL ordering, with eager-loaded team, team site, judgments, judge confirmations, judge sites, overrides, and reviewer site. TEAM requests ignore verdict/team filters, retaining only the problem filter so hidden outcomes cannot be inferred from row counts.
@@ -1340,23 +1360,28 @@ Notes:
 
 ## `users_per_site_report_service.py`
 
-Purpose:
-- generates a markdown-formatted report of contest users grouped by site
-- designed as a human-readable document for contest logistics; PDF conversion can reuse the renderer worker (see `problem_booklet/`)
+Builds an A4 PDF render job for contest logistics, grouped by site and role.
 
-Main entrypoints:
-- `build_users_per_site_report(session, contest, login_url) -> tuple[str, str]` — async orchestrator that loads all users and sites, then produces `(filename, markdown_text)`
+Main entrypoint:
 
-Reuse this module when:
-- adding new text-based export formats for user/site data
+- `build_users_per_site_report(session, contest, login_url) -> RenderJobSpec`
+  loads contest users and sites and returns a document for the renderer worker.
 
-Notes:
-- sites are ordered A-Z via `list_contest_sites` from `site_service.py`
-- users within each role section are ordered by username ascending
-- the "no site assigned" section groups all roles together in the order ADMIN, JUDGE, STAFF, TEAM, USER
-- chief judge annotation appears under the Judges subsection of each site, sourced from `contest.chief_judge_id`
-- location field falls back to "Not assigned" when `user.location` is None or empty
-- user tables are rendered through `assorted_utils.render_prettytable()` with ASCII borders, padding `1`, `vrules=1`, `hrules=1`, and default left alignment for every column
+The document starts with the login URL and reuses
+`problem_booklet.content.build_rules_markdown()` for the schedule and ranking
+rules, without the booklet's language commands. A separate summary page follows,
+with one row per site (including unassigned users), one column per role, and
+row, column, and grand totals. Empty sites display zero counts.
+Sites are ordered A-Z through
+`list_contest_sites()`. Each site, including the unassigned-user section,
+groups users by ADMIN, JUDGE, STAFF, TEAM, and USER, then by username.
+Tables include username, full name, and location; an empty location displays
+"Not assigned". The chief judge is annotated on their own row. HTML-escaped
+identity fields remain literal table content. The job includes page numbers
+and a platform footer. Each site, including the unassigned-user section, starts
+on a new page with a shaded heading. All roster tables fill the page width
+with fixed columns: username 25%, full name 50%, and location 25%. Long tables
+repeat their headers across pages and keep individual rows together.
 
 ---
 
@@ -1365,7 +1390,7 @@ Notes:
 Purpose:
 - generates a markdown-formatted contest timeline from persisted contest history
 - normalizes submissions, judgments, confirmations, overrides, clarifications, tasks (issued/acquired/concluded), and contest timing boundaries into one wrapped text table
-- identifies each submission and judging row by an eight-character submission id prefix, so repeated runs by one team on one problem stay distinguishable
+- identifies each submission and judging row by an eight-character submission id prefix, so repeated submissions by one team on one problem stay distinguishable
 
 Internal structure:
 - `common.py` — timeline DTOs plus rendering and label helpers
@@ -1398,7 +1423,8 @@ Purpose:
   in label order; an uploaded PDF statement is its own part, inserted as it is
 
 Internal structure:
-- `content.py` — the render jobs: `build_cover_spec(contest)` (contest name, start date
+- `content.py` — shares `build_rules_markdown(contest)` with the users-per-site
+  PDF report and defines the render jobs: `build_cover_spec(contest)` (contest name, start date
   and time in the contest timezone, URL, and a "Powered by" credit with the brand name and web
   version) and `build_rules_spec(contest, languages)` (schedule with the dashboard's coloured
   phase timeline drawn as SVG geometry, ranking, penalty, printing, and each allowed
@@ -1613,11 +1639,11 @@ Notes:
 ## `export_rate_limit.py`
 
 Purpose:
-- put a per-actor budget on every Web route that builds something per request and grows with the contest, and had no cap but the actor's patience before #157: the contest-admin downloads, the reports page, the team's own-submissions ZIP, and the UberAdmin security-events CSV
+- put a per-actor budget on every Web route that builds something per request and grows with the contest, and had no cap but the actor's patience before #157: the contest-admin downloads, the Stats page, the team's own-submissions ZIP, and the UberAdmin security-events CSV
 
 Main entrypoints:
 - `web_admin_export_rate_limit` — bucket `web:admin-export`, on `GET /c/{slug}/admin/problems/{id}/export`, `/export-events`, `/users-per-site-report`, `/users/export.json`, `POST /booklet`, and `GET /booklet.pdf`
-- `web_contest_report_rate_limit` — bucket `web:contest-report`, on `GET /c/{slug}/reports/`; looser, because staff refresh and re-scope it by site during a contest
+- `web_contest_report_rate_limit` — bucket `web:contest-report`, on `GET /c/{slug}/stats/`; looser, because staff refresh and re-scope it by site during a contest
 - `web_team_download_rate_limit` — bucket `web:team-download`, on `GET /c/{slug}/submissions/download-all`, the one route here a team reaches
 - `web_uberadmin_export_rate_limit` — bucket `web:uberadmin-export`, on `GET /uberadmin/security-events.csv`
 - one `*_policy()` per budget, rebuilt from `NOCA_WEB_{ADMIN_EXPORT,CONTEST_REPORT,TEAM_DOWNLOAD,UBERADMIN_EXPORT}_RATE_LIMIT_*` per request, and one module-level `*_LIMITER` fallback each
@@ -1695,7 +1721,7 @@ Purpose:
 
 Main entrypoints:
 - `release_expired_tasks(session) -> int` — no-op compatibility helper; active task expiration is handled by Valkey TTL
-- `conclude_finished_contest_tasks(session, now=None) -> int` — marks unfinished tasks as finished for past contests, assigning the contest owner as the finishing actor; uses `time_utils.normalize_now_for_reference`
+- `conclude_finished_contest_tasks(session, now=None) -> int` — marks unfinished tasks as finished for past contests, assigning the contest owner as the finishing actor and setting `tasks.auto_concluded = true` so the close is not mistaken for the owner handling the task; uses `time_utils.normalize_now_for_reference`
 - `run_task_reaper(session_factory, poll_interval_seconds, stop_event, logger) -> None` — delegates to `reaper_runner.run_reaper_loop`; each cycle runs the no-op compatibility hook plus post-contest conclusion
 
 Reuse this module when:
@@ -1728,12 +1754,12 @@ Main types:
 - `CellValue` — count + percentage cell for cross-tables
 - `SolveMetrics` — per-problem submission/solve-time metrics: `avg_submissions`/`median_submissions` (mean/median of per-team submission count, over distinct attempting teams); `median_time_solved`, `avg_time_solved`, `first_solved_minutes`, `first_solver_name`, `dirt_ratio` (all `None` until the problem has a solve) computed from each solving team's *first* accepted submission only. `dirt_ratio` is the ICPC resolver "dirt" metric -- pooled wrong-submission count from solving teams (attempts before each one's solve) divided by that count plus the solver count, *not* an average of each team's own ratio
 - `ProblemSummaryRow` — row for problem summary (runs, AC count/%, AC+PE count/%, `solve_metrics`)
-- `DistributionRow` — row for distribution tables (problem, count, %). `ContestReport.runs_distribution` counts accepted-or-not *submissions*; `ContestReport.accepted_distribution` deliberately counts distinct *solving teams* instead (the same population as `Highlights.most_solved`/`least_solved` and `SolveMetrics.dirt_ratio`), not accepted submissions -- a team that submits an accepted verdict twice to the same problem is one solve, not two
+- `DistributionRow` — row for distribution tables (problem, count, %). `ContestReport.submissions_distribution` counts accepted-or-not *submissions*; `ContestReport.accepted_distribution` deliberately counts distinct *solving teams* instead (the same population as `Highlights.most_solved`/`least_solved` and `SolveMetrics.dirt_ratio`), not accepted submissions -- a team that submits an accepted verdict twice to the same problem is one solve, not two
 - `TeamRow` — row for team x problem table (team display, totals, per-problem cells)
 - `TimeWindow` — one bar in time-distribution charts (label, all_count, accepted_count)
 - `ProblemRaceSeries` — one line in the Problem Race chart: `solved_minutes` is every solving team's first-accepted-submission minute for that problem, sorted ascending (one entry per solve, empty when unsolved); the client derives the cumulative step curve by counting entries rather than the server pre-computing one
 - `ProblemHighlight` — most/least-solved problem card data; `problems` lists every problem tied for the extreme solved-team count (usually one, all of them on a tie) rather than picking an arbitrary winner; `pct_of_teams` is out of every *active* team (at least one submission, judged or not), not the full enrolled roster -- a team that never showed up must not deflate a problem's acceptance rate
-- `LanguageHighlight` — most-used-language card data (language, submission count, % of all judged runs)
+- `LanguageHighlight` — most-used-language card data (language, submission count, % of all judged submissions)
 - `ActiveTeamsHighlight` — how many enrolled teams actually showed up: `active` (at least one submission, judged or not), `enrolled` (full contest roster), `pct` -- the one Highlights figure that measures participation rather than performance
 - `Highlights` — the five top-of-page KPI cards: `most_solved`, `least_solved` (by distinct solving-team count), `most_used_language` (`None` only if the contest has no configured languages), `global_acceptance_pct`, `active_teams`
 - `FiveNumberSummary` — Min/Q1/Median/Q3/Max plus Mean for an integer distribution, from `statistics.quantiles(..., n=4)` (stdlib's default "exclusive" method)
@@ -1742,8 +1768,8 @@ Main types:
 - `ContestReport` — all aggregated data: highlights, problem summary, distributions, cross-tables (problem×verdict, problem×language, language×verdict), team×problem, time windows, time window minutes (`time_window_minutes`), problem race, performance
 
 Main entrypoints:
-- `compute_time_window_minutes(duration_minutes) -> int` — pure bucket-width sizing for the Runs by Time chart; 10 minutes for contests up to 5h (<= 300 minutes); for longer contests, the smallest multiple of 10 minutes that keeps nominal buckets <= 30 (`ceil(duration_minutes / 300) * 10`)
-- `compute_contest_report(contest, submissions, problems, languages, enrolled_teams) -> ContestReport` — `submissions` is `list[ContestReportSubmissionRow]` and `problems` is `list[ContestReportProblemRow]`, both from `contest_report_query_service`, not ORM rows; filters submissions to DONE judgments with non-null final_verdict; sorts them chronologically (`shared.services.scoreboard_projection.submission_sort_key`) since `SolveMetrics` needs each team's attempt order; aggregates all data in a single pass; respects `contest.accept_pe` for accepted predicate. Sizing for the Runs by Time chart derives `window_minutes = compute_time_window_minutes(contest.duration_minutes)`; runs at the exact contest duration endpoint (`timestamp_seconds == contest.duration_minutes * 60`) are clamped into the final nominal bucket, while late runs past duration add extra windows without being dropped. `problem_infos` (and therefore every table's problem set) is built from `problems` directly, *not* derived from which problems appear in `submissions` -- a problem with zero judged submissions in the current scope (e.g. a site whose teams never touched it) still appears, with every count defaulting to zero, instead of silently vanishing; the distinct `team_id`s across the full (unfiltered) `submissions` list -- teams with at least one submission, judged or not -- become `Highlights.most_solved`/`least_solved`'s percentage denominator, `Highlights.active_teams.active`, and `PerformanceSummary`'s population; `enrolled_teams` (every TEAM-role user enrolled, from `contest_user_service.count_contest_teams`) is used only by `Highlights.active_teams`
+- `compute_time_window_minutes(duration_minutes) -> int` — pure bucket-width sizing for the Submissions by Time chart; 10 minutes for contests up to 5h (<= 300 minutes); for longer contests, the smallest multiple of 10 minutes that keeps nominal buckets <= 30 (`ceil(duration_minutes / 300) * 10`)
+- `compute_contest_report(contest, submissions, problems, languages, enrolled_teams) -> ContestReport` — `submissions` is `list[ContestReportSubmissionRow]` and `problems` is `list[ContestReportProblemRow]`, both from `contest_report_query_service`, not ORM rows; filters submissions to DONE judgments with non-null final_verdict; sorts them chronologically (`shared.services.scoreboard_projection.submission_sort_key`) since `SolveMetrics` needs each team's attempt order; aggregates all data in a single pass; respects `contest.accept_pe` for accepted predicate. Sizing for the Submissions by Time chart derives `window_minutes = compute_time_window_minutes(contest.duration_minutes)`; runs at the exact contest duration endpoint (`timestamp_seconds == contest.duration_minutes * 60`) are clamped into the final nominal bucket, while late runs past duration add extra windows without being dropped. `problem_infos` (and therefore every table's problem set) is built from `problems` directly, *not* derived from which problems appear in `submissions` -- a problem with zero judged submissions in the current scope (e.g. a site whose teams never touched it) still appears, with every count defaulting to zero, instead of silently vanishing; the distinct `team_id`s across the full (unfiltered) `submissions` list -- teams with at least one submission, judged or not -- become `Highlights.most_solved`/`least_solved`'s percentage denominator, `Highlights.active_teams.active`, and `PerformanceSummary`'s population; `enrolled_teams` (every TEAM-role user enrolled, from `contest_user_service.count_contest_teams`) is used only by `Highlights.active_teams`
 
 Constants:
 - `ALL_VERDICTS` — ordered list of all `Verdict` values used as cross-table columns
@@ -1765,7 +1791,7 @@ builders to produce A4 landscape pages in light theme, with a page break before
 each section, intact charts, a platform footer, and page numbers. Large tables
 continue across pages with repeated headers and intact rows.
 
-The `/reports/pdf` route releases its database transaction before calling
+The `/stats/pdf` route releases its database transaction before calling
 `shared.services.render_pdf.ensure_render_pdf`. The helper reuses cached PDFs,
 checks renderer live markers before creating a job on a cache miss,
 deduplicates pending jobs, and caps the HTTP wait at 30 seconds without removing
@@ -1780,14 +1806,15 @@ The page uses **Generate PDF** to open the result in a new tab.
 
 ## `contest_records_pdf_service.py`
 
-`build_contest_records_spec(session, contest, kind, *, brand_name)` snapshots
+`build_contest_records_spec(session, contest, kind, *, brand_name, base_url="")` snapshots
 complete administrative records as a `contest_records` renderer job. The
 supported kinds are `clarifications` and `submissions`. Both cover all sites,
 ignore operational page filters, order records chronologically with stable
 tie breakers, and produce an explicit empty report when no records exist.
 
 Clarifications include questions, answers, announcements, actor identities,
-problem references, contest-relative times in minutes:seconds, and visibility
+problem references, contest-relative times in HH:MM:SS with truncated minutes
+on the next line (including answer times), and visibility
 flags. Private, hidden, and unanswered records remain included. Text is escaped
 and printed verbatim, with multiline questions and answers flowing across A4
 portrait pages.
@@ -1798,7 +1825,16 @@ without loading source code. `get_active_judgment` selects the current attempt;
 human confirmations and the latest chief override come from that attempt only.
 The final column uses the persisted final verdict. Missing decisions read
 **Pending**; human stages in AutoJudge-only contests and unused chief decisions
-read **Not applicable**. A4 landscape tables repeat their headers on each page.
+read **N/A**. A4 landscape tables repeat their headers on each page.
+Submission times also use HH:MM:SS over truncated minutes. The submissions table shows
+only problem letters, with a final ordered legend of every contest problem.
+Language name and version are separated by ` - `, with `N/A` when the version
+is unavailable. Submission IDs show their first eight characters with an ellipsis
+and link to absolute review URLs using the configured Web base or request base.
+The complete UUID remains in each link target and title. Verdict columns are
+compact; Language and Team receive 22% and 24% of the submissions table width. Human
+authors appear in a separate decisions table before the problem legend, with
+Run ID, stage, verdict, and author. The run table keeps the verdicts only.
 
 The admin export routes authorize before querying and release their database
 transactions before calling the shared bounded PDF waiter. They reuse the
@@ -1831,13 +1867,13 @@ Invalidation:
 ## `contest_report_query_service.py`
 
 Purpose:
-- the one I/O boundary feeding `contest_report_service`'s pure aggregation; a lean, report-only submission query, deliberately separate from `submission_service.list_submissions` (built for the Runs page, which needs full ORM `Submission` rows: `source_code`, judgment confirmations, verdict overrides). At a few thousand submissions the difference is noise; a busy contest clearing five figures of submissions makes loading every source file into memory just to discard it real, avoidable I/O and RAM. This module selects only the columns the report aggregates.
+- the one I/O boundary feeding `contest_report_service`'s pure aggregation; a lean, report-only submission query, deliberately separate from `submission_service.list_submissions` (built for the Submissions page, which needs full ORM `Submission` rows: `source_code`, judgment confirmations, verdict overrides). At a few thousand submissions the difference is noise; a busy contest clearing five figures of submissions makes loading every source file into memory just to discard it real, avoidable I/O and RAM. This module selects only the columns the report aggregates.
 
 Main types:
 - `ContestReportSubmissionRow` — one submission's report-relevant columns, flattened (problem ordinal/title/color, team username/fullname/site name, language id, timestamps) with its judgment already resolved to `judgment_status`/`final_verdict`. Structurally compatible with `shared.services.scoreboard_projection.SubmissionInput` (`id`, `team_id`, `problem_id`, `timestamp_seconds`, `created_at`), so `submission_sort_key` accepts it directly without a protocol cast.
 
 Main entrypoints:
-- `list_contest_report_submissions(session, contest, *, site_id=None) -> list[ContestReportSubmissionRow]` — one SQL round trip: submissions joined to their problem and team (with the team's site), outer-joined to every non-`SUPERSEDED`, non-`FAILED` judgment; the effective one is then picked per submission in Python by latest `created_at`, mirroring `judgment_utils.get_active_judgment`'s exact exclusion set (not the animator's "prefer DONE" ordering, which is a different selection rule for a different consumer). `site_id` scopes the query to one site's teams (a team with no site is excluded); `None` returns the whole contest -- this is the reports page's per-site filter, and since `compute_contest_report` is a pure function over whatever list it is handed, every downstream figure (Highlights, Performance, Dirt Ratio, Problem Race) is automatically scoped too, with no aggregation-side awareness of sites at all
+- `list_contest_report_submissions(session, contest, *, site_id=None) -> list[ContestReportSubmissionRow]` — one SQL round trip: submissions joined to their problem and team (with the team's site), outer-joined to every non-`SUPERSEDED`, non-`FAILED` judgment; the effective one is then picked per submission in Python by latest `created_at`, mirroring `judgment_utils.get_active_judgment`'s exact exclusion set (not the animator's "prefer DONE" ordering, which is a different selection rule for a different consumer). `site_id` scopes the query to one site's teams (a team with no site is excluded); `None` returns the whole contest -- this is the Stats page's per-site filter, and since `compute_contest_report` is a pure function over whatever list it is handed, every downstream figure (Highlights, Performance, Dirt Ratio, Problem Race) is automatically scoped too, with no aggregation-side awareness of sites at all
 - `list_contest_report_problems(session, contest) -> list[ContestReportProblemRow]` — every problem in the contest (id, ordinal, title, color), regardless of submission activity; this, not "which problems appear in `list_contest_report_submissions`'s result", is `compute_contest_report`'s problem set, so a problem nobody in the current scope has touched still shows up with honest zeros instead of vanishing from the legend and every table
 
 ---
@@ -1890,8 +1926,8 @@ Main entrypoints:
 - `group_users_by_site(users) -> RoleUserGroups` — the enrolled page's site
   grouping and ordering, public so the team status map orders its cards the
   same way (two orderings would disagree on screen)
-- `count_contest_teams(session, contest) -> int` — cheap `COUNT(*)` of TEAM-role users; used by the reports page's Highlights "Active Teams" card as the enrolled-roster figure, distinct from the "active" (submitted at least once) count `contest_report_service` derives itself
-- `count_teams_by_site(session, contest) -> dict[str, int]` — TEAM-role user counts per site (one grouped query, a team with no site excluded); labels each tile in the reports page's site picker without a query per site
+- `count_contest_teams(session, contest) -> int` — cheap `COUNT(*)` of TEAM-role users; used by the Stats page's Highlights "Active Teams" card as the enrolled-roster figure, distinct from the "active" (submitted at least once) count `contest_report_service` derives itself
+- `count_teams_by_site(session, contest) -> dict[str, int]` — TEAM-role user counts per site (one grouped query, a team with no site excluded); labels each tile in the Stats page's site picker without a query per site
 - `get_user_in_contest(session, contest, user_id) -> User | None`
 - `get_user_by_username_in_contest(session, contest, username) -> User | None`
 - `create_user(session, contest, actor, *, username, fullname, role, password, email=None, site_id=None, allow_concurrent_login=True) -> tuple[User, str]`
@@ -2441,6 +2477,8 @@ Purpose:
 
 Main entrypoints:
 - `get_active_judgment(submission) -> SubmissionJudgment | None` — returns the latest non-superseded, non-failed judgment; picks by `created_at` when multiple candidates exist
+- `is_held_judgment(judgment) -> bool` — a non-terminal judgment the judge gave up on (`held_at` set)
+- `judgment_operational_state(judgment) -> "failed" | "held" | "retrying" | None` — staff-facing recovery state of the current judgment: `failed` is a `FAILED` judgment without a verdict (the review page shows its `error_message`), `held` and `retrying` are non-terminal; never shown to teams
 
 Reuse this module when:
 - determining the current effective judgment for a submission
@@ -2559,3 +2597,52 @@ expanded total, including single-case replacement. Offline editing bypasses the
 10 KiB inline gate, not the archive ceilings. Parser warnings are flashed only
 after successful mutation. Relaxed single-case imports may include
 `explanation.txt`, provided no numbered explanation competes with it.
+
+
+## Complete submission history reports
+
+`submissions_history_report.build_submissions_history_data(session, contest)`
+builds an administrative snapshot of every submission, judgment, and recorded
+dispatch. `submissions_history_spec` adds absolute review links after cache
+lookup, using the configured Web base or the request base. No source code is
+loaded. Diagnostics longer than 2000 characters receive a `[truncated]` marker;
+record lists remain complete. Elapsed contest times and queue/execution durations use
+`HH:MM:SS (XXX minutes)`, with zero-padded fields, truncated whole minutes, and
+hours that do not wrap after 24 hours. Timestamps show elapsed time first,
+then the UTC calendar time, separated by ` - `. Each submission starts on a
+new page, with labeled metadata and a review-link icon beside its ID. Problem
+labels use letters; language name and version are separated by ` - `. Judging
+events lead with their bold status and kind, followed by author, reason, and
+verdict on separate lines. Dispatches reuse aligned label/value columns for
+worker, combined state/end reason/result, last case, and timestamps, followed
+by queue wait and execution duration. Time units use English minute/minutes. Missing legacy data, initial dispatch waits,
+and missing dispatch end times have distinct, explicit labels.
+
+`judging_service/history_data.py` loads judgments, audits, overrides,
+confirmations, identities, and both batch types with set queries. Its statement
+count stays constant above 500 submissions. `compose_judging_history` and
+`rejudge_history_entries` interpret this graph for both the review page and
+report, including status-only transitions and FAILED before SUPERSEDED.
+Requesters have their current role, including current chief assignment; batch
+creators remain separate from requesters. Confirmations show reason `N/A`.
+
+`submissions_history_cache.get_submissions_history_data` caches JSON data for
+600 seconds under `noca:web:contest-report:history:v5:<contest>:<generation>`.
+It shares the statistics report generation but has a separate payload key.
+Generation/cache failures bypass local and shared cache; racing builders only
+publish under their captured generation. This differs from the renderer's
+content-addressed PDF cache.
+
+`history_cache_session.HistoryCacheSession` tracks relevant ORM flushes and
+Core statements made through Web sessions. After a successful commit it awaits
+report invalidation for the request contest, or all contests for global
+identity changes. Rollbacks discard pending invalidation. This covers current
+actor names/roles, chief assignment, batch metadata, and human decisions as
+well as submission/judgment writes. `get_db` supplies the request scope and
+Valkey runtime; application session factories use this session class.
+
+The PDF includes distinct-submission sets for historical failure, current
+hold, and current operational retry, with their union counted once. Rejudge
+origins also use distinct sets and may overlap. Dispatch counts count only
+stored rows. Attempt results are attributed only to the matching claim of a
+completed dispatch; the last case result is presented independently.

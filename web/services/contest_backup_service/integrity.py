@@ -27,7 +27,6 @@ from shared.db_schema import (
     problems,
     sites,
     submission_interactive_attempts,
-    submission_judgment_audit,
     submission_judgments,
     submission_test_results,
     submissions,
@@ -40,7 +39,9 @@ from shared.db_schema import (
 from shared.enumerations import ALL_CONTEST_ROLES, ProblemValidatorType
 from shared.services.problem_package.testcase_names import testcase_member_names
 
+from .audit_validation import validate_judgment_audit
 from .models import (
+    TASK_AUTO_CONCLUDED_VERSION,
     ContestBackupError,
 )
 from .row_validation import (
@@ -139,9 +140,10 @@ def validate_backup_integrity(
         submission_problem,
         test_case_by_id,
         user_by_id,
+        int(manifest["format_version"]),
     )
     _validate_clarifications(clarification_rows, problem_by_id, user_by_id)
-    _validate_tasks(task_rows, problem_by_id, user_by_id)
+    _validate_tasks(task_rows, problem_by_id, user_by_id, int(manifest["format_version"]))
 
 
 def _validate_problems(
@@ -256,8 +258,13 @@ def _validate_judgments(
     submission_problem: Mapping[str, str],
     test_case_by_id: Mapping[str, tuple[dict[str, Any], str]],
     user_by_id: Mapping[str, dict[str, Any]],
+    format_version: int,
 ) -> None:
-    judgment_ids: set[str] = set()
+    judgments = index_rows(
+        submission_judgments,
+        [as_mapping(entry.get("judgment"), "judgment row") for entry in entries],
+        "judgment",
+    )
     for position, entry in enumerate(entries):
         require_exact_keys(entry, _JUDGMENT_ENTRY_KEYS, f"judgment entry {position}")
         judgment = validate_row(
@@ -266,10 +273,7 @@ def _validate_judgments(
             "judgment",
         )
         judgment_id = required_id(judgment, "judgment")
-        if judgment_id in judgment_ids:
-            raise ContestBackupError(f"Duplicate judgment id: {judgment_id!r}.")
         submission_id = require_reference(judgment.get("submission_id"), submission_by_id, "judgment submission")
-        judgment_ids.add(judgment_id)
 
         for row in row_objects(entry["test_results"], "test_results"):
             child = validate_child(submission_test_results, row, judgment_id, "test result")
@@ -287,10 +291,7 @@ def _validate_judgments(
         for row in row_objects(entry["interactive_attempts"], "interactive_attempts"):
             validate_child(submission_interactive_attempts, row, judgment_id, "interactive attempt")
         for row in row_objects(entry["audit"], "audit"):
-            child = validate_child(submission_judgment_audit, row, judgment_id, "judgment audit")
-            if child.get("submission_id") != submission_id:
-                raise ContestBackupError("Judgment audit has a mismatched submission id.")
-            validate_optional_user_reference(child.get("actor_user_id"), user_by_id, "judgment audit actor")
+            validate_judgment_audit(row, judgment_id, submission_id, judgments, user_by_id, format_version)
 
 
 def _validate_clarifications(
@@ -310,9 +311,13 @@ def _validate_tasks(
     rows: list[dict[str, Any]],
     problem_by_id: Mapping[str, dict[str, Any]],
     user_by_id: Mapping[str, dict[str, Any]],
+    format_version: int,
 ) -> None:
+    # Archives from before ``auto_concluded`` existed omit it; restore then
+    # leaves it to the column's ``false`` default.
+    optional = {"auto_concluded"} if format_version < TASK_AUTO_CONCLUDED_VERSION else set()
     for row in rows:
-        task = validate_row(tasks, row, "task")
+        task = validate_row(tasks, row, "task", optional_columns=optional)
         require_reference(task.get("team_id"), user_by_id, "task team")
         validate_optional_user_reference(task.get("staff_id"), user_by_id, "task staff")
         problem_id = task.get("problem_id")

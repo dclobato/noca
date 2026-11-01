@@ -18,8 +18,9 @@ from autojudge.arena_submission_job import process_arena_submission_job
 from autojudge.interactive_runner import InteractiveAttemptResult
 from autojudge.interactive_transcript import InteractiveTranscript, TranscriptLine
 from autojudge.interactive_verdict import InteractiveVerdict
+from autojudge.operational import JudgeOperationalError, OperationalFailureReason
 from autojudge.types import ArenaQueuedTestCase, ProblemLimits, QueuedArenaSubmission, RepetitionCaseResult
-from shared.enumerations import Verdict
+from shared.enumerations import CustomValidatorCrashReason, Verdict
 from shared.language_registry import default_language_registry
 from shared.queue_schema import ArenaVerdictEvent
 from shared.services.valkey_service import ARENA_RESULTS_CHANNEL
@@ -185,3 +186,85 @@ async def test_contestant_watchdog_tle_does_not_contain_validator(monkeypatch: p
     events = _published_events(valkey)
     assert len(events) == 1
     assert events[0].verdict == Verdict.TLE.value
+
+
+def _interactive_job_mocks(monkeypatch: pytest.MonkeyPatch, run: AsyncMock) -> None:
+    prepared = SimpleNamespace(
+        language=_REGISTRY[_LANGUAGE_ID],
+        source_code="validator source",
+        compile_result=SimpleNamespace(success=True, exit_code=0, artifact_data=b"validator", compile_log=""),
+    )
+    monkeypatch.setattr(job_module, "prepare_custom_validator", AsyncMock(return_value=prepared))
+    monkeypatch.setattr(
+        job_module,
+        "compile_submission",
+        AsyncMock(return_value=SimpleNamespace(success=True, compile_log="", artifact_data=b"artifact")),
+    )
+    monkeypatch.setattr(job_module, "run_custom_validator_submission", run)
+
+
+async def _process(db: AsyncMock, valkey: AsyncMock) -> None:
+    await process_arena_submission_job(
+        submission=_submission(),
+        db=db,
+        valkey=valkey,
+        pool_manager=AsyncMock(),
+        language_registry=_REGISTRY,
+        docker_client=SimpleNamespace(),
+        executor=SimpleNamespace(),
+        worker_id="worker-1",
+        attempt_token="worker-1:attempt",
+    )
+
+
+@pytest.mark.asyncio
+async def test_validator_failure_contains_the_problem_and_publishes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A validator-attributable failure disables the problem and holds the trigger.
+
+    The containment itself holds the triggering judgment, so the job writes no
+    FAILED and publishes no verdict: nothing was judged.
+    """
+    failed = InteractiveAttemptResult(
+        classification=InteractiveVerdict(None, True),
+        contestant_exit_code=0,
+        contestant_signal=None,
+        validator_exit_code=None,
+        validator_signal=11,
+        transcript=None,
+        contestant_stderr_excerpt=b"",
+        validator_stderr_excerpt=b"",
+        contestant_output_bytes=0,
+        crash_reason=CustomValidatorCrashReason.SIGNAL,
+    )
+    _interactive_job_mocks(monkeypatch, AsyncMock(return_value=(failed, None)))
+    remove_jobs = AsyncMock()
+    monkeypatch.setattr(job_module, "_remove_contained_jobs", remove_jobs)
+    db = AsyncMock()
+    db.contain_arena_validator_crash.return_value = ["queued-1"]
+    valkey = AsyncMock()
+
+    await _process(db, valkey)
+
+    db.contain_arena_validator_crash.assert_awaited_once()
+    assert db.contain_arena_validator_crash.await_args.kwargs["validator_source"] == "validator source"
+    remove_jobs.assert_awaited_once_with(valkey, ["queued-1"])
+    db.set_arena_judgment_failed.assert_not_awaited()
+    db.set_arena_judgment_done.assert_not_awaited()
+    assert _published_events(valkey) == []
+
+
+@pytest.mark.asyncio
+async def test_local_interactive_failure_reaches_dispatch_without_containment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A worker-local failure propagates as operational, so one bad worker disables nothing."""
+    failure = JudgeOperationalError(OperationalFailureReason.POOL_EXHAUSTED, "no containers")
+    _interactive_job_mocks(monkeypatch, AsyncMock(side_effect=failure))
+    db = AsyncMock()
+
+    with pytest.raises(JudgeOperationalError) as raised:
+        await _process(db, AsyncMock())
+
+    assert raised.value is failure
+    db.contain_arena_validator_crash.assert_not_awaited()
+    db.set_arena_judgment_failed.assert_not_awaited()

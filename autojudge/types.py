@@ -266,6 +266,7 @@ class QueuedSubmission:
     autojudge_only: bool
     accept_pe: bool
     stop_updating_scoreboard: int
+    is_rejudge: bool = False
 
 
 @dataclass(frozen=True)

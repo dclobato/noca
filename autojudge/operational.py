@@ -16,12 +16,17 @@ class OperationalFailureReason(StrEnum):
 
     DATABASE = "database"
     DOCKER = "docker"
+    ASSET_UNAVAILABLE = "asset_unavailable"
     COMPILE_TIMEOUT = "compile_timeout"
+    INTERACTION = "interaction"
     MISSING_IMAGE = "missing_image"
     MISSING_LANGUAGE = "missing_language"
     POOL_EXHAUSTED = "pool_exhausted"
     POOL_SHUTDOWN = "pool_shutdown"
     UNEXPECTED = "unexpected"
+    VALIDATOR_ABNORMAL_EXIT = "validator_abnormal_exit"
+    VALIDATOR_COMPILE = "validator_compile"
+    VALIDATOR_KILLED = "validator_killed"
 
 
 class JudgeOperationalError(RuntimeError):

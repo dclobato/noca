@@ -94,7 +94,7 @@ def _build_app(session: AsyncSession, ctx: ContestContext) -> FastAPI:
     @app.get("/c/{slug}/clarifications", name="contest_clarifications")
     @app.get("/c/{slug}/score", name="contest_score")
     @app.get("/c/{slug}/tasks", name="contest_tasks")
-    @app.get("/c/{slug}/runs", name="contest_runs")
+    @app.get("/c/{slug}/submissions", name="contest_submissions")
     async def _contest_stub(slug: str) -> dict[str, str]:
         return {"slug": slug}
 
@@ -102,7 +102,7 @@ def _build_app(session: AsyncSession, ctx: ContestContext) -> FastAPI:
     async def _problem_stub(slug: str, problem_label: str) -> dict[str, str]:
         return {"slug": slug}
 
-    @app.post("/c/{slug}/runs/{submission_id}/override", name="contest_runs_override")
+    @app.post("/c/{slug}/submissions/{submission_id}/override", name="submission_override_post")
     async def _override_stub(slug: str, submission_id: str) -> dict[str, str]:
         return {"slug": slug}
 

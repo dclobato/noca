@@ -12,71 +12,71 @@
 lang_header, cv, mins, mins_int, pctval, numval, plain_heading, section_heading,
 caption_collapse with context %}
 <div class="d-flex flex-column align-items-center noca-reports-sections">
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {# Page header                                                          #}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  <div class="noca-dashboard-live-band d-flex flex-wrap align-items-center justify-content-between gap-3 w-100">
-    <div>
-      <p class="noca-gateway-eyebrow mb-1">
-        {{ contest.contest_name }}
-        {% if selected_site_name and not print_report %}· {{ selected_site_name }}{% endif %}
-      </p>
-      <h1 class="h2 mb-0 fw-semibold d-inline-flex align-items-center gap-2">
-        {{ render_icon(icon="bar_chart", filled=True, classes=["noca-reports-header-icon"]) }}
-        Reports
-      </h1>
-      {% if print_report %}
-        <p class="text-muted mt-2 mb-0">
-          Site: <strong>{{ report_site_label }}</strong>
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {# Page header                                                          #}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    <div class="noca-dashboard-live-band d-flex flex-wrap align-items-center justify-content-between gap-3 w-100">
+        <div>
+            <p class="noca-gateway-eyebrow mb-1">
+                {{ contest.contest_name }}
+                {% if selected_site_name and not print_report %}· {{ selected_site_name }}{% endif %}
+            </p>
+            <h1 class="h2 mb-0 fw-semibold d-inline-flex align-items-center gap-2">
+                {{ render_icon(icon="bar_chart", filled=True, classes=["noca-reports-header-icon"]) }}
+                Stats
+            </h1>
+            {% if print_report %}
+                <p class="text-muted mt-2 mb-0">
+                    Site: <strong>{{ report_site_label }}</strong>
+                </p>
+            {% endif %}
+        </div>
+        <p class="text-muted mb-0 text-end">
+            <span class="noca-reports-header-stat">{{ r.total_submissions }}</span> judged submissions
+            ·
+            <span class="noca-reports-header-stat">{{ r.total_accepted }}</span> {{ accept_label }}
         </p>
-      {% endif %}
     </div>
-    <p class="text-muted mb-0 text-end">
-      <span class="noca-reports-header-stat">{{ r.total_runs }}</span> judged runs
-      ·
-      <span class="noca-reports-header-stat">{{ r.total_accepted }}</span> {{ accept_label }}
-    </p>
-  </div>
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {# Highlights: at-a-glance KPI cards                                    #}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {% include "_partials/contest_report/highlights.html" %}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {# Performance: contest-wide distribution across active teams           #}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {% include "_partials/contest_report/performance.html" %}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {# Report 1: Problem Summary + Runs Distribution + Pie Chart            #}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {% include "_partials/contest_report/runs_distribution.html" %}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {# Report 2: Solved-By Distribution + Pie Chart                         #}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {% include "_partials/contest_report/solves_distribution.html" %}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {# Report 3: Problem Race (cumulative solves over contest time)         #}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {% include "_partials/contest_report/problem_race.html" %}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {# Report 4: Runs by Time Window (stacked AC / non-AC)                  #}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {% include "_partials/contest_report/runs_time.html" %}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {# Report 5: Runs by Problem x Verdict                                  #}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {% include "_partials/contest_report/problem_verdict.html" %}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {# Report 6: Runs by Problem x Language                                 #}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {% include "_partials/contest_report/problem_language.html" %}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {# Report 7: Runs by Language x Verdict                                 #}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {% include "_partials/contest_report/language_verdict.html" %}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {# Report 8: Runs by Team x Problem                                     #}
-  {# ════════════════════════════════════════════════════════════════════ #}
-  {% include "_partials/contest_report/team_problem.html" %}
-  {# ── Chart data ── #}
-  <script id="report-chart-data" type="application/json">{{ chart_data | tojson }}</script>
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {# Highlights: at-a-glance KPI cards                                    #}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {% include "_partials/contest_report/highlights.html" %}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {# Performance: contest-wide distribution across active teams           #}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {% include "_partials/contest_report/performance.html" %}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {# Report 1: Problem Summary + Submissions Distribution + Pie Chart       #}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {% include "_partials/contest_report/submissions_distribution.html" %}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {# Report 2: Solved-By Distribution + Pie Chart                           #}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {% include "_partials/contest_report/solves_distribution.html" %}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {# Report 3: Problem Race (cumulative solves over contest time)           #}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {% include "_partials/contest_report/problem_race.html" %}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {# Report 4: Submissions by Time Window (stacked AC / non-AC)             #}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {% include "_partials/contest_report/submissions_time.html" %}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {# Report 5: Submissions by Problem x Verdict                             #}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {% include "_partials/contest_report/problem_verdict.html" %}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {# Report 6: Submissions by Problem x Language                            #}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {% include "_partials/contest_report/problem_language.html" %}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {# Report 7: Submissions by Language x Verdict                            #}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {% include "_partials/contest_report/language_verdict.html" %}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {# Report 8: Submissions by Team x Problem                                #}
+    {# ════════════════════════════════════════════════════════════════════ #}
+    {% include "_partials/contest_report/team_problem.html" %}
+    {# ── Chart data ── #}
+    <script id="report-chart-data" type="application/json">{{ chart_data | tojson }}</script>
 </div>

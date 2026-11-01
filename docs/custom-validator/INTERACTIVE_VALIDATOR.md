@@ -640,20 +640,45 @@ lets the judgment carry on to the next case as normal. A watchdog attributed to
 the contestant is `TLE`, so it doesn't retry and never activates validator
 crash containment.
 
-If the second attempt at a case also fails to produce a clean exit, the validator is presumed
-broken:
+If the second attempt at a case also fails, the judge decides whose fault each
+attempt was. Some failures belong to the worker, not to your validator, and are
+treated as **operational failures**. One such failure in either attempt makes
+the whole case operational, so containment needs two failures that are both
+your validator's:
 
-- **Contest:** the judgment is marked `FAILED` with an explanatory message for staff.
-- **Arena:** *crash containment* fires. The active revision is marked `RUNTIME_FAILED`, the
-  problem is **disabled**, other queued judgments for that problem are failed and dequeued,
-  and the problem's owner receives a notification. Fix the validator and upload a new revision
-  to bring the problem back.
+- the container pair can't be acquired or started (pool, image, Docker, or
+  isolate errors);
+- the bridge's streams fail, or the validator's isolate metadata is missing
+  (`COMMUNICATION`);
+- the validator is killed by `SIGKILL` outside the watchdog. Your validator runs
+  without a memory limit of its own, so that signal comes from outside it: the
+  container's memory limit, the host's OOM killer, or Docker.
+
+An operational failure never disables a problem. In Arena it follows the
+bounded retry and operator hold of any worker failure; a Contest judgment follows the
+same retry and hold, without a verdict. Every other failure — a watchdog attributed to the
+validator, an ambiguous watchdog, or any other signal, such as `SIGSEGV` or
+`SIGABRT` — is the validator's, and it's presumed broken:
+
+- **Contest:** there is no containment. The judgment follows the bounded retry and
+  operator hold (`validator_abnormal_exit`) and gets no verdict; staff recover it
+  once the validator is fixed.
+- **Arena:** *crash containment* fires. The active revision is marked
+  `RUNTIME_FAILED`, the problem is **disabled**, and the problem's owner and
+  every active Arena admin receive a notification. No judgment gets a verdict:
+  the triggering judgment and the problem's other queued judgments are put on
+  hold (`validator_failure`). Fix the validator, upload a new revision, re-enable
+  the problem, and then resume the held judgments through the operator hold
+  recovery.
 
 Things that never count as a validator crash: a clean but undocumented exit
 code, a contestant crash, a contestant that hits `MLE` / `OLE`, and a watchdog
-attributed to a contestant that didn't reply. A validator that **fails to
-compile** at submission time is an internal failure too (`FAILED`, not `CE` — a
-`CE` would wrongly blame the contestant).
+attributed to a contestant that didn't reply. An active validator that **fails to
+compile** at submission time is an internal failure too, never `CE` — a `CE`
+would wrongly blame the contestant. It never disables the problem either: the
+revision already compiled when it was validated, so failing now points at the
+worker. Arena retries it and eventually holds the judgment; a Contest marks it
+`FAILED`, because staff must fix the validator and a retry cannot cure it.
 
 ## 8. Diagnostics
 

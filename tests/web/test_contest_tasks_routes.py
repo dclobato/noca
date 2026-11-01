@@ -134,7 +134,7 @@ def _build_app(session: AsyncSession, ctx: ContestContext, valkey_client: aivalk
     @app.get("/c/{slug}/problems", name="contest_problems")
     @app.get("/c/{slug}/clarifications", name="contest_clarifications")
     @app.get("/c/{slug}/score", name="contest_score")
-    @app.get("/c/{slug}/runs", name="contest_runs")
+    @app.get("/c/{slug}/submissions", name="contest_submissions")
     async def _contest_stub(slug: str) -> dict[str, str]:
         return {"slug": slug}
 
@@ -257,6 +257,39 @@ async def test_admin_may_acquire_and_finish_a_task_through_the_routes(
     assert refreshed.acquired_at is not None
     row_html = page.text[page.text.index(f'id="{task.id}"') :]
     assert re.search(r"\d+m \d+s", row_html)
+    # The finished-task modal names who closed it, by login and full name, and when.
+    row_html = row_html[: row_html.index("</tr>")]
+    assert f'data-finished-by-username="{admin_user.username}"' in row_html
+    assert f'data-finished-by-fullname="{admin_user.fullname}"' in row_html
+    assert re.search(r'data-finished-at="\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC"', row_html)
+    assert 'data-auto-concluded="false"' in row_html
+
+
+@pytest.mark.asyncio
+async def test_a_reaper_closed_task_is_flagged_in_its_modal_data(
+    session: AsyncSession,
+    running_contest: Contest,
+    team_user: User,
+    admin_user: User,
+    valkey_client: aivalkey.Valkey,
+) -> None:
+    """A task the reaper closed carries the flag that tells it from a handler's finish."""
+    task = await create_sos_task(session, running_contest, team_user)
+    task.staff_id = admin_user.id
+    task.finished_at = task.created_at
+    task.finished_timestamp_seconds = task.created_timestamp_seconds
+    task.auto_concluded = True
+    await session.commit()
+
+    ctx = ContestContext(contest=running_contest, session=session, actor=admin_user)
+    app = _build_app(session, ctx, valkey_client)
+    async with _client(app) as client:
+        page = await client.get(f"/c/{running_contest.login_slug}/tasks/")
+
+    row_html = page.text[page.text.index(f'id="{task.id}"') :]
+    row_html = row_html[: row_html.index("</tr>")]
+    assert 'data-auto-concluded="true"' in row_html
+    assert f'data-finished-by-username="{admin_user.username}"' in row_html
 
 
 @pytest.mark.asyncio

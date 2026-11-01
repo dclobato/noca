@@ -5,10 +5,12 @@
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
 import json
+import signal
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
 
+import docker.errors
 import pytest
 
 from autojudge import custom_validator_submission as service
@@ -17,6 +19,8 @@ from autojudge.custom_validator_submission import CustomValidatorUnavailableErro
 from autojudge.interactive_runner import InteractiveAttemptResult
 from autojudge.interactive_transcript import InteractiveTranscript
 from autojudge.interactive_verdict import InteractiveVerdict
+from autojudge.operational import JudgeConfigurationError, JudgeOperationalError, OperationalFailureReason
+from autojudge.pool import PoolExhaustedError, PoolShutdownError
 from autojudge.sandbox import build_validator_isolate_command
 from autojudge.types import (
     ActiveCustomValidator,
@@ -277,21 +281,200 @@ async def test_clean_or_judge_limit_outcomes_are_not_retried(monkeypatch, verdic
 
 
 @pytest.mark.asyncio
-async def test_startup_failure_is_persisted_and_retried_once(monkeypatch) -> None:
+async def test_startup_failure_is_persisted_retried_once_then_raised_as_operational(monkeypatch) -> None:
+    """A bridge that never ran is the worker's failure, never the validator's."""
     monkeypatch.setattr(service, "run_docker_interaction", AsyncMock(side_effect=RuntimeError("start failed")))
     monkeypatch.setattr(service, "prepare_interactive_containers", AsyncMock())
     pool = AsyncMock()
     pool.acquire.side_effect = ["c1", "v1", "c2", "v2"]
     db = AsyncMock()
 
-    result, _ = await _run(pool=pool, db=db, domain="arena")
+    with pytest.raises(JudgeOperationalError) as raised:
+        await _run(pool=pool, db=db, domain="arena", dispatch_id="dispatch")
 
-    assert result is not None
-    assert result.classification == InteractiveVerdict(None, True)
-    assert result.crash_reason == CustomValidatorCrashReason.STARTUP
-    # The bridge never ran, so there is no conversation to record.
-    assert result.transcript is None
+    assert raised.value.reason is OperationalFailureReason.INTERACTION
+    # Both attempts are still recorded, as STARTUP crashes with no conversation.
     assert db.insert_interactive_attempt.await_count == 2
+    recorded = db.insert_interactive_attempt.await_args.kwargs["result"]
+    assert recorded.crash_reason == CustomValidatorCrashReason.STARTUP
+    assert recorded.transcript is None
+    # Not a validator failure, so the dispatch is not marked as one.
+    db.note_interactive_validator_failure.assert_not_awaited()
+    assert pool.release.await_count == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (PoolExhaustedError("no containers"), OperationalFailureReason.POOL_EXHAUSTED),
+        (PoolShutdownError("stopping"), OperationalFailureReason.POOL_SHUTDOWN),
+        (docker.errors.ImageNotFound("gone"), OperationalFailureReason.MISSING_IMAGE),
+        (TimeoutError(), OperationalFailureReason.INTERACTION),
+    ],
+)
+async def test_container_pair_failures_are_typed_operational_failures(
+    monkeypatch, error: Exception, reason: OperationalFailureReason
+) -> None:
+    run = AsyncMock()
+    monkeypatch.setattr(service, "run_docker_interaction", run)
+    monkeypatch.setattr(service, "prepare_interactive_containers", AsyncMock())
+    pool = AsyncMock()
+    pool.acquire.side_effect = error
+
+    with pytest.raises(JudgeOperationalError) as raised:
+        await _run(pool=pool, db=AsyncMock(), domain="arena")
+
+    assert raised.value.reason is reason
+    run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_transient_startup_failure_recovers_on_the_retry(monkeypatch) -> None:
+    run = AsyncMock(side_effect=[RuntimeError("start failed"), _result(Verdict.AC)])
+    monkeypatch.setattr(service, "run_docker_interaction", run)
+    monkeypatch.setattr(service, "prepare_interactive_containers", AsyncMock())
+    pool = AsyncMock()
+    pool.acquire.side_effect = ["c1", "v1", "c2", "v2"]
+
+    result, _ = await _run(pool=pool, db=AsyncMock(), domain="arena")
+
+    assert result is not None and result.classification.verdict == Verdict.AC
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("crash", "validator_signal", "reason"),
+    [
+        (CustomValidatorCrashReason.COMMUNICATION, None, OperationalFailureReason.INTERACTION),
+        (CustomValidatorCrashReason.SIGNAL, int(signal.SIGKILL), OperationalFailureReason.VALIDATOR_KILLED),
+    ],
+)
+async def test_local_validator_outcomes_are_operational(
+    monkeypatch,
+    crash: CustomValidatorCrashReason,
+    validator_signal: int | None,
+    reason: OperationalFailureReason,
+) -> None:
+    failed = replace(_result(None, retryable=True, crash=crash), validator_signal=validator_signal)
+    monkeypatch.setattr(service, "run_docker_interaction", AsyncMock(return_value=failed))
+    monkeypatch.setattr(service, "prepare_interactive_containers", AsyncMock())
+    pool = AsyncMock()
+    pool.acquire.side_effect = ["c1", "v1", "c2", "v2"]
+
+    with pytest.raises(JudgeOperationalError) as raised:
+        await _run(pool=pool, db=AsyncMock(), domain="arena")
+
+    assert raised.value.reason is reason
+
+
+def _segfault() -> InteractiveAttemptResult:
+    return replace(
+        _result(None, retryable=True, crash=CustomValidatorCrashReason.SIGNAL), validator_signal=int(signal.SIGSEGV)
+    )
+
+
+def _killed() -> InteractiveAttemptResult:
+    return replace(
+        _result(None, retryable=True, crash=CustomValidatorCrashReason.SIGNAL), validator_signal=int(signal.SIGKILL)
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("attempts", "reason"),
+    [
+        ([RuntimeError("Docker unavailable"), "segfault"], OperationalFailureReason.INTERACTION),
+        (["killed", "segfault"], OperationalFailureReason.VALIDATOR_KILLED),
+        (["segfault", RuntimeError("Docker unavailable")], OperationalFailureReason.INTERACTION),
+        (["segfault", "killed"], OperationalFailureReason.VALIDATOR_KILLED),
+    ],
+)
+async def test_one_local_failure_keeps_a_mixed_case_operational(
+    monkeypatch, attempts: list[object], reason: OperationalFailureReason
+) -> None:
+    """Containment needs two validator failures; a local one never counts as either."""
+    outcomes = {"segfault": _segfault(), "killed": _killed()}
+    run = AsyncMock(side_effect=[outcomes[item] if isinstance(item, str) else item for item in attempts])
+    monkeypatch.setattr(service, "run_docker_interaction", run)
+    monkeypatch.setattr(service, "prepare_interactive_containers", AsyncMock())
+    pool = AsyncMock()
+    pool.acquire.side_effect = ["c1", "v1", "c2", "v2"]
+    db = AsyncMock()
+
+    with pytest.raises(JudgeOperationalError) as raised:
+        await _run(pool=pool, db=db, domain="arena", dispatch_id="dispatch")
+
+    assert raised.value.reason is reason
+    assert run.await_count == 2
+    db.note_interactive_validator_failure.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_local_failure_in_an_earlier_passing_case_is_forgotten(monkeypatch) -> None:
+    """Only the case that ends the judgment decides it; a recovered case does not."""
+    run = AsyncMock(side_effect=[RuntimeError("start failed"), _result(Verdict.AC), _segfault(), _segfault()])
+    monkeypatch.setattr(service, "run_docker_interaction", run)
+    monkeypatch.setattr(service, "prepare_interactive_containers", AsyncMock())
+    pool = AsyncMock()
+    pool.acquire.side_effect = ["c1", "v1", "c2", "v2", "c3", "v3"]
+    db = AsyncMock()
+
+    result, _ = await _run(
+        pool=pool, db=db, domain="arena", dispatch_id="dispatch", test_cases=[(1, b"one\n"), (2, b"two\n")]
+    )
+
+    assert result is not None and result.classification.verdict is None
+    db.note_interactive_validator_failure.assert_awaited_once_with("dispatch")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("crash", "validator_signal"),
+    [
+        (CustomValidatorCrashReason.SIGNAL, int(signal.SIGSEGV)),
+        (CustomValidatorCrashReason.SIGNAL, int(signal.SIGABRT)),
+        (CustomValidatorCrashReason.WATCHDOG, int(signal.SIGKILL)),
+        (CustomValidatorCrashReason.WATCHDOG, None),
+    ],
+)
+async def test_validator_attributable_failures_stay_verdictless_results(
+    monkeypatch, crash: CustomValidatorCrashReason, validator_signal: int | None
+) -> None:
+    """A crashing or stalled validator is evidence about the problem, so it is returned."""
+    failed = replace(_result(None, retryable=True, crash=crash), validator_signal=validator_signal)
+    monkeypatch.setattr(service, "run_docker_interaction", AsyncMock(return_value=failed))
+    monkeypatch.setattr(service, "prepare_interactive_containers", AsyncMock())
+    pool = AsyncMock()
+    pool.acquire.side_effect = ["c1", "v1", "c2", "v2"]
+    db = AsyncMock()
+
+    result, _ = await _run(pool=pool, db=db, domain="arena", dispatch_id="dispatch")
+
+    assert result is not None and result.classification.verdict is None
+    db.note_interactive_validator_failure.assert_awaited_once_with("dispatch")
+
+
+@pytest.mark.asyncio
+async def test_prepare_reports_a_validator_language_missing_from_this_worker() -> None:
+    db = AsyncMock()
+    db.get_custom_validator_dispatch_state.return_value = CustomValidatorDispatchState(
+        ProblemValidatorType.INTERACTIVE,
+        ActiveCustomValidator("not-on-this-worker", "print('validator')"),
+    )
+
+    with pytest.raises(JudgeConfigurationError) as raised:
+        await service.prepare_custom_validator(
+            domain="arena",
+            judgment_id="judgment",
+            problem_id="problem",
+            db=db,
+            language_registry=default_language_registry(),
+            docker_client=Mock(),
+            executor=Mock(),
+        )
+
+    assert raised.value.reason is OperationalFailureReason.MISSING_LANGUAGE
 
 
 @pytest.mark.asyncio

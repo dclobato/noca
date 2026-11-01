@@ -24,6 +24,8 @@ from shared.db_schema import (
     human_submission_confirmations,
     judge_case_attempts,
     judge_dispatches,
+    judgment_recovery_batch_items,
+    judgment_recovery_batches,
     login_history,
     problem_categories_map,
     problem_custom_validators,
@@ -190,6 +192,12 @@ async def _delete_contest_graph(session: AsyncSession, targets: ContestRemovalTa
     problem_ids = targets.problem_ids
     user_ids = targets.user_ids
 
+    recovery_batches = select(judgment_recovery_batches.c.id).where(
+        judgment_recovery_batches.c.contest_id == targets.contest_id
+    )
+    await session.execute(
+        delete(judgment_recovery_batch_items).where(judgment_recovery_batch_items.c.batch_id.in_(recovery_batches))
+    )
     await session.execute(
         delete(problem_limit_change_batch_submissions).where(
             problem_limit_change_batch_submissions.c.batch_id.in_(batch_ids)
@@ -234,6 +242,9 @@ async def _delete_contest_graph(session: AsyncSession, targets: ContestRemovalTa
     await session.execute(delete(clarifications).where(clarifications.c.id.in_(targets.clarification_ids)))
     await session.execute(delete(tasks).where(tasks.c.id.in_(targets.task_ids)))
     await session.execute(delete(problem_limit_change_batches).where(problem_limit_change_batches.c.id.in_(batch_ids)))
+    await session.execute(
+        delete(judgment_recovery_batches).where(judgment_recovery_batches.c.contest_id == targets.contest_id)
+    )
 
     for table in (
         problem_categories_map,

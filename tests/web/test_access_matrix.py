@@ -265,7 +265,7 @@ async def test_every_capability_without_a_predicate_is_known() -> None:
         # qualifier lives in a query filter, not in a boolean predicate.
         "task_see_all",
         "task_print_source",
-        "verdict_submit_run",
+        "verdict_submit_code",
         "verdict_see_review",
         "admin_reports",
     }
@@ -352,12 +352,12 @@ def _area_gates() -> dict[str, Callable[[Actor, Contest], Any]]:
     """Map each access area to the callable the routes really guard it with."""
     score = importlib.import_module("web.routes.contest_score")
     problems = importlib.import_module("web.routes.contest_problems")
-    runs = importlib.import_module("web.routes.contest_runs_helpers")
+    submissions = importlib.import_module("web.routes.contest_submissions_helpers")
     tasks = importlib.import_module("web.routes.contest_tasks_helpers")
     clarifications = importlib.import_module("web.routes.contest_clarifications_helpers")
 
     allowed_clarification_roles = clarifications._ALLOWED
-    allowed_runs_roles = runs._ALLOWED
+    allowed_submissions_roles = submissions._ALLOWED
 
     def clarification_gate(actor: Actor, contest: Contest) -> bool:
         # Clarification viewing has no contest-state gate at all: the list is
@@ -365,8 +365,8 @@ def _area_gates() -> dict[str, Callable[[Actor, Contest], Any]]:
         # access matrix records as `always`.
         return actor.role not in allowed_clarification_roles
 
-    def runs_gate(actor: Actor, contest: Contest) -> bool:
-        return actor.role not in allowed_runs_roles or runs._access_blocked(actor, contest)
+    def submissions_gate(actor: Actor, contest: Contest) -> bool:
+        return actor.role not in allowed_submissions_roles or submissions._access_blocked(actor, contest)
 
     def tasks_gate(actor: Actor, contest: Contest) -> bool:
         # The tasks page applies two guards in sequence, and the gate is only
@@ -402,7 +402,7 @@ def _area_gates() -> dict[str, Callable[[Actor, Contest], Any]]:
         "scoreboard": score._access_blocked,
         "problems": problems._check_access,
         "clarifications": clarification_gate,
-        "runs": runs_gate,
+        "submissions": submissions_gate,
         "tasks": tasks_gate,
         "solution_tests": solution_tests_gate,
         "reports": reports_gate,

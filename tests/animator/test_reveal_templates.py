@@ -445,6 +445,11 @@ def test_ceremony_css_covers_the_projector_contracts() -> None:
     assert "max-width: min(80vw, calc(100vw - 2rem))" in dialog_rule
     photo_rule = shared_css[shared_css.index(".team-media-photo {") :]
     assert "max-width: 100%" in photo_rule[: photo_rule.index("}")]
+    # On a short viewport the photo is capped by height too (its width follows
+    # the aspect ratio), so the dialog never needs a vertical scrollbar.
+    assert "max-height: calc(100dvh" in photo_rule[: photo_rule.index("}")]
+    body_rule = shared_css[shared_css.index(".team-media-modal-body {") :]
+    assert "overflow-y" not in body_rule[: body_rule.index("}")]
     placeholder_rule = shared_css[shared_css.index(".team-media-photo--placeholder") :]
     assert "width: 80vw" in placeholder_rule[: placeholder_rule.index("}")]
     site_rule = shared_css[shared_css.index(".animator-team-secondary {") :]

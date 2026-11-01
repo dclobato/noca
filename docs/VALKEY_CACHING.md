@@ -37,6 +37,7 @@ routine sets; "none" means the entry lives until something deletes it.
 | Scoreboard snapshot, released final | `scoreboard:v2:<contest_id>:final:released:<policy>:<generation>` | 5 s | `web/services/scoreboard/service.py` |
 | Scoreboard display decoration | `noca:scoreboard:display:<contest_id>` | 5 s | `web/services/scoreboard_display_cache.py` |
 | Contest report aggregate | `noca:web:contest-report:v1:<contest_id>:<generation>:<site-or-all>` | 600 s | `web/services/contest_report_cache.py` |
+| Complete submission history | `noca:web:contest-report:history:v5:<contest_id>:<generation>` | 600 s | `web/services/submissions_history_cache.py` |
 | Reverse-geocoded cell | `noca:geocode:cache:<lat>:<lon>` | `NOCA_ARENA_GEOCODE_CACHE_TTL_SECONDS` (86400 s) | `arena/services/geocode_service.py` |
 | AI batch turnaround statistics | `ai:batch:turnaround:stats` | none | `aiassistant/turnaround_stats.py` |
 | Rating cycle metadata | `arena:rating:next_update`, `arena:rating:interval_text`, `arena:rating:affiliation_factor` | `NOCA_RATING_INTERVAL` + 600 s | `rating/worker.py` |
@@ -67,7 +68,7 @@ and final keys. No per-verdict wildcard scan is needed.
 Valkey loss falls back to the database and the same visibility predicate.
 Contest purge removes legacy keys and discovers all versioned scoreboard keys.
 
-Team Runs and dashboard visibility have a separate submission-time boundary:
+Team Submissions and dashboard visibility have a separate submission-time boundary:
 results remain live through `stop_answers_after`; later submissions stay pending
 until an ended contest's final scoreboard is released. These views read current
 judgments with that eligibility rule and need no historical snapshot cache.
@@ -299,3 +300,19 @@ this catalogue.
 5. Add a row to the [cache inventory](#cache-inventory-at-a-glance) and a
    section here, and document any new configuration variable in
    [CONFIG.md](CONFIG.md) and the matching environment template.
+
+
+## Complete submission history data
+
+`web/services/submissions_history_cache.py` caches the complete administrative
+history under `noca:web:contest-report:history:v5:<contest>:<generation>` for
+600 seconds. This is a dedicated data key sharing the existing per-contest
+report generation; the renderer separately caches PDFs by content hash.
+Request-specific absolute review URLs are added after data lookup.
+
+Web metadata/identity/decision commits and worker dispatch/case/result/retry/
+hold commits rotate the generation. Operational updates also evict the
+statistics report logically. Builders racing a rotation publish under the old
+key only. Cache or generation failures bypass both caching layers and read the
+database. Rollback causes no generation rotation. Global Web identity changes
+invalidate all contest generations; contest-scoped requests affect one.

@@ -215,9 +215,15 @@ validator in that problem domain:
   available, and do not remove other queued judgments. A checker crash never
   disables a Contest problem, regardless of the contest phase.
 - **Arena:** mark the active checker revision `RUNTIME_FAILED`, disable the
-  problem, fail and dequeue its other queued judgments, and notify the problem
-  owner. A validated replacement revision is required before the problem can be
-  enabled and dispatched again.
+  problem, hold the current judgment and dequeue and hold its other queued
+  judgments (`validator_failure`), and notify the problem owner and every active
+  Arena admin. A validated replacement revision is required before the problem
+  can be enabled and dispatched again; the held judgments then resume through
+  the operator hold recovery.
+
+As with an interactive validator, a crash caused by the worker rather than the
+checker — container, Docker, or isolate errors, or a `SIGKILL` from outside
+isolate — is an operational failure and never triggers containment.
 
 ### Input-staging failures
 

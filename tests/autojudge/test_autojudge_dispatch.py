@@ -322,10 +322,14 @@ async def test_dispatch_job_increments_completed_lookup_error_metric() -> None:
     assert after - before == 1.0
 
 
-async def test_dispatch_job_increments_completed_failed_metric_on_submission_exception(
+async def test_dispatch_job_records_a_submission_exception_as_operational_retry(
     monkeypatch,
 ) -> None:
-    """Unhandled submission exceptions should increment jobs_completed_total{outcome='failed'}."""
+    """An unhandled Web submission exception is operational: recorded for retry, never FAILED.
+
+    A retry keeps the job inflight (the reaper re-queues it after the delay), so no
+    completion metric is emitted and nothing is cleaned up.
+    """
     from autojudge import dispatch as dispatch_module
     from autojudge import worker as worker_module
     from shared.queue_schema import JobKind
@@ -339,13 +343,14 @@ async def test_dispatch_job_increments_completed_failed_metric_on_submission_exc
     fake_db = AsyncMock()
     fake_db.get_submission_for_judging = AsyncMock(return_value=_FakeSubmission())
     fake_db.set_judgment_failed = AsyncMock(return_value=None)
+    fake_db.record_operational_failure = AsyncMock(return_value="retry")
     monkeypatch.setattr(
         dispatch_module,
         "process_submission_job",
         AsyncMock(side_effect=RuntimeError("boom")),
     )
 
-    before = _jobs_completed_value(JobKind.SUBMISSION, "failed")
+    failed_before = _jobs_completed_value(JobKind.SUBMISSION, "failed")
 
     await worker_module._dispatch_job(
         job_id=job_id,
@@ -359,8 +364,80 @@ async def test_dispatch_job_increments_completed_failed_metric_on_submission_exc
         wid="worker-a",
     )
 
-    after = _jobs_completed_value(JobKind.SUBMISSION, "failed")
-    assert after - before == 1.0
+    fake_db.record_operational_failure.assert_awaited_once()
+    assert fake_db.record_operational_failure.await_args.kwargs["reason"] == "unexpected"
+    fake_db.set_judgment_failed.assert_not_awaited()
+    assert _jobs_completed_value(JobKind.SUBMISSION, "failed") == failed_before
+
+
+async def test_a_transient_failure_before_the_claim_never_fails_the_judgment(monkeypatch) -> None:
+    """The submission could not be loaded, so nothing was claimed: keep the job for the reaper.
+
+    No terminal FAILED, no recorded attempt, and the queue state stays so the
+    judgment recovers once the database answers again.
+    """
+    from autojudge import worker as worker_module
+    from shared.queue_schema import JobKind
+
+    job_id = _uid()
+    fake_valkey = _FakeValkey()
+    fake_valkey.data["judge:queue:inflight"] = [job_id]
+    fake_valkey.data[f"judge:job:{job_id}"] = {"job_kind": JobKind.SUBMISSION}
+    fake_db = AsyncMock()
+    fake_db.get_submission_for_judging = AsyncMock(side_effect=[OSError("database unreachable"), object()])
+
+    await worker_module._dispatch_job(
+        job_id=job_id,
+        job_kind=JobKind.SUBMISSION,
+        db=fake_db,
+        valkey=fake_valkey,
+        pool_manager=AsyncMock(),
+        language_registry={},
+        docker_client=AsyncMock(),
+        executor=AsyncMock(),
+        wid="worker-a",
+    )
+
+    fake_db.set_judgment_failed.assert_not_awaited()
+    fake_db.record_operational_failure.assert_not_awaited()
+    assert job_id in fake_valkey.data["judge:queue:inflight"]
+    assert f"judge:job:{job_id}" in fake_valkey.data
+
+
+async def test_dispatch_job_cleans_up_a_held_submission_and_counts_it(monkeypatch) -> None:
+    """Exhausting the budget holds the judgment, frees the queue state and labels the metric ``held``."""
+    from autojudge import dispatch as dispatch_module
+    from autojudge import worker as worker_module
+    from shared.queue_schema import JobKind
+
+    fake_valkey = _FakeValkey()
+
+    class _FakeSubmission:
+        contest_start_time = datetime.now(UTC)
+
+    fake_db = AsyncMock()
+    fake_db.get_submission_for_judging = AsyncMock(return_value=_FakeSubmission())
+    fake_db.record_operational_failure = AsyncMock(return_value="held")
+    monkeypatch.setattr(
+        dispatch_module,
+        "process_submission_job",
+        AsyncMock(side_effect=RuntimeError("boom")),
+    )
+    before = _jobs_completed_value(JobKind.SUBMISSION, "held")
+
+    await worker_module._dispatch_job(
+        job_id=_uid(),
+        job_kind=JobKind.SUBMISSION,
+        db=fake_db,
+        valkey=fake_valkey,
+        pool_manager=AsyncMock(),
+        language_registry={},
+        docker_client=AsyncMock(),
+        executor=AsyncMock(),
+        wid="worker-a",
+    )
+
+    assert _jobs_completed_value(JobKind.SUBMISSION, "held") - before == 1.0
 
 
 async def test_dispatch_job_abandons_job_when_ownership_is_lost(monkeypatch) -> None:

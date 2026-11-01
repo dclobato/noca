@@ -98,6 +98,7 @@ class _ResultsMixin(_DatabaseBase):
         if case_attempt is not None:
             await self._conn.execute(standard_case_attempt_insert(case_attempt))
         await self._conn.commit()
+        await self._invalidate_history(judgment_id=judgment_id)
 
     async def insert_profiling_case_result(
         self,

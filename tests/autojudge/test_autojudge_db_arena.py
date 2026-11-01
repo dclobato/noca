@@ -24,7 +24,7 @@ from _autojudge_db_seeds import (
     _make_arena_user,
     _make_language,
 )
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from arena.models.arena_notifications import ArenaNotification
@@ -40,6 +40,7 @@ from arena.models.arena_submissions import (
     ArenaUserSolvedProblem,
 )
 from autojudge.db import open_db
+from autojudge.db._custom_validator import VALIDATOR_FAILURE_HOLD_REASON
 from autojudge.operational import OperationalFailureReason
 from autojudge.types import JobNotDispatchable
 from shared.enumerations import (
@@ -540,6 +541,9 @@ async def test_set_arena_judgment_dispatched_is_fenced_on_a_terminal_judgment(
 async def test_arena_validator_crash_containment_is_idempotent(engine, session: AsyncSession) -> None:
     language = _make_language(session, lang_id=f"contain-{uuid.uuid4().hex[:6]}")
     owner = _make_arena_user(session, role=ArenaRole.ARENA_JUDGE)
+    admin = _make_arena_user(session, role=ArenaRole.ARENA_ADMIN)
+    admin.ativo = True
+    inactive_admin = _make_arena_user(session, role=ArenaRole.ARENA_ADMIN)
     await session.flush()
     problem = ArenaProblem(
         arena_number=991,
@@ -588,37 +592,150 @@ async def test_arena_validator_crash_containment_is_idempotent(engine, session: 
             validator_source="print('repaired validator')",
         )
 
+    # Evidence about another revision disables nothing; only the trigger is held.
     assert stale_ids == []
     async with async_sessionmaker(engine, expire_on_commit=False)() as verify:
         still_enabled = await verify.get(ArenaProblem, problem.id)
         still_valid = await verify.get(ArenaProblemCustomValidator, problem.id)
+        trigger = await verify.get(ArenaSubmissionJudgment, judgment_ids[0])
     assert still_enabled is not None and still_enabled.enabled is True
     assert still_valid is not None and still_valid.active_state == CustomValidatorActiveState.VALID
+    assert trigger is not None and trigger.hold_reason == VALIDATOR_FAILURE_HOLD_REASON
 
     async with open_db(engine) as db:
-        failed_ids = await db.contain_arena_validator_crash(problem.id, judgment_ids[0])
+        held_ids = await db.contain_arena_validator_crash(problem.id, judgment_ids[0])
         second_ids = await db.contain_arena_validator_crash(problem.id, judgment_ids[0])
 
-    assert set(failed_ids) == set(judgment_ids[1:])
+    assert set(held_ids) == set(judgment_ids[1:])
     assert second_ids == []
     async with async_sessionmaker(engine, expire_on_commit=False)() as verify:
         reloaded_problem = await verify.get(ArenaProblem, problem.id)
         validator = await verify.get(ArenaProblemCustomValidator, problem.id)
-        queued_judgments = list(
-            await verify.scalars(
-                select(ArenaSubmissionJudgment).where(ArenaSubmissionJudgment.id.in_(judgment_ids[1:]))
-            )
+        judgments = list(
+            await verify.scalars(select(ArenaSubmissionJudgment).where(ArenaSubmissionJudgment.id.in_(judgment_ids)))
         )
         notifications = list(
             await verify.scalars(
                 select(ArenaNotification).where(
-                    ArenaNotification.user_id == owner.id,
+                    ArenaNotification.user_id.in_([owner.id, admin.id, inactive_admin.id]),
                     ArenaNotification.notification_kind == ArenaNotificationKind.CUSTOM_VALIDATOR_DISABLED.value,
                 )
             )
         )
     assert reloaded_problem is not None and reloaded_problem.enabled is False
     assert validator is not None and validator.active_state == CustomValidatorActiveState.RUNTIME_FAILED
-    assert all(judgment.status == JudgmentStatus.FAILED.value for judgment in queued_judgments)
-    assert len(notifications) == 1
-    assert_notification_contract(notifications[0], problem_id=problem.id)
+    # No verdict for anyone: every affected judgment is held for operator recovery.
+    statuses = {judgment.id: judgment.status for judgment in judgments}
+    assert statuses[judgment_ids[0]] == JudgmentStatus.JUDGING.value
+    assert all(statuses[judgment_id] == JudgmentStatus.QUEUED.value for judgment_id in judgment_ids[1:])
+    assert all(judgment.held_at is not None for judgment in judgments)
+    assert {judgment.hold_reason for judgment in judgments} == {VALIDATOR_FAILURE_HOLD_REASON}
+    assert all(judgment.attempt_token is None for judgment in judgments)
+    recipients = sorted(notification.user_id for notification in notifications)
+    assert recipients == sorted([owner.id, admin.id])
+    for notification in notifications:
+        assert_notification_contract(notification, problem_id=problem.id)
+    admin_notification = next(notification for notification in notifications if notification.user_id == admin.id)
+    assert "#991" in admin_notification.message
+    assert "3 judgment(s) are on hold" in admin_notification.message
+
+
+async def test_containment_never_holds_a_judgment_that_left_the_queue_meanwhile(engine, session: AsyncSession) -> None:
+    """A queued judgment another worker finishes before the hold is written stays unheld.
+
+    The race is reproduced deterministically: a hook finishes one queued
+    judgment right before containment writes its holds. Holding by IDs selected
+    earlier would stamp ``held_at`` on that terminal row, which hold recovery
+    lists but can never resume.
+    """
+    language = _make_language(session, lang_id=f"race-{uuid.uuid4().hex[:6]}")
+    owner = _make_arena_user(session, role=ArenaRole.ARENA_JUDGE)
+    await session.flush()
+    problem = ArenaProblem(
+        arena_number=992,
+        title="Race problem",
+        owner_id=owner.id,
+        problem_statement="Interactive.",
+        enabled=True,
+        validator_type=ProblemValidatorType.STANDARD,
+    )
+    other_problem = ArenaProblem(
+        arena_number=993,
+        title="Unrelated problem",
+        owner_id=owner.id,
+        problem_statement="Interactive.",
+        enabled=True,
+        validator_type=ProblemValidatorType.STANDARD,
+    )
+    session.add_all([problem, other_problem])
+    await session.flush()
+    session.add(
+        ArenaProblemCustomValidator(
+            problem_id=problem.id,
+            active_language_id=language.id,
+            active_source="print('validator')",
+            active_state=CustomValidatorActiveState.VALID,
+            active_validated_at=datetime.now(UTC),
+        )
+    )
+    seeds = [
+        (problem, JudgmentStatus.JUDGING),  # trigger
+        (problem, JudgmentStatus.QUEUED),  # finished by the race
+        (problem, JudgmentStatus.QUEUED),  # still queued
+        (problem, JudgmentStatus.DONE),
+        (problem, JudgmentStatus.SUPERSEDED),
+        (other_problem, JudgmentStatus.QUEUED),
+    ]
+    judgment_ids: list[str] = []
+    for index, (owning_problem, status) in enumerate(seeds):
+        submission = ArenaSubmission(
+            user_id=owner.id,
+            problem_id=owning_problem.id,
+            language_id=language.id,
+            source_code=f"print({index})",
+            source_hash=str(index) * 64,
+            source_size_bytes=8,
+        )
+        session.add(submission)
+        await session.flush()
+        judgment = ArenaSubmissionJudgment(submission_id=submission.id, status=status.value)
+        session.add(judgment)
+        await session.flush()
+        judgment_ids.append(judgment.id)
+    await session.commit()
+    trigger_id, raced_id, queued_id = judgment_ids[:3]
+
+    raced = False
+
+    def finish_one_queued_judgment(_conn, cursor, statement, _parameters, _context, _executemany) -> None:
+        nonlocal raced
+        writes_holds = (
+            statement.lstrip().startswith("UPDATE arena_submission_judgments SET") and "held_at=" in statement
+        )
+        if raced or not writes_holds:
+            return
+        raced = True
+        cursor.execute(
+            "UPDATE arena_submission_judgments SET status = ? WHERE id = ?",
+            (JudgmentStatus.DONE.value, raced_id),
+        )
+
+    event.listen(engine.sync_engine, "before_cursor_execute", finish_one_queued_judgment)
+    try:
+        async with open_db(engine) as db:
+            held_ids = await db.contain_arena_validator_crash(problem.id, trigger_id)
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", finish_one_queued_judgment)
+
+    assert raced
+    assert held_ids == [queued_id]
+    async with async_sessionmaker(engine, expire_on_commit=False)() as verify:
+        judgments = {
+            judgment.id: judgment
+            for judgment in await verify.scalars(
+                select(ArenaSubmissionJudgment).where(ArenaSubmissionJudgment.id.in_(judgment_ids))
+            )
+        }
+    held = {judgment_id for judgment_id, judgment in judgments.items() if judgment.held_at is not None}
+    assert held == {trigger_id, queued_id}
+    assert judgments[raced_id].status == JudgmentStatus.DONE.value

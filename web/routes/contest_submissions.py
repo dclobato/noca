@@ -42,7 +42,12 @@ from web.services.judging_service import (
     confirmation_is_decisive,
     get_judging_history,
 )
-from web.services.judgment_utils import get_active_judgment
+from web.services.judgment_utils import (
+    get_active_judgment,
+    get_current_judgment,
+    is_held_judgment,
+    judgment_operational_state,
+)
 from web.services.submission_service import write_team_submissions_zip
 
 router = APIRouter(prefix="/c/{slug}/submissions", tags=["contest_submissions"])
@@ -206,7 +211,18 @@ async def review_submission(
         and active_judgment.status == JudgmentStatus.DONE
         and active_judgment.final_verdict is not None
     )
-    can_rejudge = is_privileged and active_judgment is not None and active_judgment.final_verdict is not None
+    # A FAILED judgment has no verdict but is recoverable, and so is one the judge gave up on (held);
+    # DONE needs a verdict (otherwise it awaits human confirmation).
+    current_judgment = get_current_judgment(submission)
+    can_rejudge = (
+        is_privileged
+        and current_judgment is not None
+        and (
+            (current_judgment.status == JudgmentStatus.DONE and current_judgment.final_verdict is not None)
+            or (current_judgment.status == JudgmentStatus.FAILED and current_judgment.final_verdict is None)
+            or is_held_judgment(current_judgment)
+        )
+    )
 
     panel = _build_confirmation_panel(active_judgment, ctx.actor, has_confirmed, actor_is_chief_judge)
     judging_history = await get_judging_history(ctx.session, submission_id, ctx.actor, ctx.contest)
@@ -247,7 +263,6 @@ async def review_submission(
             | {
                 "current_user": ctx.actor,
                 "contest": ctx.contest,
-                "contest_nav_section": "contest_runs",
                 "submission": submission,
                 "active_judgment": active_judgment,
                 "review_lock": review_lock,
@@ -266,6 +281,8 @@ async def review_submission(
                 "can_acquire_review": can_acquire_review,
                 "can_override": can_override,
                 "can_rejudge": can_rejudge,
+                "current_judgment": current_judgment,
+                "operational_state": judgment_operational_state(current_judgment),
                 "can_see_test_results": can_see_test_results,
                 "verdicts": list(Verdict),
                 "problem_label": problem_label,

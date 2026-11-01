@@ -22,7 +22,7 @@
         {% elif problem_rows %}
             <div id="problems-list"
                  class="row g-4"
-                 {% if live_refresh %} hx-get="{{ request.url_for('contest_problems', slug=contest.login_slug) }}" hx-trigger="verdict-update" hx-target="#problems-list" hx-swap="outerHTML" hx-select="#problems-list" data-sse-url="{{ request.url_for('contest_runs_events', slug=contest.login_slug) }}" {% endif %}>
+                 {% if live_refresh %} hx-get="{{ request.url_for('contest_problems', slug=contest.login_slug) }}" hx-trigger="verdict-update" hx-target="#problems-list" hx-swap="outerHTML" hx-select="#problems-list" data-sse-url="{{ request.url_for('contest_submissions_events', slug=contest.login_slug) }}" {% endif %}>
                 {% for row in problem_rows %}
                     {{ problem_card(request.url_for('contest_problem_detail', slug=contest.login_slug, problem_label=row.label) ,
                     request.url_for('contest_problem_export', slug=contest.login_slug, problem_label=row.label),

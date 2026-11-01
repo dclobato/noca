@@ -86,11 +86,12 @@ class PdfPrinter:
             await self._playwright.stop()
             self._playwright = None
 
-    async def print_page(self, html: str) -> bytes:
+    async def print_page(self, html: str, *, enforce_page_limit: bool = True) -> bytes:
         """Load ``html`` in an isolated context and print it to A4.
 
         Args:
             html: The complete print page.
+            enforce_page_limit: Disable only for the complete administrative history report.
 
         Returns:
             The PDF bytes.
@@ -144,6 +145,6 @@ class PdfPrinter:
             await context.close()
 
         pages = len(PdfReader(io.BytesIO(pdf)).pages)
-        if pages > self._max_pages:
+        if enforce_page_limit and pages > self._max_pages:
             raise RenderError(f"Rendered {pages} pages; the limit is {self._max_pages}")
         return pdf

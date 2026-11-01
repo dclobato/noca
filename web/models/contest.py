@@ -220,6 +220,7 @@ class Task(Base):
     acquired_timestamp_seconds: Mapped[int | None]
     finished_at: Mapped[datetime | None]
     finished_timestamp_seconds: Mapped[int | None]
+    auto_concluded: Mapped[bool]
     source_code: Mapped[str]
     source_hash: Mapped[str]
     source_size_bytes: Mapped[int]

@@ -164,11 +164,12 @@ async def _persist_job_failure(
     exc: Exception,
     attempt_token: str,
 ) -> tuple[bool, str]:
-    """Persist a terminal FAILED verdict for a job whose processing raised.
+    """Persist a terminal FAILED verdict for a profiling or solution-test job whose processing raised.
 
-    Selects the right ``db.set_*_failed`` accessor by job kind, handling the
-    web→arena ``LookupError`` fallback. On persistence failure it logs the shared
-    diagnostic JSON shape and reports that cleanup must not proceed.
+    Selects the right ``db.set_*_failed`` accessor by job kind. Judgments (Web and
+    Arena) are never failed here: they have a durable attempt budget and are
+    recorded by ``_record_operational_failure`` instead. On persistence failure it
+    logs the shared diagnostic JSON shape and reports that cleanup must not proceed.
 
     Args:
         db: Open worker database accessor.
@@ -195,25 +196,13 @@ async def _persist_job_failure(
                 f"Internal judge error: {exc}\n\n{traceback.format_exc()}",
                 attempt_token=attempt_token,
             )
-        elif job_kind == JobKind.ARENA_SUBMISSION:
+        elif job_kind in (JobKind.ARENA_SUBMISSION, JobKind.SUBMISSION):
+            # A judgment is never failed for an exception that is not the judge's verdict. An Arena
+            # judgment, or a Web one that failed after its claim, is recorded for retry or hold by
+            # ``_record_operational_failure``. One that failed before the claim (the submission could
+            # not even be loaded) has nothing to record and spent no attempt: its queue state is
+            # kept, so the reaper requeues it once the cause clears.
             return False, metric_job_kind
-        else:
-            try:
-                submission = await db.get_submission_for_judging(job_id)
-                await db.set_judgment_failed(
-                    job_id,
-                    f"Internal judge error: {exc}\n\n{traceback.format_exc()}",
-                    contest_start_time=submission.contest_start_time,
-                    attempt_token=attempt_token,
-                )
-            except JobIdentityNotFound:
-                await db.get_arena_submission_for_judging(job_id)
-                await db.set_arena_judgment_failed(
-                    job_id,
-                    f"Internal judge error: {exc}\n\n{traceback.format_exc()}",
-                    attempt_token,
-                )
-                metric_job_kind = JobKind.ARENA_SUBMISSION
     except Exception as persist_exc:
         logger.error(
             json.dumps(
@@ -225,23 +214,31 @@ async def _persist_job_failure(
     return True, metric_job_kind
 
 
-async def _record_arena_operational_failure(
+async def _record_operational_failure(
     *,
     db: DatabaseAccess,
     job_id: str,
+    recovery_kind: str,
     attempt_token: str,
     failure: JudgeOperationalError,
 ) -> bool:
-    """Record Arena recovery state and report whether queue state may be cleaned.
+    """Record durable recovery state and report whether queue state may be cleaned.
 
-    A failed recovery write is deliberately treated as retryable. The current
-    Valkey claim remains inflight so the reaper can recover it after PostgreSQL
-    returns; a database write is never a prerequisite for retaining the job.
+    Serves the two judgment kinds with a durable attempt budget: Arena and Web
+    submissions. A failed recovery write is deliberately treated as retryable.
+    The current Valkey claim remains inflight so the reaper can recover it after
+    PostgreSQL returns; a database write is never a prerequisite for retaining
+    the job. A judgment this attempt no longer owns is left to its new owner.
     """
     reason = failure.reason.value
-    OPERATIONAL_FAILURES_TOTAL.labels(job_kind=JobKind.ARENA_SUBMISSION, reason=reason).inc()
+    OPERATIONAL_FAILURES_TOTAL.labels(job_kind=recovery_kind, reason=reason).inc()
+    record = (
+        db.record_arena_operational_failure
+        if recovery_kind == JobKind.ARENA_SUBMISSION
+        else db.record_operational_failure
+    )
     try:
-        outcome = await db.record_arena_operational_failure(
+        outcome = await record(
             job_id,
             attempt_token=attempt_token,
             reason=reason,
@@ -252,8 +249,8 @@ async def _record_arena_operational_failure(
         raise
     except Exception:
         logger.exception(
-            "Could not persist Arena operational recovery state; preserving queue ownership",
-            extra={"job_id": job_id, "reason": reason},
+            "Could not persist operational recovery state; preserving queue ownership",
+            extra={"job_id": job_id, "job_kind": recovery_kind, "reason": reason},
         )
         return False
 
@@ -307,7 +304,7 @@ async def dispatch_job(
     history_outcome: DispatchOutcome | None = None
     cleanup_job_state = False
     metric_job_kind = job_kind
-    resolved_as_arena = job_kind == JobKind.ARENA_SUBMISSION
+    recovery_kind: str | None = JobKind.ARENA_SUBMISSION if job_kind == JobKind.ARENA_SUBMISSION else None
 
     try:
         if job_kind == JobKind.CUSTOM_VALIDATOR_VALIDATION:
@@ -406,7 +403,7 @@ async def dispatch_job(
         except JobNotDispatchable:
             raise
         except LookupError as submission_exc:
-            resolved_as_arena = True
+            recovery_kind = JobKind.ARENA_SUBMISSION
             try:
                 arena_submission = await db.get_arena_submission_for_judging(job_id)
             except LookupError as exc:
@@ -429,6 +426,7 @@ async def dispatch_job(
                 queue_entry=queue_entry,
             )
         else:
+            recovery_kind = JobKind.SUBMISSION
             await process_submission_job(
                 submission=submission,
                 db=db,
@@ -466,13 +464,14 @@ async def dispatch_job(
         if operational_cooldown is not None:
             operational_cooldown.note_failure()
         logger.exception(
-            "Arena judge operational failure",
+            "Judge operational failure",
             extra={"job_id": job_id, "job_kind": metric_job_kind, "worker_id": wid, "reason": exc.reason.value},
         )
-        if resolved_as_arena:
-            cleanup_job_state = await _record_arena_operational_failure(
+        if recovery_kind is not None:
+            cleanup_job_state = await _record_operational_failure(
                 db=db,
                 job_id=job_id,
+                recovery_kind=recovery_kind,
                 attempt_token=lock_token,
                 failure=exc,
             )
@@ -484,17 +483,18 @@ async def dispatch_job(
                 JOBS_COMPLETED_TOTAL.labels(job_kind=metric_job_kind, outcome="failed").inc()
     except Exception as exc:
         history_outcome = "error"
-        if resolved_as_arena:
+        if recovery_kind is not None:
             if operational_cooldown is not None:
                 operational_cooldown.note_failure()
             failure = JudgeOperationalError(OperationalFailureReason.UNEXPECTED, str(exc))
             logger.exception(
-                "Unexpected Arena judge operational failure",
+                "Unexpected judge operational failure",
                 extra={"job_id": job_id, "job_kind": metric_job_kind, "worker_id": wid},
             )
-            cleanup_job_state = await _record_arena_operational_failure(
+            cleanup_job_state = await _record_operational_failure(
                 db=db,
                 job_id=job_id,
+                recovery_kind=recovery_kind,
                 attempt_token=lock_token,
                 failure=failure,
             )

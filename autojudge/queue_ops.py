@@ -145,9 +145,21 @@ if job_kind == "profiling" and tonumber(score) > profiling_cutoff then
     return {"not_stale", job_kind, "0"}
 end
 local requeue_count = tonumber(redis.call("HGET", KEYS[3], "requeue_count") or "0") or 0
+local tombstoned_kinds = {
+    custom_validator_validation = true,
+    solution_test = true,
+    arena_submission = true,
+    submission = true,
+}
 if requeue_count >= max_requeues then
-    if job_kind == "custom_validator_validation" or job_kind == "solution_test" or job_kind == "arena_submission" then
+    if tombstoned_kinds[job_kind] then
         redis.call("HSET", KEYS[3], "requeue_count", requeue_count, "reaper_dropped", "true")
+        -- The dropped claim's token lets the reconciler hold the judgment only
+        -- while that attempt (or nobody) still owns it.
+        local dropped_token = redis.call("GET", KEYS[4])
+        if dropped_token then
+            redis.call("HSET", KEYS[3], "reaper_dropped_token", dropped_token)
+        end
     else
         redis.call("DEL", KEYS[3])
     end

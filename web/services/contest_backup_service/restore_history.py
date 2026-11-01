@@ -86,7 +86,17 @@ async def restore_judgments(
             insert(judgments_t),
             [build_insert_values(judgments_t, judgment, overrides={"id": new_id, "submission_id": submission_id})],
         )
-        await _restore_judgment_children(session, entry, new_id, submission_id, state)
+    # The related judgment can occur later in the archive. Build the full map
+    # before inserting any audit children that reference it.
+    for entry in judgments:
+        judgment = entry["judgment"]
+        await _restore_judgment_children(
+            session,
+            entry,
+            state.judgment_map[judgment["id"]],
+            state.submission_map[judgment["submission_id"]],
+            state,
+        )
 
 
 async def _restore_judgment_children(
@@ -108,6 +118,16 @@ async def _restore_judgment_children(
             overrides: dict[str, Any] = {"id": str(uuid.uuid4()), "judgment_id": judgment_id}
             if "submission_id" in table.c:
                 overrides["submission_id"] = submission_id
+            if key == "audit":
+                # Global identities and batches (limit-change and failure-recovery)
+                # are not portable contest content. Never link the clone to the
+                # source instance; ``request_origin`` keeps the semantic origin.
+                overrides.update(
+                    actor_uberadmin_id=None,
+                    source_batch_id=None,
+                    recovery_batch_id=None,
+                    related_judgment_id=remap_optional(state.judgment_map, row.get("related_judgment_id")),
+                )
             for column, mapping in remappings.items():
                 overrides[column] = remap_optional(mapping, row.get(column))
             await session.execute(insert(table), [build_insert_values(table, row, overrides=overrides)])

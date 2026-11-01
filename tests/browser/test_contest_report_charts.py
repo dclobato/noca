@@ -94,3 +94,76 @@ async def test_problem_race_contrast_and_legend_toggle(theme: str, name: str, co
             )
         finally:
             await browser.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("theme,values", [("light", [30, 20, 10, 0]), ("dark", [0, 0, 0, 0])])
+async def test_distributions_switch_stacked_orientation_on_resize(theme: str, values: list[int]) -> None:
+    """One bar switches both axes while retaining every segment, even at zero."""
+    contest, context = _context(problem_count=4)
+    items = [
+        {"name": name, "value": value, "color": color}
+        for name, value, color in zip("ABCD", values, ["#cc0000", "#ffffff", "#000000", "#4488ee"], strict=True)
+    ]
+    context["chart_data"]["submissions_pie"] = items
+    context["chart_data"]["accepted_pie"] = items
+    spec = build_contest_report_spec(contest, context, brand_name="NOCA")
+    html = build_page(spec).replace('<script src="/renderer/contest-report.js" defer></script>', "")
+    html = html.replace('<link rel="stylesheet" href="/renderer/contest-report.css">', "")
+    html = html.replace('class="noca-contest-report-print"', 'class="px-3"')
+    html = html.replace('data-bs-theme="light"', f'data-bs-theme="{theme}"')
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(args=["--no-sandbox"])
+        try:
+            page = await browser.new_page(viewport={"width": 1360, "height": 900})
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+
+            async def handle(route: Route) -> None:
+                if route.request.url == RENDER_ORIGIN + PAGE_PATH:
+                    await route.fulfill(body=html, content_type="text/html")
+                elif asset := resolve_asset(route.request.url):
+                    await route.fulfill(body=asset[0].read_bytes(), content_type=asset[1])
+                else:
+                    await route.abort()
+
+            await page.route("**/*", handle)
+            await page.goto(RENDER_ORIGIN + PAGE_PATH)
+            for width, vertical in [(1360, True), (390, False), (1360, True)]:
+                await page.set_viewport_size({"width": width, "height": 900})
+                for chart_id in ("chart-submissions-dist", "chart-accepted-dist"):
+                    await page.wait_for_function(
+                        """([id, vertical]) => {
+                            const chart = echarts.getInstanceByDom(document.getElementById(id));
+                            const option = chart?.getOption();
+                            return option?.xAxis?.[0].type === (vertical ? 'category' : 'value')
+                                && option.yAxis[0].type === (vertical ? 'value' : 'category');
+                        }""",
+                        arg=[chart_id, vertical],
+                    )
+                    result = await page.locator(f"#{chart_id}").evaluate(
+                        """(element, vertical) => {
+                            const option = echarts.getInstanceByDom(element).getOption();
+                            return {
+                                series: option.series.map(s => ({name:s.name, value:s.data[0], stack:s.stack})),
+                                categories: (vertical ? option.xAxis : option.yAxis)[0].data,
+                                maximum: (vertical ? option.yAxis : option.xAxis)[0].max,
+                                tooltip: option.tooltip[0].formatter({seriesName:'A', value:30}),
+                                width: element.getBoundingClientRect().width
+                            };
+                        }""",
+                        vertical,
+                    )
+                    expected = list(zip("ABCD", values, strict=True))
+                    if vertical:
+                        expected.reverse()
+                    assert result["series"] == [
+                        {"name": name, "value": value, "stack": "total"} for name, value in expected
+                    ]
+                    assert len(result["categories"]) == 1
+                    assert result["maximum"] == (sum(values) or 1)
+                    assert "NaN" not in result["tooltip"]
+                    assert result["width"] <= width
+            assert not errors
+        finally:
+            await browser.close()

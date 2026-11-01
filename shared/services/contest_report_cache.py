@@ -15,7 +15,7 @@ from uuid import uuid4
 logger = logging.getLogger(__name__)
 
 _PREFIX = "noca:web:contest-report"
-PAYLOAD_VERSION = 2
+PAYLOAD_VERSION = 3
 
 
 def contest_report_generation_key(contest_id: str) -> str:

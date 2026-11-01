@@ -6,8 +6,8 @@
 
 """Concurrent-connection caps on the two Web SSE streams.
 
-``/c/{slug}/live/events`` and ``/c/{slug}/runs/events`` share the ``web:sse``
-per-IP lease; the runs stream also holds a per-actor slot. Both routes release
+``/c/{slug}/live/events`` and ``/c/{slug}/submissions/events`` share the ``web:sse``
+per-IP lease; the submissions stream also holds a per-actor slot. Both routes release
 their request session before streaming.
 """
 
@@ -27,7 +27,7 @@ from tests.shared._sse_fake_valkey import SseFakeValkey
 from web.database import get_db
 from web.dependencies import ContestContext, get_contest_context
 from web.routes.contest_live_feed import router as live_router
-from web.routes.contest_runs_events import router as runs_router
+from web.routes.contest_submissions_events import router as submissions_router
 from web.services import sse_limits
 from web.services.contest_service import get_contest_by_slug
 
@@ -72,7 +72,7 @@ def _build_app(runtime: _FakeRuntime, *, actor_id: str = "actor-1") -> tuple[Fas
     app.dependency_overrides[get_contest_by_slug] = lambda: contest
     app.dependency_overrides[get_contest_context] = _ctx
     app.include_router(live_router)
-    app.include_router(runs_router)
+    app.include_router(submissions_router)
     return app, sessions
 
 
@@ -92,7 +92,7 @@ async def test_both_streams_share_one_per_ip_lease(monkeypatch: pytest.MonkeyPat
 
     async with ASGIStream(app, "/c/demo/live/events", client=IP_A) as first:
         assert first.status == 200
-        async with ASGIStream(app, "/c/demo/runs/events", client=IP_A) as second:
+        async with ASGIStream(app, "/c/demo/submissions/events", client=IP_A) as second:
             assert second.status == 200
             assert runtime.counts[key] == 2
             async with ASGIStream(app, "/c/demo/live/events", client=IP_A) as third:
@@ -103,15 +103,15 @@ async def test_both_streams_share_one_per_ip_lease(monkeypatch: pytest.MonkeyPat
     assert key not in runtime.counts
 
 
-async def test_runs_stream_caps_per_actor_across_ips(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_submissions_stream_caps_per_actor_across_ips(monkeypatch: pytest.MonkeyPatch) -> None:
     _set_caps(monkeypatch, 10, 1)
     runtime = _FakeRuntime()
     app, _ = _build_app(runtime, actor_id="judge-7")
 
-    async with ASGIStream(app, "/c/demo/runs/events", client=IP_A) as first:
+    async with ASGIStream(app, "/c/demo/submissions/events", client=IP_A) as first:
         assert first.status == 200
         assert runtime.counts["noca:sse:web:sse:user:judge-7"] == 1
-        async with ASGIStream(app, "/c/demo/runs/events", client=IP_B) as second:
+        async with ASGIStream(app, "/c/demo/submissions/events", client=IP_B) as second:
             assert second.status == 429
         # The refused attempt did not leak IP_B's slot.
         assert "noca:sse:web:sse:ip:198.51.100.7" not in runtime.counts
@@ -124,6 +124,6 @@ async def test_streams_release_their_request_session_before_waiting(monkeypatch:
 
     async with ASGIStream(app, "/c/demo/live/events", client=IP_A):
         pass
-    async with ASGIStream(app, "/c/demo/runs/events", client=IP_A):
+    async with ASGIStream(app, "/c/demo/submissions/events", client=IP_A):
         pass
     assert sessions and all(fake.closed for fake in sessions)

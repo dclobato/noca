@@ -25,16 +25,15 @@
 {% from "_macros.html" import render_icon with context %}
 {% set role = current_user.role %}
 {% set is_admin = role in [RoleEnum.ADMIN.value, RoleEnum.UBERADMIN.value] %}
-{# The current section is normally decided by path, not by endpoint name: eight
-   contest handlers are named `view`, so name matching lit up Administration on
-   every one of their pages. A route outside its section's URL prefix may set
-   `contest_nav_section` explicitly; submission review uses that to mark Runs.
-   The dashboard matches exactly because the contest root prefixes every other
-   destination. #}
+{# The current section is decided by path, not by endpoint name: eight contest
+   handlers are named `view`, so name matching lit up Administration on every
+   one of their pages. A section also matches its own sub-pages, such as
+   submission review under `/c/{slug}/submissions/`. The dashboard matches
+   exactly because the contest root prefixes every other destination. #}
 {% macro nav_item(endpoint, icon, label, exact=False) %}
     {% set href = nav_url(request, endpoint, slug=contest.login_slug) %}
     {% if href %}
-        {% set is_current = contest_nav_section|default(none) == endpoint or is_current_destination(request, href, exact) %}
+        {% set is_current = is_current_destination(request, href, exact) %}
         <a class="noca-contest-nav-item {{ 'is-current' if is_current }}"
            href="{{ href }}"
            {% if is_current %}aria-current="page"{% endif %}>
@@ -53,14 +52,14 @@
         {% if role != RoleEnum.USER.value %}{{ nav_item('contest_problems', 'description', 'Problems') }}{% endif %}
         {% if is_admin or role in [RoleEnum.JUDGE.value, RoleEnum.TEAM.value] %}
             {{ nav_item('contest_clarifications', 'chat', 'Clarifications') }}
-            {{ nav_item('contest_runs', 'terminal', 'Runs') }}
+            {{ nav_item('contest_submissions', 'terminal', 'Submissions') }}
         {% endif %}
         {% if noca_can_view_tasks(current_user, contest) %}{{ nav_item('contest_tasks', 'check_box', 'Tasks') }}{% endif %}
         {% if is_admin or role in [RoleEnum.JUDGE.value, RoleEnum.STAFF.value] %}
             {{ nav_item('contest_team_status', 'sensors', 'Team status') }}
         {% endif %}
         {% if is_admin or role == RoleEnum.JUDGE.value %}
-            {{ nav_item('contest_reports', 'bar_chart', 'Reports') }}
+            {{ nav_item('contest_reports', 'bar_chart', 'Stats') }}
             {{ nav_item('contest_solution_tests', 'science', 'Solution tests') }}
         {% endif %}
         {% if is_admin %}{{ nav_item('view', 'settings', 'Administration') }}{% endif %}

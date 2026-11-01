@@ -1,3 +1,9 @@
+#  NOCA -- Next Online Contest Administrator
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
@@ -70,6 +76,8 @@ async def test_conclude_finished_contest_tasks_marks_queue_task_finished(
     assert concluded == 1
     assert task.staff_id == owner.id
     assert task.finished_at is not None
+    # The owner is only a placeholder finisher; the flag records the reaper did it.
+    assert task.auto_concluded is True
 
 
 async def test_conclude_finished_contest_tasks_reassigns_acquired_task_to_owner(

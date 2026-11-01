@@ -37,7 +37,7 @@ from web.services.contest_report_service.models import LanguageInfo
 from web.services.export_rate_limit import web_admin_export_rate_limit, web_contest_report_rate_limit
 
 
-def _context(active_teams: int = 31) -> tuple[SimpleNamespace, dict]:
+def _context(active_teams: int = 31, *, problem_count: int = 1) -> tuple[SimpleNamespace, dict]:
     """Build actual report aggregates including the Performance chart and last team."""
     contest = SimpleNamespace(
         contest_name="Contest <example>",
@@ -60,7 +60,10 @@ def _context(active_teams: int = 31) -> tuple[SimpleNamespace, dict]:
     report = compute_contest_report(
         contest,
         submissions,
-        [ContestReportProblemRow(id="prob-1", ordinal=1, title="P1", color="#ff0000")],
+        [
+            ContestReportProblemRow(id=f"prob-{i}", ordinal=i, title=f"P{i}", color="#ff0000")
+            for i in range(1, problem_count + 1)
+        ],
         [LanguageInfo(id="lang-1", name="Python", icon="")],
         active_teams,
     )
@@ -126,7 +129,7 @@ async def test_pdf_preserves_site_and_releases_database_before_waiting(
 
     monkeypatch.setattr(routes, "ensure_render_pdf", wait)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.get("/c/example/reports/pdf?site=site-1")
+        response = await client.get("/c/example/stats/pdf?site=site-1")
     assert response.status_code == 200
     assert response.content == path.read_bytes()
     assert response.headers["content-type"] == "application/pdf"
@@ -158,7 +161,7 @@ async def test_pdf_refuses_invalid_access_and_reports_unavailability(
     contest.upcoming = scenario == "upcoming"
     role = {"team": RoleEnum.TEAM, "staff": RoleEnum.STAFF}.get(scenario, RoleEnum.ADMIN)
     if scenario == "empty":
-        context["report"]["total_runs"] = 0
+        context["report"]["total_submissions"] = 0
     ctx = SimpleNamespace(contest=contest, actor=SimpleNamespace(role=role), session=AsyncMock())
     app = FastAPI()
     app.include_router(routes.router)
@@ -173,7 +176,7 @@ async def test_pdf_refuses_invalid_access_and_reports_unavailability(
     )
     monkeypatch.setattr(routes, "ensure_render_pdf", wait)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.get("/c/example/reports/pdf")
+        response = await client.get("/c/example/stats/pdf")
     assert response.status_code == status
     if scenario in {"timeout", "spool"}:
         assert response.headers["retry-after"] == "5"
@@ -210,14 +213,14 @@ async def test_real_pdf_has_landscape_sections_complete_charts_and_all_teams(
     headings = [
         "Highlights",
         "Performance",
-        "Runs Distribution by Problem",
+        "Submissions Distribution by Problem",
         "AC Solves Distribution by Problem",
         "Problem Race",
-        "Runs by Time",
-        "Runs by Problem and Verdict",
-        "Runs by Problem and Language",
-        "Runs by Language and Verdict",
-        "Runs by Team and Problem",
+        "Submissions by Time",
+        "Submissions by Problem and Verdict",
+        "Submissions by Problem and Language",
+        "Submissions by Language and Verdict",
+        "Submissions by Team and Problem",
     ]
     locations = [next(i for i, text in enumerate(texts) if title in text) for title in headings]
     assert locations == sorted(set(locations)), "each section must begin on a new page"
@@ -229,6 +232,92 @@ async def test_real_pdf_has_landscape_sections_complete_charts_and_all_teams(
     spool = RenderSpool(tmp_path)
     render_hash = spool.materialize(spec)
     assert spool.load_job(render_hash).render_hash == spec.render_hash
+
+
+@pytest.mark.asyncio
+async def test_submissions_distribution_headers_stay_vertical_in_pdf(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The PDF rotates the same headers as the Stats page, Submissions included."""
+    from playwright.async_api import Page
+
+    contest, context = _context(active_teams=1, problem_count=3)
+    spec = build_contest_report_spec(contest, context, brand_name="NOCA Contest")
+    original_pdf = Page.pdf
+    modes: list[list[str]] = []
+
+    async def capture_and_print(page: Page, **kwargs: object) -> bytes:
+        await page.emulate_media(media="print")
+        modes.extend(
+            await page.locator("section:has(#report1-caption) thead th").evaluate_all(
+                "ths => ths.map(th => [th.textContent.trim(), getComputedStyle(th).writingMode])"
+            )
+        )
+        return await original_pdf(page, **kwargs)
+
+    monkeypatch.setattr(Page, "pdf", capture_and_print)
+    printer = PdfPrinter(sandbox=False, timeout_seconds=30, max_pages=30)
+    try:
+        await printer.start()
+    except Exception as exc:
+        await printer.stop()
+        pytest.skip(f"Chromium cannot launch here: {exc}")
+    try:
+        await printer.print_page(build_page(spec))
+    finally:
+        await printer.stop()
+    vertical = [label for label, mode in modes if mode == "vertical-rl"]
+    assert vertical == [
+        "Submissions",
+        "Avg Submissions",
+        "Median Submissions",
+        "Dirt Ratio",
+        "Avg Time Solved",
+        "Median Time Solved",
+        "Time First Solved",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_solves_distribution_stays_within_pdf_width_with_many_problems(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Forty problems add rows, retaining the same three printable columns."""
+    from playwright.async_api import Page
+
+    contest, context = _context(active_teams=1, problem_count=40)
+    spec = build_contest_report_spec(contest, context, brand_name="NOCA Contest")
+    original_pdf = Page.pdf
+
+    async def check_table_and_print(page: Page, **kwargs: object) -> bytes:
+        await page.emulate_media(media="print")
+        for layout in await page.locator(".noca-report-distribution-layout").all():
+            table_box = await layout.locator(".noca-report-table").bounding_box()
+            chart_box = await layout.locator(".noca-report-stacked-chart").bounding_box()
+            assert table_box is not None and chart_box is not None
+            assert table_box["y"] == pytest.approx(chart_box["y"], abs=1)
+            assert chart_box["x"] >= table_box["x"] + table_box["width"]
+        section = page.locator("section:has(#report2-caption)")
+        table = section.locator("table")
+        assert await table.locator("thead th").all_text_contents() == ["Problem", "Teams Solved", "% Total"]
+        assert await table.locator("tbody tr").count() == 40
+        assert await table.locator("tbody tr:last-child th img").get_attribute("alt") == "Problem AN: P40"
+        assert await table.evaluate("table => table.getBoundingClientRect().width") <= await section.evaluate(
+            "section => section.getBoundingClientRect().width"
+        )
+        return await original_pdf(page, **kwargs)
+
+    monkeypatch.setattr(Page, "pdf", check_table_and_print)
+    printer = PdfPrinter(sandbox=False, timeout_seconds=30, max_pages=30)
+    try:
+        await printer.start()
+        pdf = await printer.print_page(build_page(spec))
+    finally:
+        await printer.stop()
+    (tmp_path / "stats-many-problems.pdf").write_bytes(pdf)
+    texts = [page.extract_text() for page in PdfReader(io.BytesIO(pdf)).pages]
+    start = next(i for i, text in enumerate(texts) if "AC Solves Distribution by Problem" in text)
+    end = next(i for i, text in enumerate(texts) if "Problem Race" in text)
+    assert "Teams Solved" in texts[start]
+    assert "100.00%" in "\n".join(texts[start:end])
 
 
 @pytest.mark.parametrize("scenario", ["ready", "upcoming", "empty"])
@@ -249,15 +338,15 @@ def test_pdf_button_keeps_site_scope_and_only_appears_for_available_reports(scen
     )
     contest, context = _context()
     if scenario == "empty":
-        context["report"]["total_runs"] = 0
+        context["report"]["total_submissions"] = 0
     context["chart_data"]["accept_label"] = "</script><script>alert(1)</script>"
 
     def url_for(name: str, **kwargs: str) -> URL:
         if name == "contest_reports_pdf":
-            return URL(f"http://test/c/{kwargs['slug']}/reports/pdf")
+            return URL(f"http://test/c/{kwargs['slug']}/stats/pdf")
         return URL(f"http://test/{name}")
 
-    html = env.get_template("admin/reports.html").render(
+    html = env.get_template("admin/stats.html").render(
         **context,
         contest=contest,
         access_blocked=scenario == "upcoming",
@@ -268,7 +357,7 @@ def test_pdf_button_keeps_site_scope_and_only_appears_for_available_reports(scen
         request=SimpleNamespace(url_for=url_for),
     )
     if scenario == "ready":
-        assert 'href="http://test/c/example/reports/pdf?site=site-1"' in html
+        assert 'href="http://test/c/example/stats/pdf?site=site-1"' in html
         assert "Generate PDF" in html
         assert "</script><script>alert(1)</script>" not in html
         assert r"\u003c/script\u003e" in html

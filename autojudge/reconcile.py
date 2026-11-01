@@ -105,7 +105,7 @@ class _RecoverableKind:
     job_id_of: Callable[[Any], str]
     target_queue_key: str
     hash_mapping: Callable[[Any, str, int], Mapping[str, Any]]
-    terminalize_exhausted: Callable[[DatabaseAccess, Any], Awaitable[None]] | None = None
+    terminalize_exhausted: Callable[[DatabaseAccess, Any, Mapping[Any, Any]], Awaitable[None]] | None = None
 
 
 def _hash_value(hash_data: Mapping[Any, Any], key: str) -> str | None:
@@ -207,7 +207,7 @@ async def _rebuild_kind(
             if spec.terminalize_exhausted is None:
                 logger.error("Unexpected reaper tombstone for job %s of kind %s", jid, spec.job_kind)
                 continue
-            await spec.terminalize_exhausted(db, item.payload)
+            await spec.terminalize_exhausted(db, item.payload, hash_data)
             await delete_job_state(valkey, jid)
             outcome.terminalized += 1
             continue
@@ -222,6 +222,15 @@ async def _rebuild_kind(
     return outcome
 
 
+async def _hold_exhausted_submission(db: DatabaseAccess, payload: Any, job_hash: Mapping[Any, Any]) -> None:
+    """Persist an operator-recoverable hold for a Web judgment the reaper gave up on."""
+    await db.hold_exhausted_judgment(
+        payload.judgment_id,
+        expected_attempt_token=_hash_value(job_hash, "reaper_dropped_token"),
+        contest_start_time=payload.contest_start_time,
+    )
+
+
 def _submission_spec() -> _RecoverableKind:
     return _RecoverableKind(
         job_kind=JobKind.SUBMISSION,
@@ -232,10 +241,11 @@ def _submission_spec() -> _RecoverableKind:
             "judgment_id": jid,
             "contest_id": payload.contest_id,
             "submission_id": payload.submission_id,
-            "is_rejudge": "false",
+            "is_rejudge": "true" if payload.is_rejudge else "false",
             "requeue_count": str(requeue_count),
             "job_kind": JobKind.SUBMISSION,
         },
+        terminalize_exhausted=_hold_exhausted_submission,
     )
 
 
@@ -256,7 +266,7 @@ def _profiling_spec() -> _RecoverableKind:
     )
 
 
-async def _terminalize_exhausted_solution_test(db: DatabaseAccess, payload: Any) -> None:
+async def _terminalize_exhausted_solution_test(db: DatabaseAccess, payload: Any, _hash: Mapping[Any, Any]) -> None:
     """Mark a tombstoned solution-test run FAILED so it stops being resurrected."""
     fail_exhausted = getattr(db, "fail_exhausted_solution_test_run", None)
     if fail_exhausted is not None:
@@ -287,7 +297,7 @@ def _solution_test_spec() -> _RecoverableKind:
 
 
 def _arena_submission_spec() -> _RecoverableKind:
-    async def hold_exhausted(db: DatabaseAccess, payload: Any) -> None:
+    async def hold_exhausted(db: DatabaseAccess, payload: Any, _hash: Mapping[Any, Any]) -> None:
         """Persist an operator-recoverable hold before deleting the tombstone."""
         await db.hold_exhausted_arena_judgment(payload.judgment_id)
 
@@ -309,7 +319,7 @@ def _arena_submission_spec() -> _RecoverableKind:
     )
 
 
-async def _terminalize_exhausted_custom_validator(db: DatabaseAccess, payload: Any) -> None:
+async def _terminalize_exhausted_custom_validator(db: DatabaseAccess, payload: Any, _hash: Mapping[Any, Any]) -> None:
     """Mark a tombstoned validator candidate INVALID so it stops being resurrected."""
     reject_exhausted = getattr(db, "reject_exhausted_custom_validator_validation", None)
     if reject_exhausted is not None:
@@ -405,7 +415,7 @@ async def reconcile_loop(
             break
 
         try:
-            async with open_db(db_engine) as db:
+            async with open_db(db_engine, report_valkey=valkey) as db:
                 await reconcile_queue_state(db, valkey, phase="Periodic")
         except OSError as exc:
             logger.warning("Periodic reconciliation skipped — DB unreachable: %s", exc)

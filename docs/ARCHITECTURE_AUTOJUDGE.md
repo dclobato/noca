@@ -37,6 +37,12 @@ recoverable sandbox failure and the container swap it needs. See the
 [recovery boundary](../autojudge/docs/AUTOJUDGE_INFRA.md#recovery-boundary-reconciler-vs-reaper)
 for configuration and ownership details.
 
+Contest judgments also persist `last_progress_at` on the judgment row at
+claim, compilation boundaries, and case checkpoints. The database clock and
+row lock govern both renewal and stale recovery, so an exhausted attempt can
+reach hold after its worker and all Valkey metadata are lost. Diagnostics are
+not a progress lease. Existing per-table autovacuum tuning covers these writes.
+
 Every submission and solution-test dispatch also keeps a diagnostics history in
 two shared tables. Right after a pipeline claims its owner,
 `autojudge/db/_judge_diagnostics.py` opens one `judge_dispatches` row under a
@@ -51,13 +57,21 @@ repetition count. The reaper stamps `requeued_at` on the job hash, and
 [judge diagnostics history](JUDGE_DIAGNOSTICS.md) for each measure and its
 retention.
 
-Arena infrastructure failures do not become contestant verdicts. Compilation,
+Infrastructure failures do not become contestant verdicts, in Arena or in a Contest. Compilation,
 Docker, pool, database, and unexpected worker failures abort the current attempt
 while its queue ownership remains available to the stale-job reaper. The Arena
 judgment row stores a bounded attempt count, a low-cardinality reason, and a retry
-deadline. Exhaustion places the non-terminal judgment on a durable hold that only
-the operator recovery command can resume. A process-wide cooldown slows intake
+deadline; `submission_judgments` has the same columns, and both kinds share the
+budget and delay rules in `autojudge/recovery_policy.py`. Exhaustion places the
+non-terminal judgment on a durable hold. An Arena hold is resumed by the operator
+recovery command; a Contest hold is recovered by staff through the audited rejudge.
+A Contest judgment still ends as `FAILED` only when the problem has no usable
+custom validator or its validator does not compile. A process-wide cooldown slows intake
 after repeated failures so every worker slot does not amplify the same outage.
+Interactive judging types its worker-local failures the same way
+(`autojudge/interactive_failure.py`), including an active validator that fails
+to compile, so one broken worker can't trigger validator crash containment and
+disable a problem everywhere.
 
 It also owns one piece of Arena progress state. Every Arena judgment that
 finishes with a verdict or `FAILED` reconciles the
@@ -92,3 +106,16 @@ needs them rather than here:
 - Pause and resume from the Arena dashboard, which the judge reconciles from
   PostgreSQL on every poll, is in [ARCHITECTURE.md](ARCHITECTURE.md) and
   [SHARED_SERVICES.md](SHARED_SERVICES.md).
+
+
+## Complete-history report invalidation
+
+`open_db(..., report_valkey=...)` supplies the runtime used by committed
+Contest writers to rotate the shared report generation. Judgment transitions,
+retry/hold, dispatch open/close, and standard/interactive case commits invoke
+`db/_history_invalidation.py` after durability. The helper resolves the Contest
+owner, releases its read transaction, and treats cache failure as best-effort
+within a fixed one-second budget;
+it cannot turn a committed judge result into an operational failure.
+Worker and reconciler connections provide this runtime. Arena and solution-test
+dispatches have no Contest judgment owner and cause no Contest invalidation.

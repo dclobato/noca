@@ -27,14 +27,14 @@ from web.routes import (
     contest_admin_problem_validator,
     contest_clarifications,
     contest_problems,
-    contest_runs,
-    contest_runs_events,
     contest_score,
     contest_solution_tests,
+    contest_submissions_events,
+    contest_submissions_listing,
     contest_tasks,
 )
 from web.services import user_read_rate_limit
-from web.services.sse_limits import enforce_runs_events_slots
+from web.services.sse_limits import enforce_submissions_events_slots
 from web.services.user_read_rate_limit import USER_READ_DETAIL, web_user_read_rate_limit
 
 # Only the route tests are async; the two structural checks below run as-is.
@@ -43,7 +43,7 @@ IP_A = "203.0.113.10"
 
 # Every router whose GET routes the audit named as polled or bounded reads.
 _GUARDED_ROUTERS = (
-    contest_runs.router,
+    contest_submissions_listing.router,
     contest_tasks.router,
     contest_clarifications.router,
     contest_admin.router,
@@ -78,15 +78,15 @@ def test_the_sse_stream_is_excluded_but_its_json_sibling_is_not() -> None:
     """A stream is bounded by its connection lease; counting the request that opens it is meaningless."""
     guarded: set[str] = set()
     streamed: set[str] = set()
-    for route in contest_runs_events.router.routes:
+    for route in contest_submissions_events.router.routes:
         assert isinstance(route, APIRoute)
         if web_user_read_rate_limit in _guards(route):
             guarded.add(route.path)
-        if enforce_runs_events_slots in _guards(route):
+        if enforce_submissions_events_slots in _guards(route):
             streamed.add(route.path)
 
-    assert guarded == {"/c/{slug}/runs/{submission_id}/judging-history"}
-    assert streamed == {"/c/{slug}/runs/events"}
+    assert guarded == {"/c/{slug}/submissions/{submission_id}/judging-history"}
+    assert streamed == {"/c/{slug}/submissions/events"}
 
 
 @pytest.mark.asyncio

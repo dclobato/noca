@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -35,12 +35,16 @@ def create_engine(poolclass: type[Pool] | None = None) -> AsyncEngine:
 
 
 def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
-    return async_sessionmaker(engine, expire_on_commit=False)
+    from web.services.history_cache_session import HistoryCacheSession
+
+    return async_sessionmaker(engine, class_=HistoryCacheSession, expire_on_commit=False)
 
 
 async def get_db(request: Request) -> AsyncGenerator[AsyncSession]:
     session_factory: async_sessionmaker[AsyncSession] = request.app.state.db_session
     async with session_factory() as session:
+        session.info["history_valkey"] = getattr(request.app.state, "valkey_runtime", None)
+        session.info["history_slug"] = request.path_params.get("slug")
         try:
             yield session
         except Exception:

@@ -26,7 +26,6 @@
                 <p>
                     All sites · {{ data.rows | length }} record{{ "s" if data.rows | length != 1 else "" }} · Generated {{ generated_at }}
                 </p>
-                <p>Times are relative to the contest start, in minutes:seconds.</p>
             </header>
             {% if data.kind == "clarifications" %}
                 {% for row in data.rows %}
@@ -34,7 +33,13 @@
                         <header>
                             <h2>{{ "Announcement" if row.announcement else "Clarification" }} #{{ loop.index }}</h2>
                             <p class="noca-records-id">ID: {{ row.id }}</p>
-                            <p>{{ row.time }} · {{ "Published by" if row.announcement else "Asked by" }}: {{ row.author }}</p>
+                            <p class="noca-records-time">
+                                {{ row.time }}
+                                {% if row.minutes is not none %}
+                                    <span class="noca-records-minutes">({{ row.minutes }} {{ 'minute' if row.minutes == 1 else 'minutes' }})</span>
+                                {% endif %}
+                            </p>
+                            <p>{{ "Published by" if row.announcement else "Asked by" }}: {{ row.author }}</p>
                             <p>
                                 Problem: {{ row.problem }} · {{ "Public" if row.public else "Private" }}
                                 {% if row.hidden %}· Hidden{% endif %}
@@ -45,10 +50,16 @@
                         {% else %}
                             <h3>Question</h3>
                             <p class="noca-records-text">{{ row.question }}</p>
-                            <h3>
-                                Answer
-                                {% if row.answer is not none %}· {{ row.answered_time }} · {{ row.answered_by }}{% endif %}
-                            </h3>
+                            <h3>Answer</h3>
+                            {% if row.answer is not none %}
+                                <p class="noca-records-time">
+                                    {{ row.answered_time }}
+                                    {% if row.answered_minutes is not none %}
+                                        <span class="noca-records-minutes">({{ row.answered_minutes }} {{ 'minute' if row.answered_minutes == 1 else 'minutes' }})</span>
+                                    {% endif %}
+                                </p>
+                                <p>Answered by: {{ row.answered_by }}</p>
+                            {% endif %}
                             <p class="noca-records-text">{{ row.answer if row.answer is not none else "No answer recorded" }}</p>
                         {% endif %}
                     </article>
@@ -58,12 +69,12 @@
             {% else %}
                 <p>
                     Decisions belong to the current active judgment. Earlier rejudgings are excluded.
-                    Pending means no verdict recorded; Not applicable means the stage was not required or used.
+                    Pending means no verdict recorded; N/A means the stage was not required or used.
                 </p>
-                <table class="noca-records-table">
+                <table class="noca-records-table noca-records-submissions-table">
                     <thead>
                         <tr>
-                            {% for label in ["Run ID", "Time", "Problem", "Language", "Team", "AutoJudge", "Judge 1", "Judge 2", "Chief judge", "Final"] %}
+                            {% for label in ["Submission ID", "Time", "Problem", "Language", "Team", "AutoJudge", "Judge 1", "Judge 2", "Chief judge", "Final"] %}
                                 <th scope="col">{{ label }}</th>
                             {% endfor %}
                         </tr>
@@ -71,14 +82,17 @@
                     <tbody>
                         {% for row in data.rows %}
                             <tr>
-                                <td class="noca-records-id">{{ row.id }}</td>
-                                <td>{{ row.time }}</td>
+                                <td class="noca-records-id">
+                                    <a href="{{ row.url }}" title="{{ row.id }}">{{ row.id[:8] ~ ('…' if (row.id | length) > 8 else '') }}</a>
+                                </td>
+                                <td class="noca-records-time">
+                                    {{ row.time }}
+                                    <span class="noca-records-minutes">({{ row.minutes }} {{ 'minute' if row.minutes == 1 else 'minutes' }})</span>
+                                </td>
                                 <td>{{ row.problem }}</td>
                                 <td>{{ row.language }}</td>
                                 <td>{{ row.team }}</td>
-                                <td>
-                                    {{ row.autojudge }}<span class="noca-records-status">{{ row.status }}</span>
-                                </td>
+                                <td>{{ row.autojudge }}</td>
                                 <td class="noca-records-decisions">{{ row.judge1 }}</td>
                                 <td class="noca-records-decisions">{{ row.judge2 }}</td>
                                 <td class="noca-records-decisions">{{ row.chief }}</td>
@@ -91,6 +105,57 @@
                         {% endfor %}
                     </tbody>
                 </table>
+                {% set human_rows = data.rows | selectattr('human_decisions') | list %}
+                {% if human_rows %}
+                    <section class="noca-records-decision-legend">
+                        <h2>Human decisions</h2>
+                        <table class="noca-records-table noca-records-human-decisions">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Submission ID</th>
+                                    <th scope="col">Stage</th>
+                                    <th scope="col">Verdict</th>
+                                    <th scope="col">Author</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for row in human_rows %}
+                                    {% for decision in row.human_decisions %}
+                                        <tr>
+                                            <td class="noca-records-id">
+                                                <a href="{{ row.url }}" title="{{ row.id }}">{{ row.id[:8] ~ ('…' if (row.id | length) > 8 else '') }}</a>
+                                            </td>
+                                            <td>{{ decision.stage }}</td>
+                                            <td>{{ decision.verdict }}</td>
+                                            <td>{{ decision.author }}</td>
+                                        </tr>
+                                    {% endfor %}
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </section>
+                {% endif %}
+                {% if data.problems %}
+                    <section class="noca-records-problem-legend">
+                        <h2>Problems</h2>
+                        <table class="noca-records-table noca-records-problems">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Letter</th>
+                                    <th scope="col">Problem name</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for problem in data.problems %}
+                                    <tr>
+                                        <td>{{ problem.letter }}</td>
+                                        <td>{{ problem.title }}</td>
+                                    </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </section>
+                {% endif %}
             {% endif %}
         </main>
     </body>

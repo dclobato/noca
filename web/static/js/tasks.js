@@ -42,6 +42,51 @@
     return '<span class="' + className + '" aria-hidden="true">' + _esc(icon) + '</span>';
   }
 
+  // ── Finished-task details ─────────────────────────────────────────────
+  // Who closed the task and when. A task the reaper closed after the contest
+  // ended carries the contest owner as its finisher, so it is flagged as an
+  // automatic close rather than shown as if that person had handled it.
+  function finishedSectionHtml(btn) {
+    var username = btn.getAttribute('data-finished-by-username') || '';
+    var fullname = btn.getAttribute('data-finished-by-fullname') || '';
+    var minute = btn.getAttribute('data-finished-minute') || '';
+    var finishedAt = btn.getAttribute('data-finished-at') || '';
+    var autoConcluded = btn.getAttribute('data-auto-concluded') === 'true';
+
+    var who = username ? _esc(username) : '?';
+    if (fullname && fullname !== username) {
+      who += ' <span class="text-muted">(' + _esc(fullname) + ')</span>';
+    }
+
+    var whenParts = [];
+    if (minute) whenParts.push('Contest minute ' + _esc(minute));
+    if (finishedAt) whenParts.push(_esc(finishedAt));
+    var when = whenParts.length ? whenParts.join(' · ') : '—';
+
+    var html =
+      '<hr>' +
+      '<div class="row g-2 small">' +
+      '<div class="col-sm-6">' +
+      '<div class="fw-semibold text-muted">Finished by</div>' +
+      '<div>' + who + '</div>' +
+      '</div>' +
+      '<div class="col-sm-6">' +
+      '<div class="fw-semibold text-muted">Finished at</div>' +
+      '<div>' + when + '</div>' +
+      '</div>' +
+      '</div>';
+
+    if (autoConcluded) {
+      html +=
+        '<div class="alert alert-warning d-flex align-items-center gap-2 small mt-3 mb-0">' +
+        materialIcon('schedule', 'flex-shrink-0') +
+        '<span>Closed automatically after the contest ended. ' +
+        'Nobody marked this task as done during the contest; the contest owner is recorded only as the closer.</span>' +
+        '</div>';
+    }
+    return html;
+  }
+
   // ── HTMX auto-refresh pause / resume ─────────────────────────────────
   var wrapper = document.getElementById('tasks-list-wrapper');
   var savedTrigger = null;
@@ -144,6 +189,10 @@
 
       } else {
         bodyHtml = '<p class="text-muted">Unknown task type.</p>';
+      }
+
+      if (taskFinished) {
+        bodyHtml += finishedSectionHtml(btn);
       }
 
       body.innerHTML = bodyHtml;
