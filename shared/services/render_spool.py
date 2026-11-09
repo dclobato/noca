@@ -51,7 +51,7 @@ from shared.services.durable_fs import fsync_directory, write_file_durably
 
 #: At release, bump once through bump-version if rendering changes the output,
 #: so every cached PDF built from the old templates stops matching.
-RENDER_TEMPLATE_VERSION = "6"
+RENDER_TEMPLATE_VERSION = "7"
 
 JOB_MANIFEST_NAME = "job.json"
 JOB_MARKDOWN_NAME = "index.md"

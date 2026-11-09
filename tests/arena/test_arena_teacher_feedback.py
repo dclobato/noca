@@ -48,6 +48,7 @@ from arena.routes.legal import router as arena_legal_router
 from arena.routes.problem_sets_evolution import router as arena_problem_sets_evolution_router
 from arena.routes.problem_sets_student_feedback import router as arena_problem_sets_student_feedback_router
 from arena.routes.submission_diagnostics import router as arena_submission_diagnostics_router
+from arena.routes.submission_rejudge import router as submission_rejudge_router
 from arena.routes.submissions import router as arena_submissions_router
 from arena.services.arena_problem_set_feedback_service import (
     delete_problem_set_student_feedback,
@@ -254,6 +255,7 @@ def _build_app(session: AsyncSession) -> FastAPI:
         return Response("report")
 
     app.include_router(arena_submissions_router)
+    app.include_router(submission_rejudge_router)
     # The detail page links its diagnostics section for admins (#340, #347).
     app.include_router(arena_submission_diagnostics_router)
     app.include_router(arena_problem_sets_student_feedback_router)

@@ -338,8 +338,7 @@ def test_problem_list_uses_distinct_aggregate_and_personal_solved_labels() -> No
     template = _TEMPLATE.read_text(encoding="utf-8")
 
     assert "User Solves" in template
-    assert "solvers_asc" in template
-    assert "solvers_desc" in template
+    assert 'problem_sort_link(request, sort_by, "solvers", "User Solves")' in template
     assert "Solved?" in template
     assert '<th class="column-width-tiny">Solved</th>' not in template
 

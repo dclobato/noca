@@ -1290,7 +1290,8 @@ trailing/extra logo paths and trailing collection paths require authentication.
 No contextual submission, favorite, editorial, or print routes are introduced.
 
 Catalogue list and adjacency use the same predicates and deterministic ordering
-through `problem_catalogue_query`. `problem_adjacency_service` uses two bounded
+through `problem_catalogue_query`; the admin problem list reuses its
+`sort_terms` for the subset of sort keys it offers. `problem_adjacency_service` uses two bounded
 number-index lookups for numeric sorts without search, and one aggregate search
 statement for numeric sorts with search. Nonnumeric sorts union filtered IDs
 with the anchor before windowing, with only the needed display joins. Rating,

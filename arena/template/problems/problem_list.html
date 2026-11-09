@@ -6,7 +6,7 @@
   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 #}
 {% extends "_base.html" %}
-{% from "_macros.html" import filter_more_panel, filter_more_toggle, render_icon with context %}
+{% from "_macros.html" import problem_sort_link, filter_more_panel, filter_more_toggle, render_icon with context %}
 {% block title_suffix %}— Problems{% endblock %}
 {% block nav_problems %}active{% endblock %}
 {% block content %}
@@ -157,74 +157,20 @@
                     <thead>
                         <tr>
                             {% if current_user %}<th class="arena-col-favorite column-width-tiny" aria-label="Favorite"></th>{% endif %}
-                            <th class="arena-col-sortable arena-problem-number">
-                                <a href="{{ request.url.include_query_params(sort_by='number_desc' if sort_by == 'number_asc' else 'number_asc', page=1) }}"
-                                   class="arena-sort-link d-flex align-items-center gap-1">
-                                    #
-                                    {% if sort_by == 'number_asc' %}
-                                        {{ render_icon(icon='arrow_upward', classes='arena-sort-icon arena-sort-icon--active') }}
-                                    {% elif sort_by == 'number_desc' %}
-                                        {{ render_icon(icon='arrow_downward', classes='arena-sort-icon arena-sort-icon--active') }}
-                                    {% else %}
-                                        {{ render_icon(icon='unfold_more', classes='arena-sort-icon arena-sort-icon--idle') }}
-                                    {% endif %}
-                                </a>
-                            </th>
-                            <th class="arena-col-sortable arena-col-title">
-                                <a href="{{ request.url.include_query_params(sort_by='title_desc' if sort_by == 'title_asc' else 'title_asc', page=1) }}"
-                                   class="arena-sort-link d-flex align-items-center gap-1">
-                                    Title
-                                    {% if sort_by == 'title_asc' %}
-                                        {{ render_icon(icon='arrow_upward', classes='arena-sort-icon arena-sort-icon--active') }}
-                                    {% elif sort_by == 'title_desc' %}
-                                        {{ render_icon(icon='arrow_downward', classes='arena-sort-icon arena-sort-icon--active') }}
-                                    {% else %}
-                                        {{ render_icon(icon='unfold_more', classes='arena-sort-icon arena-sort-icon--idle') }}
-                                    {% endif %}
-                                </a>
-                            </th>
+                            <th class="arena-col-sortable arena-problem-number">{{ problem_sort_link(request, sort_by, "number", "#") }}</th>
+                            <th class="arena-col-sortable arena-col-title">{{ problem_sort_link(request, sort_by, "title", "Title") }}</th>
+                            <th class="arena-col-sortable">{{ problem_sort_link(request, sort_by, "source", "Source") }}</th>
                             <th class="column-width-medium">Categories</th>
                             <th class="arena-col-sortable column-width-tiny">
-                                <a href="{{ request.url.include_query_params(sort_by='solvers_desc' if sort_by == 'solvers_asc' else 'solvers_asc', page=1) }}"
-                                   class="arena-sort-link d-flex align-items-center gap-1">
-                                    User Solves
-                                    {% if sort_by == 'solvers_asc' %}
-                                        {{ render_icon(icon='arrow_upward', classes='arena-sort-icon arena-sort-icon--active') }}
-                                    {% elif sort_by == 'solvers_desc' %}
-                                        {{ render_icon(icon='arrow_downward', classes='arena-sort-icon arena-sort-icon--active') }}
-                                    {% else %}
-                                        {{ render_icon(icon='unfold_more', classes='arena-sort-icon arena-sort-icon--idle') }}
-                                    {% endif %}
-                                </a>
+                                {{ problem_sort_link(request, sort_by, "solvers", "User Solves") }}
                             </th>
                             <th class="column-width-tiny">AC&nbsp;Rate</th>
                             <th class="arena-col-sortable column-width-tiny">
-                                <a href="{{ request.url.include_query_params(sort_by='favorites_asc' if sort_by == 'favorites_desc' else 'favorites_desc', page=1) }}"
-                                   class="arena-sort-link d-flex align-items-center gap-1"
-                                   title="Number of users who favorited this problem">
-                                    Favorites
-                                    {% if sort_by == 'favorites_asc' %}
-                                        {{ render_icon(icon='arrow_upward', classes='arena-sort-icon arena-sort-icon--active') }}
-                                    {% elif sort_by == 'favorites_desc' %}
-                                        {{ render_icon(icon='arrow_downward', classes='arena-sort-icon arena-sort-icon--active') }}
-                                    {% else %}
-                                        {{ render_icon(icon='unfold_more', classes='arena-sort-icon arena-sort-icon--idle') }}
-                                    {% endif %}
-                                </a>
+                                {{ problem_sort_link(request, sort_by, "favorites", "Favorites", initial_direction="desc", title="Number of users who favorited this problem") }}
                             </th>
                             {% if current_user %}<th class="column-width-tiny">Solved?</th>{% endif %}
                             <th class="arena-col-sortable column-width-narrow">
-                                <a href="{{ request.url.include_query_params(sort_by='rating_desc' if sort_by == 'rating_asc' else 'rating_asc', page=1) }}"
-                                   class="arena-sort-link d-flex align-items-center gap-1">
-                                    Difficulty
-                                    {% if sort_by == 'rating_asc' %}
-                                        {{ render_icon(icon='arrow_upward', classes='arena-sort-icon arena-sort-icon--active') }}
-                                    {% elif sort_by == 'rating_desc' %}
-                                        {{ render_icon(icon='arrow_downward', classes='arena-sort-icon arena-sort-icon--active') }}
-                                    {% else %}
-                                        {{ render_icon(icon='unfold_more', classes='arena-sort-icon arena-sort-icon--idle') }}
-                                    {% endif %}
-                                </a>
+                                {{ problem_sort_link(request, sort_by, "rating", "Difficulty") }}
                             </th>
                         </tr>
                     </thead>
@@ -251,6 +197,11 @@
                                     {% if item.has_custom_validator %}
                                         {{ render_icon(icon="published_with_changes", classes="text-info", title="This problem uses a custom validator", label="This problem uses a custom validator") }}
                                     {% endif %}
+                                </td>
+                                <td class="noca-small-text">
+                                    {% with source=item.source %}
+                                        {% include "_partials/problem_source.html" %}
+                                    {% endwith %}
                                 </td>
                                 <td class="column-width-medium">
                                     {% for cat in item.categories %}
@@ -315,7 +266,7 @@
                             </tr>
                         {% else %}
                             <tr>
-                                <td colspan="{{ 9 if current_user else 7 }}" class="arena-empty-state">No problems found.</td>
+                                <td colspan="{{ 10 if current_user else 8 }}" class="arena-empty-state">No problems found.</td>
                             </tr>
                         {% endfor %}
                     </tbody>

@@ -308,7 +308,7 @@ def build_highlights(
     contest has no configured languages at all, which cannot happen alongside
     a judged submission but is handled defensively.
     """
-    max_solved = max(solved_teams_by_problem[p.label] for p in problem_infos)
+    max_solved = max((solved_teams_by_problem[p.label] for p in problem_infos), default=0)
     most_solved_problems = [p for p in problem_infos if solved_teams_by_problem[p.label] == max_solved]
 
     # A problem nobody has accepted is reported on its own card rather than as

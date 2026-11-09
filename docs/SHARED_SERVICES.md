@@ -4952,6 +4952,66 @@ Notes:
 
 ---
 
+## `judge_diagnostics_retention.py`
+
+Purpose:
+- delete the expired diagnostics history (`judge_dispatches` and their
+  `judge_case_attempts`) of one owner domain, one locked batch at a time (#358)
+
+Canonical location:
+- `shared/services/judge_diagnostics_retention.py`
+
+Key types and functions:
+- `RetentionDomain` — `contest`, `arena`, or `solution_test`, mapped to the
+  owner table and its `judge_dispatches` owner column
+- `PruneBatch` — candidates examined, the keyset cursor (`last_candidate`),
+  owners/dispatches/case rows deleted, the Contest ids whose report generation
+  must rotate, and whether the domain lock was refused
+- `prune_expired_batch(session, *, domain, cutoff, limit=OWNER_BATCH_SIZE,
+  after=None)` — runs in the caller's transaction and does not commit
+
+Notes:
+- an owner is deleted whole when its latest `dispatched_at` is before the
+  cutoff, its status is terminal, and no `active` dispatch carries its current
+  `attempt_token`; the rule and its reasoning are in
+  [JUDGE_DIAGNOSTICS.md](JUDGE_DIAGNOSTICS.md#retention-and-write-cost)
+- takes a per-domain `pg_try_advisory_xact_lock`, then locks the owner rows
+  `FOR UPDATE SKIP LOCKED` (the lock `open_judge_dispatch` takes) and rechecks
+  the rule under it; SQLite takes neither lock
+- deletes case rows explicitly before their dispatches
+
+---
+
+## `judge_diagnostics_reaper.py`
+
+Purpose:
+- periodic retention loop for the judge diagnostics history, run by each HTTP
+  runtime over the owners it produces
+
+Canonical location:
+- `shared/services/judge_diagnostics_reaper.py`
+
+Key types and functions:
+- `prune_judge_diagnostics_cycle(session_factory, *, retention_days, domains,
+  stop_event, valkey=None, batch_size=OWNER_BATCH_SIZE, now=None)` — one
+  committed session per batch; a domain's pass ends on a short batch, a refused
+  lock, or `stop_event`; returns `PruneTotals`
+- `run_judge_diagnostics_reaper(...)` — one cycle at startup, then one every
+  `poll_interval_seconds`; failures are logged and the loop continues
+- `start_judge_diagnostics_reaper(...)` — lifespan starter; returns the task, or
+  `None` (logging "disabled") when the retention is `0`
+
+Notes:
+- Web passes `domains=[contest, solution_test]` and its Valkey runtime; Arena
+  passes `domains=[arena]` and no Valkey (Arena owners have no Contest report)
+- right after each committed Contest batch it calls
+  `contest_report_cache.invalidate_contest_report_cache` for the batch's contests
+- configured by `NOCA_JUDGE_DIAGNOSTICS_RETENTION_DAYS` and
+  `NOCA_JUDGE_DIAGNOSTICS_REAPER_INTERVAL_SECONDS`
+  ([CONFIG.md](CONFIG.md)); imports nothing from `web` or `arena`
+
+---
+
 ## `admin_audit.py`
 
 Purpose:

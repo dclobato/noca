@@ -20,6 +20,7 @@ from arena.services.pagination_service import Pagination, clamp_page
 from arena.services.submission_list_service import build_arena_submission_query
 from shared.enumerations import JudgmentStatus
 from shared.queue_schema import ArenaSubmissionJob
+from shared.services.arena_account_lifecycle import lock_arena_submission
 from shared.services.judge_diagnostics_model import NOT_AVAILABLE_REQUEUES, ReaperRequeueSummary
 from shared.services.judge_diagnostics_view import load_reaper_requeue_counts
 
@@ -225,17 +226,46 @@ async def reenqueue_failed_submission(session: AsyncSession, *, submission_id: s
     )
 
 
+class ArenaRejudgeInFlightError(Exception):
+    """The submission's active judgment is still queued or being judged.
+
+    Raised by :func:`force_rejudge_arena_submission` before it changes anything.
+    """
+
+
+#: Active statuses that refuse a force rejudge unless the judgment is held.
+_IN_FLIGHT_STATUSES = frozenset(
+    {JudgmentStatus.QUEUED.value, JudgmentStatus.DISPATCHED.value, JudgmentStatus.JUDGING.value}
+)
+
+
 async def force_rejudge_arena_submission(session: AsyncSession, *, submission_id: str) -> ArenaSubmissionJob | None:
     """Supersede a submission's active judgment and queue a fresh one.
 
     Unlike :func:`reenqueue_failed_submission` (which only recovers the terminal
     ``FAILED`` internal-error state by resetting the row in place), this admin
-    action forces a brand-new judgment for a submission in any active state —
-    notably a ``DONE`` submission that already produced a verdict. The active
-    (most recent non-superseded) judgment is marked ``SUPERSEDED`` and a new
-    ``QUEUED`` judgment is inserted, preserving the previous judgment's history.
-    The Arena detail page shows the most recent non-superseded judgment, so the
-    new queued judgment becomes the displayed one.
+    action forces a brand-new judgment — notably for a ``DONE`` submission that
+    already produced a verdict. The active (most recent non-superseded)
+    judgment is marked ``SUPERSEDED`` and a new ``QUEUED`` judgment is inserted,
+    preserving the previous judgment's history. The Arena detail page shows the
+    most recent non-superseded judgment, so the new queued judgment becomes the
+    displayed one.
+
+    Eligibility (#372). A ``QUEUED``, ``DISPATCHED`` or ``JUDGING`` judgment is
+    refused, as Contest refuses it: superseding a running attempt orphans its
+    work and, since that attempt still holds the claim, lets its writes land on
+    a superseded row. A held judgment (the judge gave up on it) stays eligible,
+    as in Contest, and the supersede clears its ``attempt_token`` and
+    ``worker_id``: one hold path keeps the failing attempt's token, and a claim
+    left on a superseded row would still authorize that attempt's case writes.
+    ``DONE`` and ``FAILED`` rows keep their token, because the diagnostics view
+    marks the owner's current dispatch by it. The bulk ``rejudge-all`` is
+    stricter and skips held judgments too.
+
+    Concurrency. The submission is locked in the Arena lifecycle order and the
+    active judgment is read ``FOR UPDATE``, so an overlapping force rejudge,
+    failed-judgment re-enqueue or held-judgment resume finishes first and this
+    call then sees its result — a replacement ``QUEUED`` judgment is refused.
 
     The caller owns the transaction: commit the returned change, then enqueue the
     job. Returns ``None`` (leaving the session unchanged) when the submission is
@@ -248,9 +278,13 @@ async def force_rejudge_arena_submission(session: AsyncSession, *, submission_id
     Returns:
         The ready-to-enqueue ``ArenaSubmissionJob``, or ``None`` when the
         submission cannot be rejudged.
+
+    Raises:
+        ArenaRejudgeInFlightError: The active judgment is queued or being judged
+            and not held.
     """
     submission = await session.get(ArenaSubmission, submission_id)
-    if submission is None:
+    if submission is None or not await lock_arena_submission(session, submission_id):
         return None
 
     active_judgment = (
@@ -262,12 +296,20 @@ async def force_rejudge_arena_submission(session: AsyncSession, *, submission_id
             )
             .order_by(ArenaSubmissionJudgment.created_at.desc())
             .limit(1)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if active_judgment is None:
         return None
+    in_flight = active_judgment.status in _IN_FLIGHT_STATUSES
+    if in_flight and active_judgment.held_at is None:
+        raise ArenaRejudgeInFlightError(f"Arena submission {submission_id} is still being judged")
 
     active_judgment.status = JudgmentStatus.SUPERSEDED.value
+    if in_flight:
+        active_judgment.attempt_token = None
+        active_judgment.worker_id = None
     new_judgment = ArenaSubmissionJudgment(
         id=str(uuid.uuid4()),
         submission_id=submission.id,

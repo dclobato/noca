@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -158,6 +159,10 @@ async def test_users_pdf_preserves_rows_across_pages(
     from renderer.page import build_page
     from renderer.worker import _with_footer
 
+    # The fixture starts the contest relative to now, and a schedule that
+    # crosses midnight prints dates on every time, which lengthens the cover.
+    # A fixed same-day schedule keeps this layout test independent of the clock.
+    running_contest.start_time = datetime(2026, 1, 15, 9, 0, tzinfo=UTC)
     site_a = await _make_site(session, running_contest.id, "Campus A")
     site_b = await _make_site(session, running_contest.id, "Campus B")
     for username, fullname, role, site_id in [
@@ -212,12 +217,17 @@ async def test_users_pdf_preserves_rows_across_pages(
     text = "\n".join(page_texts)
     assert "https://example.test/login" in text
     assert "Contest rules" in text
-    assert page_texts[1].startswith("Users by site and role")
-    assert "No site assigned" in page_texts[1]
-    assert "Campus A" in page_texts[1] and "Campus B" in page_texts[1]
-    assert "Total" in page_texts[1]
-    assert "Users with no site assigned" not in page_texts[1]
-    assert "Site: Campus A" not in page_texts[1]
+    # The summary opens a page of its own after the cover, however long the
+    # cover runs; locate it by its heading rather than by a page number.
+    summary_pages = [index for index, page in enumerate(page_texts) if page.startswith("Users by site and role")]
+    assert len(summary_pages) == 1
+    assert summary_pages[0] > 0
+    summary = page_texts[summary_pages[0]]
+    assert "No site assigned" in summary
+    assert "Campus A" in summary and "Campus B" in summary
+    assert "Total" in summary
+    assert "Users with no site assigned" not in summary
+    assert "Site: Campus A" not in summary
     for i in range(80):
         assert text.count(f"roster-{i:03d}") == 1
     for heading in ("Users with no site assigned", "Site: Campus A", "Site: Campus B"):
@@ -228,3 +238,37 @@ async def test_users_pdf_preserves_rows_across_pages(
     roster_pages = [page for page in page_texts if "roster-" in page]
     assert len(roster_pages) > 1
     assert all("Username" in page and "Fullname" in page and "Location" in page for page in roster_pages)
+
+
+@pytest.mark.asyncio
+async def test_rules_ranking_section_never_splits_across_pages(session: AsyncSession, running_contest: Contest) -> None:
+    """A cover that runs long moves the whole ranking section to the next page.
+
+    Filler lines before the rules push the cover past one page. The section is
+    one keep-together block, so its heading text and its last bullet always
+    print on the same page, and never as a lone bullet on an otherwise empty page.
+    """
+    import dataclasses
+    import io
+
+    from pypdf import PdfReader
+
+    from renderer.browser import PdfPrinter
+    from renderer.page import build_page
+
+    running_contest.start_time = datetime(2026, 1, 15, 9, 0, tzinfo=UTC)
+    spec = await build_users_per_site_report(session, running_contest, "https://example.test/login")
+    assert '<div class="noca-print-keep-together">' in spec.markdown
+    head, rules_heading, rest = spec.markdown.partition("# Contest rules")
+    printer = PdfPrinter(sandbox=False, timeout_seconds=30, max_pages=30)
+    try:
+        await printer.start()
+        for filler in (2, 8):
+            markdown = head + "".join(f"Filler line {i}.\n\n" for i in range(filler)) + rules_heading + rest
+            pdf = await printer.print_page(build_page(dataclasses.replace(spec, markdown=markdown)))
+            pages = [page.extract_text() for page in PdfReader(io.BytesIO(pdf)).pages]
+            ranking = [index for index, page in enumerate(pages) if "Teams are ranked" in page]
+            printing = [index for index, page in enumerate(pages) if "Printing:" in page]
+            assert ranking == printing == [1], (filler, ranking, printing)
+    finally:
+        await printer.stop()

@@ -161,18 +161,25 @@ class _JudgmentMixin(_JudgmentRecoveryMixin):
         """
         Mark judgment as actively running test cases (JUDGING).
 
+        Fenced on the claim and on a non-terminal status, so a judgment that is
+        already terminal is never moved back to ``JUDGING`` (#372).
+
         Args:
             judgment_id: UUID of the judgment.
             attempt_token: Claim stamped by this attempt's dispatch.
             contest_start_time: Used for audit timestamp_seconds computation.
 
         Raises:
-            JudgmentOwnershipLost: If another attempt has claimed the judgment.
+            JudgmentOwnershipLost: If another attempt has claimed the judgment
+                or it is already terminal.
         """
         state = await self._get_judgment_state(judgment_id)
         result = await self._conn.execute(
             _submission_judgment.update()
-            .where(self._claim_predicate(AttemptClaim(_submission_judgment, judgment_id, attempt_token)))
+            .where(
+                self._claim_predicate(AttemptClaim(_submission_judgment, judgment_id, attempt_token)),
+                _submission_judgment.c.status.in_(JUDGMENT_DISPATCHABLE_STATUSES),
+            )
             .values(status=JudgmentStatus.JUDGING)
         )
         if result.rowcount == 0:
@@ -212,7 +219,8 @@ class _JudgmentMixin(_JudgmentRecoveryMixin):
         Fenced on this attempt's claim, so a verdict is only ever written by the
         attempt that owns the judgment. Without the fence a stalled attempt
         finishing late would overwrite its replacement's verdict and append a
-        second terminal audit row.
+        second terminal audit row. Also fenced on a non-terminal status, so a
+        terminal judgment that still carries the token is never revived (#372).
 
         Args:
             judgment_id: UUID of the judgment.
@@ -227,13 +235,17 @@ class _JudgmentMixin(_JudgmentRecoveryMixin):
             min_memory_kb: Minimum memory across test cases.
 
         Raises:
-            JudgmentOwnershipLost: If another attempt has claimed the judgment.
+            JudgmentOwnershipLost: If another attempt has claimed the judgment
+                or it is already terminal.
         """
         now = _utcnow()
         state = await self._get_judgment_state(judgment_id)
         result = await self._conn.execute(
             _submission_judgment.update()
-            .where(self._claim_predicate(AttemptClaim(_submission_judgment, judgment_id, attempt_token)))
+            .where(
+                self._claim_predicate(AttemptClaim(_submission_judgment, judgment_id, attempt_token)),
+                _submission_judgment.c.status.in_(JUDGMENT_DISPATCHABLE_STATUSES),
+            )
             .values(
                 status=JudgmentStatus.DONE,
                 autojudge_verdict=verdict,

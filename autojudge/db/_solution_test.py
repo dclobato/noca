@@ -182,16 +182,23 @@ class _SolutionTestMixin(_DatabaseBase):
         """
         Mark a solution-test run as actively executing test cases.
 
+        Fenced on the claim and on a non-terminal status, so a run that is
+        already terminal is never moved back to ``JUDGING`` (#372).
+
         Args:
             solution_test_run_id: UUID of the solution-test run.
             attempt_token: Claim stamped by this attempt's dispatch.
 
         Raises:
-            JudgmentOwnershipLost: If another attempt has claimed the run.
+            JudgmentOwnershipLost: If another attempt has claimed the run or it
+                is already terminal.
         """
         result = await self._conn.execute(
             update(_solution_test_run)
-            .where(self._claim_predicate(AttemptClaim(_solution_test_run, solution_test_run_id, attempt_token)))
+            .where(
+                self._claim_predicate(AttemptClaim(_solution_test_run, solution_test_run_id, attempt_token)),
+                _solution_test_run.c.status.in_(_ACTIVE_STATUSES),
+            )
             .values(status=JudgmentStatus.JUDGING, updated_at=_utcnow())
         )
         if result.rowcount == 0:
@@ -270,7 +277,9 @@ class _SolutionTestMixin(_DatabaseBase):
         Persist the final verdict and mark a solution-test run as done.
 
         Fenced on this attempt's claim, so a stalled attempt finishing late
-        cannot overwrite the verdict its replacement produced.
+        cannot overwrite the verdict its replacement produced, and on a
+        non-terminal status, so a terminal run keeping the token is never
+        finished a second time (#372).
 
         Args:
             solution_test_run_id: UUID of the solution-test run.
@@ -281,12 +290,16 @@ class _SolutionTestMixin(_DatabaseBase):
             max_memory_kb: Peak memory across executed cases.
 
         Raises:
-            JudgmentOwnershipLost: If another attempt has claimed the run.
+            JudgmentOwnershipLost: If another attempt has claimed the run or it
+                is already terminal.
         """
         now = _utcnow()
         result = await self._conn.execute(
             update(_solution_test_run)
-            .where(self._claim_predicate(AttemptClaim(_solution_test_run, solution_test_run_id, attempt_token)))
+            .where(
+                self._claim_predicate(AttemptClaim(_solution_test_run, solution_test_run_id, attempt_token)),
+                _solution_test_run.c.status.in_(_ACTIVE_STATUSES),
+            )
             .values(
                 status=JudgmentStatus.DONE,
                 verdict=verdict,

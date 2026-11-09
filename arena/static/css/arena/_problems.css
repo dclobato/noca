@@ -152,12 +152,25 @@
     text-align: center;
 }
 
-/* Eight fixed-width columns (favorite, #, categories, solves, AC rate, solved,
-   difficulty) plus the title leave too little room to squeeze gracefully;
-   without a floor the browser's auto table layout crushes them unpredictably
-   instead of the deliberate horizontal scroll .table-responsive provides. */
+/* The fixed-width columns (favorite, #, categories, solves, AC rate, favorites,
+   solved, difficulty) plus the title and source leave too little room to
+   squeeze gracefully; without a floor the browser's auto table layout crushes
+   them unpredictably instead of the deliberate horizontal scroll
+   .table-responsive provides. */
 .arena-problem-list-table {
-    min-width: 46rem;
+    min-width: 54rem;
+}
+
+/* Problem source column (public, collection and admin lists). The markup is
+   arena/template/_partials/problem_source.html, which switches truncation on. */
+.arena-problem-source--truncated {
+    --arena-problem-source-max-width: 14rem;
+    display: inline-block;
+    max-width: var(--arena-problem-source-max-width);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
 }
 
 .arena-problem-list-table .arena-empty-state {

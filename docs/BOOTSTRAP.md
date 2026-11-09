@@ -345,7 +345,7 @@ What happens:
    - initializes JWT/auth/image services
    - builds the Jinja environment
    - reconciles interrupted problem-import journals
-   - optionally starts the clarification, task, and security-events reapers
+   - optionally starts the clarification, task, security-events, and judge-diagnostics retention reapers
    - starts a worker-presence heartbeat loop
 
 Important notes:

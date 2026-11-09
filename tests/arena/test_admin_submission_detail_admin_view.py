@@ -33,6 +33,7 @@ from arena.models.arena_problems import ArenaProblem
 from arena.models.arena_users import ArenaUser
 from arena.routes.legal import router as arena_legal_router
 from arena.routes.submission_diagnostics import router as arena_submission_diagnostics_router
+from arena.routes.submission_rejudge import router as submission_rejudge_router
 from arena.routes.submissions import router as submission_router
 from shared.db_schema.arena.arena_submissions import (
     arena_submission_ai_reviews,
@@ -243,6 +244,7 @@ def _build_app(session: AsyncSession, admin_user: ArenaUser) -> FastAPI:
         return Response("[]", media_type="application/json")
 
     app.include_router(submission_router)
+    app.include_router(submission_rejudge_router)
     # The detail page links its diagnostics section for admins (#340, #347).
     app.include_router(arena_submission_diagnostics_router)
     app.include_router(arena_legal_router)

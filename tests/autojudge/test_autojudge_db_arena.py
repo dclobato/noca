@@ -42,7 +42,7 @@ from arena.models.arena_submissions import (
 from autojudge.db import open_db
 from autojudge.db._custom_validator import VALIDATOR_FAILURE_HOLD_REASON
 from autojudge.operational import OperationalFailureReason
-from autojudge.types import JobNotDispatchable
+from autojudge.types import JobNotDispatchable, JudgmentOwnershipLost
 from shared.enumerations import (
     ArenaNotificationKind,
     ArenaRole,
@@ -296,13 +296,16 @@ async def test_arena_judgment_done_records_first_solver_stats(engine, session: A
             max_wall_time_ms=12,
             max_memory_kb=1024,
         )
-        await db.set_arena_judgment_done(
-            queued,
-            Verdict.AC,
-            attempt_token=TEST_ATTEMPT_TOKEN,
-            max_wall_time_ms=12,
-            max_memory_kb=1024,
-        )
+        # A replayed DONE write is refused now that the row is terminal (#372),
+        # so the solver row and the notification below are still written once.
+        with pytest.raises(JudgmentOwnershipLost):
+            await db.set_arena_judgment_done(
+                queued,
+                Verdict.AC,
+                attempt_token=TEST_ATTEMPT_TOKEN,
+                max_wall_time_ms=12,
+                max_memory_kb=1024,
+            )
 
     async with async_sessionmaker(engine, expire_on_commit=False)() as vs:
         solver = (

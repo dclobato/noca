@@ -185,6 +185,12 @@ every line fits one column (`SIDE_BY_SIDE_MAX_COLUMNS` in `renderer/page.py`,
 is wider, all of that problem's samples stack input above output, so one
 problem never mixes both layouts.
 
+A producer can mark a short section of its Markdown as one unit by wrapping it
+in `<div class="noca-print-keep-together">`, with a blank line after the
+opening tag and before the closing one so the Markdown inside still renders.
+`print.css` gives the block `break-inside: avoid`, so it moves to the next page
+whole instead of leaving a lone line behind. The contest ranking rules use it.
+
 Sample interactions print every protocol line without the shared screen
 transcript's height cap or scrolling. A transcript taller than a page continues
 on subsequent pages, keeping each protocol row together.

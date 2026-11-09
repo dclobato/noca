@@ -147,9 +147,9 @@ async def uberadmin_export_contest(
     include_password_hashes: Annotated[str, Form()] = "no",
     include_media: Annotated[str, Form()] = "no",
     reconfirm_password: Annotated[str, Form()] = "",
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, use_cache=False),
 ) -> Response:
-    """Build and stream the contest backup archive as a file download."""
+    """Build and stream a backup using a fresh session independent of authentication."""
     want_hashes = include_password_hashes == "yes"
     want_media = include_media == "yes"
 

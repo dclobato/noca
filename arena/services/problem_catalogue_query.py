@@ -19,10 +19,27 @@ from shared.db_schema.arena import arena_users as _users_table
 from shared.enumerations import ProblemValidatorType, StatementLanguage
 
 
-def safe_sort(sort_by: str | None, search: str = "") -> str:
-    """Normalize the requested sort using relevance only when searching."""
-    default = RELEVANCE_SORT if search.strip() else DEFAULT_SORT
-    if sort_by not in VALID_SORTS or (sort_by == RELEVANCE_SORT and not search.strip()):
+def safe_sort(
+    sort_by: str | None,
+    search: str = "",
+    *,
+    valid_sorts: frozenset[str] = VALID_SORTS,
+    default_sort: str = DEFAULT_SORT,
+) -> str:
+    """Normalize a list sort using relevance only when searching.
+
+    Args:
+        sort_by: Requested sort key, or None for the search-aware default.
+        search: Search text; whitespace alone does not enable relevance.
+        valid_sorts: Sort keys offered by the calling list.
+        default_sort: Fallback when no search is active.
+
+    Returns:
+        An allowed sort key, with relevance reserved for active searches.
+    """
+    searching = bool(search.strip())
+    default = RELEVANCE_SORT if searching and RELEVANCE_SORT in valid_sorts else default_sort
+    if sort_by not in valid_sorts or (sort_by == RELEVANCE_SORT and not searching):
         return default
     return sort_by
 
@@ -118,11 +135,17 @@ async def filtered_problem_ids(
 def sort_terms(sort_by: str, relevance: Any | None = None) -> tuple[Any, ...]:
     """Return identical stable sort terms for pagination and window adjacency.
 
+    The public catalogue, its Previous/Next navigation, and the admin problem
+    list all order through this one table, so a sort key means the same thing
+    everywhere. Each list still owns the subset of keys it offers.
+
     Rating, solver, and favorite sorts read the outer-joined rating row; the
     caller joins it. Solver and favorite counts are the rating cycle's cache.
+    Source sorts are case-insensitive, and problems without a source (``NULL``
+    or blank) come last in both directions.
 
     Args:
-        sort_by: Effective sort key from ``VALID_SORTS``.
+        sort_by: Effective sort key from the caller's ``VALID_SORTS``.
         relevance: Filtered-ID subquery carrying search ranks, when searching.
 
     Returns:
@@ -139,6 +162,7 @@ def sort_terms(sort_by: str, relevance: Any | None = None) -> tuple[Any, ...]:
         )
     solver_count = func.coalesce(ArenaRatingProblem.solved_users, 0)
     favorite_count = func.coalesce(ArenaRatingProblem.favorite_users, 0)
+    source = func.lower(func.nullif(func.trim(ArenaProblem.source), ""))
     primary = {
         "title_desc": func.lower(ArenaProblem.title).desc(),
         "title_asc": func.lower(ArenaProblem.title).asc(),
@@ -150,6 +174,8 @@ def sort_terms(sort_by: str, relevance: Any | None = None) -> tuple[Any, ...]:
         "solvers_desc": solver_count.desc(),
         "favorites_asc": favorite_count.asc(),
         "favorites_desc": favorite_count.desc(),
+        "source_asc": source.asc().nulls_last(),
+        "source_desc": source.desc().nulls_last(),
     }
     if sort_by in {"number_asc", "number_desc"}:
         return (primary[sort_by],)

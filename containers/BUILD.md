@@ -930,6 +930,16 @@ Force full rebuild with version tag:
 ./containers/build.sh --no-cache --version v2.9.0
 ```
 
+### Image-only hotfix publication
+
+For a patch that affects only some applications, rebuild those targets and
+publish the unchanged applications under the new tag by copying their existing
+multi-platform image indexes. The
+[publish-hotfix skill](../.claude/skills/publish-hotfix/SKILL.md) records the
+procedure, registry naming, package-version handling, verification, and the
+validated `v26.0.1` publication. This does not require changing the release
+workflows or pushing a Git release tag.
+
 ## Build Modes
 
 ### 1. Local single-arch

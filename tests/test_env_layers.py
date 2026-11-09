@@ -167,3 +167,33 @@ def test_no_compose_interpolation_reads_an_env_file_layer() -> None:
         if owner.get(name) in LAYERS
     )
     assert offenders == [], f"interpolation cannot read an env_file layer: {offenders}"
+
+
+JUDGE_DIAGNOSTICS_SETTINGS = {
+    "NOCA_JUDGE_DIAGNOSTICS_RETENTION_DAYS": ("JUDGE_DIAGNOSTICS_RETENTION_DAYS", "90"),
+    "NOCA_JUDGE_DIAGNOSTICS_REAPER_INTERVAL_SECONDS": ("JUDGE_DIAGNOSTICS_REAPER_INTERVAL_SECONDS", "86400"),
+}
+
+
+def _template_value(path: Path, name: str) -> str | None:
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith(f"{name}="):
+            return line.split("=", 1)[1].strip()
+    return None
+
+
+def test_judge_diagnostics_retention_settings_live_in_the_webarena_layer() -> None:
+    """Both HTTP runtimes prune their own diagnostics history, so the policy has one shared home (#358).
+
+    The values live in ``webarena``, never in a per-module layer where Web and
+    Arena could drift apart, and the template ships the ``Settings`` defaults.
+    """
+    webarena = _layer_path("webarena")
+    for name, (field, value) in JUDGE_DIAGNOSTICS_SETTINGS.items():
+        owners = [layer for layer in sorted(set(LAYERS) | set(STANDALONE)) if name in _variables(_layer_path(layer))]
+        assert owners == ["webarena"], f"{name} must be defined only in .env.webarena.full, found in {owners}"
+        assert _template_value(webarena, name) == value
+        for module in ("web", "arena"):
+            assert name in _settings_env_names(module), f"{module} does not read {name}"
+            settings_cls = __import__(f"{module}.config", fromlist=["Settings"]).Settings
+            assert str(settings_cls.model_fields[field].default) == value

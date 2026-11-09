@@ -50,6 +50,12 @@ body.noca-print {
   break-after: avoid;
 }
 
+/* A short section a producer marks as one unit (the contest ranking rules)
+   moves to the next page whole rather than leaving a lone line behind. */
+.noca-print-markdown .noca-print-keep-together {
+  break-inside: avoid;
+}
+
 /* Heading scale relative to the 11pt body. Bootstrap sizes headings in rem
    (off the 16px root), which made an author's `##` outrank the 20pt problem
    title; these keep every Markdown heading below it. */

@@ -1,0 +1,23 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  Source cell content for the public, collection and admin problem lists.
+  Variables: source (str | None); truncate_source (bool, optional).
+
+  Truncation is on by default: long sources are clipped to one line with an
+  ellipsis and keep their full text in the hover title. To let them wrap
+  everywhere, flip the default below; to let them wrap on a single list, pass
+  truncate_source=False in that template's include. The clip width is
+  --arena-problem-source-max-width in arena/static/css/arena/_problems.css.
+#}
+{% set _truncate = truncate_source if truncate_source is defined else true %}
+{% if source %}
+    <span class="arena-problem-source{% if _truncate %} arena-problem-source--truncated{% endif %}"
+          {% if _truncate %}title="{{ source }}"{% endif %}>{{ source }}</span>
+{% else %}
+    <span class="text-muted">—</span>
+{% endif %}

@@ -20,6 +20,7 @@ from shared.services.scoreboard_cache import (
     scoreboard_frozen_key,
     scoreboard_full_key,
     scoreboard_public_key,
+    scoreboard_snapshot_prefix,
 )
 from shared.services.valkey_service.constants import (
     QUEUE_INFLIGHT_TIMES_KEY,
@@ -110,7 +111,7 @@ async def purge_contest_with_client(
         async for raw_key in client.scan_iter(match=f"lock:*:{targets.contest_id}:*"):
             key = raw_key.decode() if isinstance(raw_key, bytes) else str(raw_key)
             discovered_lock_keys.add(key)
-        async for raw_key in client.scan_iter(match=f"scoreboard:v2:{targets.contest_id}:*"):
+        async for raw_key in client.scan_iter(match=f"{scoreboard_snapshot_prefix(targets.contest_id)}*"):
             discovered_lock_keys.add(raw_key.decode() if isinstance(raw_key, bytes) else str(raw_key))
         effective_targets = replace(
             targets,

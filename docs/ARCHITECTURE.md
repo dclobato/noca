@@ -367,6 +367,14 @@ the reasoning behind them:
   in [ARCHITECTURE_RATING.md](ARCHITECTURE_RATING.md).
 - The animator gate, medal cutoffs, and operator secrets are in
   [ARCHITECTURE_ANIMATOR.md](ARCHITECTURE_ANIMATOR.md).
+- The judge diagnostics history (`judge_dispatches`, `judge_case_attempts`)
+  is written by the autojudge and read by the Web and Arena admin pages. Web
+  and Arena each run the shared retention loop over the owners they produce:
+  Web prunes Contest judgments and solution tests, Arena prunes Arena
+  judgments. The loop deletes an owner's whole history once it has finished
+  and its latest dispatch is older than `NOCA_JUDGE_DIAGNOSTICS_RETENTION_DAYS`.
+  The rule, the replica lock and the shared owner-row lock are in
+  [JUDGE_DIAGNOSTICS.md](JUDGE_DIAGNOSTICS.md#retention-and-write-cost).
 
 ## 5. Per-module architecture documents
 

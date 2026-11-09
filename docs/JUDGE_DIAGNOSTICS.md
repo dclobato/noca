@@ -171,11 +171,113 @@ runs the query. Neither list sorts or filters by the count.
 
 ## Retention and write cost
 
-Both tables live as long as their owner and are deleted by cascade or by
-Contest removal. Contest backups don't export them. A dispatch gets one insert,
-one update when its case loop starts, and one closing update; case rows are
-insert-only. With no retention loop, default autovacuum applies. Each Arena
-`AC` case adds one fenced insert and commit.
+The history only serves operational diagnosis: investigating a slow or
+requeued judgment, answering a contested verdict after a contest, and
+comparing behavior before and after a deployment. Each has a horizon of days
+to weeks, so the history is kept for `NOCA_JUDGE_DIAGNOSTICS_RETENTION_DAYS`
+(default 90) and then deleted without consolidation. A pruned judgment reads
+exactly like one judged before the history existed. Contest removal still
+deletes its rows by cascade, and Contest backups don't export them.
+
+### Retention rule
+
+Retention is decided per owner (a Contest judgment, an Arena judgment, or a
+solution-test run), never per dispatch. Deleting only the old dispatches of a
+re-dispatched owner would leave holes that the current-attempt and
+discarded-work reading above would misinterpret. An owner's dispatches and
+case rows are deleted together once all of these hold:
+
+1. its most recent `dispatched_at` is older than the retention window. The cut
+   uses `dispatched_at` because it is always set; an abandoned dispatch has no
+   `finished_at`;
+2. its status is terminal (`DONE`, `FAILED` or `SUPERSEDED`). A queued,
+   dispatched or still-judging owner keeps its history however old it is,
+   including a long run that keeps renewing its progress;
+3. no `active` dispatch carries the owner's current `attempt_token`. A
+   terminal status alone does not stop every write. The worker's status
+   transitions (`JUDGING` and `DONE`, in all three domains) are
+   fenced on the claim and on a non-terminal status, so an attempt cannot
+   revive a terminal owner. Case-result and diagnostic inserts are fenced on
+   the token only, so an attempt whose terminal owner still carries its token
+   could keep adding case rows. An `active` dispatch with an older token has
+   lost the claim, so its fenced writes match nothing and it doesn't protect
+   the owner.
+
+No route leaves a superseded owner claimed by a running attempt (#372):
+
+- Arena force rejudge refuses a queued or running judgment. It accepts a held
+  one and clears its `attempt_token` while superseding it, because one hold
+  path keeps the failing attempt's token. `DONE` and `FAILED` judgments keep
+  their token when superseded, because the current-attempt reading above
+  depends on it.
+- The Arena `rejudge-all` skips the non-terminal judgments its statement
+  sees.
+- The Contest rejudge refuses queued or running judgments, and its holds clear
+  the claim.
+
+Owners that never satisfy rule 2 or 3 keep their few rows. This covers:
+
+- a judgment stuck before finishing, which needs operator recovery anyway;
+- a worker that died while still holding the claim, for example between its
+  terminal write and the close of its dispatch;
+- an Arena judgment superseded while running before #372, whose token was never
+  cleared.
+
+The rule never guesses whether such an attempt is still running.
+
+### The retention loop
+
+`shared/services/judge_diagnostics_reaper.py` runs in both HTTP runtimes,
+like the security-event reaper, each over the owners it produces:
+
+- Web prunes Contest judgments and solution-test runs, because solution tests
+  belong to Contest problems.
+- Arena prunes Arena judgments.
+
+A Web-only or Arena-only deployment therefore still bounds its own history.
+The loop runs one cycle at startup and then one every
+`NOCA_JUDGE_DIAGNOSTICS_REAPER_INTERVAL_SECONDS` (default daily). Setting the
+retention to `0` disables it.
+
+`shared/services/judge_diagnostics_retention.py` deletes up to 200 owners per
+transaction, which keeps every lock short:
+
+- A transaction-scoped advisory lock per domain keeps two replicas from
+  pruning the same domain at once. A replica that is refused the lock stops its
+  pass for that domain.
+- The owner rows are locked `FOR UPDATE SKIP LOCKED`, the same row lock
+  `open_judge_dispatch` takes before inserting a dispatch, and the rule is
+  checked again under that lock. A dispatch committed before the lock is seen
+  by the recheck. One opened afterwards waits for the commit. An owner a worker
+  holds is skipped and retried in the next cycle.
+- The batches walk owner ids in order with a cursor, so skipped owners never
+  stall a pass.
+- Case rows are deleted explicitly before their dispatches. The foreign key
+  would cascade on PostgreSQL, but the explicit delete also counts them.
+
+After each committed Contest batch, the loop rotates the report generation of
+the affected contests. A cached `submissions-history.pdf` therefore never keeps
+showing deleted dispatches, and a later failing batch cannot skip the rotation
+of an earlier one.
+
+Candidates are found by grouping `judge_dispatches` by owner. The cost
+therefore follows the retained history, not every judgment ever made, most of
+which have no history. No index was added for it. On PostgreSQL with 15,000
+dispatches over 12,000 Arena judgments, among 112,000 judgments in all, one
+batch's candidate query took about 27 ms. It was one pass over the history
+table plus primary-key lookups.
+
+### Write cost
+
+A dispatch gets one insert, one update when its case loop starts, and one
+closing update; case rows are insert-only. Each Arena `AC` case adds one fenced
+insert and commit. Because the loop deletes whole histories in bulk, migration
+`202611070001` gives both tables the log-table autovacuum settings of
+`202607180003`:
+
+- vacuum and analyze scale factors of 0.05 and thresholds of 100;
+- an insert-driven vacuum scale factor of 0.05, so visibility maps and
+  freezing keep up with appended case rows.
 
 A case row costs about 300 bytes on disk. The row itself takes 160 bytes for a
 standard case and 184 bytes for an interactive one, as `pg_column_size`
@@ -206,17 +308,20 @@ otherwise, and none for a compilation error.
 The Arena averages 7 to 8 case rows per judgment, because many submissions fail
 early. At the September 2026 peak, about 36,000 case rows take about 11 MB,
 plus 1 to 2 MB of dispatch rows. At that pace the history grows by about 150 MB
-a year, linearly and without a ceiling. Two factors raise the volume:
+a year without retention. Two factors raise the volume:
 
 - A rejudge writes every case again in a new dispatch, so rejudging a whole
   Contest doubles its rows.
 - Contest volume arrives in bursts on contest days instead of spreading over
   the month.
 
-Issue #358 tracks a retention loop that deletes the history after 90 days.
+With the 90-day window, the September pace caps both tables at about 35 to
+40 MB, a stable ceiling instead of linear growth.
 
-Judgments recorded before the history existed have no dispatch rows. Treat them
-as incomplete history.
+Judgments recorded before the history existed, and judgments whose history the
+retention loop deleted, have no dispatch rows. Treat both as incomplete
+history. The pages show the same "not available" state for them, and the
+requeue column shows "Not available", never zero.
 
 ## Who sees the history
 

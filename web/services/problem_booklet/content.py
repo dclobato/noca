@@ -175,9 +175,19 @@ def _schedule_section(contest: Contest) -> list[str]:
 
 
 def _scoring_section(contest: Contest) -> list[str]:
+    """Return the ranking rules as one block that prints on a single page.
+
+    The section sits in a ``noca-print-keep-together`` block (``renderer/static/print.css``),
+    so a cover that grows, for example when the schedule crosses midnight and
+    every time gains its date, moves the whole section to the next page
+    instead of leaving its last bullet alone there. The blank lines around the
+    wrapper let the Markdown inside it render normally.
+    """
     rules = build_contest_rules_summary(contest)
     verdicts = ", ".join(rules.penalty_verdicts)
     lines = [
+        '<div class="noca-print-keep-together">',
+        "",
         "## Ranking",
         "",
         "Teams are ranked by the following keys, in order:",
@@ -199,6 +209,8 @@ def _scoring_section(contest: Contest) -> list[str]:
         lines.append("- **Presentation error (PE)** counts as accepted")
     lines += [
         f"- **Printing:** {'available on request' if rules.printing_enabled else 'not available'}",
+        "",
+        "</div>",
         "",
     ]
     return lines

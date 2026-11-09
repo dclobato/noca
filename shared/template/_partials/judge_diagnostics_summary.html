@@ -48,8 +48,9 @@
     </div>
     {% if diagnostics.legacy %}
         <div class="alert alert-secondary small mb-2">
-            Diagnostics history was not recorded for this judgment: it was judged before the history existed.
-            Only the values below exist; nothing else is estimated.
+            Diagnostics history is not available for this judgment: it was judged before the history existed, or
+            its history was deleted after the retention period. Only the values below exist; nothing else is
+            estimated.
         </div>
     {% elif diagnostics.current_unrecorded %}
         <div class="alert alert-secondary small mb-2">

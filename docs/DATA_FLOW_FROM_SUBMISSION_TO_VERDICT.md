@@ -112,7 +112,11 @@ Profiling and validator-candidate jobs have no checkpoints and retain
 dispatch-based recovery.
 Attempt-token fences prevent
 an older worker from writing results or cleaning up state owned by a replacement
-attempt. New contest submissions and contest rejudge requests use
+attempt. The worker's `JUDGING` and `DONE` transitions, in Contest, Arena and
+solution tests, are also fenced on a non-terminal status, so an attempt never
+revives a judgment that is already `DONE`, `FAILED` or `SUPERSEDED` (#372).
+Arena's single-submission force rejudge refuses a queued or running judgment,
+as the Contest rejudge does, and clears the claim of a held one it supersedes. New contest submissions and contest rejudge requests use
 `judge:queue:priority`; Arena submissions and Arena rejudges use
 `judge:queue:pending`, which is also the conservative recovery target. The two
 mass rejudge actions (Web's limit-change batches, Arena's `rejudge-all`) are
@@ -434,7 +438,9 @@ adds a `judge_case_attempts` row in the same transaction as its result record
 (or alone and claim-fenced when the case has no result row, such as an Arena
 `AC` case). Those rows hold timing, isolate measurements, and, for interactive
 judgments, relayed line and byte counts, never protocol text, and they survive
-later cases and later dispatches. A reaper requeue stamps `requeued_at` on the
+later cases and later dispatches. The Web and Arena retention loop removes an
+owner's whole history once it has finished and its latest dispatch is older
+than `NOCA_JUDGE_DIAGNOSTICS_RETENTION_DAYS`. A reaper requeue stamps `requeued_at` on the
 job hash, so the next dispatch records when it re-entered the queue and marks
 the previous dispatch `abandoned` without inventing its end time. The
 [judge diagnostics history](JUDGE_DIAGNOSTICS.md) defines each measure.

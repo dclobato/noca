@@ -157,9 +157,10 @@ and administrators see queue time, per-dispatch duration, discarded work, and
 per-case wall time on the submission page and the reaper requeue count on the
 submission lists.
 
-Still open is periodic pruning of that history, whose tables otherwise grow with
-every judged case; it is deferred rather than scheduled. APL remains an idea
-rather than an accepted contract.
+Periodic pruning of that history has landed as well: a retention loop deletes a
+finished owner's whole history once its latest dispatch falls outside the
+configured window. Beyond the checker work above, APL support is the only open
+item, and it remains an idea rather than an accepted contract.
 
 [Open `autojudge` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=48&state=open) ·
 [`custom-validator`](https://git.lobato.org:10880/dclobato/noca/issues?labels=55&state=open)
@@ -170,9 +171,9 @@ An infrastructure failure no longer ends a Web contest judgment as a terminal
 `FAILED`. Operational failures get a bounded, persistent retry budget and then
 an explicit hold, and administrators recover `FAILED` and held judgments through
 the audited rejudge, individually or in batches, with each replacement recorded
-as a successor of the judgment it supersedes. What keeps the two open items from
-closing is confirming that the scoreboard, balloons, human confirmation, caches,
-freeze, and silence all keep their rules through a recovery.
+as a successor of the judgment it supersedes, with the scoreboard, balloons,
+human confirmation, caches, freeze, and silence keeping their rules through a
+recovery.
 
 The accepted follow-on lets the chief judge and contest administrators suspend
 and later release a problem's dispatches with a justification, while
@@ -236,6 +237,13 @@ Beyond the token and API work above and the problem classification below, the
 open Arena work is small. Collection metadata and navigation, the judge-type
 filter on problem lists, and the scaled badge cycle — paged, committed one page
 at a time, with durable progress and exclusive execution — have all landed.
+
+A forced rejudge of a single submission no longer replaces a judgment that is
+still running. The batch rejudge of a whole problem still has the same hazard by
+another path: it decides whether a submission is in flight from a snapshot taken
+before it waits for that submission's lock, so a batch that waited can supersede
+a judgment another request has just created. That fix is deferred rather than
+scheduled.
 
 The Telegram bot remains an idea, both for pushing notifications to users and
 as a second-factor device.

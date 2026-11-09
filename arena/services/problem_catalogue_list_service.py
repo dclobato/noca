@@ -11,8 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_problems import ArenaProblem, ArenaRatingProblem
 from arena.services.pagination_service import Pagination, PaginationParams, clamp_page
-from arena.services.problem_catalogue_query import filtered_problem_ids, sort_terms
-from arena.services.problem_catalogue_types import DEFAULT_SORT, RELEVANCE_SORT, VALID_SORTS, PublicProblemListItem
+from arena.services.problem_catalogue_query import filtered_problem_ids, safe_sort, sort_terms
+from arena.services.problem_catalogue_types import DEFAULT_SORT, VALID_SORTS, PublicProblemListItem
 from arena.services.problem_list_query_service import categories_by_problem_id
 from shared.db_schema.arena import arena_problem_favorites as _favorites_table
 from shared.db_schema.arena import arena_problem_solvers as _solvers_table
@@ -61,10 +61,7 @@ async def list_enabled_problems_paginated(
         Pagination[PublicProblemListItem]: Paginated result with problem rows.
     """
     normalized_search = search.strip()
-    default_sort = RELEVANCE_SORT if normalized_search else DEFAULT_SORT
-    effective_sort = sort_by if sort_by in VALID_SORTS else default_sort
-    if effective_sort == RELEVANCE_SORT and not normalized_search:
-        effective_sort = DEFAULT_SORT
+    effective_sort = safe_sort(sort_by, search, valid_sorts=VALID_SORTS, default_sort=DEFAULT_SORT)
     params = PaginationParams(page=max(1, page), per_page=max(1, per_page))
 
     # Keep this statement filter-only. The count must not inherit display
@@ -107,6 +104,7 @@ async def list_enabled_problems_paginated(
             ArenaProblem.id,
             ArenaProblem.arena_number,
             ArenaProblem.title,
+            ArenaProblem.source,
             resolved_author_name,
             solver_count.label("solver_count"),
             favorite_count.label("favorite_count"),
@@ -177,6 +175,7 @@ async def list_enabled_problems_paginated(
                 solved=solver_count_value if solver_count_value > 0 else None,
                 has_custom_validator=row.has_custom_validator,
                 favorites=int(row.favorite_count or 0),
+                source=row.source,
             )
         )
 

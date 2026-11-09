@@ -138,8 +138,7 @@ def test_templates_render_the_favorites_column() -> None:
     public = _PUBLIC_TEMPLATE.read_text(encoding="utf-8")
     admin = _ADMIN_TEMPLATE.read_text(encoding="utf-8")
 
-    assert "favorites_asc" in public
-    assert "favorites_desc" in public
+    assert 'problem_sort_link(request, sort_by, "favorites", "Favorites", initial_direction="desc"' in public
     assert "item.favorites" in public
     assert "row.favorites" in admin
-    assert "favorites_desc" not in admin
+    assert 'problem_sort_link(request, sort_by, "favorites"' not in admin

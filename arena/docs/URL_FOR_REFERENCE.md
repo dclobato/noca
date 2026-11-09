@@ -104,12 +104,16 @@ minimum difficulty display threshold. The **Favorites** column and
 `favorites_asc` / `favorites_desc` likewise use the last cycle's cached
 `favorite_users` (owner included), including in Previous/Next navigation and
 on `/admin/problems`; a missing rating row or zero displays a dash and sorts as
-zero. The personal **Solved?** marker and the viewer's favorite heart remain
-live.
+zero. The **Source** column and `source_asc` / `source_desc` sort the free-text
+source case-insensitively, with number ascending as the tie-breaker, on both
+public lists, their Previous/Next navigation, and `/admin/problems`; problems
+without a source display a dash and come last in both directions. Long sources
+are clipped to one line with an ellipsis and keep their full text on hover. The
+personal **Solved?** marker and the viewer's favorite heart remain live.
 
 | `url_for` call | Generated path | Notes |
 |---|---|---|
-| `request.url_for('arena_problem_list')` | `/problems` | Query: `search`, `sort_by` (`relevance`, `number_asc`, `number_desc`, `title_asc`, `title_desc`, `solvers_asc`, `solvers_desc`, `favorites_asc`, `favorites_desc`, `rating_asc`, `rating_desc`), `category_slugs`, `collection` (one slug; nonblank legacy scope 302 to collection path preserving supported filters and repeated categories, 404 when unknown), `language`, `judge_type` (`standard`/`interactive`/`checker`; any other value means all judge types), `page`; omitted sort defaults to relevance while searching and number ascending otherwise |
+| `request.url_for('arena_problem_list')` | `/problems` | Query: `search`, `sort_by` (`relevance`, `number_asc`, `number_desc`, `title_asc`, `title_desc`, `solvers_asc`, `solvers_desc`, `favorites_asc`, `favorites_desc`, `rating_asc`, `rating_desc`, `source_asc`, `source_desc`), `category_slugs`, `collection` (one slug; nonblank legacy scope 302 to collection path preserving supported filters and repeated categories, 404 when unknown), `language`, `judge_type` (`standard`/`interactive`/`checker`; any other value means all judge types), `page`; omitted sort defaults to relevance while searching and number ascending otherwise |
 | `request.url_for('arena_collection_index')` | `/collections` | Public collection index; no query params. Cards show logo/fallback, name with enabled count in English, and rendered Markdown preview limited visually to three lines; link to `arena_collection_problem_list` with a path slug |
 | `request.url_for('arena_collection_problem_list', slug=S)` | `/problems/c/{S}` | Public collection catalogue; fixed path scope; same search/category/language/judge-type/sort/page fields as global list. Unknown slug: 404. |
 | `request.url_for('arena_collection_problem_detail', slug=S, arena_number=N)` | `/problems/c/{S}/{N}` | Protected detail; same `back_*` filters including `back_judge_type` and explicit number sorting during search; ignores conflicting query collection scope. Readable out-of-list anchors retain filtered neighbours. Stale membership: canonical 302 after auth/access, preserving query state and the existing origin collection via `back_collection_slug`; unknown collection scope resets `back_page` to 1. The Back link appends `#<problem_id>` (the internal UUID) to highlight the problem row on return to the list. |
@@ -155,7 +159,7 @@ Brazilian origins include the user's UF and local state-flag URL when available.
 | `request.url_for('arena_submission_teacher_feedback', submission_id=ID)` | `/submissions/{ID}/teacher-feedback` | POST only; manager-only (set's teacher or ARENA_ADMIN); non-AC, set-tied submissions; upserts feedback and notifies the student; `back_class_id`/`back_set_id`/`back_user_id`/`back_context` form fields are navigation-only |
 | `request.url_for('arena_class_problem_set_student_feedback_save', class_id=ID, set_id=ID, user_id=ID)` | `/classes/{class_id}/problem-sets/{set_id}/report/student/{user_id}/feedback` | POST only; manager-only; saves one student's Markdown overall feedback for a problem set and notifies that student |
 | `request.url_for('arena_class_problem_set_student_feedback_remove', class_id=ID, set_id=ID, user_id=ID)` | `/classes/{class_id}/problem-sets/{set_id}/report/student/{user_id}/feedback/remove` | POST only; manager-only; removes one student's overall problem-set feedback |
-| `request.url_for('arena_submission_force_rejudge', submission_id=ID)` | `/submissions/{ID}/force-rejudge` | POST only; ARENA_ADMIN-only; supersedes the active judgment, queues a new one, and enqueues a fresh judging job; rendered as a confirmation modal on the submission detail page |
+| `request.url_for('arena_submission_force_rejudge', submission_id=ID)` | `/submissions/{ID}/force-rejudge` | POST only; ARENA_ADMIN-only; supersedes the active judgment, queues a new one, and enqueues a fresh judging job; refused with a warning flash while the active judgment is queued or being judged and not held; rendered as a confirmation modal on the submission detail page; module `arena/routes/submission_rejudge.py` |
 
 ## Notification Routes (`arena/routes/notifications.py`)
 
@@ -457,7 +461,7 @@ GET routes: `arena/routes/admin_users.py` · POST routes: `arena/routes/admin_us
 
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
-| `GET /admin/problems` | `arena_admin_problem_list` | Query: `search`, `sort_by` (`relevance`, `number_asc`, `number_desc`, `title_asc`, `title_desc`, `rating_asc`, `rating_desc`), `owner_id`, `category_slugs`, `language`, `status` (`enabled`/`disabled`/`retired`, any other value means all statuses; the legacy `enabled=1|0` is still accepted), `editorial` (`none`/`never`/`always`/`after_ac`, any other value means all), `judge_type` (`standard`/`interactive`/`checker`, any other value means all), `per_page`, `page`; omitted sort defaults to relevance while searching and number ascending otherwise | `admin_problems.py` |
+| `GET /admin/problems` | `arena_admin_problem_list` | Query: `search`, `sort_by` (`relevance`, `number_asc`, `number_desc`, `title_asc`, `title_desc`, `rating_asc`, `rating_desc`, `source_asc`, `source_desc`), `owner_id`, `category_slugs`, `language`, `status` (`enabled`/`disabled`/`retired`, any other value means all statuses; the legacy `enabled=1|0` is still accepted), `editorial` (`none`/`never`/`always`/`after_ac`, any other value means all), `judge_type` (`standard`/`interactive`/`checker`, any other value means all), `per_page`, `page`; omitted sort defaults to relevance while searching and number ascending otherwise | `admin_problems.py` |
 | `GET /admin/problems/new` | `arena_admin_problem_new_choose` | Optional query: list-return state | `admin_problem_new.py` |
 | `GET /admin/problems/new/{validator_type}` | `arena_admin_problem_new` | `validator_type=`; optional query: list-return state, `tab=` | `admin_problems.py` |
 | `POST /admin/problems/new/{validator_type}` | `arena_admin_problem_create` | `validator_type=`; form `active_tab`. Definition only; HTML 422 on invalid fields, otherwise redirects to judgment with the list-return state as its query | `admin_problem_save.py` |

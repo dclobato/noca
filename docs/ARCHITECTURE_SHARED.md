@@ -500,7 +500,11 @@ shared `security_events_reaper` loop that each HTTP runtime runs over its own
 module ownership set — Web prunes `module=web`, Arena prunes `module in
 (arena, aiassistant)` — so an independently deployed Web-only or Arena-only site
 still cleans up exactly its own rows older than
-`NOCA_SECURITY_EVENTS_RETENTION_DAYS`. Failed
+`NOCA_SECURITY_EVENTS_RETENTION_DAYS`. The judge diagnostics history follows
+the same split with `judge_diagnostics_reaper`: Web prunes Contest judgments
+and solution tests and Arena prunes Arena judgments, after
+`NOCA_JUDGE_DIAGNOSTICS_RETENTION_DAYS` (see
+[JUDGE_DIAGNOSTICS.md](JUDGE_DIAGNOSTICS.md#retention-and-write-cost)). Failed
 logins deliberately land here (not in `login_history`/`arena_login_history`,
 which stay success-only device history) because the log must record attempts
 against non-existent accounts that cannot satisfy a login-history user FK.

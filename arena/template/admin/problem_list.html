@@ -6,7 +6,7 @@
   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 #}
 {% extends "_base.html" %}
-{% from "_macros.html" import filter_more_panel, filter_more_toggle, render_icon with context %}
+{% from "_macros.html" import problem_sort_link, filter_more_panel, filter_more_toggle, render_icon with context %}
 {% block title_suffix %}— Problem Management{% endblock %}
 {% block nav_admin_problems %}active{% endblock %}
 {% block content %}
@@ -218,32 +218,9 @@
                 <table class="arena-table">
                     <thead>
                         <tr>
-                            <th class="arena-col-sortable arena-problem-number">
-                                <a href="{{ request.url.include_query_params(sort_by='number_desc' if sort_by == 'number_asc' else 'number_asc', page=1) }}"
-                                   class="arena-sort-link d-flex align-items-center gap-1">
-                                    #
-                                    {% if sort_by == 'number_asc' %}
-                                        {{ render_icon(icon='arrow_upward', classes='arena-sort-icon arena-sort-icon--active') }}
-                                    {% elif sort_by == 'number_desc' %}
-                                        {{ render_icon(icon='arrow_downward', classes='arena-sort-icon arena-sort-icon--active') }}
-                                    {% else %}
-                                        {{ render_icon(icon='unfold_more', classes='arena-sort-icon arena-sort-icon--idle') }}
-                                    {% endif %}
-                                </a>
-                            </th>
-                            <th class="arena-col-sortable arena-col-title">
-                                <a href="{{ request.url.include_query_params(sort_by='title_desc' if sort_by == 'title_asc' else 'title_asc', page=1) }}"
-                                   class="arena-sort-link d-flex align-items-center gap-1">
-                                    Title
-                                    {% if sort_by == 'title_asc' %}
-                                        {{ render_icon(icon='arrow_upward', classes='arena-sort-icon arena-sort-icon--active') }}
-                                    {% elif sort_by == 'title_desc' %}
-                                        {{ render_icon(icon='arrow_downward', classes='arena-sort-icon arena-sort-icon--active') }}
-                                    {% else %}
-                                        {{ render_icon(icon='unfold_more', classes='arena-sort-icon arena-sort-icon--idle') }}
-                                    {% endif %}
-                                </a>
-                            </th>
+                            <th class="arena-col-sortable arena-problem-number">{{ problem_sort_link(request, sort_by, "number", "#") }}</th>
+                            <th class="arena-col-sortable arena-col-title">{{ problem_sort_link(request, sort_by, "title", "Title") }}</th>
+                            <th class="arena-col-sortable">{{ problem_sort_link(request, sort_by, "source", "Source") }}</th>
                             <th>Collection</th>
                             <th>Categories</th>
                             <th class="text-end column-width-shrink">TCs</th>
@@ -251,17 +228,7 @@
                             <th class="text-end column-width-shrink"
                                 title="Number of users who favorited this problem">Favorites</th>
                             <th class="text-end column-width-shrink arena-col-sortable">
-                                <a href="{{ request.url.include_query_params(sort_by='rating_desc' if sort_by == 'rating_asc' else 'rating_asc', page=1) }}"
-                                   class="arena-sort-link d-flex align-items-center justify-content-end gap-1">
-                                    Difficulty
-                                    {% if sort_by == 'rating_asc' %}
-                                        {{ render_icon(icon='arrow_upward', classes='arena-sort-icon arena-sort-icon--active') }}
-                                    {% elif sort_by == 'rating_desc' %}
-                                        {{ render_icon(icon='arrow_downward', classes='arena-sort-icon arena-sort-icon--active') }}
-                                    {% else %}
-                                        {{ render_icon(icon='unfold_more', classes='arena-sort-icon arena-sort-icon--idle') }}
-                                    {% endif %}
-                                </a>
+                                {{ problem_sort_link(request, sort_by, "rating", "Difficulty", classes="justify-content-end") }}
                             </th>
                             <th class="arena-col-actions">Actions</th>
                         </tr>
@@ -279,6 +246,11 @@
                                     {% if row.has_custom_validator %}
                                         {{ render_icon(icon="published_with_changes", classes="text-info", title="This problem uses a custom validator", label="This problem uses a custom validator") }}
                                     {% endif %}
+                                </td>
+                                <td>
+                                    {% with source=row.source %}
+                                        {% include "_partials/problem_source.html" %}
+                                    {% endwith %}
                                 </td>
                                 <td>
                                     {% if row.collection %}
@@ -353,7 +325,7 @@
                             </tr>
                         {% else %}
                             <tr>
-                                <td colspan="9" class="arena-empty-state">No problems found.</td>
+                                <td colspan="10" class="arena-empty-state">No problems found.</td>
                             </tr>
                         {% endfor %}
                     </tbody>

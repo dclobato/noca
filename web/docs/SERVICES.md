@@ -1468,6 +1468,10 @@ Notes:
 - the rules page draws every value from `contest_service.presentation.build_contest_rules_summary`,
   the view model behind the dashboard's `contest/_rules_summary.html`, and repeats that
   banner's labels and ranking keys, so the printed rules can't drift from the screen
+- the ranking section of `build_rules_markdown()` prints as one keep-together block
+  (`noca-print-keep-together`), so a long schedule, such as one that crosses midnight
+  and prints dates on every time, moves the whole section to the next page instead of
+  leaving its last bullet alone there; the users-per-site report shares this layout
 - language commands go through `shared.services.language_command_display`, which strips
   sandbox paths and `sh -c` housekeeping
 - administrator-entered text (language names and versions) is escaped for Markdown and
@@ -1747,6 +1751,11 @@ Internal structure:
 - `models.py` — report DTOs used by templates
 - `computation.py` — pure aggregation and table-building logic
 - `tables.py` — cross-table and per-problem solve-metric builders consumed by `computation.py`
+
+Contests without problems return an empty report with zero submission and solve
+totals. The most-solved highlight has an empty problem list and zero solved teams;
+the least-solved highlight is `None`. This lets the Stats page display its existing
+empty-report message instead of failing during aggregation.
 
 Main types:
 - `ProblemInfo` — lightweight problem descriptor (label, title, color)

@@ -45,6 +45,7 @@ from arena.routes.problem_print import router as arena_problem_print_router
 from arena.routes.problems import router as arena_problems_router
 from arena.routes.ranking import router as arena_ranking_router
 from arena.routes.submission_diagnostics import router as arena_submission_diagnostics_router
+from arena.routes.submission_rejudge import router as submission_rejudge_router
 from arena.routes.submissions import router as arena_submissions_router
 from arena.services.token_service import ArenaTokenAction
 from shared.db_schema.arena import (
@@ -224,6 +225,7 @@ def _build_app(session: AsyncSession, *, valkey_runtime: object | None = None) -
     app.include_router(arena_problems_router)
     app.include_router(arena_problem_print_router)
     app.include_router(arena_submissions_router)
+    app.include_router(submission_rejudge_router)
     app.include_router(arena_submission_diagnostics_router)
     app.include_router(arena_ranking_router)
     app.include_router(arena_legal_router)

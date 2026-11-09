@@ -19,15 +19,15 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
 
-from sqlalchemy import Select, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from arena.models.arena_problems import ArenaCategory, ArenaCollection, ArenaProblem, ArenaRatingProblem
 from arena.models.arena_users import ArenaUser
 from arena.services.pagination_service import Pagination, PaginationParams
+from arena.services.problem_catalogue_query import safe_sort, sort_terms
 from arena.services.problem_list_query_service import (
     ProblemListCategory,
     ProblemListCollection,
@@ -79,7 +79,9 @@ _MAX_PROBLEM_SUGGESTIONS = 15
 # Single source of truth for the admin problem-list sort contract, mirroring
 # ``admin_category_service``. Both the list route and the list-URL builder import
 # these, so the value omitted from generated URLs cannot drift from the default
-# the route re-derives when no sort is supplied.
+# the route re-derives when no sort is supplied. The ORDER BY terms themselves come
+# from the public catalogue's ``sort_terms``, so every key this subset offers sorts
+# exactly as it does on ``/problems``.
 DEFAULT_SORT = "number_asc"
 RELEVANCE_SORT = "relevance"
 VALID_SORTS = frozenset(
@@ -91,6 +93,8 @@ VALID_SORTS = frozenset(
         "number_desc",
         "rating_asc",
         "rating_desc",
+        "source_asc",
+        "source_desc",
     }
 )
 
@@ -113,6 +117,7 @@ class ProblemListItem:
     has_editorial: bool
     editorial_release_policy: ArenaEditorialReleasePolicy
     favorites: int = 0
+    source: str | None = None
 
 
 def _now() -> datetime:
@@ -223,30 +228,6 @@ async def _resolve_collection_id(session: AsyncSession, collection_id: str | Non
     return str(resolved)
 
 
-def _apply_sort(stmt: Select[Any], sort_by: str, relevance: Any | None = None) -> Select[Any]:
-    """Append ORDER BY clause for the given sort key."""
-    if sort_by == RELEVANCE_SORT and relevance is not None:
-        return stmt.order_by(
-            relevance.c.exact_number_match.desc(),
-            relevance.c.full_text_match.desc(),
-            relevance.c.full_text_rank.desc(),
-            relevance.c.trigram_rank.desc(),
-            ArenaProblem.arena_number.asc(),
-        )
-    if sort_by == "title_desc":
-        return stmt.order_by(func.lower(ArenaProblem.title).desc())
-    if sort_by == "number_asc":
-        return stmt.order_by(ArenaProblem.arena_number.asc())
-    if sort_by == "number_desc":
-        return stmt.order_by(ArenaProblem.arena_number.desc())
-    if sort_by == "rating_asc":
-        return stmt.order_by(ArenaRatingProblem.rating.asc().nulls_last())
-    if sort_by == "rating_desc":
-        return stmt.order_by(ArenaRatingProblem.rating.desc().nulls_first())
-    # default: title_asc
-    return stmt.order_by(func.lower(ArenaProblem.title).asc())
-
-
 async def list_problems_paginated(
     session: AsyncSession,
     *,
@@ -292,10 +273,7 @@ async def list_problems_paginated(
         Pagination[ProblemListItem]: Paginated result with problem rows.
     """
     normalized_search = search.strip()
-    default_sort = RELEVANCE_SORT if normalized_search else DEFAULT_SORT
-    effective_sort = sort_by if sort_by in VALID_SORTS else default_sort
-    if effective_sort == RELEVANCE_SORT and not normalized_search:
-        effective_sort = DEFAULT_SORT
+    effective_sort = safe_sort(sort_by, search, valid_sorts=VALID_SORTS, default_sort=DEFAULT_SORT)
     params = PaginationParams(page=max(1, page), per_page=max(1, per_page))
 
     # Keep this statement filter-only. The count must not evaluate display
@@ -387,6 +365,7 @@ async def list_problems_paginated(
             ArenaProblem.id,
             ArenaProblem.arena_number,
             ArenaProblem.title,
+            ArenaProblem.source,
             ArenaProblem.enabled,
             ArenaProblem.retired_at,
             ArenaProblem.validator_type,
@@ -401,7 +380,7 @@ async def list_problems_paginated(
         .outerjoin(ArenaRatingProblem, ArenaProblem.id == ArenaRatingProblem.problem_id)
     )
     paginated = (
-        _apply_sort(display_statement, effective_sort, filtered_ids if normalized_search else None)
+        display_statement.order_by(*sort_terms(effective_sort, filtered_ids if normalized_search else None))
         .offset(params.offset)
         .limit(params.per_page)
     )
@@ -431,6 +410,7 @@ async def list_problems_paginated(
                 has_editorial=row.editorial is not None,
                 editorial_release_policy=row.editorial_release_policy,
                 favorites=int(row.favorite_users or 0),
+                source=row.source,
             )
         )
 

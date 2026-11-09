@@ -126,7 +126,7 @@ with a degraded payload when either required backend is unavailable.
 | `POST /uberadmin/contests/credentials.json` | `download_contest_credentials_json` | — | `uberadmin_dashboard.py` |
 | `POST /uberadmin/contests/credentials/email` | `send_contest_credentials_email` | — | `uberadmin_dashboard.py` |
 | `GET /uberadmin/contests/{contest_id}/export` | `uberadmin_export_contest_form` | `contest_id=` | `uberadmin_contest_backup.py` |
-| `POST /uberadmin/contests/{contest_id}/export` | `uberadmin_export_contest` | `contest_id=` | `uberadmin_contest_backup.py` |
+| `POST /uberadmin/contests/{contest_id}/export` | `uberadmin_export_contest` | `contest_id=` | `uberadmin_contest_backup.py` (dedicated session for the PostgreSQL repeatable-read snapshot, separate from authentication) |
 | `GET /uberadmin/contests/import` | `uberadmin_import_contest_form` | — | `uberadmin_contest_backup.py` |
 | `POST /uberadmin/contests/import` | `uberadmin_import_contest` | — | `uberadmin_contest_backup.py` |
 

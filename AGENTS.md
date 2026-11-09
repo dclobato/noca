@@ -195,6 +195,11 @@ lists the markers and their triggers. Historical compatibility thresholds stay
 fixed; dependency pins, encryption-key versions, and per-user session counters
 follow their own update or rotation workflows, not application releases.
 
+For an image-only hotfix, use the
+[publish-hotfix skill](.claude/skills/publish-hotfix/SKILL.md): rebuild affected
+applications and retag unchanged image digests in both registries, preserving
+both architectures. This is separate from a full Git release.
+
 ## Documentation impact
 
 Review documentation impact for every change. Update every applicable document

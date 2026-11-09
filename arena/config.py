@@ -700,6 +700,20 @@ class Settings(RenderProducerSettings):
         validation_alias="NOCA_ARENA_SECURITY_EVENTS_REAPER_INTERVAL_SECONDS",
         description="Polling interval for the Arena security-events retention reaper in seconds (1 hour to 7 days).",
     )
+    JUDGE_DIAGNOSTICS_RETENTION_DAYS: int = Field(
+        default=90,
+        ge=0,
+        le=3650,
+        validation_alias="NOCA_JUDGE_DIAGNOSTICS_RETENTION_DAYS",
+        description="Days to keep a judgment's diagnostics history after its last dispatch (0 disables pruning).",
+    )
+    JUDGE_DIAGNOSTICS_REAPER_INTERVAL_SECONDS: int = Field(
+        default=86400,
+        ge=3600,
+        le=604800,
+        validation_alias="NOCA_JUDGE_DIAGNOSTICS_REAPER_INTERVAL_SECONDS",
+        description="Polling interval for the judge-diagnostics retention reaper in seconds (1 hour to 7 days).",
+    )
     ARENA_LIVE_FEED_LIMIT: int = Field(
         default=20,
         ge=1,

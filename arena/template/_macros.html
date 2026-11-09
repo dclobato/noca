@@ -176,3 +176,21 @@
         <div class="arena-filter-more-grid">{{ caller() }}</div>
     </div>
 {% endmacro %}
+{# Shared problem-list sorting link. Column widths and alignment stay with the caller. #}
+{% macro problem_sort_link(request, sort_by, key, label, initial_direction="asc", classes="", title=None) %}
+    {% set ascending = key ~ '_asc' %}
+    {% set descending = key ~ '_desc' %}
+    {% set next_sort = descending if sort_by == ascending else ascending if sort_by == descending else key ~ '_' ~ initial_direction %}
+    <a href="{{ request.url.include_query_params(sort_by=next_sort, page=1) }}"
+       class="arena-sort-link d-flex align-items-center gap-1{% if classes %} {{ classes }}{% endif %}"
+       {% if title %}title="{{ title }}"{% endif %}>
+        {{ label }}
+        {% if sort_by == ascending %}
+            {{ render_icon(icon='arrow_upward', classes='arena-sort-icon arena-sort-icon--active') }}
+        {% elif sort_by == descending %}
+            {{ render_icon(icon='arrow_downward', classes='arena-sort-icon arena-sort-icon--active') }}
+        {% else %}
+            {{ render_icon(icon='unfold_more', classes='arena-sort-icon arena-sort-icon--idle') }}
+        {% endif %}
+    </a>
+{% endmacro %}

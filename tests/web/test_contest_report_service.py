@@ -13,6 +13,8 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import pytest
+
 from shared.enumerations import JudgmentStatus, Verdict
 from web.services.contest_report_query_service import (
     ContestReportProblemRow,
@@ -24,6 +26,35 @@ from web.services.contest_report_service import (
 )
 from web.services.contest_report_service.models import LanguageInfo
 from web.services.contest_report_service.tables import build_time_windows
+
+
+@pytest.mark.parametrize("with_problem", [False, True])
+def test_compute_contest_report_without_submissions(with_problem: bool) -> None:
+    """Empty contests return zero totals, with or without configured problems."""
+    contest = SimpleNamespace(
+        duration_minutes=300,
+        accept_pe=False,
+        wa_penalty=20,
+        ce_adds_penalty=False,
+    )
+    problems = [ContestReportProblemRow(id="prob-1", ordinal=1, title="P1", color="#ff0000")] if with_problem else []
+
+    report = compute_contest_report(contest, [], problems, [], 3)  # type: ignore[arg-type]
+
+    assert report.total_submissions == 0
+    assert report.total_accepted == 0
+    assert [problem.label for problem in report.problems] == (["A"] if with_problem else [])
+    assert report.highlights.most_solved.problems == report.problems
+    assert report.highlights.most_solved.solved_teams == 0
+    assert report.highlights.most_solved.pct_of_teams == 0
+    assert report.highlights.least_solved is None
+    assert report.highlights.unsolved == report.problems
+    assert report.highlights.most_used_language is None
+    assert report.highlights.global_acceptance_pct == 0
+    assert report.highlights.active_teams.active == 0
+    assert report.highlights.active_teams.enrolled == 3
+    assert report.performance.active_team_count == 0
+    assert all(window.all_count == window.accepted_count == 0 for window in report.time_windows)
 
 
 def test_compute_time_window_minutes_short_and_edge_cases() -> None:

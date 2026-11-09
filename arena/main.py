@@ -116,6 +116,7 @@ from arena.routes.ranking import router as arena_ranking_router
 from arena.routes.root import router as arena_root_router
 from arena.routes.student_problem_sets import router as arena_student_problem_sets_router
 from arena.routes.submission_diagnostics import router as arena_submission_diagnostics_router
+from arena.routes.submission_rejudge import router as arena_submission_rejudge_router
 from arena.routes.submissions import router as arena_submissions_router
 from arena.routes.user_public_profile import router as arena_user_public_profile_router
 from arena.routes.user_security import router as arena_user_security_router
@@ -145,6 +146,8 @@ from shared.services.email_reputation import EmailReputationService
 from shared.services.email_service import EmailConfig, EmailService
 from shared.services.geolocation import GeolocationIP
 from shared.services.imageprocessing_service import ImageProcessingConfig, ImageProcessingService
+from shared.services.judge_diagnostics_reaper import start_judge_diagnostics_reaper
+from shared.services.judge_diagnostics_retention import RetentionDomain
 from shared.services.multipart_file_size import MultipartFileSizeLimitMiddleware
 from shared.services.network_utils import NetworkService
 from shared.services.network_utils.ip_reputation import IPQualityScoreIPReputationService
@@ -513,6 +516,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     else:
         logger.warning("- Security-events reaper disabled (retention=0)")
 
+    app.state.judge_diagnostics_reaper_stop = asyncio.Event()
+    app.state.judge_diagnostics_reaper_task = start_judge_diagnostics_reaper(
+        app.state.arena_db_session,
+        poll_interval_seconds=settings.JUDGE_DIAGNOSTICS_REAPER_INTERVAL_SECONDS,
+        retention_days=settings.JUDGE_DIAGNOSTICS_RETENTION_DAYS,
+        domains=[RetentionDomain.ARENA],
+        stop_event=app.state.judge_diagnostics_reaper_stop,
+        logger=logger,
+    )
+
     # Emails of class notices are written to an outbox in the publication transaction;
     # this loop hands them to the mail queue after the commit and follows them to an outcome.
     app.state.class_notice_email_wakeup = asyncio.Event()
@@ -560,6 +573,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         app.state.security_events_reaper_stop.set()
         await asyncio.gather(app.state.security_events_reaper_task, return_exceptions=True)
         logger.info("Security-events reaper stopped")
+
+    if app.state.judge_diagnostics_reaper_task is not None:
+        app.state.judge_diagnostics_reaper_stop.set()
+        await asyncio.gather(app.state.judge_diagnostics_reaper_task, return_exceptions=True)
+        logger.info("Judge-diagnostics reaper stopped")
 
     app.state.worker_presence_stop.set()
     await asyncio.gather(app.state.worker_presence_task, return_exceptions=True)
@@ -705,6 +723,7 @@ app.include_router(arena_problem_sets_languages_router)
 app.include_router(arena_problem_sets_autocomplete_router)
 app.include_router(arena_student_problem_sets_router)
 app.include_router(arena_submissions_router)
+app.include_router(arena_submission_rejudge_router)
 app.include_router(arena_submission_diagnostics_router)
 app.include_router(arena_legal_router)
 app.include_router(arena_announcements_router)

@@ -28,6 +28,15 @@ logger = logging.getLogger(__name__)
 
 _PREFIX = "scoreboard"
 
+#: Scoreboard snapshot schema version embedded in every snapshot key.
+#: At release, bump once through bump-version if the snapshot changes shape or meaning.
+SNAPSHOT_VERSION = 2
+
+
+def scoreboard_snapshot_prefix(contest_id: str) -> str:
+    """Key prefix shared by every scoreboard snapshot of one contest."""
+    return f"{_PREFIX}:v{SNAPSHOT_VERSION}:{contest_id}:"
+
 
 def scoreboard_full_key(contest_id: str) -> str:
     """Cache key for the admin/judge view (all submissions visible)."""
@@ -78,7 +87,7 @@ def scoreboard_snapshot_key(
         released,
     ]
     fingerprint = hashlib.sha256(json.dumps(policy).encode()).hexdigest()[:16]
-    return f"scoreboard:v2:{contest_id}:{view}:{phase}:{fingerprint}:{generation}"
+    return f"{scoreboard_snapshot_prefix(contest_id)}{view}:{phase}:{fingerprint}:{generation}"
 
 
 async def invalidate_scoreboard_cache(valkey: Any, contest_id: str) -> None:

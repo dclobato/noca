@@ -212,7 +212,7 @@ async def test_a_legacy_judgment_and_its_retained_conversation(session: AsyncSes
     (page,) = await _get(app, admin, f"/submissions/{submission_id}")
 
     text = page.text
-    assert "Diagnostics history was not recorded for this judgment" in text
+    assert "Diagnostics history is not available for this judgment" in text
     assert "keeps the conversation of one case only" in text
     assert "case 3" in text
     assert "The stored conversation is truncated." in text

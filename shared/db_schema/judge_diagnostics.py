@@ -16,7 +16,10 @@ Conversations stay in the per-domain interactive attempt tables, which still
 retain only the last executed case; these rows hold no protocol text.
 
 A dispatch belongs to exactly one owner: a Contest judgment, an Arena
-judgment, or a solution-test run. Both tables live as long as their owner.
+judgment, or a solution-test run. Both tables live at most as long as their
+owner: the retention loop (``shared.services.judge_diagnostics_retention``,
+#358) deletes an owner's whole history once its latest dispatch is older than
+``NOCA_JUDGE_DIAGNOSTICS_RETENTION_DAYS`` and the owner has finished.
 """
 
 from __future__ import annotations

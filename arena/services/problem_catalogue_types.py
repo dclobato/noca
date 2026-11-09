@@ -61,6 +61,8 @@ VALID_SORTS = frozenset(
         "solvers_desc",
         "favorites_asc",
         "favorites_desc",
+        "source_asc",
+        "source_desc",
     }
 )
 
@@ -87,6 +89,7 @@ class PublicProblemListItem:
             ``None`` when the cached count is zero or no rating row exists.
         has_custom_validator: Whether the problem's stored strategy is interactive.
         favorites: Number of users who have favorited this problem.
+        source: Where the problem comes from (contest, book, ...), or ``None``.
     """
 
     id: str
@@ -101,3 +104,4 @@ class PublicProblemListItem:
     solved: int | None = None
     has_custom_validator: bool = False
     favorites: int = 0
+    source: str | None = None

@@ -61,6 +61,7 @@ from arena.services import (
     rejudge_service,
 )
 from arena.services.pagination_service import parse_page
+from arena.services.problem_catalogue_query import safe_sort
 from arena.services.statement_language_service import (
     safe_statement_language,
 )
@@ -78,12 +79,12 @@ logger = logging.getLogger(__name__)
 
 def _effective_problem_sort(sort_by: str | None, search: str) -> str:
     """Return a valid admin problem sort with relevance as the search default."""
-    default_sort = admin_problem_service.RELEVANCE_SORT if search.strip() else admin_problem_service.DEFAULT_SORT
-    if sort_by not in admin_problem_service.VALID_SORTS:
-        return default_sort
-    if sort_by == admin_problem_service.RELEVANCE_SORT and not search.strip():
-        return admin_problem_service.DEFAULT_SORT
-    return sort_by
+    return safe_sort(
+        sort_by,
+        search,
+        valid_sorts=admin_problem_service.VALID_SORTS,
+        default_sort=admin_problem_service.DEFAULT_SORT,
+    )
 
 
 @router.get("/problems", response_class=HTMLResponse, name="arena_admin_problem_list")

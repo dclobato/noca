@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import arena.main as main_module
+from shared.services.judge_diagnostics_retention import RetentionDomain
 
 
 class _FakeEngine:
@@ -163,6 +164,34 @@ async def test_arena_image_service_uses_configured_avatar_size(
         image_service = main_module.app.state.image_service
 
     assert image_service.kwargs["config"].avatar_size == 64
+
+
+@pytest.mark.asyncio
+async def test_arena_starts_the_judge_diagnostics_reaper_for_arena_judgments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Arena prunes the history of Arena judgments only, with no Contest report to rotate (#358)."""
+    _configure_lifespan_mocks(monkeypatch)
+    monkeypatch.setattr(main_module.settings, "JUDGE_DIAGNOSTICS_RETENTION_DAYS", 45)
+    captured: dict[str, object] = {}
+
+    def _fake_start(session_factory: object, **kwargs: object) -> asyncio.Task[None]:
+        captured.update(kwargs, session_factory=session_factory)
+        stop_event = kwargs["stop_event"]
+        assert isinstance(stop_event, asyncio.Event)
+        return asyncio.ensure_future(stop_event.wait())  # type: ignore[return-value]
+
+    monkeypatch.setattr(main_module, "start_judge_diagnostics_reaper", _fake_start)
+
+    async with main_module.lifespan(main_module.app):
+        task = main_module.app.state.judge_diagnostics_reaper_task
+        assert task is not None and not task.done()
+
+    assert task.done()
+    assert captured["session_factory"] is main_module.app.state.arena_db_session
+    assert captured["domains"] == [RetentionDomain.ARENA]
+    assert captured["retention_days"] == 45
+    assert "valkey" not in captured
 
 
 @pytest.mark.asyncio

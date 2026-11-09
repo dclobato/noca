@@ -1,3 +1,9 @@
+#  NOCA -- Next Online Contest Administrator
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 from __future__ import annotations
 
 import asyncio
@@ -6,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import web.main as main_module
+from shared.services.judge_diagnostics_retention import RetentionDomain
 
 
 class _FakeEngine:
@@ -56,6 +63,7 @@ def _configure_common_monkeypatches(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(main_module, "ValkeyRuntime", _FakeValkeyRuntime)
     monkeypatch.setattr(main_module.settings, "ENABLE_TASK_REAPER", False)
     monkeypatch.setattr(main_module.settings, "SECURITY_EVENTS_RETENTION_DAYS", 0)
+    monkeypatch.setattr(main_module.settings, "JUDGE_DIAGNOSTICS_RETENTION_DAYS", 0)
 
 
 @pytest.mark.asyncio
@@ -161,3 +169,34 @@ def test_the_session_lock_reaper_is_off_by_default() -> None:
     the default is pinned here rather than left to be caught indirectly.
     """
     assert main_module.settings.ENABLE_SESSION_LOCK_REAPER is False
+
+
+@pytest.mark.asyncio
+async def test_lifespan_starts_the_judge_diagnostics_reaper_for_contest_and_solution_tests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Web prunes the history of Contest judgments and solution tests, and rotates Contest reports (#358)."""
+    _configure_common_monkeypatches(monkeypatch)
+    monkeypatch.setattr(main_module.settings, "ENABLE_CLARIFICATION_REAPER", False)
+    monkeypatch.setattr(main_module.settings, "JUDGE_DIAGNOSTICS_RETENTION_DAYS", 90)
+    monkeypatch.setattr(main_module.settings, "JUDGE_DIAGNOSTICS_REAPER_INTERVAL_SECONDS", 7200)
+    captured: dict[str, object] = {}
+
+    def _fake_start(session_factory: object, **kwargs: object) -> asyncio.Task[None]:
+        captured.update(kwargs, session_factory=session_factory)
+        stop_event = kwargs["stop_event"]
+        assert isinstance(stop_event, asyncio.Event)
+        return asyncio.ensure_future(stop_event.wait())  # type: ignore[return-value]
+
+    monkeypatch.setattr(main_module, "start_judge_diagnostics_reaper", _fake_start)
+
+    async with main_module.lifespan(main_module.app):
+        task = main_module.app.state.judge_diagnostics_reaper_task
+        assert task is not None and not task.done()
+
+    assert task.done()
+    assert captured["session_factory"] is main_module.app.state.db_session
+    assert captured["domains"] == [RetentionDomain.CONTEST, RetentionDomain.SOLUTION_TEST]
+    assert captured["retention_days"] == 90
+    assert captured["poll_interval_seconds"] == 7200
+    assert captured["valkey"] is main_module.app.state.valkey_runtime

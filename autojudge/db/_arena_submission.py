@@ -317,16 +317,24 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
     async def set_arena_judgment_judging(self, judgment_id: str, attempt_token: str) -> None:
         """Mark an Arena judgment as JUDGING, if this attempt still owns it.
 
+        Fenced on the claim and on a non-terminal status. A row that keeps this
+        attempt's token after reaching ``DONE``, ``FAILED`` or ``SUPERSEDED``
+        is no longer the attempt's to advance, so it can never be revived.
+
         Args:
             judgment_id: UUID of the Arena judgment.
             attempt_token: Claim stamped by this attempt's dispatch.
 
         Raises:
-            JudgmentOwnershipLost: If another attempt has claimed the judgment.
+            JudgmentOwnershipLost: If another attempt has claimed the judgment
+                or it is already terminal.
         """
         result = await self._conn.execute(
             update(_arena_submission_judgment)
-            .where(self._claim_predicate(AttemptClaim(_arena_submission_judgment, judgment_id, attempt_token)))
+            .where(
+                self._claim_predicate(AttemptClaim(_arena_submission_judgment, judgment_id, attempt_token)),
+                _arena_submission_judgment.c.status.in_(_DISPATCHABLE_STATUSES),
+            )
             .values(status=JudgmentStatus.JUDGING.value)
         )
         if result.rowcount == 0:
@@ -347,10 +355,13 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
     ) -> None:
         """Persist the final Arena verdict and reconcile the pair's solver row.
 
-        Fenced on this attempt's claim, so a verdict is only ever written by the
-        attempt that owns the judgment. Without the fence a stalled attempt
-        finishing late would overwrite its replacement's verdict, and its
-        notification and first-solve accounting would run a second time.
+        Fenced on this attempt's claim and on a non-terminal status, so a
+        verdict is only ever written by the attempt that owns a judgment still
+        being judged. Without the claim a stalled attempt finishing late would
+        overwrite its replacement's verdict, and its notification and
+        first-solve accounting would run a second time; without the status a
+        judgment superseded while it still carried the token would come back
+        as a second live judgment (#372).
 
         The solver reconciliation runs on every finishing judgment, not only on
         an Accepted verdict: a rejudge can withdraw an AC, and a rejudge to AC again leaves
@@ -367,7 +378,8 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
             max_output_bytes: Peak stdout size across test cases.
 
         Raises:
-            JudgmentOwnershipLost: If another attempt has claimed the judgment.
+            JudgmentOwnershipLost: If another attempt has claimed the judgment
+                or it is already terminal.
         """
         if not await lock_arena_submission(self._conn, submission.submission_id):
             await self._conn.rollback()
@@ -376,7 +388,8 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
         result = await self._conn.execute(
             update(_arena_submission_judgment)
             .where(
-                self._claim_predicate(AttemptClaim(_arena_submission_judgment, submission.judgment_id, attempt_token))
+                self._claim_predicate(AttemptClaim(_arena_submission_judgment, submission.judgment_id, attempt_token)),
+                _arena_submission_judgment.c.status.in_(_DISPATCHABLE_STATUSES),
             )
             .values(
                 status=JudgmentStatus.DONE.value,

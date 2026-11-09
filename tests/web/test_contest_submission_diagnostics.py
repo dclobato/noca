@@ -281,7 +281,7 @@ async def test_a_legacy_judgment_says_the_history_was_not_recorded(
         page = await client.get(f"/c/{running_contest.login_slug}/submissions/{submission_id}/review")
 
     assert page.status_code == 200
-    assert "Diagnostics history was not recorded for this judgment" in page.text
+    assert "Diagnostics history is not available for this judgment" in page.text
     assert "Last execution (started → finished)" in page.text
     assert "100.000 s" in page.text
     assert "Not available" in page.text

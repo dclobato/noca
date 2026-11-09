@@ -203,6 +203,8 @@ ASGI client correctly behind a trusted reverse proxy.
 | `NOCA_SECURITY_EVENTS_RETENTION_DAYS` | `180` | Shared retention policy: days to retain `security_events` rows before the retention reaper deletes them. Read by both Web and Arena. `0` disables cleanup. |
 | `NOCA_WEB_SECURITY_EVENTS_REAPER_INTERVAL_SECONDS` | `86400` | Polling interval for the Web security-events retention reaper (1 hour to 7 days). Web reaps `module=web` rows. |
 | `NOCA_ARENA_SECURITY_EVENTS_REAPER_INTERVAL_SECONDS` | `86400` | Polling interval for the Arena security-events retention reaper (1 hour to 7 days). Arena reaps `module in (arena, aiassistant)` rows. |
+| `NOCA_JUDGE_DIAGNOSTICS_RETENTION_DAYS` | `90` | Shared retention policy for the judge diagnostics history (`judge_dispatches` and `judge_case_attempts`), read by both Web and Arena (0 to 3650). A judgment's or solution test's whole history is deleted once its latest dispatch is older than this and it has finished; see [the retention rule](JUDGE_DIAGNOSTICS.md#retention-and-write-cost). Web prunes Contest judgments and solution tests, Arena prunes Arena judgments. `0` disables pruning. |
+| `NOCA_JUDGE_DIAGNOSTICS_REAPER_INTERVAL_SECONDS` | `86400` | Polling interval for the judge-diagnostics retention reaper in Web and Arena (1 hour to 7 days). |
 
 #### Why the 2FA step counts distinct accounts
 

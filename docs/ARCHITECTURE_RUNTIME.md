@@ -802,6 +802,10 @@ The web module runs multiple async background reapers (long-lived coroutines) al
 - **Security events reaper (`shared.services.security_events_reaper`):** Deletes
   expired Web security events according to the configured retention period; the
   Web process scopes this pass to events whose module is `web`
+- **Judge-diagnostics reaper (`shared.services.judge_diagnostics_reaper`):**
+  Deletes the diagnostics history of finished Contest judgments and solution
+  tests once their latest dispatch is older than the retention period, in
+  locked batches; Arena runs the same loop over Arena judgments
 
 **Reaper lifecycle management:**
 - Created during FastAPI lifespan startup in `main.py` with `asyncio.Event` stop signals

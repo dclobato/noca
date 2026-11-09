@@ -4,6 +4,31 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [26.1.0] - 2026-11-09
+
+### Features
+
+- **arena:** Add sortable Source column to problem lists
+- **shared:** Prune the judge diagnostics history after a retention window
+
+### Bug Fixes
+
+- **web:** Handle contest stats without problems
+- **backup:** Stop animator during backup capture
+- **backup:** Isolate contest export from authentication queries
+- **arena:** Stop a force rejudge from orphaning a running judgment
+- **renderer:** Keep the contest ranking rules on one printed page
+
+### Refactoring
+
+- **shared:** Name the scoreboard snapshot key version
+
+### Documentation
+
+- **skills:** Record selective hotfix image publication
+
+
+
 ## [26.0.0] - 2026-11-01
 
 ### ⚠ Breaking Changes
