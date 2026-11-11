@@ -113,8 +113,14 @@ async def _load_document(
     response: Response,
     module: str,
     submissions: list[Response] | None = None,
+    asset_headers: dict[str, str] | None = None,
 ) -> list[dict[str, str]]:
-    """Serve ASGI responses and production assets while recording mocked image requests."""
+    """Serve ASGI responses and production assets while recording mocked image requests.
+
+    ``asset_headers`` are added to every static asset served from disk, e.g. the
+    application's CSP so a dedicated worker (whose own requests this route also
+    intercepts) runs under the deployed policy.
+    """
     images: list[dict[str, str]] = []
     initial = True
     roots = {
@@ -149,6 +155,7 @@ async def _load_document(
                 if asset.is_relative_to(root.resolve()) and asset.is_file():
                     await route.fulfill(
                         body=asset.read_bytes(),
+                        headers=asset_headers or {},
                         content_type=mimetypes.guess_type(asset.name)[0] or "application/octet-stream",
                     )
                 else:

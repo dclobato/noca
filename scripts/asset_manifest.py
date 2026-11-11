@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -124,6 +124,10 @@ def vendor_libraries(config: dict[str, str], vendor_dir: Path, languages: list[s
         (
             f"https://cdn.jsdelivr.net/npm/@mermaid-js/tiny@{config['mermaid']}/dist/mermaid.tiny.min.js",
             vendor_dir / "mermaid.tiny.min.js",
+        ),
+        (
+            f"https://cdn.jsdelivr.net/npm/@viz-js/viz@{config['viz']}/dist/viz-global.js",
+            vendor_dir / "viz-global.js",
         ),
         (
             f"https://cdn.jsdelivr.net/npm/@tsparticles/confetti@{config['confetti']}/tsparticles.confetti.bundle.min.js",

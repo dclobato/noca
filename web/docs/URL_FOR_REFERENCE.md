@@ -266,7 +266,7 @@ Core routes (`contest_admin_problem.py`):
 | `GET /c/{slug}/admin/problems` | `manage_problems` | `slug=` | `contest_admin_problem.py` |
 | `GET /c/{slug}/admin/problems/new` | `new_problem_choose` | `slug=` | `contest_admin_problem_new.py` |
 | `GET /c/{slug}/admin/problems/new/{validator_type}` | `new_problem_form` | `slug=`, `validator_type=`; optional query `tab=` | `contest_admin_problem.py` |
-| `POST /c/{slug}/admin/problems/new/{validator_type}` | `new_problem_submit` | `slug=`, `validator_type=`; form `active_tab`. Definition only; HTML 422 on invalid fields, otherwise redirects to judgment | `contest_admin_problem.py` |
+| `POST /c/{slug}/admin/problems/new/{validator_type}` | `new_problem_submit` | `slug=`, `validator_type=`; form `active_tab`. Definition only; HTML 422 on invalid fields (including a Graphviz block over 64 KB in the statement), otherwise redirects to judgment | `contest_admin_problem.py` |
 | `POST /c/{slug}/admin/problems/{problem_id}/move` | `move_problem_htmx` | `slug=`, `problem_id=` | `contest_admin_problem.py` |
 | `POST /c/{slug}/admin/problems/{problem_id}/remove` | `remove_problem` | `slug=`, `problem_id=` | `contest_admin_problem.py` |
 
@@ -275,7 +275,7 @@ Edit routes (`contest_admin_problem_edit.py`):
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
 | `GET /c/{slug}/admin/problems/{problem_id}/edit` | `edit_problem_form` | `slug=`, `problem_id=`; optional query `tab=` | `contest_admin_problem_edit.py` |
-| `POST /c/{slug}/admin/problems/{problem_id}/edit` | `edit_problem_submit` | `slug=`, `problem_id=`; form `active_tab`; HTML 422 opens the first invalid field | `contest_admin_problem_edit.py` The optional `editorial` field uses the editorial Markdown policy (absolute HTTP(S) links and images, no raw HTML, no relative/other-scheme destinations, no bare GFM autolinks that break the policy, such as ftp://, credentialed URLs or e-mail addresses); the editor page (also on 422 re-renders) is marked to relax `img-src` for previews. |
+| `POST /c/{slug}/admin/problems/{problem_id}/edit` | `edit_problem_submit` | `slug=`, `problem_id=`; form `active_tab`; HTML 422 opens the first invalid field (a Graphviz block over 64 KB in the statement or editorial is one) | `contest_admin_problem_edit.py` The optional `editorial` field uses the editorial Markdown policy (absolute HTTP(S) links and images, no raw HTML, no relative/other-scheme destinations, no bare GFM autolinks that break the policy, such as ftp://, credentialed URLs or e-mail addresses); the editor page (also on 422 re-renders) is marked to relax `img-src` for previews. |
 
 Limits routes (`contest_admin_problem_limits.py`):
 
@@ -306,7 +306,7 @@ Import / export / serve routes (`contest_admin_problem_io.py`):
 |---|---|---|---|
 | `GET /c/{slug}/admin/problems/import` | `import_problem_form` | `slug=` | `contest_admin_problem_io.py` |
 | `GET /c/{slug}/admin/problems/import/sample` | `download_sample_problem_package` | `slug=` | `contest_admin_problem_io.py` |
-| `POST /c/{slug}/admin/problems/import` | `import_problem_submit` | `slug=`; Form: `zip_file` (file); with `X-Requested-With: XMLHttpRequest` + `Accept: application/json` answers JSON `200`/`422`/`413` instead of 303 + flash | `contest_admin_problem_io.py` |
+| `POST /c/{slug}/admin/problems/import` | `import_problem_submit` | `slug=`; Form: `zip_file` (file); with `X-Requested-With: XMLHttpRequest` + `Accept: application/json` answers JSON `200`/`422`/`413` instead of 303 + flash; a Markdown member with a Graphviz block over 64 KB fails the import | `contest_admin_problem_io.py` |
 | `GET /c/{slug}/admin/problems/{problem_id}/statement` | `problem_statement` | `slug=`, `problem_id=` | `contest_admin_problem_io.py` |
 | `GET /c/{slug}/admin/problems/{problem_id}/export` | `export_problem` | `slug=`, `problem_id=` | `contest_admin_problem_io.py` |
 
@@ -320,7 +320,7 @@ expected output reaches an effective output limit. Move and sample-toggle routes
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
 | `GET /c/{slug}/admin/problems/{problem_id}/judgment` | `problem_judgment_home` | `slug=`, `problem_id=` | `contest_admin_problem_judgment_tc.py` |
-| `GET\|POST /c/{slug}/admin/problems/{problem_id}/judgment/test-cases` | `problem_judgment_cases` / `problem_judgment_cases_save` | `slug=`, `problem_id=`; invalid inline rows, including explanation-only drafts and disallowed references, return retained HTML (422) with sparse indices | `contest_admin_problem_judgment_tc.py` |
+| `GET\|POST /c/{slug}/admin/problems/{problem_id}/judgment/test-cases` | `problem_judgment_cases` / `problem_judgment_cases_save` | `slug=`, `problem_id=`; invalid inline rows, including explanation-only drafts, disallowed references and a Graphviz block over 64 KB, return retained HTML (422) with sparse indices | `contest_admin_problem_judgment_tc.py` |
 | `POST /c/{slug}/admin/problems/{problem_id}/judgment/test-cases/upload` | `problem_judgment_case_upload` | `slug=`, `problem_id=` | `contest_admin_problem_judgment_tc.py` |
 | `POST /c/{slug}/admin/problems/{problem_id}/judgment/test-cases/bulk` | `problem_judgment_cases_replace_all` | `slug=`, `problem_id=` | `contest_admin_problem_judgment_tc.py` |
 | `POST /c/{slug}/admin/problems/{problem_id}/judgment/test-cases/{tc_id}/toggle-sample` | `problem_judgment_case_toggle_sample` | `slug=`, `problem_id=`, `tc_id=` | `contest_admin_problem_judgment_tc.py` |
@@ -350,7 +350,7 @@ problem Save instead.
 | Hardcoded path | Endpoint name | Path params | File |
 |---|---|---|---|
 | `GET /c/{slug}/admin/problems/{problem_id}/test-cases/{tc_id}/edit` | `edit_test_case_form` | `slug=`, `problem_id=`, `tc_id=`; Cancel returns to `#tc-{tc_id}` on judgment data | `contest_admin_problem_tc_pages.py` |
-| `POST /c/{slug}/admin/problems/{problem_id}/test-cases/{tc_id}/edit` | `edit_test_case` | `slug=`, `problem_id=`, `tc_id=`; local-only explanation errors return retained HTML (422) | `contest_admin_problem_tc.py` |
+| `POST /c/{slug}/admin/problems/{problem_id}/test-cases/{tc_id}/edit` | `edit_test_case` | `slug=`, `problem_id=`, `tc_id=`; local-only explanation errors (including a Graphviz block over 64 KB) return retained HTML (422) | `contest_admin_problem_tc.py` |
 | `POST /c/{slug}/admin/problems/{problem_id}/test-cases/{tc_id}/move` | `move_test_case_route` | `slug=`, `problem_id=`, `tc_id=` | `contest_admin_problem_tc.py` |
 | `GET /c/{slug}/admin/problems/{problem_id}/test-cases/{tc_id}/download` | `download_test_case` | `slug=`, `problem_id=`, `tc_id=` | `contest_admin_problem_tc.py` |
 | `POST /c/{slug}/admin/problems/{problem_id}/test-cases/{tc_id}/replace` | `replace_test_case` | `slug=`, `problem_id=`, `tc_id=` | `contest_admin_problem_tc.py` (deprecated) |

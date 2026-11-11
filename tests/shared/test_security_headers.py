@@ -37,7 +37,7 @@ def test_security_headers_include_csp_report_only_and_browser_baseline() -> None
     # Cloudflare injects its RUM beacon at the edge; allow it so enforcing CSP
     # does not block Cloudflare's own script.
     csp = headers["Content-Security-Policy-Report-Only"]
-    assert "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com" in csp
+    assert "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://static.cloudflareinsights.com" in csp
     assert "connect-src 'self' https://cloudflareinsights.com" in csp
 
 

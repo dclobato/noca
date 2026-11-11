@@ -21,18 +21,19 @@
   'use strict';
 
   /**
-   * Run the shared post-parse passes (Mermaid, KaTeX, directives) on a preview.
+   * Run the shared post-parse passes (Mermaid, Graphviz, KaTeX, directives) on a preview.
    *
    * EasyMDE owns the preview element and its Markdown parser, so the preview
    * cannot be a `data-noca-markdown` container. Delegating the passes keeps it
-   * on the same pipeline as published Markdown instead of a private copy.
+   * on the same pipeline as published Markdown instead of a private copy. The
+   * `preview` flag makes Graphviz show its error messages to the author.
    *
    * @param {Element} preview EasyMDE preview element.
    * @returns {void}
    */
   function enhancePreview(preview) {
     if (!preview || !window.NocaMarkdown) return;
-    return window.NocaMarkdown.enhance(preview);
+    return window.NocaMarkdown.enhance(preview, { preview: true });
   }
 
   function StatementEditor(mde, textarea, changeEventName) {

@@ -127,8 +127,11 @@ Bind declaratively with the required `noca-markdown` class:
 
 - Both web/arena `_base.html` templates load the module. Include the vendor
   libraries needed by the page: marked, DOMPurify, and, when used, KaTeX
-  (including auto-render and CSS) or Mermaid. Standalone pages must also load
-  `noca-markdown.js`.
+  (including auto-render and CSS). Never include Mermaid or Viz.js/Graphviz:
+  the module fetches them only when content holds a diagram, from the
+  directory named by its tag's `data-noca-vendor-base` and from its own
+  directory. Standalone pages must also load `noca-markdown.js`,
+  with `data-noca-vendor-base="{{ request.url_for('static_vendor', path='') }}"`.
 - Code that owns an element, such as EasyMDE previews, uses
   `window.NocaMarkdown.toHtml()`, `.enhance()`, `.render()`, or `.renderAll()`.
 - Put rendered-Markdown styles in `shared/static/css/common.css` under

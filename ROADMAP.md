@@ -203,8 +203,11 @@ snapshots.
 
 ## Document rendering
 
-The PDF renderer is implemented, including editorial PDF downloads. The open
-rendering idea is a `table-caption` directive for the shared Markdown pipeline.
+The PDF renderer is implemented, including editorial PDF downloads. Graphviz
+diagrams have joined Mermaid in the shared Markdown pipeline, in previews,
+pages, and PDFs alike, and both libraries now load only when the content holds a
+diagram. The open rendering idea is a `table-caption` directive for the shared
+Markdown pipeline.
 Cleanup of derived objects on S3 backends without lifecycle rules remains a
 separate shared-storage idea.
 

@@ -216,6 +216,52 @@ code:not(pre code) {
     text-align: right;
 }
 
+/* Graphviz diagrams (`noca-graphviz.js`). Graphviz draws black lines and text
+   on a white page, so the light theme shows the figure on a white card. Wide
+   graphs scroll inside the card rather than widening the page. */
+:is(.noca-markdown, .editor-preview) figure.noca-graphviz {
+    margin: var(--noca-space-md) 0;
+    padding: var(--noca-space-sm);
+    overflow-x: auto;
+    color: #000;
+    background-color: #fff;
+    border: 1px solid var(--bs-border-color);
+    border-radius: var(--bs-border-radius);
+}
+
+:is(.noca-markdown, .editor-preview) figure.noca-graphviz svg {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: 0 auto;
+}
+
+/* On a dark screen the card turns dark and the drawing is inverted, then
+   hue-rotated back: black lines and text turn light, author colours keep their
+   hue at a darker shade, and text inside filled nodes keeps its contrast.
+   Graphviz's white page becomes transparent so the card shows through. Print
+   stays black on white. */
+@media screen {
+    [data-bs-theme="dark"] :is(.noca-markdown, .editor-preview) figure.noca-graphviz {
+        background-color: var(--bs-body-bg);
+    }
+
+    [data-bs-theme="dark"] :is(.noca-markdown, .editor-preview) figure.noca-graphviz svg {
+        filter: invert(1) hue-rotate(180deg);
+    }
+
+    [data-bs-theme="dark"] :is(.noca-markdown, .editor-preview)
+        figure.noca-graphviz svg > g.graph > polygon[fill="white"] {
+        fill: transparent;
+    }
+}
+
+/* A diagram that could not be drawn keeps its source; the note or the preview's
+   error message sits right under it. */
+:is(.noca-markdown, .editor-preview) :is(.noca-graphviz-note, .noca-graphviz-error) {
+    margin-top: calc(-1 * var(--noca-space-sm));
+}
+
 /* Give headings emitted inside rendered Markdown a clear break from the
    preceding block; the first heading in a container keeps no extra gap. */
 :is(.noca-markdown, .editor-preview)

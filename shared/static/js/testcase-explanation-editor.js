@@ -21,10 +21,12 @@
     });
   });
 
+  // Mermaid is not required here: `noca-markdown.js` loads it only when a
+  // preview holds a diagram, and a failed load leaves the diagram as source text.
   function ready() {
     return !!(window.EasyMDE && window.NocaStatementEditor && window.NocaMarkdown
       && window.marked && window.DOMPurify && window.NocaMathShield
-      && window.NocaMarkdownDirectives && window.katex && window.renderMathInElement && window.mermaid);
+      && window.NocaMarkdownDirectives && window.katex && window.renderMathInElement);
   }
 
   function fail(entry) {

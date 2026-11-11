@@ -17,6 +17,8 @@ from markdown_it import MarkdownIt
 from markdown_it.token import Token
 from markdown_sanitize import sanitize_markdown_statement
 
+from shared.markdown_dot_policy import dot_block_errors
+
 _MAX_MARKDOWN_BYTES = 512 * 1024
 _LINK_FEATURE = "link"
 _IMAGE_FEATURE = "image"
@@ -44,7 +46,9 @@ def validate_md_content(md_text: str, *, allow_links: bool = False) -> list[str]
     The sanitizer is used only as a validator: callers store the author's text,
     not the reformatted one. It always reports links as a removed feature, so a
     surface that legitimately links out (the announcement board) opts in with
-    ``allow_links``; raw HTML and images stay refused either way.
+    ``allow_links``; raw HTML and images stay refused either way. Graphviz
+    blocks follow :func:`shared.markdown_dot_policy.dot_block_errors` in both
+    modes.
 
     Args:
         md_text: Raw Markdown statement text.
@@ -61,6 +65,7 @@ def validate_md_content(md_text: str, *, allow_links: bool = False) -> list[str]
         errors.append(f"Markdown statement contains disallowed content: {features}.")
     if len(md_text.encode("utf-8")) > _MAX_MARKDOWN_BYTES:
         errors.append("Markdown statement cannot be larger than 512 KB.")
+    errors.extend(dot_block_errors(md_text, label="Markdown statement"))
     return errors
 
 
@@ -71,7 +76,8 @@ def validate_editorial_content(md_text: str) -> list[str]:
     they accept absolute HTTP(S) link and image destinations. Raw HTML is still
     refused. Destinations are read from the parsed Markdown (inline, reference
     and autolink forms), so code spans and fences stay literal. Nothing is
-    fetched or resolved.
+    fetched or resolved. Graphviz blocks follow
+    :func:`shared.markdown_dot_policy.dot_block_errors`.
 
     Args:
         md_text: Raw Markdown editorial text.
@@ -94,21 +100,33 @@ def validate_editorial_content(md_text: str) -> list[str]:
         )
     if len(md_text.encode("utf-8")) > _MAX_MARKDOWN_BYTES:
         errors.append("Markdown editorial cannot be larger than 512 KB.")
+    errors.extend(dot_block_errors(md_text, label="Markdown editorial"))
     return errors
 
 
 def validate_explanation_content(md_text: str) -> list[str]:
-    """Validate local-only test-case Markdown without imposing a new size limit.
+    """Validate local-only test-case Markdown.
 
-    Code spans and fences remain literal. Callers retain the submitted source
-    and reject the whole operation when this returns errors.
+    No overall size limit is imposed here (archive and member limits apply
+    elsewhere); the only size rule is the per-diagram limit of
+    :func:`shared.markdown_dot_policy.dot_block_errors`. Code spans and fences
+    remain literal. Callers retain the submitted source and reject the whole
+    operation when this returns errors.
+
+    Args:
+        md_text: Raw Markdown explanation text.
+
+    Returns:
+        list[str]: Validation error messages. Empty when the content is valid.
     """
+    errors: list[str] = []
     removed = set(sanitize_markdown_statement(md_text).removed_features)
     if _markdown_destinations(md_text):
         removed.add(_LINK_FEATURE)
     if removed:
-        return [f"Test-case explanation contains disallowed content: {', '.join(sorted(removed))}."]
-    return []
+        errors.append(f"Test-case explanation contains disallowed content: {', '.join(sorted(removed))}.")
+    errors.extend(dot_block_errors(md_text, label="Test-case explanation"))
+    return errors
 
 
 def _invalid_destinations(md_text: str) -> list[str]:

@@ -174,6 +174,30 @@ the module's public
 `toHtml()` and `enhance()`, waits for web fonts, and then sets
 `data-noca-render` to `done` or `error`.
 
+The print skeleton does not list Mermaid. `noca-markdown.js` carries
+`data-noca-vendor-base="/static/vendor/"` and fetches `mermaid.tiny.min.js`
+from that allowlisted root only when a job's Markdown holds a diagram;
+`enhance()` awaits that download, so `print.js` still waits for every diagram
+before printing. A job without diagrams never requests the file.
+
+Graphviz blocks (```` ```dot ````/```` ```graphviz ````) work the same way:
+`noca-markdown.js` fetches `noca-graphviz.js` from `/static/js/`, which starts
+`noca-graphviz-worker.js`, and the worker imports `/static/vendor/viz-global.js`.
+The context-wide request interception in `renderer/browser.py` sees a dedicated
+worker's own requests too (its script and `importScripts`), so they come from
+the same allowlisted roots and nothing reaches the network; Viz.js's
+WebAssembly compiles inside the worker. A diagram must never cost the PDF: the
+print page is not the editor preview, so all Graphviz work on it shares one
+15 s deadline (module download, worker start, layouts, restarts; 5 s per
+layout, 10 s to start the worker), which also closes after two layout timeouts.
+Leftover diagrams print as their source with "Diagram could not be drawn.",
+leaving at least half of the default 30 s `NOCA_RENDERER_RENDER_TIMEOUT_SECONDS`
+for the rest of the page and printing. A contest booklet is one job per
+problem, so the deadline applies per problem. The residual risk is a print page
+that is slow for reasons outside Graphviz; operators can raise the job timeout.
+`tests/browser/test_renderer_graphviz.py` pins a stalled worker and slow
+layouts.
+
 `NOCA_RENDERER_RENDER_TIMEOUT_SECONDS` bounds loading, rendering, and printing
 together.
 

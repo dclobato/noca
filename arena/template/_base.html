@@ -46,6 +46,7 @@
         <script src="{{ request.url_for('static_shared_js', path='noca-math-shield.js') }}?v={{ app_version }}"
                 defer></script>
         <script src="{{ request.url_for('static_shared_js', path='noca-markdown.js') }}?v={{ app_version }}"
+                data-noca-vendor-base="{{ request.url_for('static_vendor', path='') }}"
                 defer></script>
         <script src="{{ request.url_for('static_shared_js', path='confirm-submit.js') }}?v={{ app_version }}"
                 defer></script>

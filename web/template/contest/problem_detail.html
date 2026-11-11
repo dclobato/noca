@@ -366,10 +366,6 @@
         <script src="{{ request.url_for('static_vendor', path='auto-render.min.js') }}"
                 defer></script>
     {% endif %}
-    {% if has_md %}
-        <script src="{{ request.url_for('static_vendor', path='mermaid.tiny.min.js') }}"
-                defer></script>
-    {% endif %}
     {% if current_user.role == RoleEnum.TEAM.value and contest.is_running %}
         <script src="{{ request.url_for('static_js', path='submissions-submit-confirm.js') }}?v={{ app_version }}"
                 defer></script>

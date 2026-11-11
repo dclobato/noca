@@ -69,7 +69,7 @@
       '              aria-describedby="tc_explanation_help_' + i + '"' +
       '              placeholder="Explain why this test case produces its expected output…"></textarea>' +
       '    <div class="form-text" id="tc_explanation_help_' + i + '">' +
-      'Optional Markdown: **bold**, $math$, tables, Mermaid, and NOCA directives. ' +
+      'Optional Markdown: **bold**, $math$, tables, Mermaid, Graphviz, and NOCA directives. ' +
       'External links, images, and raw HTML are not allowed. ' +
       '<button type="button" class="btn btn-link btn-sm p-0 align-baseline" ' +
       'data-bs-toggle="modal" data-bs-target="#syntaxModal">Syntax examples</button> ' +

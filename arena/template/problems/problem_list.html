@@ -286,7 +286,7 @@
 {% endblock %}
 {% block extra_script %}
     {% if collection_page %}
-        {% for asset in ['marked.min.js', 'purify.min.js', 'katex.min.js', 'auto-render.min.js', 'mermaid.tiny.min.js'] %}
+        {% for asset in ['marked.min.js', 'purify.min.js', 'katex.min.js', 'auto-render.min.js'] %}
             <script src="{{ request.url_for('static_vendor', path=asset) }}" defer></script>
         {% endfor %}
     {% endif %}

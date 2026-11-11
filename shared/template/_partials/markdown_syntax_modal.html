@@ -83,6 +83,38 @@
                     </div>
                 </div>
                 <hr class="my-4">
+                <h3 class="fs-6 fw-semibold">Graphviz</h3>
+                <p class="small text-muted">
+                    Use a fenced code block with <code>dot</code> (or <code>graphviz</code>) and the
+                    Graphviz DOT language. Good for graphs and trees whose layout matters.
+                </p>
+                <div class="row">
+                    <div class="col-md-6">
+                        <pre class="small bg-body-tertiary p-2 rounded"><code>```dot&#10;digraph {&#10;    rankdir=LR;&#10;    1 -&gt; 2 [label=&quot;5&quot;];&#10;    1 -&gt; 3 [label=&quot;2&quot;];&#10;    3 -&gt; 2 [label=&quot;1&quot;];&#10;}&#10;```</code></pre>
+                    </div>
+                    <div class="col-md-6">
+                        <p class="small text-muted mb-2">Keywords:</p>
+                        <div class="small">
+                            <div>
+                                <code>digraph</code> / <code>graph</code> → directed / undirected
+                            </div>
+                            <div>
+                                <code>-&gt;</code>, <code>--</code> → edges
+                            </div>
+                            <div>
+                                <code>[label=&quot;w&quot;]</code> → edge or node label
+                            </div>
+                            <div>
+                                <code>rankdir=LR</code> → left-to-right layout
+                            </div>
+                        </div>
+                        <p class="small text-muted mt-2 mb-0">
+                            Each diagram may have up to 64 KB. An invalid diagram stays as code,
+                            and the preview shows the Graphviz error.
+                        </p>
+                    </div>
+                </div>
+                <hr class="my-4">
                 <h3 class="fs-6 fw-semibold">NOCA directives</h3>
                 <p class="small text-muted">
                     Put each directive on its own line. Blank lines are optional; the renderer

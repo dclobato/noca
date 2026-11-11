@@ -198,10 +198,7 @@
             <script src="{{ request.url_for('static_shared_js', path='noca-math-shield.js') }}?v={{ app_version }}"
                     defer></script>
             <script src="{{ request.url_for('static_shared_js', path='noca-markdown.js') }}?v={{ app_version }}"
-                    defer></script>
-        {% endif %}
-        {% if has_md %}
-            <script src="{{ request.url_for('static_vendor', path='mermaid.tiny.min.js') }}"
+                    data-noca-vendor-base="{{ request.url_for('static_vendor', path='') }}"
                     defer></script>
         {% endif %}
         <script src="{{ request.url_for('static_shared_js', path='print-page.js') }}?v={{ app_version }}"

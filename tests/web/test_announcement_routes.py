@@ -114,8 +114,11 @@ async def test_anonymous_detail_binds_the_markdown_source_and_returns_to_the_sam
     # The body reaches the browser as escaped source for the single pipeline, never as server HTML.
     assert "The **rating** changed." in response.text
     assert "<strong>rating</strong>" not in response.text
-    for asset in ("marked.min.js", "purify.min.js", "katex.min.js", "auto-render.min.js", "mermaid.tiny.min.js"):
+    for asset in ("marked.min.js", "purify.min.js", "katex.min.js", "auto-render.min.js"):
         assert asset in response.text
+    # Mermaid is fetched on demand by noca-markdown.js, never listed by the page.
+    assert "mermaid.tiny.min.js" not in response.text
+    assert 'data-noca-vendor-base="http://testserver/static/vendor/"' in response.text
 
 
 @pytest.mark.asyncio
@@ -250,11 +253,13 @@ async def test_management_pages_render_the_editor_and_the_confirmed_delete(sessi
     assert 'action="http://testserver/uberadmin/announcements"' in form.text
     for asset in (
         "easymde.min.js",
-        "mermaid.tiny.min.js",
         "problem-statement-editor-core.js",
         "announcement-editor.js",
     ):
         assert asset in form.text
+    # The editor preview fetches Mermaid on demand; the form never lists it.
+    assert "mermaid.tiny.min.js" not in form.text
+    assert 'data-noca-vendor-base="http://testserver/static/vendor/"' in form.text
 
 
 @pytest.mark.asyncio

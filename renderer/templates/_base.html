@@ -9,7 +9,9 @@
   URL below is resolved by renderer/page.py:resolve_asset and nothing reaches
   the network. The Markdown body is an in-place source (decoded by the HTML
   parser) without `data-noca-markdown`, so the module's auto-init leaves it
-  alone and print.js owns the render and its completion signal.
+  alone and print.js owns the render and its completion signal. Mermaid is not
+  listed: noca-markdown.js fetches it from `data-noca-vendor-base` only when a
+  page holds a diagram, and that directory is one of the allowlisted roots.
 #}
 <!DOCTYPE html>
 <html lang="en" data-bs-theme="light">
@@ -29,10 +31,10 @@
         <script src="/static/vendor/purify.min.js"></script>
         <script src="/static/vendor/katex.min.js"></script>
         <script src="/static/vendor/auto-render.min.js"></script>
-        <script src="/static/vendor/mermaid.tiny.min.js"></script>
         <script src="/static/js/markdown-directives.js"></script>
         <script src="/static/js/noca-math-shield.js"></script>
-        <script src="/static/js/noca-markdown.js"></script>
+        <script src="/static/js/noca-markdown.js"
+                data-noca-vendor-base="/static/vendor/"></script>
         <script src="/renderer/print.js"></script>
     </body>
 </html>

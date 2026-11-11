@@ -8,7 +8,8 @@
   One announcement, shared by the Web and Arena surfaces. The body is rendered
   by the single Markdown pipeline (`noca-markdown.js`) from the entity-escaped
   `text/plain` source blob below; the wrapping page loads the vendor libraries
-  (Marked, DOMPurify, KaTeX, Mermaid) it needs. Back returns to the list page
+  (Marked, DOMPurify, KaTeX) it needs, and the pipeline fetches Mermaid or
+  Graphviz itself when the body holds a diagram. Back returns to the list page
   the reader came from, with the row's fragment so it stays highlighted.
 
   Required context:

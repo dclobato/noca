@@ -6,8 +6,8 @@
   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 #}
 {% include "_partials/markdown_syntax_modal.html" %}
-{% for asset in ['marked.min.js', 'purify.min.js', 'katex.min.js', 'auto-render.min.js', 'mermaid.tiny.min.js', 'easymde.min.js'] %}
-  <script src="{{ request.url_for('static_vendor', path=asset) }}" defer></script>
+{% for asset in ['marked.min.js', 'purify.min.js', 'katex.min.js', 'auto-render.min.js', 'easymde.min.js'] %}
+    <script src="{{ request.url_for('static_vendor', path=asset) }}" defer></script>
 {% endfor %}
 <script src="{{ request.url_for('static_shared_js', path='problem-statement-editor-core.js') }}?v={{ app_version }}"
         defer></script>

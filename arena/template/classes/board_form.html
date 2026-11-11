@@ -70,7 +70,7 @@
                               name="body"
                               rows="16">{{ form.body | e }}</textarea>
                     <div class="form-text">
-                        Markdown with LaTeX, Mermaid diagrams and external links. Raw HTML and images are not allowed.
+                        Markdown with LaTeX, Mermaid and Graphviz diagrams and external links. Raw HTML and images are not allowed.
                     </div>
                 </div>
                 <div class="mb-3">
@@ -139,7 +139,6 @@
     <script src="{{ request.url_for('static_vendor', path='purify.min.js') }}"></script>
     <script src="{{ request.url_for('static_vendor', path='katex.min.js') }}"></script>
     <script src="{{ request.url_for('static_vendor', path='auto-render.min.js') }}"></script>
-    <script src="{{ request.url_for('static_vendor', path='mermaid.tiny.min.js') }}"></script>
     <script src="{{ request.url_for('static_vendor', path='easymde.min.js') }}"></script>
     <script src="{{ request.url_for('static_shared_js', path='problem-statement-editor-core.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('static_shared_js', path='announcement-editor.js') }}?v={{ app_version }}"></script>

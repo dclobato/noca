@@ -204,7 +204,7 @@
     {% endif %}
 {% endblock %}
 {% block extra_script %}
-    {% for asset in ['marked.min.js', 'purify.min.js', 'katex.min.js', 'auto-render.min.js', 'mermaid.tiny.min.js', 'easymde.min.js', 'cropper.min.js'] %}
+    {% for asset in ['marked.min.js', 'purify.min.js', 'katex.min.js', 'auto-render.min.js', 'easymde.min.js', 'cropper.min.js'] %}
         <script src="{{ request.url_for('static_vendor', path=asset) }}"></script>
     {% endfor %}
     <script src="{{ request.url_for('static_shared_js', path='problem-statement-editor-core.js') }}?v={{ app_version }}"></script>

@@ -1507,7 +1507,8 @@ before either domain persists the text. Full exports include editorials; public
 bundles never do.
 
 Editorial source is validated by `validate_editorial_content()` in
-`shared/problem_statement_markdown.py`, separate from the statement validator: absolute
+`shared/problem_statement_markdown.py`, separate from the statement validator (both
+apply the 64 KB per-diagram rule of `shared/markdown_dot_policy.py`): absolute
 HTTP(S) link and image destinations (read from the parsed Markdown, including reference
 definitions) are accepted, raw HTML and every other destination is rejected, and nothing is
 fetched. Bare GFM URLs use the same policy after trailing prose punctuation is
@@ -1947,7 +1948,7 @@ them via `request.url_for('static_shared_js', path='<file>.js')`.
   class batch feedback. It runs, in order: `NocaMathShield.shieldMathSpans()`
   -> `NocaMarkdownDirectives.prepareMarkdown()` -> `marked.parse()` ->
   `DOMPurify.sanitize()` -> `NocaMathShield.restoreMathSpans()` -> DOM
-  injection -> Mermaid -> KaTeX `renderMathInElement()` ->
+  injection -> Mermaid -> Graphviz -> KaTeX `renderMathInElement()` ->
   `NocaMarkdownDirectives.apply()`. Pages never ship their own copy of that
   sequence; they bind declaratively and the module renders every match on
   load:
@@ -1992,9 +1993,56 @@ them via `request.url_for('static_shared_js', path='<file>.js')`.
   load order; the editor's font family is deliberately left to EasyMDE's
   `font: inherit`. Prose keeps the feature -- the rule is scoped to the source
   pane, never to `.editor-preview` or a published page. Every optional dependency is
-  feature-detected; a page missing Mermaid or KaTeX still renders Markdown, and
+  feature-detected; a page missing KaTeX still renders Markdown, and
   a page missing `marked` leaves its containers untouched rather than blanking
-  them. `window.NocaMarkdown` also exposes `toHtml()`, `enhance()`, `render()`,
+  them.
+
+  Mermaid (2.1 MB) is never included by a page. The module reads the vendor
+  directory from its own tag's `data-noca-vendor-base` attribute and fetches
+  `mermaid.tiny.min.js` from there only when rendered content holds a fenced
+  `mermaid` block, so a page without diagrams never downloads or compiles it.
+  One download serves every diagram on the page, and the editor preview reuses
+  it across re-renders. If the page declares no vendor directory, or the
+  download fails, each diagram keeps its source text and the failure is logged
+  once; the attempt is not retried until the page reloads, so a preview that
+  re-renders on every keystroke cannot turn one failure into a request storm.
+  Because Mermaid is no longer present at page load, no caller may gate on
+  `window.mermaid` (the test-case explanation editor used to).
+  `tests/shared/test_mermaid_on_demand_template_coupling.py` pins both halves:
+  no template lists a diagram library, and every tag loading the module
+  carries the attribute.
+
+  Graphviz (#374) draws fenced ```` ```dot ```` and ```` ```graphviz ```` blocks
+  (lowercase, as Marked emits the language class). Nothing is included by a
+  page: `noca-markdown.js` fetches `noca-graphviz.js` from its own directory
+  only when content holds such a block, and that step starts
+  `noca-graphviz-worker.js`, which imports Viz.js (`viz-global.js`, pinned as
+  `viz` under `[tool.assets]`, WebAssembly embedded) from the vendor directory.
+  Every on-demand file -- Mermaid included -- carries the module's own query
+  string (`?v=<app version>`), because vendor file names stay fixed across
+  releases. Layout runs in the worker, so a large graph never freezes the tab
+  and a runaway layout is stopped by terminating it. Limits: 5 s per layout,
+  10 s to start the worker, and, outside the editor preview, one 15 s deadline
+  for all Graphviz work on the page (module download, worker start, layouts,
+  restarts) that also closes after two layout timeouts; diagrams left over fall
+  back at once, so a renderer PDF keeps time to print. A permanent start-up
+  failure (missing file, WebAssembly blocked) is remembered until reload. The
+  SVG goes through DOMPurify's SVG profile, which removes scripts, event
+  handlers and `javascript:` targets; links and image references inside a
+  diagram are kept by decision, and links open in a new tab
+  (`rel="noopener noreferrer"`). A diagram that cannot be drawn keeps its source
+  as a code block: the editor preview (`enhance(container, {preview: true})`,
+  passed by `problem-statement-editor-core.js`) adds Graphviz's message in an
+  alert, published pages and PDFs add "Diagram could not be drawn.". One
+  failure never stops other diagrams, KaTeX or directives. The figure sits on
+  a white card in the light theme; on a dark screen the card turns dark and
+  the drawing is inverted and hue-rotated, while print stays black on white
+  (`figure.noca-graphviz` in `common.css`). The worker
+  needs `'wasm-unsafe-eval'` in the CSP `script-src` (see `security_headers.py`).
+  The server limits each DOT block to 64 KB and checks nothing else
+  (`shared/markdown_dot_policy.py`, below).
+
+  `window.NocaMarkdown` also exposes `toHtml()`, `enhance()`, `render()`,
   and `renderAll()` for callers that own their own element -- which is how the
   EasyMDE preview stays on this pipeline (see `problem-statement-editor-core.js`).
 
@@ -2002,7 +2050,10 @@ them via `request.url_for('static_shared_js', path='<file>.js')`.
   before this module, so pages that extend it need only the container markup
   plus the vendor libraries they use; the standalone full-HTML pages (problem
   print views, the Arena editorial viewer) include both scripts themselves, in
-  that order.
+  that order, and set
+  `data-noca-vendor-base="{{ request.url_for('static_vendor', path='') }}"` on
+  the module's tag. The renderer's print skeleton uses the literal
+  `/static/vendor/`, one of its allowlisted asset roots.
 - `problem-edit-unsaved-guard.js`: warns before leaving with unsaved changes --
   the definition editor's Save form, and each judgment page's typed-rows form,
   which is the only state on those pages the server has not already seen.
@@ -3971,9 +4022,9 @@ can read or delete the other's rows.
 - `create_announcement(session, *, domain, title, body, required, published_by_id,
   published_by_label) -> AnnouncementRow` -- strips and validates (title required
   and at most 256 characters; body required and passed through
-  `validate_md_content(body, allow_links=True)`, so LaTeX, Mermaid and external
-  links are accepted while raw HTML and images are refused and the 512 KB cap
-  applies), inserts, and leaves the commit to the caller. Every failure is one
+  `validate_md_content(body, allow_links=True)`, so LaTeX, Mermaid, Graphviz and
+  external links are accepted while raw HTML and images are refused, the 512 KB
+  cap applies, and each Graphviz diagram may have at most 64 KB), inserts, and leaves the commit to the caller. Every failure is one
   `ValueError` carrying the user-facing messages. `required` is part of the
   contract because Arena sets it from its form's checkbox; Web always passes `False`.
 - `list_announcements(session, *, domain, page) -> Pagination[AnnouncementRow]` --
@@ -4018,7 +4069,8 @@ Shared templates (both apps resolve `shared/template` after their own):
 - `_partials/announcement_detail.html` -- context `announcement`, `back_url`
   (`<list>?page=<N>#announcement-<id>`); the body is an escaped `text/plain`
   source blob bound to `data-noca-markdown`, rendered by the single pipeline, so
-  the wrapping page loads Marked, DOMPurify, KaTeX and Mermaid.
+  the wrapping page loads Marked, DOMPurify and KaTeX (the pipeline fetches
+  Mermaid itself when the body holds a diagram).
 - `_partials/announcement_admin_list.html` -- management list in the Admin List
   Page layout; context `pagination`, `new_url`, `delete_url_name`,
   `detail_url_name`, optional `heading_class`, `table_class`. Delete is a per-row
@@ -4599,6 +4651,10 @@ Notes:
   `X-Frame-Options`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`,
   `Cross-Origin-Resource-Policy`, and CSP
 - CSP starts in report-only mode when `NOCA_CSP_REPORT_ONLY=true`
+- `script-src` includes `'wasm-unsafe-eval'` so the Graphviz worker can compile
+  Viz.js's WebAssembly; it permits WebAssembly compilation only, not `eval()`.
+  The middleware wraps every response, static files included, and a worker
+  obeys the CSP of its own script response, so the token covers the worker
 - HSTS is enabled only when secure cookies are enabled or the app runs in
   production
 
@@ -5053,9 +5109,11 @@ Notes:
 ## Test-case explanation content
 
 `validate_explanation_content` in `shared/problem_statement_markdown.py`
-accepts local Markdown, math, Mermaid, tables, and NOCA directives. It rejects
-links, images, raw HTML, reference definitions, and bare GFM URL/e-mail autolinks;
-code spans and fences stay literal. It introduces no editor size cap. Existing
+accepts local Markdown, math, Mermaid, Graphviz, tables, and NOCA directives. It
+rejects links, images, raw HTML, reference definitions, and bare GFM URL/e-mail
+autolinks; code spans and fences stay literal. It introduces no editor size cap;
+its only size rule is the 64 KB per Graphviz diagram shared by every validator
+(`shared/markdown_dot_policy.py`). Existing
 UTF-8, archive, and package member limits still apply. Callers store source,
 with existing whitespace normalization, rather than sanitized output.
 
@@ -5068,6 +5126,22 @@ validate archive content. Full-package errors include the original member name,
 not the renumbered case position. A refusal rejects the complete action. Unchanged legacy
 explanations are not rewritten during reorder or sample toggles. Sample
 interaction explanations use their existing contract independently.
+
+## Graphviz diagram size (`markdown_dot_policy.py`)
+
+`shared/markdown_dot_policy.py` holds the server's only rule for Graphviz
+diagrams embedded in Markdown (#374): `dot_block_errors(md_text, *, label)`
+returns one message when any fenced ```` ```dot ```` or ```` ```graphviz ````
+block (found anywhere in the markdown-it token tree, so inside lists and
+blockquotes too; language compared case-insensitively) holds more than
+`MAX_DOT_BLOCK_BYTES` (64 KB of UTF-8). `validate_md_content` (both link modes),
+`validate_editorial_content` and `validate_explanation_content` call it, so every
+save path and the problem-package readers (`statement.md`, `editorial.md`,
+explanation members and single-case/bulk ZIPs) apply it. DOT syntax is not
+checked (an invalid diagram is shown as source with a note), and, by decision,
+attributes are not inspected: links and image references inside a diagram are
+allowed. The browser still sanitizes the drawn SVG against scripts (see
+`noca-markdown.js` above). Pinned by `tests/shared/test_markdown_dot_policy.py`.
 
 ## `testcase_pending_ops.py`
 

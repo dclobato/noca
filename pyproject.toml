@@ -1,6 +1,6 @@
 [project]
 name = "noca-workspace"
-version = "26.1.0"
+version = "26.2.0"
 description = "We took the core principles of BOCA -- the backbone of Brazilian programming marathons -- and rebuilt it for the modern era. NOCA (Next Online Contest Administrator) introduces a streamlined developer experience using Python and FastAPI, providing a modular, Docker-based infrastructure that makes running a contest easier than ever."
 authors = [
     { name = "Daniel Correa Lobato", email = "daniel@lobato.org" }
@@ -50,6 +50,7 @@ marked = "15.0.12"
 mermaid = "11.14.0"
 public_sans_weights = "400;600;700;800;900"
 sortablejs = "1.15.7"
+viz = "3.31.0"
 country_flags_sha = "c09927e63705529bbf59ca6684cd9b23225dddad"
 country_flags_sha256 = "fe3e40259e3d26f130e1516d988f5454cb3b47b66bba97ec3b8a17079d0ca183"
 brazilian_flags_sha = "ed474119920976089da4c793687126d3bf707d06"

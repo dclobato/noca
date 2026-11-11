@@ -28,170 +28,160 @@
 #}
 {% from "_macros.html" import render_icon with context %}
 {% if offline %}
-  <div class="alert alert-warning d-flex align-items-start gap-2"
-       role="alert">
-    {{ render_icon(icon="lock", classes="flex-shrink-0 mt-1") }}
-    <div>
-      This test case is too large to edit inline
-      (input {{ input_size_bytes | filesizeformat(true) }}
-      {%- if not interactive %}, output {{ output_size_bytes | filesizeformat(true) }}
-      {% endif -%}
-      ).
-      Download it, edit the files locally, then upload to replace.
+    <div class="alert alert-warning d-flex align-items-start gap-2"
+         role="alert">
+        {{ render_icon(icon="lock", classes="flex-shrink-0 mt-1") }}
+        <div>
+            This test case is too large to edit inline
+            (input {{ input_size_bytes | filesizeformat(true) }}
+            {%- if not interactive %}, output {{ output_size_bytes | filesizeformat(true) }}
+            {% endif -%}
+            ).
+            Download it, edit the files locally, then upload to replace.
+        </div>
     </div>
-  </div>
-  <div class="d-flex flex-wrap gap-2 mb-3">
-    <a href="{{ download_url }}" class="btn btn-outline-secondary">
-      {{ render_icon(icon="download", classes="me-1") }}Download (ZIP)
-    </a>
-  </div>
-  {% if is_edit_allowed %}
-    <form method="post"
-          action="{{ replace_url }}"
-          enctype="multipart/form-data"
-          class="d-flex align-items-center gap-2 mb-2">
-      <input type="file"
-             class="form-control form-control-sm"
-             name="zip_file"
-             accept=".zip"
-             required>
-      <button type="submit" class="btn btn-primary text-nowrap">
-        {{ render_icon(icon="upload", classes="me-1") }}Replace from ZIP
-      </button>
-    </form>
-    <div class="form-text mb-3">
-      The ZIP must contain <code>input.txt</code>
-      {% if not interactive %}and <code>output.txt</code>{% endif %}
-      (optionally <code>explanation.txt</code>), or exactly one usable case in a supported import layout.
-      {% include "_partials/testcase_zip_limits.html" %}
+    <div class="d-flex flex-wrap gap-2 mb-3">
+        <a href="{{ download_url }}" class="btn btn-outline-secondary">
+            {{ render_icon(icon="download", classes="me-1") }}Download (ZIP)
+        </a>
     </div>
-  {% endif %}
-  <a href="{{ cancel_url }}" class="btn btn-outline-secondary">Back to test cases</a>
+    {% if is_edit_allowed %}
+        <form method="post"
+              action="{{ replace_url }}"
+              enctype="multipart/form-data"
+              class="d-flex align-items-center gap-2 mb-2">
+            <input type="file"
+                   class="form-control form-control-sm"
+                   name="zip_file"
+                   accept=".zip"
+                   required>
+            <button type="submit" class="btn btn-primary text-nowrap">
+                {{ render_icon(icon="upload", classes="me-1") }}Replace from ZIP
+            </button>
+        </form>
+        <div class="form-text mb-3">
+            The ZIP must contain <code>input.txt</code>
+            {% if not interactive %}and <code>output.txt</code>{% endif %}
+            (optionally <code>explanation.txt</code>), or exactly one usable case in a supported import layout.
+            {% include "_partials/testcase_zip_limits.html" %}
+        </div>
+    {% endif %}
+    <a href="{{ cancel_url }}" class="btn btn-outline-secondary">Back to test cases</a>
 {% else %}
-  <form id="tc-edit-form"
-        method="post"
-        action="{{ post_action_url }}"
-        {% if errors %}data-noca-unsaved="true"{% endif %}>
-    <div class="row g-3">
-      <div class="{% if interactive %}
-                    col-12
-                  {% else %}
-                    col-12 col-md-6
-                  {% endif %}">
-        <label class="form-label" for="tc_in">Input</label>
-        <textarea id="tc_in"
-                  name="{{ input_field_name }}"
-                  rows="16"
-                  maxlength="10240"
-                  class="form-control form-control-sm font-monospace"
-                  placeholder="Test case input…"
-                  {% if not is_edit_allowed %}
-                    readonly
-                  {% endif %}>{{ input_value }}</textarea>
-        <div class="form-text">
-          Up to 10 KB for inline editing. Larger cases must be edited offline.
-          {% if interactive %}
-            This input is fed to the custom validator's standard input before it starts
-            interacting with the contestant.
-          {% endif %}
+    <form id="tc-edit-form"
+          method="post"
+          action="{{ post_action_url }}"
+          {% if errors %}data-noca-unsaved="true"{% endif %}>
+        <div class="row g-3">
+            <div class="{% if interactive %} col-12 {% else %} col-12 col-md-6 {% endif %}">
+                <label class="form-label" for="tc_in">Input</label>
+                <textarea id="tc_in"
+                          name="{{ input_field_name }}"
+                          rows="16"
+                          maxlength="10240"
+                          class="form-control form-control-sm font-monospace"
+                          placeholder="Test case input…"
+                          {% if not is_edit_allowed %} readonly {% endif %}>{{ input_value }}</textarea>
+                <div class="form-text">
+                    Up to 10 KB for inline editing. Larger cases must be edited offline.
+                    {% if interactive %}
+                        This input is fed to the custom validator's standard input before it starts
+                        interacting with the contestant.
+                    {% endif %}
+                </div>
+            </div>
+            {% if not interactive %}
+                <div class="col-12 col-md-6">
+                    <label class="form-label" for="tc_out">Expected output</label>
+                    <textarea id="tc_out"
+                              name="{{ output_field_name }}"
+                              rows="16"
+                              maxlength="10240"
+                              class="form-control form-control-sm font-monospace"
+                              placeholder="Expected output…"
+                              {% if not is_edit_allowed %} readonly {% endif %}>{{ output_value }}</textarea>
+                    <div class="form-text">Up to 10 KB for inline editing.</div>
+                </div>
+            {% endif %}
+            <div class="col-12">
+                <label class="form-label" for="tc_explanation">Explanation (optional)</label>
+                <textarea id="tc_explanation"
+                          name="explanation"
+                          data-testcase-explanation
+                          aria-describedby="tc_explanation_help"
+                          rows="3"
+                          class="form-control form-control-sm"
+                          placeholder="Explain why this test case produces its expected output…"
+                          {% if not is_edit_allowed %} readonly {% endif %}>{{ explanation_value }}</textarea>
+                <div class="form-text" id="tc_explanation_help">
+                    Optional Markdown: **bold**, $math$, tables, Mermaid, Graphviz, and NOCA directives.
+                    External links, images, and raw HTML are not allowed.
+                    <button type="button"
+                            class="btn btn-link btn-sm p-0 align-baseline"
+                            data-bs-toggle="modal"
+                            data-bs-target="#syntaxModal">Syntax examples</button>
+                    {% if interactive %}
+                        Notes for judges; interactive cases are never shown to contestants.
+                    {% else %}
+                        Only public sample explanations are shown to contestants.
+                    {% endif %}
+                </div>
+            </div>
+            {% if not interactive %}
+                <div class="col-12">
+                    <div class="form-check">
+                        <input type="checkbox"
+                               class="form-check-input"
+                               id="is_sample"
+                               name="is_sample"
+                               value="true"
+                               {% if is_sample %}checked{% endif %}
+                               {% if not is_edit_allowed %}disabled{% endif %}>
+                        <label class="form-check-label" for="is_sample">Sample — show input/output to contestants</label>
+                    </div>
+                </div>
+            {% endif %}
         </div>
-      </div>
-      {% if not interactive %}
-        <div class="col-12 col-md-6">
-          <label class="form-label" for="tc_out">Expected output</label>
-          <textarea id="tc_out"
-                    name="{{ output_field_name }}"
-                    rows="16"
-                    maxlength="10240"
-                    class="form-control form-control-sm font-monospace"
-                    placeholder="Expected output…"
-                    {% if not is_edit_allowed %}
-                      readonly
-                    {% endif %}>{{ output_value }}</textarea>
-          <div class="form-text">Up to 10 KB for inline editing.</div>
+        <div class="d-flex flex-wrap gap-2 mt-3">
+            {% if is_edit_allowed %}
+                <button type="submit" class="btn btn-primary">
+                    {{ render_icon(icon="check", classes="me-1") }}
+                    {% if is_edit %}
+                        Save Test Case
+                    {% else %}
+                        Add Test Case
+                    {% endif %}
+                </button>
+            {% endif %}
+            <a href="{{ cancel_url }}" class="btn btn-outline-secondary">Cancel</a>
         </div>
-      {% endif %}
-      <div class="col-12">
-        <label class="form-label" for="tc_explanation">Explanation (optional)</label>
-        <textarea id="tc_explanation"
-                  name="explanation"
-                  data-testcase-explanation
-                  aria-describedby="tc_explanation_help"
-                  rows="3"
-                  class="form-control form-control-sm"
-                  placeholder="Explain why this test case produces its expected output…"
-                  {% if not is_edit_allowed %}
-                    readonly
-                  {% endif %}>{{ explanation_value }}</textarea>
-        <div class="form-text" id="tc_explanation_help">
-          Optional Markdown: **bold**, $math$, tables, Mermaid, and NOCA directives.
-          External links, images, and raw HTML are not allowed.
-          <button type="button"
-                  class="btn btn-link btn-sm p-0 align-baseline"
-                  data-bs-toggle="modal"
-                  data-bs-target="#syntaxModal">Syntax examples</button>
-          {% if interactive %}
-            Notes for judges; interactive cases are never shown to contestants.
-          {% else %}
-            Only public sample explanations are shown to contestants.
-          {% endif %}
+    </form>
+    {% if is_edit and is_edit_allowed %}
+        <hr class="my-4">
+        <p class="text-muted small mb-2">
+            Prefer to edit the files locally? Download this case, edit it, and upload to replace.
+            Use <code>input.txt</code>
+            {% if not interactive %}and <code>output.txt</code>{% endif %}
+            (optionally <code>explanation.txt</code>), or exactly one usable case in a supported import layout.
+            {% include "_partials/testcase_zip_limits.html" %}
+        </p>
+        <div class="d-flex flex-wrap gap-2 align-items-center">
+            <a href="{{ download_url }}" class="btn btn-outline-secondary btn-sm">
+                {{ render_icon(icon="download", classes="me-1") }}Download (ZIP)
+            </a>
+            <form method="post"
+                  action="{{ replace_url }}"
+                  enctype="multipart/form-data"
+                  class="d-flex align-items-center gap-2">
+                <input type="file"
+                       class="form-control form-control-sm"
+                       name="zip_file"
+                       accept=".zip"
+                       required>
+                <button type="submit" class="btn btn-outline-primary btn-sm text-nowrap">
+                    {{ render_icon(icon="upload", classes="me-1") }}Replace from ZIP
+                </button>
+            </form>
         </div>
-      </div>
-      {% if not interactive %}
-        <div class="col-12">
-          <div class="form-check">
-            <input type="checkbox"
-                   class="form-check-input"
-                   id="is_sample"
-                   name="is_sample"
-                   value="true"
-                   {% if is_sample %}checked{% endif %}
-                   {% if not is_edit_allowed %}disabled{% endif %}>
-            <label class="form-check-label" for="is_sample">Sample — show input/output to contestants</label>
-          </div>
-        </div>
-      {% endif %}
-    </div>
-    <div class="d-flex flex-wrap gap-2 mt-3">
-      {% if is_edit_allowed %}
-        <button type="submit" class="btn btn-primary">
-          {{ render_icon(icon="check", classes="me-1") }}
-          {% if is_edit %}
-            Save Test Case
-          {% else %}
-            Add Test Case
-          {% endif %}
-        </button>
-      {% endif %}
-      <a href="{{ cancel_url }}" class="btn btn-outline-secondary">Cancel</a>
-    </div>
-  </form>
-  {% if is_edit and is_edit_allowed %}
-    <hr class="my-4">
-    <p class="text-muted small mb-2">
-      Prefer to edit the files locally? Download this case, edit it, and upload to replace.
-      Use <code>input.txt</code>
-      {% if not interactive %}and <code>output.txt</code>{% endif %}
-      (optionally <code>explanation.txt</code>), or exactly one usable case in a supported import layout.
-      {% include "_partials/testcase_zip_limits.html" %}
-    </p>
-    <div class="d-flex flex-wrap gap-2 align-items-center">
-      <a href="{{ download_url }}" class="btn btn-outline-secondary btn-sm">
-        {{ render_icon(icon="download", classes="me-1") }}Download (ZIP)
-      </a>
-      <form method="post"
-            action="{{ replace_url }}"
-            enctype="multipart/form-data"
-            class="d-flex align-items-center gap-2">
-        <input type="file"
-               class="form-control form-control-sm"
-               name="zip_file"
-               accept=".zip"
-               required>
-        <button type="submit" class="btn btn-outline-primary btn-sm text-nowrap">
-          {{ render_icon(icon="upload", classes="me-1") }}Replace from ZIP
-        </button>
-      </form>
-    </div>
-  {% endif %}
+    {% endif %}
 {% endif %}

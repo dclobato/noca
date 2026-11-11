@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -121,7 +121,9 @@ def _build_csp(*, external_images: bool = False) -> str:
             # is served from static.cloudflareinsights.com and reports back to the
             # apex cloudflareinsights.com. Per Cloudflare's CSP guidance, script-src
             # allows the static host and connect-src allows the apex.
-            "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com",
+            # 'wasm-unsafe-eval' lets the Graphviz worker compile Viz.js's WebAssembly. It allows
+            # WebAssembly compilation only, not eval() or new Function().
+            "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://static.cloudflareinsights.com",
             "connect-src 'self' https://cloudflareinsights.com",
             "form-action 'self'",
         ]

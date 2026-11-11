@@ -378,7 +378,7 @@ The Arena admin area is already substantial:
 - collection CRUD with the same validation and filed-problem counts
 - problem list with search, owner filter, category filter, collection filter, rating sort, and enable/disable toggle
 - problem form with separate owner and author metadata, optional public license, markdown statement
-  editor, LaTeX and Mermaid support, optional image upload, and category and collection assignment
+  editor, LaTeX, Mermaid and Graphviz support, optional image upload, and category and collection assignment
 - per-problem rating-history chart
 - test case CRUD plus ZIP bulk replace
 

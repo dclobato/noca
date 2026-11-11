@@ -4,6 +4,22 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [26.2.0] - 2026-11-11
+
+### Features
+
+- **shared:** Render Graphviz diagrams in the Markdown pipeline
+
+### Bug Fixes
+
+- **shared:** Draw Graphviz diagrams for the dark theme
+
+### Performance
+
+- **shared:** Load Mermaid on demand in the Markdown pipeline
+
+
+
 ## [26.1.0] - 2026-11-09
 
 ### Features

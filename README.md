@@ -178,7 +178,7 @@ Its main features include:
 - Multi-site organization for teams, staff, and event logistics.
 - CSV and JSON user import and export.
 - Import and export of NOCA-compatible problem packages.
-- PDF and Markdown problem statements with math and Mermaid support.
+- PDF and Markdown problem statements with math, Mermaid and Graphviz support.
 - An online test case editor and ZIP-based test case management.
 - Auto-Limit profiling of reference solutions to calculate per-language time,
   memory, process, and output limits.

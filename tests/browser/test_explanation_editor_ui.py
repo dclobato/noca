@@ -103,6 +103,9 @@ async def test_many_independent_explanations_preview_save_and_lifecycle(
     page = await chromium.new_page(viewport={"width": 1440, "height": 1000})
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
+    # Mermaid is fetched on demand by the shared pipeline, never listed by the page.
+    mermaid_requests: list[str] = []
+    page.on("request", lambda request: mermaid_requests.append(request.url) if "mermaid" in request.url else None)
     try:
         await page.add_init_script(
             """(() => {
@@ -195,6 +198,7 @@ async def test_many_independent_explanations_preview_save_and_lifecycle(
         assert await row.locator(".editor-preview a, .editor-preview img").count() == 0
         await row.get_by_title(re.compile("Toggle Preview")).click()
         assert external == []
+        assert mermaid_requests == [], "Mermaid was fetched before any preview held a diagram"
         await _value(page, 0, _MARKDOWN)
         await _value(page, 10, "middle changed")
         await page.locator("#tc_explanation_10").evaluate(
@@ -206,6 +210,7 @@ async def test_many_independent_explanations_preview_save_and_lifecycle(
         await preview.locator(".katex").first.wait_for()
         await preview.locator(".mermaid svg").wait_for()
         assert await preview.locator(".mermaid svg").evaluate("el => el.getBoundingClientRect().height > 50")
+        assert len(mermaid_requests) == 1
         assert await preview.locator("table").count() == 1
         await page.locator(".noca-inline-entry").nth(19).get_by_title(re.compile("Toggle Preview")).focus()
         await page.keyboard.press("Enter")

@@ -446,7 +446,8 @@ member, a digest mismatch, invalid UTF-8, content larger than 512 KiB, or
 Markdown that violates the **editorial** policy: raw HTML is refused, and every link or image
 destination must be an absolute `http://` or `https://` URL with a host and no credentials
 (relative, protocol-relative, fragment-only, `javascript:`, `data:`, `mailto:`, `ftp:` and similar
-destinations are rejected; code spans and fences stay literal). External images are references:
+destinations are rejected; code spans and fences stay literal; each Graphviz block may hold at
+most 64 KB). External images are references:
 no image bytes are packed or fetched. The package version is unchanged, but older importers keep the
 statement-style validator and reject editorials containing links or images, so export a full
 package before downgrading. An `editorial.md` member
@@ -631,9 +632,11 @@ explanation/
   case. Named cases have no named explanation scheme. Ambiguous numeric source
   references in mixed archives fail; orphan explanations produce warnings.
 - UTF-8 only, max 512 KiB.
-- Test-case explanations accept local Markdown, math, Mermaid, tables, and
-  NOCA directives. Links, images, raw HTML, reference definitions, and bare
-  URL/e-mail autolinks are rejected; code spans and fences remain literal.
+- Test-case explanations accept local Markdown, math, Mermaid, Graphviz, tables,
+  and NOCA directives. Links, images, raw HTML, reference definitions, and bare
+  URL/e-mail autolinks are rejected; code spans and fences remain literal. Each
+  fenced ```` ```dot ````/```` ```graphviz ```` block may hold at most 64 KB; its
+  syntax and attributes are not checked.
   Older packages containing these disallowed features now fail import with an
   explanation-specific error. The format version and filenames do not change.
 - Whitespace-only explanations become `null`. In single-case ZIP replacements,
@@ -653,8 +656,10 @@ One of:
 
 Through `validate_md_content` (`shared/problem_statement_markdown.py`): valid UTF-8, at most
 512 KiB, and none of `link` (any Markdown link, autolink, reference link, or bare URL), `image`
-(`![alt](src)`), or `html` (blocks and inline). LaTeX (`$...$`) and mermaid fenced blocks are
-allowed.
+(`![alt](src)`), or `html` (blocks and inline). LaTeX (`$...$`), mermaid fenced blocks and
+Graphviz (```` ```dot ````/```` ```graphviz ````) fenced blocks are allowed; each Graphviz block may
+hold at most 64 KB, and its DOT syntax and attributes are not checked. The format version is
+unchanged: older packages with a larger Graphviz block now fail import.
 
 ### PDF validation
 

@@ -23,13 +23,14 @@ from playwright.async_api import BrowserContext, Page
 from pypdf import PdfReader
 
 from renderer.browser import PdfPrinter, RenderError
-from renderer.page import build_page
+from renderer.page import RENDER_ORIGIN, build_page
 from renderer.worker import _with_footer
 from shared.services.render_spool import RenderJobSpec, RenderTemplate
 
 pytestmark = pytest.mark.asyncio
 
 A4_POINTS = (595, 842)
+_MERMAID_URL = f"{RENDER_ORIGIN}/static/vendor/mermaid.tiny.min.js"
 
 
 @pytest.fixture
@@ -255,3 +256,25 @@ async def test_rich_sample_explanations_print_without_external_requests(
     assert "Alpha" in text and "Beta" in text and "graph TD" not in text
     assert "https://external.example/literal" in text
     assert requests and all(url.startswith("https://render.noca.invalid/") for url in requests)
+    # The print skeleton lists no Mermaid: the pipeline fetched it for this diagram, from the allowlisted vendor root.
+    assert requests.count(_MERMAID_URL) == 1
+
+
+async def test_a_page_without_diagrams_never_fetches_mermaid(
+    printer: PdfPrinter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mermaid is downloaded only for a job whose Markdown holds a diagram."""
+    requests: list[str] = []
+    original = BrowserContext.new_page
+
+    async def observe_page(context: BrowserContext) -> Page:
+        page = await original(context)
+        page.on("request", lambda request: requests.append(request.url))
+        return page
+
+    monkeypatch.setattr(BrowserContext, "new_page", observe_page)
+    markdown = "# Plain rules\n\nNo diagram here, only $x^2$."
+    pdf = await printer.print_page(build_page(RenderJobSpec(RenderTemplate.DOCUMENT, markdown=markdown)))
+    text = PdfReader(io.BytesIO(pdf)).pages[0].extract_text()
+    assert "Plain rules" in text and "$x^2$" not in text
+    assert requests and _MERMAID_URL not in requests
