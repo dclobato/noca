@@ -14,6 +14,10 @@
 {% from "_macros.html" import render_icon with context %}
 {% block title_suffix %}— New Problem{% endblock %}
 {% block nav_admin_problems %}active{% endblock %}
+{% block extra_head %}
+    <link rel="stylesheet"
+          href="{{ request.url_for('static_vendor', path='katex.min.css') }}">
+{% endblock %}
 {% block content %}
     <div class="container-fluid px-3 py-3">
         <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
@@ -21,10 +25,19 @@
                 {{ render_icon(icon="assignment") }}
                 New Problem
             </h1>
-            <a href="{{ back_url }}" class="btn btn-outline-secondary btn-sm">
-                {{ render_icon(icon="arrow_back") }}
-                Back
-            </a>
+            <div class="d-flex flex-wrap gap-2">
+                <button type="button"
+                        class="btn btn-outline-secondary btn-sm"
+                        data-bs-toggle="modal"
+                        data-bs-target="#problem-guidelines-modal">
+                    {{ render_icon(icon="menu_book") }}
+                    Authoring guidelines
+                </button>
+                <a href="{{ back_url }}" class="btn btn-outline-secondary btn-sm">
+                    {{ render_icon(icon="arrow_back") }}
+                    Back
+                </a>
+            </div>
         </div>
         <p class="text-muted">
             How should NOCA decide whether a submission is correct? This choice is
@@ -32,4 +45,12 @@
         </p>
         {% include "_partials/validator_choice_cards.html" %}
     </div>
+    {% include "_partials/problem_guidelines_modal.html" %}
+{% endblock %}
+{% block extra_script %}
+    <script src="{{ request.url_for('static_vendor', path='marked.min.js') }}"></script>
+    <script src="{{ request.url_for('static_vendor', path='purify.min.js') }}"></script>
+    <script src="{{ request.url_for('static_vendor', path='katex.min.js') }}"></script>
+    <script src="{{ request.url_for('static_vendor', path='auto-render.min.js') }}"></script>
+    <script src="{{ request.url_for('static_shared_js', path='problem-guidelines-modal.js') }}?v={{ app_version }}"></script>
 {% endblock %}

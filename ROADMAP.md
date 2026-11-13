@@ -59,6 +59,14 @@ enabling the disabled `checker` creation option once checker support lands, and
 rejecting a mismatched `validator_type` on a future package-based update-import
 path.
 
+The first concrete cases are waiting on this work: three OBI 2022 tasks imported
+into the problem repository accept more than one correct output, so the standard
+comparator would reject valid answers that differ from the official one. Each
+needs its own validator -- one checks a graph property against the input, one
+checks a generated text against counting rules, one checks a number square's
+row and column averages -- and the three stay unpublished until those validators
+exist and are shown to accept alternative correct outputs.
+
 [Open `custom-validator` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=55&state=open)
 
 ## Heavy downloads, exports, and their caches

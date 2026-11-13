@@ -237,12 +237,13 @@ done
 FILESYSTEM_CONFIG_PATHS+=("${COMPOSE_FILE#"$PROJECT_DIR/"}")
 readonly FILESYSTEM_CONFIG_PATHS
 readonly REQUIRED_DATA_PATHS=(problem_statements problem_testcases email_log)
-# Email template overrides are host state a deployment may simply not have: the
-# feature is opt-in (NOCA_EMAIL_TEMPLATE_OVERRIDE_DIR) and the directory is never
-# seeded, so its absence is a normal install rather than a broken one. It is
-# archived when it exists, because losing it silently reverts every customized
-# email to the wording that ships in the image.
-readonly OPTIONAL_DATA_PATHS=(email_overrides)
+# Email and problem template overrides are host state a deployment may simply not
+# have: both features are opt-in (NOCA_EMAIL_TEMPLATE_OVERRIDE_DIR,
+# NOCA_PROBLEM_TEMPLATE_OVERRIDE_DIR) and their directories are never seeded, so
+# their absence is a normal install rather than a broken one. Each is archived
+# when it exists, because losing it silently reverts every customized email or
+# authoring template to the wording that ships in the image.
+readonly OPTIONAL_DATA_PATHS=(email_overrides problem_template_overrides)
 for path in "${REQUIRED_DATA_PATHS[@]}" "${FILESYSTEM_CONFIG_PATHS[@]}"; do
     [[ -e "$PROJECT_DIR/$path" ]] || die "Required backup path is missing: $PROJECT_DIR/$path"
 done

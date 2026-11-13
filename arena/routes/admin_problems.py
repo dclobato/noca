@@ -62,6 +62,7 @@ from arena.services import (
 )
 from arena.services.pagination_service import parse_page
 from arena.services.problem_catalogue_query import safe_sort
+from arena.services.problem_templates import arena_problem_templates
 from arena.services.statement_language_service import (
     safe_statement_language,
 )
@@ -70,6 +71,7 @@ from shared.services.admin_audit import record_admin_action
 from shared.services.file_quarantine import FileQuarantineFinalizationError
 from shared.services.problem_definition_view import MOVED_TO_JUDGMENT, judge_type_filter_options, safe_validator_type
 from shared.services.problem_export_cache import SAMPLE_CASES_SUFFIX, discard_cached_export, export_cache_dir
+from shared.services.problem_templates import ProblemTemplateKind
 from shared.services.rejudge_cooldown import acquire_rejudge_cooldown, release_rejudge_cooldown
 from shared.services.valkey_service.queue_ops import enqueue_arena_submission_job
 
@@ -247,8 +249,8 @@ async def admin_problem_new(
             memory_limit_kb=262144,
             pids_limit=64,
             output_limit_in_bytes=65536,
-            problem_statement="",
-            editorial="",
+            problem_statement=arena_problem_templates().text(ProblemTemplateKind.STATEMENT),
+            editorial=arena_problem_templates().text(ProblemTemplateKind.EDITORIAL),
             editorial_release_policy=ArenaEditorialReleasePolicy.NEVER.value,
             category_ids=[],
             collection_id="",

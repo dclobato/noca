@@ -159,6 +159,18 @@ holds. These pages never parse, validate, or write the host-managed directory,
 so deployment operators remain responsible for publishing overrides and the
 mailer's boundary remains unchanged.
 
+Problem authoring templates follow the same override lifecycle with one
+difference: Web and Arena read a **single** tree,
+`NOCA_PROBLEM_TEMPLATE_OVERRIDE_DIR`, with no module namespaces, because an
+authoring convention does not depend on where a problem is created. The
+packaged defaults live in `shared/problem_template/` and the registry, override
+source, and unedited-starter rule in `shared/services/problem_templates/`. Both
+modules show the guidelines before the validation strategy is chosen, open a
+new problem's editor with the statement and editorial starters, and refuse to
+save either field while it still equals a starter. The generic override
+bookkeeping both trees use is `shared/services/override_files.py`. See
+[SHARED_SERVICES.md](SHARED_SERVICES.md) and [CONFIG.md](CONFIG.md).
+
 PDF rendering crosses the same boundary, with the bytes kept off Valkey. A
 producer (Web or Arena) normalizes what it wants printed into a job directory
 under `NOCA_SPOOL_DIR`, named by a content hash, and pushes only that hash onto

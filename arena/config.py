@@ -192,6 +192,17 @@ class Settings(RenderProducerSettings):
             "Arena refuses to start on any error."
         ),
     )
+    # Read where problems are edited (Web and Arena), from one tree both share:
+    # an authoring convention does not depend on the module a problem lives in.
+    PROBLEM_TEMPLATE_OVERRIDE_DIR: DirectoryPath | None = Field(
+        default=None,
+        description=(
+            "Optional host-managed directory of problem authoring template overrides "
+            "(<kind>.<language>.md). Empty disables overrides and the packaged guidelines, "
+            "statement and editorial starters are used. Every file is validated at startup and Arena "
+            "refuses to start on any error."
+        ),
+    )
     CLASS_REGISTRATION_RETRY_SECONDS: int = Field(
         default=86400,
         ge=0,
@@ -929,9 +940,9 @@ class Settings(RenderProducerSettings):
             raise ValueError("NOCA_HEALTH_RATE_LIMIT_TRUSTED_CIDRS cannot be empty.")
         return normalized
 
-    @field_validator("EMAIL_TEMPLATE_OVERRIDE_DIR", mode="before")
+    @field_validator("EMAIL_TEMPLATE_OVERRIDE_DIR", "PROBLEM_TEMPLATE_OVERRIDE_DIR", mode="before")
     @classmethod
-    def blank_email_template_override_dir_disables(cls, v: object) -> object:
+    def blank_template_override_dir_disables(cls, v: object) -> object:
         """Read an empty template value as "overrides disabled", not as the cwd.
 
         The layered templates ship every variable present and empty, and an empty

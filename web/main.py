@@ -127,12 +127,14 @@ from web.routes.uberadmin_contest_removal import router as uberadmin_contest_rem
 from web.routes.uberadmin_dashboard import router as uberadmin_dashboard_router
 from web.routes.uberadmin_email_templates import router as uberadmin_email_templates_router
 from web.routes.uberadmin_lockouts import router as uberadmin_lockouts_router
+from web.routes.uberadmin_problem_templates import router as uberadmin_problem_templates_router
 from web.routes.uberadmin_security import router as uberadmin_security_router
 from web.routes.uberadmin_users import router as uberadmin_users_router
 from web.routes.user_media import router as user_media_router
 from web.services.assorted_utils import contest_minutes, contest_verdict_badge_class, format_site_identity
 from web.services.authentication_service import AuthAction, AuthenticationService
 from web.services.clarification_reaper import run_clarification_reaper
+from web.services.problem_templates import validate_problem_template_overrides, web_problem_templates
 from web.services.session_lock_reaper import run_session_lock_reaper
 from web.services.task_reaper import run_task_reaper
 from web.services.valkey_service import ValkeyRuntime
@@ -198,6 +200,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         logger.info("Email template override directory: %s", config.EMAIL_TEMPLATE_OVERRIDE_DIR / "web")
     validate_email_template_overrides()
     web_email_templates()
+    if config.PROBLEM_TEMPLATE_OVERRIDE_DIR is None:
+        logger.info("Problem template overrides disabled (NOCA_PROBLEM_TEMPLATE_OVERRIDE_DIR unset)")
+    else:
+        logger.info("Problem template override directory: %s", config.PROBLEM_TEMPLATE_OVERRIDE_DIR)
+    validate_problem_template_overrides()
+    web_problem_templates()
     await wait_for_db(settings.db_url, timeout_s=settings.STARTUP_TIMEOUT_SECONDS, logger=logger)
     await wait_for_valkey(settings.valkey_url, timeout_s=settings.STARTUP_TIMEOUT_SECONDS, logger=logger)
     engine = create_engine()
@@ -595,6 +603,7 @@ app.include_router(session_router)
 # Dashboard routes
 app.include_router(uberadmin_dashboard_router)
 app.include_router(uberadmin_email_templates_router)
+app.include_router(uberadmin_problem_templates_router)
 app.include_router(uberadmin_announcements_router)
 app.include_router(uberadmin_contest_backup_router)
 app.include_router(uberadmin_contest_removal_router)

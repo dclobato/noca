@@ -37,6 +37,7 @@ from shared.services.problem_editor_save import (
 from shared.services.problem_image import process_problem_image_upload
 from shared.services.problem_package import DEFAULT_OUTPUT_LIMIT_BYTES, MAX_TITLE_CHARS
 from shared.services.problem_package.edit_swap import EditArtifactSwap, commit_with_edit_swap
+from shared.services.problem_templates import UNEDITED_TEMPLATE_FLASH
 from web.config import settings
 from web.dependencies import ContestAdminContext, get_contest_admin_context
 from web.models.language import Language
@@ -67,6 +68,7 @@ from web.services.problem_service import (
     validate_editorial_content,
     validate_md_content,
 )
+from web.services.problem_templates import unedited_template_field_errors
 
 logger = logging.getLogger(__name__)
 
@@ -258,6 +260,13 @@ async def edit_problem_submit(
                 "editorial",
                 f"Editorial: {editorial_errors[0]}",
             )
+
+    # An unedited starter is refused: saving it would publish placeholder text.
+    template_errors = unedited_template_field_errors(md_content if statement_source == "md" else None, editorial)
+    for field, message in template_errors.items():
+        _add_field_error(errors, field_errors, field, message)
+    if template_errors:
+        flash(UNEDITED_TEMPLATE_FLASH, FlashCategory.WARNING)
 
     image_b64: str | None = None
     image_mime: str | None = None

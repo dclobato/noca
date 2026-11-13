@@ -109,6 +109,8 @@ services:
       # directory changes nothing, and Web refuses to start if a file in
       # `web/` is invalid.
       NOCA_EMAIL_TEMPLATE_OVERRIDE_DIR: /data/email_overrides
+      # Must match the mount below; the same tree serves Web and Arena.
+      NOCA_PROBLEM_TEMPLATE_OVERRIDE_DIR: /data/problem_template_overrides
       NOCA_SEED_LANGUAGES: ${NOCA_SEED_LANGUAGES:-false}
     depends_on:
       postgres:
@@ -128,7 +130,7 @@ services:
     volumes:
       # Host directory names are the backup script's contract: it archives
       # problem_statements, problem_testcases, email_log, and email_overrides
-      # (when present) relative to the project directory. See
+      # and problem_template_overrides (when present) relative to the project directory. See
       # scripts/backup_noca.sh.
       - ${NOCA_DATA_ROOT:-.}/problem_statements:/data/problem_statements
       - ${NOCA_DATA_ROOT:-.}/problem_testcases:/data/problem_test_cases
@@ -143,6 +145,10 @@ services:
       # different wording. See docs/CONFIG.md. An operator who never runs
       # `--export` in-container can append `:ro` here instead.
       - ${NOCA_DATA_ROOT:-.}/email_overrides:/data/email_overrides
+      # Problem authoring templates: read-write for the same in-container
+      # `scripts/validate_problem_templates.py /data/problem_template_overrides
+      # --export` reason, and the same host directory Arena mounts.
+      - ${NOCA_DATA_ROOT:-.}/problem_template_overrides:/data/problem_template_overrides
     networks:
       - noca-network
     restart: unless-stopped
@@ -185,6 +191,8 @@ services:
       # directory changes nothing, and Arena refuses to start if a file in
       # `arena/` is invalid.
       NOCA_EMAIL_TEMPLATE_OVERRIDE_DIR: /data/email_overrides
+      # Must match the mount below; the same tree serves Web and Arena.
+      NOCA_PROBLEM_TEMPLATE_OVERRIDE_DIR: /data/problem_template_overrides
       NOCA_SEED_LANGUAGES: ${NOCA_SEED_LANGUAGES:-false}
     depends_on:
       postgres:
@@ -214,6 +222,8 @@ services:
       # above, and the same host directory Web mounts: each module reads only
       # its own namespace under it. See docs/CONFIG.md.
       - ${NOCA_DATA_ROOT:-.}/email_overrides:/data/email_overrides
+      # The same problem template tree Web mounts. See docs/CONFIG.md.
+      - ${NOCA_DATA_ROOT:-.}/problem_template_overrides:/data/problem_template_overrides
     networks:
       - noca-network
     restart: unless-stopped

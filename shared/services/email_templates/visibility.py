@@ -20,8 +20,8 @@ from dataclasses import dataclass
 from typing import Literal, Protocol, runtime_checkable
 
 from shared.services.email_templates.grammar import EmailTemplateError
-from shared.services.email_templates.overrides import OverrideState
 from shared.services.email_templates.registry import EmailTemplateRegistry
+from shared.services.override_files import OverrideState
 
 BaselineStatus = Literal["not_applicable", "not_recorded", "matches", "stale"]
 TemplateSource = Literal["default", "override", "unknown"]

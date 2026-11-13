@@ -30,6 +30,7 @@ from web.routes.uberadmin_contest_removal import router as uberadmin_contest_rem
 from web.routes.uberadmin_dashboard import router as uberadmin_dashboard_router
 from web.routes.uberadmin_email_templates import router as uberadmin_email_templates_router
 from web.routes.uberadmin_lockouts import router as uberadmin_lockouts_router
+from web.routes.uberadmin_problem_templates import router as uberadmin_problem_templates_router
 from web.routes.uberadmin_security import router as uberadmin_security_router
 from web.services.authentication_service import AuthAction, AuthenticationService
 from web.template_globals import register_template_globals
@@ -142,6 +143,7 @@ def _build_app(session: AsyncSession) -> tuple[FastAPI, AuthenticationService]:
     # The dashboard template links every card with `url_for`, so a card's router
     # must be mounted here or rendering the dashboard raises `NoMatchFound`.
     app.include_router(uberadmin_email_templates_router)
+    app.include_router(uberadmin_problem_templates_router)
     app.include_router(uberadmin_contest_backup_router)
     app.include_router(uberadmin_contest_removal_router)
     app.include_router(uberadmin_security_router)

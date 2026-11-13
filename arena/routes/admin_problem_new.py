@@ -35,7 +35,9 @@ from arena.routes.admin_problem_form_views import (
     safe_next_path,
 )
 from arena.services import admin_problem_service
+from arena.services.problem_templates import arena_problem_templates
 from shared.enumerations import ProblemValidatorType
+from shared.services.problem_templates import guidelines_modal_context
 from shared.services.validator_choice import (
     UnavailableValidatorChoiceError,
     UnknownValidatorChoiceError,
@@ -194,5 +196,6 @@ async def admin_problem_new_choose(
         "standard_url": form_url(ProblemValidatorType.STANDARD),
         "interactive_url": form_url(ProblemValidatorType.INTERACTIVE),
         "import_url": str(request.url_for("arena_admin_problem_import_form")),
+        **guidelines_modal_context(arena_problem_templates()),
     }
     return html_response(templates.TemplateResponse(request, "admin/problem_new_choose.html", context))

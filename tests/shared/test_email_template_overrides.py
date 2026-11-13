@@ -17,6 +17,7 @@ from shared.services.email_templates import (
     EmailTemplate,
     EmailTemplateDefinition,
     EmailTemplateError,
+    EmailTemplateReadError,
     EmailTemplateRegistry,
     FilesystemOverrideSource,
     build_module_registry,
@@ -466,3 +467,48 @@ def test_retained_errors_name_the_file_not_its_place_on_the_host(
     assert state.error is not None
     assert "reset_password.toml" in state.error
     assert str(root) not in state.error
+
+
+def test_a_read_failure_is_retried_once_the_file_is_readable(
+    definition: EmailTemplateDefinition, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A permission fix leaves mtime, size and inode alone, so the failure must not be remembered."""
+    _write(root / "web" / "reset_password.toml", _OVERRIDE)
+    original = overrides.load_email_template
+    failures = [EmailTemplateReadError("reset_password.toml: cannot load template: Permission denied")]
+
+    def flaky_load(path: Path) -> EmailTemplate:
+        if failures:
+            raise failures.pop()
+        return original(path)
+
+    monkeypatch.setattr(overrides, "load_email_template", flaky_load)
+    source = FilesystemOverrideSource(root, "web", (definition,))
+
+    assert source.get(definition) is None
+    assert source.describe()[0].error is not None
+    override = source.get(definition)
+    assert override is not None
+    assert override.subject == "Password reset"
+    assert source.describe()[0].error is None
+
+
+def test_invalid_content_is_not_reparsed_until_the_file_changes(
+    definition: EmailTemplateDefinition, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a read failure is retried; a verdict on unchanged content stands."""
+    _write(root / "web" / "reset_password.toml", 'subject = "Broken"\nbody = "no url"\n')
+    loads: list[Path] = []
+    original = overrides.load_email_template
+
+    def counting_load(path: Path) -> EmailTemplate:
+        loads.append(path)
+        return original(path)
+
+    monkeypatch.setattr(overrides, "load_email_template", counting_load)
+    source = FilesystemOverrideSource(root, "web", (definition,))
+
+    for _ in range(3):
+        assert source.get(definition) is None
+
+    assert len(loads) == 1

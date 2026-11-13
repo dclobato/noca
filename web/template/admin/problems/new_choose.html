@@ -12,6 +12,10 @@
 {% extends "_base.html" %}
 {% from "_macros.html" import admin_breadcrumb, render_icon with context %}
 {% block title_suffix %}— New Problem{% endblock %}
+{% block extra_head %}
+    <link rel="stylesheet"
+          href="{{ request.url_for('static_vendor', path='katex.min.css') }}">
+{% endblock %}
 {% block breadcrumb %}
     {% call admin_breadcrumb(crumbs=[("Problems", request.url_for('manage_problems', slug=contest.login_slug))]) %}
         New Problem
@@ -19,9 +23,18 @@
 {% endblock %}
 {% block content %}
     <div class="container py-5">
-        <div class="mb-4">
-            <h1 class="h3 mb-1">New Problem</h1>
-            <p class="text-muted mb-0">{{ contest.contest_name }}</p>
+        <div class="d-flex flex-wrap gap-2 align-items-start justify-content-between mb-4">
+            <div>
+                <h1 class="h3 mb-1">New Problem</h1>
+                <p class="text-muted mb-0">{{ contest.contest_name }}</p>
+            </div>
+            <button type="button"
+                    class="btn btn-outline-secondary btn-sm"
+                    data-bs-toggle="modal"
+                    data-bs-target="#problem-guidelines-modal">
+                {{ render_icon(icon="menu_book") }}
+                Authoring guidelines
+            </button>
         </div>
         {% if not is_edit_allowed %}
             <div class="alert alert-warning py-2 small">
@@ -38,4 +51,12 @@
                class="btn btn-outline-secondary">Cancel</a>
         </div>
     </div>
+    {% include "_partials/problem_guidelines_modal.html" %}
+{% endblock %}
+{% block extra_script %}
+    <script src="{{ request.url_for('static_vendor', path='marked.min.js') }}"></script>
+    <script src="{{ request.url_for('static_vendor', path='purify.min.js') }}"></script>
+    <script src="{{ request.url_for('static_vendor', path='katex.min.js') }}"></script>
+    <script src="{{ request.url_for('static_vendor', path='auto-render.min.js') }}"></script>
+    <script src="{{ request.url_for('static_shared_js', path='problem-guidelines-modal.js') }}?v={{ app_version }}"></script>
 {% endblock %}

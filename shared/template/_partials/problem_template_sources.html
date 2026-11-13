@@ -1,0 +1,44 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  Statement and editorial starters of a new problem, in every language, as a
+  non-executable JSON blob for `problem-template-language.js`, which swaps a field
+  to the chosen language while it still holds an unedited starter. Rendered
+  only on a creation editor (the routes add `problem_templates` there alone).
+
+  Required context (shared.services.problem_templates.editor_templates_context):
+    problem_templates              dict: kind -> {language code -> Markdown}
+    template_languages             list of shared.enumerations.StatementLanguage
+    default_template_language      language code used when the source is empty
+    template_language_source       id of the <select> whose value picks the language
+    show_template_language_select  render the template-only select (Contest
+                                   problems store no statement language)
+#}
+{# `tojson` escapes <, > and & as \u sequences, so the blob cannot close the tag. #}
+<script type="application/json"
+        id="problem-template-sources"
+        data-template-language-source="{{ template_language_source }}"
+        data-default-template-language="{{ default_template_language }}">{{ problem_templates | tojson }}</script>
+{% if show_template_language_select %}
+    <div class="mb-3">
+        <label class="form-label" for="template_language">Template language</label>
+        <select class="form-select form-select-sm w-auto"
+                id="template_language"
+                aria-describedby="template-language-help">
+            {% for language in template_languages %}
+                <option value="{{ language.value }}"
+                        {% if language.value == default_template_language %}selected{% endif %}>
+                    {{ language.label }}
+                </option>
+            {% endfor %}
+        </select>
+        <div class="form-text small" id="template-language-help">
+            Switches the statement and editorial starters to this language while they are still unedited.
+            Not saved with the problem.
+        </div>
+    </div>
+{% endif %}

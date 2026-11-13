@@ -56,28 +56,42 @@ body.noca-print {
   break-inside: avoid;
 }
 
-/* Heading scale relative to the 11pt body. Bootstrap sizes headings in rem
-   (off the 16px root), which made an author's `##` outrank the 20pt problem
-   title; these keep every Markdown heading below it. */
+/* Heading scale relative to the 11pt body, following the screen's (Bootstrap)
+   proportions for what statements use: `####` is 1.5x the body, like the h4 the
+   problem page gives its sample titles, and the template's section titles below
+   match it. Only `#` to `###` depart from the screen: Bootstrap's 2.5/2/1.75rem
+   would outrank the 20pt problem title, so they sit between it and `####`. */
 .noca-print-markdown h1 {
-  font-size: 16pt;
+  font-size: 19pt;
   font-weight: 700;
   margin: 0.9rem 0 0.5rem;
 }
 
 .noca-print-markdown h2 {
-  font-size: 13.5pt;
+  font-size: 18pt;
   font-weight: 700;
   margin: 0.8rem 0 0.4rem;
 }
 
 .noca-print-markdown h3 {
-  font-size: 12pt;
+  font-size: 17pt;
   font-weight: 700;
   margin: 0.7rem 0 0.35rem;
 }
 
-.noca-print-markdown :is(h4, h5, h6) {
+.noca-print-markdown h4 {
+  font-size: 16.5pt;
+  font-weight: 700;
+  margin: 0.7rem 0 0.35rem;
+}
+
+.noca-print-markdown h5 {
+  font-size: 13.75pt;
+  font-weight: 700;
+  margin: 0.6rem 0 0.3rem;
+}
+
+.noca-print-markdown h6 {
   font-size: 11pt;
   font-weight: 700;
   margin: 0.6rem 0 0.3rem;
@@ -266,9 +280,11 @@ rect.noca-print-phase-silence {
   margin-top: 1.25rem;
 }
 
+/* The same size as a statement's `####` sections, so "Samples" reads at
+   their level (the screen gives its sample titles the h4 size too). */
 .noca-print-section-title {
   break-after: avoid;
-  font-size: 13.5pt;
+  font-size: 16.5pt;
   font-weight: 700;
   margin-bottom: 0.5rem;
 }

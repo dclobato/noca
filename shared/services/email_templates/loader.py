@@ -27,6 +27,15 @@ from shared.services.email_templates.grammar import (
 _TEMPLATE_FIELDS = frozenset({"subject", "body", "based_on"})
 
 
+class EmailTemplateReadError(EmailTemplateError):
+    """A template file could not be read, so its content was never judged.
+
+    Kept apart from invalid content because a read failure (a permission
+    mistake, a transient I/O error) can clear without the file changing, so a
+    reader must try again rather than remember the failure.
+    """
+
+
 def load_email_template(path: Path) -> EmailTemplate:
     """Load one subject/body unit from a TOML file.
 
@@ -37,11 +46,18 @@ def load_email_template(path: Path) -> EmailTemplate:
         The parsed template unit.
 
     Raises:
-        EmailTemplateError: If the file cannot be read or has an invalid schema.
+        EmailTemplateReadError: If the file cannot be read.
+        EmailTemplateError: If the file is not UTF-8 TOML or has an invalid schema.
     """
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise EmailTemplateReadError(f"{path}: cannot load template: {exc}") from exc
+    except UnicodeError as exc:
+        raise EmailTemplateError(f"{path}: cannot load template: {exc}") from exc
+    try:
+        data = tomllib.loads(raw)
+    except tomllib.TOMLDecodeError as exc:
         raise EmailTemplateError(f"{path}: cannot load template: {exc}") from exc
     unknown_keys = set(data) - _TEMPLATE_FIELDS
     if unknown_keys:

@@ -2118,6 +2118,21 @@ them via `request.url_for('static_shared_js', path='<file>.js')`.
   illustration field. Self-initializing on any `input[type=file][data-image-preview]`,
   so including `_partials/problem_image_field.html` is enough to get the preview in
   both the Arena and Contest admin problem forms.
+- `problem-guidelines-modal.js`: opens `_partials/problem_guidelines_modal.html`
+  on every visit to the Web and Arena validation-strategy choosers and switches
+  the visible language. Each language is rendered once by `noca-markdown.js`;
+  the script only toggles which pane is shown.
+- `problem-template-language.js`: on a creation editor, reads the starters blob
+  from `_partials/problem_template_sources.html` (JSON, written with `tojson`)
+  and listens to the select it names -- Arena's `#statement_language` or Web's
+  template-only `#template_language`. A change replaces the statement and the
+  editorial, each independently, with the chosen language's starter only while
+  the field still equals a starter in some language (same normalization as the
+  server); edited text is never touched. It reads each field from its textarea
+  and writes through `NocaStatementEditor.get()`: a draft restore
+  (`noca-form-draft.js`) writes the textareas and fires `change` on the select
+  before refreshing the editors, so reading the editor would overwrite the
+  restored text with a stale starter.
 - `problem-statement-editor-core.js`: shared core for the statement editor on the
   problem create/edit forms. Exposes `window.NocaStatementEditor.create()`, which
   builds the EasyMDE editor on `#stmt-md-editor` (restricted toolbar, KaTeX preview
@@ -2125,6 +2140,9 @@ them via `request.url_for('static_shared_js', path='<file>.js')`.
   `StatementEditor` with `value`/`setValue`/`setEnabled`/`syncToTextarea`/
   `notifyChanged`/`refresh`/`destroy` helpers. `destroy()` cancels scheduled
   preview work, removes listeners, calls EasyMDE cleanup, and restores the textarea.
+  `NocaStatementEditor.get(textareaId)` returns the live editor built for a
+  textarea (or `null`), for page scripts that act on an editor they did not
+  create, such as `problem-template-language.js`.
   Explanations opt out of global change events and isolate form-submit handling.
   Each module loads this first, then its own thin script:
   `arena/static/js/problem-statement-editor.js` only syncs on submit, while
@@ -2904,7 +2922,8 @@ Canonical location:
   `catalogue.py` owns the module-facing declaration types and the override
   lookup contract; `loader.py` owns TOML loading and contract validation;
   `registry.py` binds a module catalogue to rendering; `overrides.py` implements
-  the filesystem override source; `visibility.py` combines a registry's
+  the filesystem override source (its stat signature and reported state come
+  from `shared/services/override_files.py`, shared with `problem_templates/`); `visibility.py` combines a registry's
   sample-rendered output with its already-held runtime state for read-only admin
   pages, per key so one unrenderable template cannot hide the rest; `module_registry.py` wires a module's catalogue to the deployment's
   configuration. `__init__.py` is the façade every importer uses, so the split
@@ -2986,7 +3005,10 @@ Filesystem overrides (`NOCA_EMAIL_TEMPLATE_OVERRIDE_DIR`):
 - absent and unreadable are deliberately different at both ends: an absent
   namespace directory is a normal install and an absent file reverts one key to
   its default, while a directory that cannot be listed refuses the start and a
-  file that cannot be stat-ed leaves the retained version sending
+  file that cannot be stat-ed or read leaves the retained version sending. A
+  read failure (`EmailTemplateReadError`) is retried on the next send rather
+  than remembered by the file's signature, so a permission fix takes effect
+  without touching the file
 - the retained version is in-memory and per process, so **replicas can disagree
   until the file is fixed**. Publication is therefore an atomic same-directory
   rename, and the same tree is mounted into every replica
@@ -3016,6 +3038,76 @@ Filesystem overrides (`NOCA_EMAIL_TEMPLATE_OVERRIDE_DIR`):
   loads or validates override files independently. Its diagnostics therefore
   describe the replica that served the request; another replica can retain a
   different last valid override until the invalid file is fixed
+
+---
+
+## `problem_templates/`
+
+Problem authoring templates: the guidelines shown before a problem is created,
+and the statement and editorial starters a new problem's editor opens with.
+
+Purpose:
+
+- serve three documents (`guidelines`, `statement`, `editorial`) in every
+  statement language (`en`, `pt`, `es`); English is the default for an empty or
+  unknown language (Arena's "Detect automatically", and every Contest problem)
+- let a deployment replace any of them through
+  `NOCA_PROBLEM_TEMPLATE_OVERRIDE_DIR` without a rebuild, with the same
+  lifecycle as the email overrides: startup fails closed, runtime fails soft,
+  the retained version is per process
+- recognize an unedited starter so Web and Arena can refuse to save one
+
+Canonical location:
+
+- packaged defaults: `shared/problem_template/<kind>.<language>.md`
+- `shared/services/problem_templates/`: `catalogue.py` (kinds, keys, file
+  names, language resolution, comparison normalization, and the content policy
+  each kind must pass -- the statement policy for `statement`, the editorial
+  policy for `editorial` and `guidelines`); `loader.py` (reading and validating
+  one file, the optional `<!-- noca:based_on=<digest> -->` first line, which is
+  stripped, and the packaged defaults); `overrides.py` (the filesystem source
+  and the startup tree check); `registry.py` (effective text, `is_boilerplate`,
+  `describe` for the admin pages, and the builder/startup check);
+  `guard.py` (`unedited_template_errors`); `view.py` (template context for the
+  shared partials)
+- `shared/services/override_files.py`: the bookkeeping both override
+  directories share -- `FileSignature`, `OverrideState`, `OverrideProblem`, and
+  `message_without_host_path` -- used by this package and by `email_templates/`
+- `web/services/problem_templates.py` and `arena/services/problem_templates.py`
+  build each module's cached registry from its own settings, run the startup
+  check from `main.py`, and translate guard results into each form's field names
+- partials: `_partials/problem_guidelines_modal.html` (choosers),
+  `_partials/problem_template_sources.html` (included by the statement tab on
+  creation only), `_partials/problem_template_preview.html` (admin pages)
+
+Main contracts:
+
+- `ProblemTemplateRegistry.text(kind, language)` returns the override when a
+  valid one exists, otherwise the packaged default
+- `is_boilerplate(kind, text)` compares the normalized text (LF line endings,
+  no surrounding whitespace) with the effective **and** packaged text of that
+  kind in every language, so a starter inserted before an override was
+  published is still recognized; an empty text is never a starter
+- `unedited_template_errors(registry, *, statement, editorial)` returns one
+  message per untouched field. Web and Arena call it on create and edit before
+  anything is written, and answer 422 with the field error and
+  `UNEDITED_TEMPLATE_FLASH`. Web passes `statement=None` unless
+  `statement_source == "md"`. Package import does not apply the rule
+- one override tree serves both modules (no namespaces): an authoring
+  convention does not depend on where a problem is created
+- startup judges every entry of the tree: a non-hidden entry not named
+  `<kind>.<language>.md`, or a template name that is not a regular file (or a
+  link to one), refuses the start; hidden entries (`.git`, `--export`'s
+  temporary file) are skipped
+- a read failure (`ProblemTemplateReadError`) is not a verdict on the content:
+  the source forgets the file's signature and retries on the next read, while
+  invalid content stays cached until the file changes. The email source does
+  the same with `EmailTemplateReadError`
+- `scripts/validate_problem_templates.py <root>` lists keys, exports packaged
+  defaults with their baseline marker, and validates a tree; it is baked into
+  the `web` and `arena` images
+- `describe()` reports what this process is serving; another replica can retain
+  a different last valid override until an invalid file is fixed
 
 ---
 

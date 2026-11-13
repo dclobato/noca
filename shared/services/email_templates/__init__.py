@@ -30,7 +30,7 @@ from shared.services.email_templates.grammar import (
     SUBJECT_MAX_CHARACTERS,
     EmailTemplateError,
 )
-from shared.services.email_templates.loader import load_email_template, validate_email_template
+from shared.services.email_templates.loader import EmailTemplateReadError, load_email_template, validate_email_template
 from shared.services.email_templates.module_registry import (
     build_module_registry,
     ensure_valid_override_tree,
@@ -38,13 +38,12 @@ from shared.services.email_templates.module_registry import (
 from shared.services.email_templates.overrides import (
     TEMPLATE_SUFFIX,
     FilesystemOverrideSource,
-    OverrideProblem,
-    OverrideState,
     default_digest,
     validate_override_tree,
 )
 from shared.services.email_templates.registry import EmailTemplateRegistry
 from shared.services.email_templates.visibility import EmailTemplateVisibility, inspect_email_templates
+from shared.services.override_files import OverrideProblem, OverrideState
 
 __all__ = [
     "BODY_MAX_BYTES",
@@ -54,6 +53,7 @@ __all__ = [
     "EmailTemplate",
     "EmailTemplateDefinition",
     "EmailTemplateError",
+    "EmailTemplateReadError",
     "EmailTemplateOverrideLookup",
     "EmailTemplateRegistry",
     "EmailTemplateVisibility",

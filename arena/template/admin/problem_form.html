@@ -210,6 +210,9 @@
     <script src="{{ request.url_for('static_shared_js', path='problem-edit-tabs.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('static_shared_js', path='problem-statement-editor-core.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('arena_static_js', path='problem-statement-editor.js') }}?v={{ app_version }}"></script>
+    {% if mode == 'create' %}
+        <script src="{{ request.url_for('static_shared_js', path='problem-template-language.js') }}?v={{ app_version }}"></script>
+    {% endif %}
     {# The shared .arena-combo controller must load before both of its callers. #}
     <script src="{{ request.url_for('arena_static_js', path='arena-combo-listbox.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('arena_static_js', path='admin-problem-form.js') }}?v={{ app_version }}"></script>

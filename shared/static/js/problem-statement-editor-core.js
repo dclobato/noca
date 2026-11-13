@@ -16,6 +16,8 @@
  * and editorial fields therefore use exactly the same toolbar and preview
  * pipeline without sharing state. When EasyMDE or the textarea is missing, the
  * returned instance wraps a null editor and all methods degrade gracefully.
+ * `.get(textareaId)` returns the live instance built for a textarea, for page
+ * scripts that need an editor they did not create.
  */
 (function () {
   'use strict';
@@ -34,6 +36,26 @@
   function enhancePreview(preview) {
     if (!preview || !window.NocaMarkdown) return;
     return window.NocaMarkdown.enhance(preview, { preview: true });
+  }
+
+  // Live editors by textarea id, so a page script that does not own an editor
+  // (the template-language switch) can still read and replace its text.
+  var instances = {};
+
+  function register(editor) {
+    if (editor.textarea && editor.textarea.id) instances[editor.textarea.id] = editor;
+    return editor;
+  }
+
+  /**
+   * Return the live editor built for a textarea, or null.
+   *
+   * @param {string} textareaId Id of the textarea the editor was created for.
+   * @returns {StatementEditor|null} The editor, unless none exists or it was destroyed.
+   */
+  function get(textareaId) {
+    var editor = instances[textareaId];
+    return editor && !editor.disposed ? editor : null;
   }
 
   function StatementEditor(mde, textarea, changeEventName) {
@@ -268,7 +290,7 @@
       : options.changeEventName;
     var textarea = options.textarea || document.getElementById(textareaId);
     if (!textarea || typeof EasyMDE === 'undefined') {
-      return new StatementEditor(null, textarea, changeEventName);
+      return register(new StatementEditor(null, textarea, changeEventName));
     }
 
     // CodeMirror normally wraps form.submit for every textarea. Restoring an
@@ -349,13 +371,14 @@
     // own pane is the one open on load.
     editor.schedule(function () { editor.refresh(); });
     if (textarea.disabled || textarea.readOnly) editor.setEnabled(false);
-    return editor;
+    return register(editor);
   }
 
   // `renderLatex` is intentionally not exported: post-parse passes now belong to
   // the shared pipeline, so callers use `window.NocaMarkdown.enhance()` instead.
   window.NocaStatementEditor = {
     create: create,
+    get: get,
     insertTable: insertTable,
     insertParagraphAlignment: insertParagraphAlignment
   };

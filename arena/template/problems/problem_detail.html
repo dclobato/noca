@@ -258,7 +258,7 @@
                cases: its cases are all secret and carry no expected output. #}
             {% if has_custom_validator %}
                 {% if sample_interactions %}
-                    <h2 class="h6 mt-4 mb-2">Sample Interactions</h2>
+                    <h2 class="h4 mt-4 mb-2">Sample Interactions</h2>
                     <p class="text-muted small">
                         This problem is interactive. Your program talks to a validator instead of
                         reading a fixed input file; the conversations below are examples of how a
@@ -282,7 +282,7 @@
                     </p>
                 {% endif %}
             {% elif sample_test_cases %}
-                <h2 class="h6 mt-4 mb-2">Sample Test Cases</h2>
+                <h2 class="h4 mt-4 mb-2">Sample Test Cases</h2>
                 {% for tc in sample_test_cases %}
                     <div class="card shadow-sm mb-3">
                         <div class="card-header fw-semibold small">Sample {{ loop.index }}</div>

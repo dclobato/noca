@@ -24,6 +24,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi_flash import FlashCategory, FlashDep
 
 from shared.enumerations import ProblemValidatorType
+from shared.services.problem_templates import guidelines_modal_context
 from shared.services.validator_choice import (
     UnavailableValidatorChoiceError,
     UnknownValidatorChoiceError,
@@ -31,6 +32,7 @@ from shared.services.validator_choice import (
 )
 from web.dependencies import ContestAdminContext, get_contest_admin_context
 from web.routes.contest_admin_problem_helpers import _html, _is_edit_allowed, _redirect
+from web.services.problem_templates import web_problem_templates
 
 router = APIRouter(prefix="/c/{slug}/admin/problems", tags=["contest_admin_problems"])
 
@@ -97,6 +99,7 @@ async def new_problem_choose(
                     )
                 ),
                 "import_url": str(request.url_for("import_problem_form", slug=slug)),
+                **guidelines_modal_context(web_problem_templates()),
             },
         )
     )

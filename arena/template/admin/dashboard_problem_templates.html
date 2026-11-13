@@ -1,0 +1,53 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{% extends "_base.html" %}
+{% from "_macros.html" import render_icon with context %}
+{% block title_suffix %}— Problem Templates{% endblock %}
+{% block nav_admin_dashboard %}active{% endblock %}
+{% block extra_head %}
+    <link rel="stylesheet"
+          href="{{ request.url_for('static_vendor', path='katex.min.css') }}">
+{% endblock %}
+{% block content %}
+    <div class="container-fluid px-3 py-3">
+        <div class="arena-card mb-3">
+            <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
+                <div>
+                    <h1 class="arena-card-title mb-1">
+                        {{ render_icon(icon="description") }}
+                        Problem templates
+                    </h1>
+                    <p class="text-muted mb-0">Effective authoring guidelines and the statement and editorial starters of new problems.</p>
+                </div>
+                <a href="{{ request.url_for("arena_admin_dashboard") }}"
+                   class="btn btn-secondary btn-sm">
+                    {{ render_icon(icon="arrow_back") }}
+                    Back to dashboard
+                </a>
+            </div>
+            <div class="alert alert-info" role="note">
+                Override diagnostics are from this replica; a different replica can retain a different last valid
+                version until an invalid file is fixed. Web reads the same override directory.
+            </div>
+            {% for kind, heading in [("guidelines", "Guidelines"), ("statement", "Statement starters"), ("editorial", "Editorial starters")] %}
+                <h2 class="h6 text-uppercase text-muted mt-4 mb-3">{{ heading }}</h2>
+                {% for template in problem_templates if template.key.kind.value == kind %}
+                    <section class="border rounded p-3 mb-3">
+                        {% include "_partials/problem_template_preview.html" %}
+                    </section>
+                {% endfor %}
+            {% endfor %}
+        </div>
+    </div>
+{% endblock %}
+{% block extra_script %}
+    <script src="{{ request.url_for('static_vendor', path='marked.min.js') }}"></script>
+    <script src="{{ request.url_for('static_vendor', path='purify.min.js') }}"></script>
+    <script src="{{ request.url_for('static_vendor', path='katex.min.js') }}"></script>
+    <script src="{{ request.url_for('static_vendor', path='auto-render.min.js') }}"></script>
+{% endblock %}

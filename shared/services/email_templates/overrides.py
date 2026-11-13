@@ -28,78 +28,20 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
 from shared.services.email_templates.catalogue import EmailTemplate, EmailTemplateDefinition
-from shared.services.email_templates.loader import load_email_template, validate_email_template
+from shared.services.email_templates.loader import (
+    EmailTemplateReadError,
+    load_email_template,
+    validate_email_template,
+)
+from shared.services.override_files import FileSignature, OverrideProblem, OverrideState, message_without_host_path
 
 logger = logging.getLogger(__name__)
 
 TEMPLATE_SUFFIX = ".toml"
-
-
-@dataclass(frozen=True)
-class _FileSignature:
-    """The stat fields a change is detected from, without reading the file."""
-
-    mtime_ns: int
-    size: int
-    inode: int
-
-    @classmethod
-    def of(cls, path: Path) -> _FileSignature | None:
-        """Return the signature of ``path``, or ``None`` when it does not exist.
-
-        Only an absent file returns ``None``. Every other stat failure -- a
-        permission change, an I/O error, a directory that became a file -- is
-        raised, because "gone" and "unreadable" mean opposite things here: the
-        first is how an operator reverts to the packaged default, and the second
-        must leave what is already sending alone.
-
-        Raises:
-            OSError: If the path exists but cannot be stat-ed.
-        """
-        try:
-            stat = path.stat()
-        except FileNotFoundError:
-            return None
-        return cls(mtime_ns=stat.st_mtime_ns, size=stat.st_size, inode=stat.st_ino)
-
-
-@dataclass(frozen=True)
-class OverrideState:
-    """What one catalogue key is currently rendering from, and why.
-
-    Attributes:
-        key: The catalogue key this state describes.
-        path: Where the override for the key would be read from.
-        active: Whether a valid override is in use instead of the packaged default.
-        error: The validation error retained from the last failed read, if any.
-        based_on: Digest of the packaged default recorded by the active override,
-            or ``None`` when it has no baseline metadata.
-        stale: Whether ``based_on`` names a digest the packaged default no longer has.
-    """
-
-    key: str
-    path: Path
-    active: bool
-    error: str | None = None
-    based_on: str | None = None
-    stale: bool = False
-
-
-@dataclass(frozen=True)
-class OverrideProblem:
-    """One reason a tree is not fit to start from."""
-
-    path: Path
-    reason: str
-
-    def __str__(self) -> str:
-        """Render the problem as ``filename: reason`` for logs and the CLI."""
-        return f"{self.path.name}: {self.reason}"
 
 
 def default_digest(definition: EmailTemplateDefinition) -> str:
@@ -134,20 +76,6 @@ def _digest_of_default(path: Path) -> str:
     return hashlib.sha256(payload).hexdigest()[:16]
 
 
-def _without_host_path(exc: Exception, path: Path) -> str:
-    """Return an error message naming the file rather than its place on the host.
-
-    The retained message is shown to administrators on the visibility pages,
-    where the container's directory layout is noise at best. The log keeps the
-    full path: that reader is on the host and needs it.
-    """
-    message = str(exc)
-    for absolute in (str(path), getattr(exc, "filename", None)):
-        if absolute:
-            message = message.replace(str(absolute), path.name)
-    return message
-
-
 class FilesystemOverrideSource:
     """Serve template overrides from a namespaced directory, cached by stat.
 
@@ -170,7 +98,7 @@ class FilesystemOverrideSource:
         """
         self._directory = root / namespace
         self._definitions = {definition.key: definition for definition in definitions}
-        self._signatures: dict[str, _FileSignature] = {}
+        self._signatures: dict[str, FileSignature] = {}
         self._templates: dict[str, EmailTemplate] = {}
         self._errors: dict[str, str] = {}
         self._stale: set[str] = set()
@@ -200,7 +128,7 @@ class FilesystemOverrideSource:
         key = definition.key
         path = self.path_for(key)
         try:
-            signature = _FileSignature.of(path)
+            signature = FileSignature.of(path)
         except OSError as exc:
             return self._retain_through(key, path, exc)
         if signature is None:
@@ -220,7 +148,7 @@ class FilesystemOverrideSource:
         readable again.
         """
         self._signatures.pop(key, None)
-        self._errors[key] = _without_host_path(exc, path)
+        self._errors[key] = message_without_host_path(exc, path)
         retained = "retaining last valid override" if key in self._templates else "using packaged default"
         logger.error(
             "email template override unreadable: key=%s path=%s reason=%s action=%s",
@@ -240,7 +168,12 @@ class FilesystemOverrideSource:
         except ValueError as exc:
             # Deliberately not raised: the retained version (or the packaged
             # default, when there is none) keeps sending until the file is fixed.
-            self._errors[key] = _without_host_path(exc, path)
+            if isinstance(exc, EmailTemplateReadError):
+                # Not a verdict on the content. A permission fix leaves mtime,
+                # size and inode unchanged, so a remembered signature would keep
+                # the failure forever; forget it and read again on the next send.
+                self._signatures.pop(key, None)
+            self._errors[key] = message_without_host_path(exc, path)
             retained = "retaining last valid override" if key in self._templates else "using packaged default"
             logger.error(
                 "email template override rejected: key=%s path=%s reason=%s action=%s",

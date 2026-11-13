@@ -24,6 +24,7 @@ from shared.services.problem_export_cache import discard_cached_export, export_c
 from shared.services.problem_image import process_problem_image_upload
 from shared.services.problem_package import DEFAULT_OUTPUT_LIMIT_BYTES, MAX_TITLE_CHARS
 from shared.services.problem_package.edit_swap import commit_with_edit_swap
+from shared.services.problem_templates import UNEDITED_TEMPLATE_FLASH, ProblemTemplateKind, editor_templates_context
 from web.config import settings
 from web.dependencies import ContestAdminContext, get_contest_admin_context
 from web.models.problem import Problem
@@ -61,6 +62,7 @@ from web.services.problem_service import (
     validate_md_content,
 )
 from web.services.problem_service.files import get_md_statement_path, get_statement_path
+from web.services.problem_templates import unedited_template_field_errors, web_problem_templates
 
 logger = logging.getLogger(__name__)
 
@@ -169,7 +171,11 @@ async def new_problem_form(
                 "limits_map": {},
                 "has_pdf": False,
                 "has_md": False,
-                "md_content": "",
+                "md_content": web_problem_templates().text(ProblemTemplateKind.STATEMENT),
+                "editorial_content": web_problem_templates().text(ProblemTemplateKind.EDITORIAL),
+                **editor_templates_context(
+                    web_problem_templates(), language_source="template_language", language_select=True
+                ),
                 "is_edit_allowed": _is_edit_allowed(ctx.contest),
                 "is_limits_edit_allowed": _is_limits_edit_allowed(ctx.contest),
                 "is_remove_allowed": False,
@@ -305,6 +311,13 @@ async def new_problem_submit(
                 f"Editorial: {editorial_errors[0]}",
             )
 
+    # An unedited starter is refused: saving it would publish placeholder text.
+    template_errors = unedited_template_field_errors(md_content if statement_source == "md" else None, editorial)
+    for field, message in template_errors.items():
+        _contest_admin_problem_edit._add_field_error(errors, field_errors, field, message)
+    if template_errors:
+        flash(UNEDITED_TEMPLATE_FLASH, FlashCategory.WARNING)
+
     image_b64: str | None = None
     image_mime: str | None = None
     if image and image.filename:
@@ -364,6 +377,9 @@ async def new_problem_submit(
                     "has_md": statement_source == "md",
                     "md_content": md_content,
                     "editorial_content": editorial,
+                    **editor_templates_context(
+                        web_problem_templates(), language_source="template_language", language_select=True
+                    ),
                     "is_edit_allowed": _is_edit_allowed(ctx.contest),
                     "is_limits_edit_allowed": _is_limits_edit_allowed(ctx.contest),
                     "is_remove_allowed": False,

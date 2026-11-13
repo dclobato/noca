@@ -87,6 +87,17 @@ cp` step needed. Keep the directory in Git for review and rollback, publish each
 file with an atomic same-directory rename, and mount the same tree into every
 replica. See [CONFIG.md](CONFIG.md) for the full contract.
 
+`problem_template_overrides` is the same kind of optional host state for the
+problem authoring guidelines and the statement and editorial starters. Web and
+Arena read **one shared tree** (`<kind>.<language>.md`, no namespaces) and both
+refuse to start if a file in it is invalid:
+
+```bash
+uv run python scripts/validate_problem_templates.py problem_template_overrides --export statement.pt
+uv run python scripts/validate_problem_templates.py problem_template_overrides
+docker compose exec arena python scripts/validate_problem_templates.py /data/problem_template_overrides --export
+```
+
 Set the required database, Valkey, and storage variables in `.env`, plus the
 public URL variables needed by your environment. Also set
 `NOCA_WEB_UBERADMIN_*` and `NOCA_ARENA_ADMIN_*` to unique administrator
@@ -621,6 +632,9 @@ Operational consequence:
 - with `NOCA_EMAIL_TEMPLATE_OVERRIDE_DIR` set, `noca-web` validates every file in
   the mount's `web/` namespace before it serves traffic and exits on any error,
   naming the file and the reason. Arena does the same for `arena/`
+- with `NOCA_PROBLEM_TEMPLATE_OVERRIDE_DIR` set, `noca-web` and `noca-arena` both
+  validate every file in that shared tree before serving traffic and exit on
+  any error, naming the file and the reason
 
 ### Arena container bootstrap
 

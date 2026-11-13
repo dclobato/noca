@@ -507,7 +507,9 @@ directory nobody created is a normal install, and deleting a file is how a key
 reverts to its packaged default. A directory that exists but cannot be listed
 refuses the start instead, and a file that cannot be read leaves the retained
 version sending -- reverting published wording because of a permission change or
-a transient I/O error is a change nobody asked for.
+a transient I/O error is a change nobody asked for. Such a read failure is retried
+on the next send, so fixing the permission is enough: unlike invalid content, it
+does not wait for the file to change.
 
 That retained version lives in each process's memory, so **replicas can disagree
 until the file is fixed**: a replica that never read the broken version keeps
@@ -558,6 +560,57 @@ An override may record the default it was written from as `based_on = "<digest>"
 (the `--export` output fills this in). Nothing enforces it, but validation warns
 when the packaged default has since changed, which is how a deployment finds the
 templates that silently stopped tracking upstream wording.
+
+### Problem template overrides
+
+Problem authoring has three documents per statement language (`en`, `pt`, `es`),
+shipped in `shared/problem_template/`: the **guidelines** shown in a modal before
+the validation strategy of a new problem is chosen, and the **statement** and
+**editorial** starters loaded into a new problem's editor. A deployment that wants
+different conventions publishes `<dir>/<kind>.<language>.md` (for example
+`statement.pt.md`); a template with no file uses the packaged default, and the
+directory is never seeded. Unlike email, there are no module namespaces: Web and
+Arena read the same files, because an authoring convention does not depend on
+where a problem is created.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NOCA_PROBLEM_TEMPLATE_OVERRIDE_DIR` | *(empty)* | Directory of problem template overrides, read by Web and Arena. Empty disables overrides. An existing path must be a readable directory. |
+
+The lifecycle matches the email overrides above. **Startup fails closed**: every
+entry in the directory is checked, and any entry whose name is not
+`<kind>.<language>.md` (a `statement.en.txt`, a stray file), any template name that
+is not a regular file or a link to one (a directory, a broken link), and any file
+that is not UTF-8, is empty, or breaks the content policy of the field it fills
+(statement: the statement policy, with no links or images; editorial and
+guidelines: the editorial policy) refuses the start. Hidden entries (a leading
+`.`, such as `.git` or the temporary file `--export` renames into place) are
+ignored. **Runtime fails soft**: a changed file is reread on the next page that
+needs it, and one that does not validate is logged while the last valid version
+-- or the packaged default -- keeps being served. A file that cannot be read is
+retried on the next page instead of waiting for it to change, so fixing a
+permission takes effect at once. Replicas can disagree until a broken
+file is fixed, so publish atomically and mount the same directory into every Web
+and Arena replica; `scripts/backup_noca.sh` archives `problem_template_overrides`
+when it is present.
+
+An unedited starter is never saved: Web and Arena refuse a problem whose statement
+or editorial still equals a template, in any language.
+
+Use `scripts/validate_problem_templates.py` to list the keys, export packaged
+defaults as a starting point, and validate a tree before publishing it. The root
+comes first, before any option:
+
+```bash
+uv run python scripts/validate_problem_templates.py /srv/noca/problem_template_overrides --list
+uv run python scripts/validate_problem_templates.py /srv/noca/problem_template_overrides --export statement.pt
+uv run python scripts/validate_problem_templates.py /srv/noca/problem_template_overrides
+docker compose exec arena python scripts/validate_problem_templates.py /data/problem_template_overrides --export
+```
+
+An exported file starts with `<!-- noca:based_on=<digest> -->`, which is stripped
+when the file is read; validation warns when the packaged default has changed
+since the export.
 
 ### Geolocation key
 

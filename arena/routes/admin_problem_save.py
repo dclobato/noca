@@ -43,6 +43,7 @@ from arena.routes.admin_problem_judgment_urls import judgment_page_url
 from arena.routes.admin_problem_new import resolve_choice_or_redirect
 from arena.services import admin_collection_service, admin_problem_service
 from arena.services.problem_output_limit_advisory import assess_problem_output_limits
+from arena.services.problem_templates import unedited_template_field_errors
 from arena.services.statement_language_service import (
     LanguageConflict,
     conflict_context,
@@ -57,6 +58,7 @@ from shared.services.problem_definition_view import TAB_EDITORIAL, TAB_METADATA,
 from shared.services.problem_editor_save import (
     lock_problem_row,
 )
+from shared.services.problem_templates import UNEDITED_TEMPLATE_FLASH
 from shared.services.public_export_generation import bump_public_export_generation
 
 router = APIRouter(prefix="/admin", tags=["arena-admin-problems"])
@@ -246,6 +248,15 @@ async def admin_problem_create(
             errors=errors,
             field_errors=field_errors,
             status_code=422,
+        )
+
+    # An unedited starter is refused before anything else is checked or written:
+    # saving it would publish placeholder text as the problem's statement or editorial.
+    if template_errors := unedited_template_field_errors(problem_statement, editorial):
+        flash(UNEDITED_TEMPLATE_FLASH, FlashCategory.WARNING)
+        return await render_error(
+            field_errors=template_errors,
+            error_tab=TAB_STATEMENT if "problem_statement" in template_errors else TAB_EDITORIAL,
         )
 
     parsed_limits, limit_errors = _parse_resource_limits(
@@ -518,6 +529,15 @@ async def admin_problem_update(
         return await render_error(
             errors=("Choose Save and keep editing, Save and enable, or Save and disable.",),
             error_tab=active_tab or "metadata",
+        )
+
+    # An unedited starter is refused before anything else is checked or written:
+    # saving it would publish placeholder text as the problem's statement or editorial.
+    if template_errors := unedited_template_field_errors(problem_statement, editorial):
+        flash(UNEDITED_TEMPLATE_FLASH, FlashCategory.WARNING)
+        return await render_error(
+            field_errors=template_errors,
+            error_tab=TAB_STATEMENT if "problem_statement" in template_errors else TAB_EDITORIAL,
         )
 
     parsed_limits, limit_errors = _parse_resource_limits(

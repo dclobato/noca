@@ -1,0 +1,44 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  One effective problem authoring template, shared by the Web UberAdmin and
+  Arena admin pages. Required context: template
+  (shared.services.problem_templates.ProblemTemplateView).
+#}
+{% set preview_id = "problem-template-" ~ template.key.kind.value ~ "-" ~ template.key.language.value %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <h3 class="h5 mb-0">
+        <code>{{ template.key.filename }}</code>
+    </h3>
+    <span class="text-muted small">{{ template.key.language.label }}</span>
+    {% if template.source == "override" %}
+        <span class="badge text-bg-primary">Override in use</span>
+        {% if template.baseline_status == "matches" %}
+            <span class="badge text-bg-success">Baseline matches</span>
+        {% elif template.baseline_status == "stale" %}
+            <span class="badge text-bg-warning">Baseline is stale</span>
+        {% else %}
+            <span class="badge text-bg-secondary">No baseline recorded</span>
+        {% endif %}
+    {% else %}
+        <span class="badge text-bg-secondary">Shipped default</span>
+    {% endif %}
+</div>
+{% if template.error %}
+    <div class="alert alert-warning mb-3" role="alert">
+        <strong>Runtime override rejected.</strong> {{ template.error }} This process keeps serving
+        {% if template.source == "override" %}
+            the last valid override.
+        {% else %}
+            the shipped default.
+        {% endif %}
+    </div>
+{% endif %}
+{# Rendered visibly, never inside a collapsed element: Mermaid measures text and draws nothing in a hidden box. #}
+<div class="noca-markdown border rounded p-3"
+     data-noca-markdown="{{ preview_id }}-src"></div>
+<script id="{{ preview_id }}-src" type="text/plain">{{ template.text | e }}</script>

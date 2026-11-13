@@ -52,6 +52,7 @@ from arena.routes.admin_dashboard_ai_usage import router as arena_admin_dashboar
 from arena.routes.admin_dashboard_email_templates import router as arena_admin_dashboard_email_templates_router
 from arena.routes.admin_dashboard_history import router as arena_admin_dashboard_history_router
 from arena.routes.admin_dashboard_lockouts import router as arena_admin_dashboard_lockouts_router
+from arena.routes.admin_dashboard_problem_templates import router as arena_admin_dashboard_problem_templates_router
 from arena.routes.admin_dashboard_security import router as arena_admin_dashboard_security_router
 from arena.routes.admin_dashboard_terms import router as arena_admin_dashboard_terms_router
 from arena.routes.admin_problem_api import router as arena_admin_problem_api_router
@@ -127,6 +128,7 @@ from arena.services.class_notice_email_dispatcher import run_dispatcher as run_c
 from arena.services.disposable_email_service import DisposableEmailService
 from arena.services.google_avatar_service import GoogleAvatarService
 from arena.services.google_oauth_service import build_google_oauth_client
+from arena.services.problem_templates import arena_problem_templates, validate_problem_template_overrides
 from arena.services.qrcode_service import QRCodeService
 from arena.services.startup_seeds import ensure_sem_afiliacao
 from arena.services.token_service import ArenaTokenAction, JWTService, load_token_config_from_dict
@@ -305,6 +307,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         logger.info("Email template override directory: %s", settings.EMAIL_TEMPLATE_OVERRIDE_DIR / "arena")
     validate_email_template_overrides()
     arena_email_templates()
+    if settings.PROBLEM_TEMPLATE_OVERRIDE_DIR is None:
+        logger.info("Problem template overrides disabled (NOCA_PROBLEM_TEMPLATE_OVERRIDE_DIR unset)")
+    else:
+        logger.info("Problem template override directory: %s", settings.PROBLEM_TEMPLATE_OVERRIDE_DIR)
+    validate_problem_template_overrides()
+    arena_problem_templates()
 
     await wait_for_db(settings.db_url, timeout_s=settings.STARTUP_TIMEOUT_SECONDS, logger=logger)
     await wait_for_valkey(settings.valkey_url, timeout_s=settings.STARTUP_TIMEOUT_SECONDS, logger=logger)
@@ -749,6 +757,7 @@ app.include_router(arena_admin_collections_router)
 app.include_router(arena_admin_announcements_router)
 app.include_router(arena_admin_dashboard_router)
 app.include_router(arena_admin_dashboard_email_templates_router)
+app.include_router(arena_admin_dashboard_problem_templates_router)
 app.include_router(arena_admin_dashboard_history_router)
 app.include_router(arena_admin_dashboard_ai_usage_router)
 app.include_router(arena_admin_dashboard_lockouts_router)

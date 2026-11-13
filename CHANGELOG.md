@@ -4,6 +4,19 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [26.3.0] - 2026-11-13
+
+### Features
+
+- **shared:** Authoring guidelines and statement/editorial starters for new problems
+
+### Bug Fixes
+
+- **arena:** Match sample headings to the statement's section headings
+- **renderer:** Size printed headings on the screen's scale
+
+
+
 ## [26.2.0] - 2026-11-11
 
 ### Features

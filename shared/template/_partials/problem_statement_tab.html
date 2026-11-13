@@ -18,6 +18,9 @@
     statement_field   name of the Markdown form field (modules differ)
     is_edit_allowed   bool
     has_pdf/has_md    bool, Contest only (ignored when view.allow_pdf is false)
+  Optional, creation editors only:
+    problem_templates and the rest of editor_templates_context() -- embeds the
+    starters for `problem-template-language.js` (`problem_template_sources.html`)
   Plus whatever `_partials/problem_image_field.html` needs.
 #}
 {% from "_macros.html" import render_icon with context %}
@@ -29,6 +32,9 @@
 <div class="card shadow-sm mb-4">
     <div class="card-header fw-semibold">Problem statement</div>
     <div class="card-body">
+        {% if problem_templates is defined %}
+            {% include "_partials/problem_template_sources.html" %}
+        {% endif %}
         {% if view.allow_pdf %}
             <span id="stmt-state-sentinel"
                   class="d-none"

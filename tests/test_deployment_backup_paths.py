@@ -131,4 +131,5 @@ def test_restore_matches_the_snapshot_for_optional_directories() -> None:
     for name in _declared_paths("OPTIONAL_DATA_PATHS"):
         assert 'if [[ -d "$EXTRACT_DIR/$path" ]]' in restore, name
         assert 'elif [[ -d "$PROJECT_DIR/$path" ]]' in restore, name
-        assert f"for path in {name}; do" in restore
+        loops = [match.group(1).split() for match in re.finditer(r"for path in ([^;]+); do", restore)]
+        assert any(name in names for names in loops), name

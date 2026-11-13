@@ -126,6 +126,10 @@
             defer></script>
     <script src="{{ request.url_for('static_js', path='problem-statement-editor.js') }}?v={{ app_version }}"
             defer></script>
+    {% if not problem %}
+        <script src="{{ request.url_for('static_shared_js', path='problem-template-language.js') }}?v={{ app_version }}"
+                defer></script>
+    {% endif %}
     {% if problem and (is_edit_allowed or is_limits_edit_allowed) %}
         <script src="{{ request.url_for('static_shared_js', path='problem-edit-unsaved-guard.js') }}?v={{ app_version }}"
                 defer></script>

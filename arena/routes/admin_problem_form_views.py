@@ -25,6 +25,7 @@ from arena.models.arena_users import ArenaUser
 from arena.routes.admin_problem_judgment_urls import with_query
 from arena.services import admin_collection_service, admin_problem_lifecycle_service, admin_problem_service
 from arena.services.admin_problem_tc_service import TestCaseView
+from arena.services.problem_templates import arena_problem_templates
 from shared.enumerations import (
     ArenaEditorialReleasePolicy,
     ArenaExpectedDifficulty,
@@ -50,6 +51,7 @@ from shared.services.problem_editor_header import (
     arena_problem_editor_actions,
 )
 from shared.services.problem_image import process_problem_image_upload
+from shared.services.problem_templates import editor_templates_context
 from shared.services.sample_interactions import (
     SampleInteractionRowView,
     transcript_line_count,
@@ -686,6 +688,9 @@ def render_problem_form(
         "detect_language_url": str(request.url_for("arena_admin_problem_detect_language")),
     }
     context["next_url"] = next_url or ""
+    if mode == "create":
+        # Starters in every language, so the editor can follow a language change.
+        context.update(editor_templates_context(arena_problem_templates(), language_source="statement_language"))
     if mode == "edit" and problem is not None:
         context["problem_owner"] = problem_owner
         context["deletion_blockers"] = deletion_blockers

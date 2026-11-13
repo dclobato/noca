@@ -49,6 +49,7 @@ def collection_app(session: AsyncSession) -> FastAPI:
         "arena_admin_user_list",
         "arena_admin_dashboard_terms",
         "arena_admin_dashboard_email_templates",
+        "arena_admin_dashboard_problem_templates",
         "arena_admin_category_list",
     ):
         if not any(getattr(route, "name", None) == name for route in app.routes):

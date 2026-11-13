@@ -1,0 +1,63 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  Problem authoring guidelines, shown before the validation strategy of a new
+  problem is chosen. It opens on every visit (`problem-guidelines-modal.js`);
+  `problem_guidelines_button.html` reopens it. Each language is rendered once
+  through the shared Markdown pipeline and the language switch only toggles
+  which one is visible.
+
+  Required context:
+    guidelines                 dict: language code -> guidelines Markdown
+    template_languages         list of shared.enumerations.StatementLanguage
+    default_template_language  language code shown first
+#}
+<div class="modal fade"
+     id="problem-guidelines-modal"
+     tabindex="-1"
+     aria-labelledby="problem-guidelines-title"
+     aria-hidden="true"
+     data-noca-guidelines-autoshow>
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 class="modal-title fs-5" id="problem-guidelines-title">Authoring guidelines</h2>
+                <button type="button"
+                        class="btn-close"
+                        data-bs-dismiss="modal"
+                        aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div class="btn-group btn-group-sm mb-3"
+                     role="group"
+                     aria-label="Guidelines language">
+                    {% for language in template_languages %}
+                        <input type="radio"
+                               class="btn-check"
+                               name="guidelines-language"
+                               id="guidelines-language-{{ language.value }}"
+                               value="{{ language.value }}"
+                               data-guidelines-language
+                               {% if language.value == default_template_language %}checked{% endif %}>
+                        <label class="btn btn-outline-secondary"
+                               for="guidelines-language-{{ language.value }}">{{ language.label }}</label>
+                    {% endfor %}
+                </div>
+                {% for language in template_languages %}
+                    <div class="noca-markdown{% if language.value != default_template_language %} d-none{% endif %}"
+                         lang="{{ language.value }}"
+                         data-guidelines-pane="{{ language.value }}"
+                         data-noca-markdown="guidelines-src-{{ language.value }}"></div>
+                    <script id="guidelines-src-{{ language.value }}" type="text/plain">{{ guidelines[language.value] | e }}</script>
+                {% endfor %}
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-primary" data-bs-dismiss="modal">Got it</button>
+            </div>
+        </div>
+    </div>
+</div>
