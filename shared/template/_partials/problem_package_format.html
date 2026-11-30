@@ -27,7 +27,7 @@
 {# Field rows: (name, type, required, domains). `domains` is "all", "arena" or "contest".
    Every key is parsed and exported by both domains; "arena"/"contest" marks
    which side actually *stores* it. Adding a package field means adding one row here. #}
-{% set package_fields = [("format_version", "integer (1, 2, 3, 4 or 5; exports write 5)", false, "all"), ("validator_type", "\"standard\" or \"interactive\" (required in versions 2–5)", false, "all"), ("title", "string (maximum 256 characters)", true, "all"), ("author", "string (maximum 256 characters) or null", false, "all"), ("notes", "string (maximum 512 characters) or null", false, "all"), ("editorial", "object or null — see below", false, "all"), ("time_limit_ms", "integer ≥ 1 (default 1000)", false, "all"), ("memory_limit_kb", "integer ≥ 1 (default 262144)", false, "all"), ("pids_limit", "integer ≥ 1 (default 64)", false, "all"), ("output_limit_in_bytes", "integer ≥ 1 (default 65536, never null)", false, "all"), ("categories", "array of strings", false, "all"), ("sample_testcases", "array of ascending ordinals", false, "all"), ("image", "filename string or null", false, "all"), ("image_caption", "string (maximum 512 characters) or null", false, "all"), ("custom_validator", "object or null — see below", false, "all"), ("sha256", "object — see below", false, "all"), ("source", "string (maximum 256 characters) or null", false, "arena"), ("hide_author_show_source", "boolean", false, "arena"), ("license", "string (maximum 256 characters) or null", false, "arena"), ("statement_language", "\"pt\", \"en\", \"es\" or null", false, "arena"), ("expected_difficulty", "integer 1–100 or null", false, "arena"), ("collection", "collection slug string or null (added in version 4)", false, "arena"), ("color", "hex string e.g. #ff0000, or null", false, "contest"), ("language_limits", "object — see below", false, "contest")] %}
+{% set package_fields = [("format_version", "integer (1, 2, 3, 4, 5 or 6; exports write 6)", false, "all"), ("validator_type", "\"standard\", \"interactive\" or \"checker\" (required from version 2; \"checker\" needs version 6)", false, "all"), ("title", "string (maximum 256 characters)", true, "all"), ("author", "string (maximum 256 characters) or null", false, "all"), ("notes", "string (maximum 512 characters) or null", false, "all"), ("editorial", "object or null — see below", false, "all"), ("time_limit_ms", "integer ≥ 1 (default 1000)", false, "all"), ("memory_limit_kb", "integer ≥ 1 (default 262144)", false, "all"), ("pids_limit", "integer ≥ 1 (default 64)", false, "all"), ("output_limit_in_bytes", "integer ≥ 1 (default 65536, never null)", false, "all"), ("categories", "array of strings", false, "all"), ("sample_testcases", "array of ascending ordinals", false, "all"), ("image", "filename string or null", false, "all"), ("image_caption", "string (maximum 512 characters) or null", false, "all"), ("custom_validator", "object or null — see below", false, "all"), ("sha256", "object — see below", false, "all"), ("source", "string (maximum 256 characters) or null", false, "arena"), ("hide_author_show_source", "boolean", false, "arena"), ("license", "string (maximum 256 characters) or null", false, "arena"), ("statement_language", "\"pt\", \"en\", \"es\" or null", false, "arena"), ("expected_difficulty", "integer 1–100 or null", false, "arena"), ("collection", "collection slug string or null (added in version 4)", false, "arena"), ("color", "hex string e.g. #ff0000, or null", false, "contest"), ("language_limits", "object — see below", false, "contest")] %}
 {% if package_sample_url %}
 <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
 <a href="{{ package_sample_url }}" class="btn btn-outline-primary btn-sm">Download sample package</a>
@@ -41,7 +41,7 @@
 ├── statement.md         ← required
 ├── editorial.md         (optional — full packages only)
 ├── image.&lt;ext&gt;          (optional — gif, png, jpg, jpeg or webp)
-├── validator/           (optional — interactive problems)
+├── validator/           (optional — interactive and output-checker problems)
 │   └── validator.py
 ├── interaction/         (optional — interactive problems)
 │   ├── 001.interaction
@@ -61,7 +61,7 @@
 ├── statement.pdf or statement.md   ← one required
 ├── editorial.md                    (optional — full packages only)
 ├── image.&lt;ext&gt;                     (optional — gif, png, jpg, jpeg or webp)
-├── validator/                      (optional — interactive problems)
+├── validator/                      (optional — interactive and output-checker problems)
 │   └── validator.py
 ├── interaction/                    (optional — interactive problems)
 │   ├── 001.interaction
@@ -217,10 +217,16 @@ keep numeric source references; orphan explanations produce warnings.
 {% endif %}
 <h3 class="h6 text-uppercase text-muted mb-2">Format version and validation strategy</h3>
 <p class="text-muted small mb-2">
-    Exports write <code>format_version: 5</code>. Versions 1, 2, 3 and 4 still import; any other value
-    is refused before the rest of the package is read.
+    Exports write <code>format_version: 6</code>. The importer also accepts versions 1 through 5.
+    It checks the version before reading the rest of the package.
 </p>
 <ul class="small mb-3">
+    <li>
+        <strong>Version 6 adds output checkers.</strong> <code>"validator_type": "checker"</code>
+        declares the checker source in <code>validator/</code>.
+        It also refuses <code>.out</code> files in an interactive package, which earlier versions
+        only ignore with a warning.
+    </li>
     <li>
         <strong>Version 4 adds <code>collection</code>.</strong> The slug of the single Arena
         collection the problem is filed under. Earlier versions do not carry the key, which reads as
@@ -253,23 +259,23 @@ keep numeric source references; orphan explanations produce warnings.
         <code>validator_type</code> key in a version-1 package is ignored.
     </li>
     <li>
-        <strong>Versions 2 to 5 must be self-consistent.</strong> <code>"standard"</code> requires
+        <strong>Versions 2 to 6 must be self-consistent.</strong> <code>"standard"</code> requires
         <code>"custom_validator": null</code> and no <code>validator/</code> members;
-        <code>"interactive"</code> requires a <code>custom_validator</code>. A package that
-        contradicts itself is refused before anything is stored.
+        <code>"interactive"</code> and <code>"checker"</code> require a <code>custom_validator</code>.
+        A package that contradicts itself is refused before anything is stored.
     </li>
     <li>
         <strong>Editorial is an additive field.</strong> Older readers ignore the unknown property
         and safe member, so it needed no format version of its own.
     </li>
     <li>
-        <strong><code>"checker"</code> is reserved and rejected.</strong> Output checker validation is
-        not available in this build, so such a package is refused rather than imported as a draft.
+        <strong><code>"checker"</code> needs version 6.</strong> Versions 2 to 5 that declare it are
+        refused; a version-1 package is never read as a checker.
     </li>
 </ul>
-<h3 class="h6 text-uppercase text-muted mb-2">Interactive problems (custom validator)</h3>
+<h3 class="h6 text-uppercase text-muted mb-2">Interactive problems</h3>
 <p class="text-muted small mb-2">
-    A package may ship a custom interactive validator: put its UTF-8 source in
+    A package may ship an interactive validator: put its UTF-8 source in
     <code>validator/</code> and declare it in <code>problem.json</code>. The
     <code>language_id</code> must be an active judge language and is authoritative — a source file
     extension that disagrees with it is only a warning.
@@ -282,7 +288,7 @@ keep numeric source references; orphan explanations produce warnings.
     <li>
         An interactive package ships its test cases as <code>in/NNN.in</code> files
         <strong>only</strong>: a case has no expected output, it holds the data that parametrizes the
-        validator for one round. Any <code>out/NNN.out</code> in the archive is ignored.
+        validator for one round. Any <code>out/NNN.out</code> in a version 1–5 archive is ignored.
     </li>
     <li>
         Its public examples are the <code>interaction/</code> transcripts, so
@@ -293,6 +299,40 @@ keep numeric source references; orphan explanations produce warnings.
         accept submissions until it compiles successfully.
     </li>
     <li>Full exports of an interactive problem include the validator source; public bundles never do.</li>
+    <li>
+        A version-6 interactive package must not contain <code>.out</code> files; older versions
+        ignore them with a warning.
+    </li>
+    <li>
+        Only the declared source is read. Any other file in <code>validator/</code> is ignored with
+        an <code>ignored_validator_member</code> warning.
+    </li>
+</ul>
+<h3 class="h6 text-uppercase text-muted mb-2">Output-checker problems (version 6)</h3>
+<p class="text-muted small mb-2">
+    An output checker runs after the contestant and decides whether the output is a valid answer.
+    Its source goes in <code>validator/</code>, declared by <code>custom_validator</code> as above,
+    and defines which answers are valid.
+</p>
+<pre class="{{ pre_class }}">"validator_type": "checker",
+"custom_validator": {
+  "language_id": "python3",
+  "source_file": "validator/validator.py"
+}</pre>
+<ul class="small mb-3">
+    <li>
+        Each case has an input such as <code>in/0001.in</code>. Samples also require a public
+        <code>out/0001.out</code>. Each case may have a private <code>reference/0001.ref</code>,
+        staged as <code>/data/reference.out</code> when the checker runs. Secret outputs are ignored.
+    </li>
+    <li>
+        The imported checker source is staged as a candidate and compiled
+        asynchronously. The problem cannot accept submissions until it compiles.
+    </li>
+    <li>
+        Full exports preserve private references. Public downloads, including released contest
+        problem sets, omit all checker reference files.
+    </li>
 </ul>
 <h3 class="h6 text-uppercase text-muted mb-2">ZIP upload limits</h3>
 <p class="text-muted small mb-3">

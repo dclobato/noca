@@ -15,6 +15,11 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi_flash import FlashCategory, FlashDep
 
+from shared.services.locked_testcase_reads import (
+    TestCaseNotPublic,
+    TestCaseReadUnavailable,
+    read_unavailable_error,
+)
 from shared.services.problem_package.upload import OwnedTemporaryFileResponse, temporary_package_path
 from shared.services.render_queue import RenderQueueUnavailableError
 from shared.services.render_spool import RenderSpool
@@ -68,6 +73,9 @@ def _status_partial(
     )
 
 
+_BOOKLET_DATA_UNAVAILABLE = "Test data is temporarily unavailable while being updated. Try again in a few seconds."
+
+
 @router.post(
     "/booklet",
     response_class=HTMLResponse,
@@ -82,7 +90,10 @@ async def request_problem_booklet(
     spool = _spool()
     if spool is None:
         return _status_partial(request, ctx, None)
-    parts = await _parts(ctx)
+    try:
+        parts = await _parts(ctx)
+    except TestCaseReadUnavailable, TestCaseNotPublic:
+        return _status_partial(request, ctx, None, error=_BOOKLET_DATA_UNAVAILABLE)
     try:
         status = await request_booklet(
             request.app.state.valkey_runtime, spool, parts, job_ttl_seconds=settings.RENDER_JOB_TTL_SECONDS
@@ -101,7 +112,10 @@ async def problem_booklet_status(
     spool = _spool()
     if spool is None:
         return _status_partial(request, ctx, None)
-    parts = await _parts(ctx)
+    try:
+        parts = await _parts(ctx)
+    except TestCaseReadUnavailable, TestCaseNotPublic:
+        return _status_partial(request, ctx, None, error=_BOOKLET_DATA_UNAVAILABLE)
     return _status_partial(request, ctx, await booklet_status(request.app.state.valkey_runtime, spool, parts))
 
 
@@ -121,7 +135,13 @@ async def download_problem_booklet(
     if spool is None:
         flash("PDF rendering is not configured (NOCA_SPOOL_DIR).", FlashCategory.DANGER)
         return back
-    parts = await _parts(ctx)
+    try:
+        parts = await _parts(ctx)
+    except TestCaseReadUnavailable as exc:
+        raise read_unavailable_error() from exc
+    except TestCaseNotPublic:
+        flash("A problem was removed while preparing the booklet. Generate it again.", FlashCategory.WARNING)
+        return back
     status = await booklet_status(request.app.state.valkey_runtime, spool, parts)
     if status.state is not PartState.READY:
         flash("The problem booklet is not ready. Generate it first.", FlashCategory.WARNING)

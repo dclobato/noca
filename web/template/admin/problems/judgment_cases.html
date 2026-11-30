@@ -16,7 +16,11 @@
                 <a href="{{ shell.problem_list_url }}">Problems</a>
             </li>
             <li class="breadcrumb-item">
-                <a href="{{ shell.definition_url }}">{{ problem.title }}</a>
+                {% if shell.definition_url %}
+                    <a href="{{ shell.definition_url }}">{{ problem.title }}</a>
+                {% else %}
+                    {{ problem.title }}
+                {% endif %}
             </li>
             <li class="breadcrumb-item active" aria-current="page">Judgment data</li>
         </ol>
@@ -26,9 +30,14 @@
     {% include "_partials/testcase_editor_head.html" %}
 {% endblock %}
 {% block content %}
-    <div class="container py-5">{% include "_partials/judgment_shell.html" %}</div>
+    <div class="container py-5">
+        {% include "admin/problems/_judging_fix_form.html" %}
+        {% include "_partials/judgment_shell.html" %}
+    </div>
 {% endblock %}
 {% block extra_script %}
+    <script src="{{ request.url_for('static_js', path='judging-fix.js') }}?v={{ app_version }}"
+            defer></script>
     {% include "_partials/testcase_editor_scripts.html" %}
     <script src="{{ request.url_for('static_vendor', path='Sortable.min.js') }}"
             defer></script>

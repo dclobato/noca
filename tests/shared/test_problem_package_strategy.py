@@ -6,6 +6,9 @@
 
 """Format-version 2 strategy tests: the ``validator_type`` discriminator.
 
+Version-6 output-checker packages have their own module,
+``test_problem_package_checker.py``.
+
 Version 1 carried no strategy, so it had to be inferred from validator presence
 -- an inference wrong in both directions. These tests pin the version-2 contract
 and the version-1 compatibility that reads the older packages unchanged.
@@ -173,24 +176,27 @@ def test_v1_shipping_validator_members_keeps_its_own_message(tmp_path: Path) -> 
         read(write_zip(tmp_path / "p.zip", _interactive_members(), metadata=minimal_metadata()))
 
 
-# ── Output checker: reserved, never imported ──────────────────────────────────
+# ── Output checker: only from version 6 ───────────────────────────────────────
 
 
-def test_checker_is_refused_with_the_unsupported_message(tmp_path: Path) -> None:
-    """Rejected centrally, before any ProblemPackage exists.
+@pytest.mark.parametrize("version", [2, 3, 4, 5])
+def test_checker_below_version_6_is_refused(tmp_path: Path, version: int) -> None:
+    """Refused centrally, before any ProblemPackage exists.
 
     Both domain importers therefore surface the identical error without either
     implementing the check, which is what keeps them from diverging on it.
     """
-    with pytest.raises(PackageError, match="Output checker validation is not available in this build"):
-        read(write_zip(tmp_path / "p.zip", minimal_members(), metadata=_v2(validator_type="checker")))
+    metadata = minimal_metadata(format_version=version, validator_type="checker", custom_validator=_VALIDATOR_SPEC)
+
+    with pytest.raises(PackageError, match="'checker' requires format_version 6 or later"):
+        read(write_zip(tmp_path / "p.zip", _interactive_members(), metadata=metadata))
 
 
-def test_checker_is_refused_before_other_metadata_problems(tmp_path: Path) -> None:
+def test_checker_below_version_6_is_refused_before_other_metadata_problems(tmp_path: Path) -> None:
     """The strategy is resolved before the rest of the mapping is interpreted."""
     metadata = {"format_version": 2, "validator_type": "checker", "title": "x" * 5000}
 
-    with pytest.raises(PackageError, match="Output checker validation is not available in this build"):
+    with pytest.raises(PackageError, match="'checker' requires format_version 6 or later"):
         read(write_zip(tmp_path / "p.zip", minimal_members(), metadata=metadata))
 
 
@@ -338,12 +344,11 @@ def test_require_importable_false_waives_the_completeness_rule(tmp_path: Path) -
     assert _written_metadata(destination)["validator_type"] == "interactive"
 
 
-def test_a_full_export_of_a_checker_problem_is_refused(tmp_path: Path) -> None:
-    """The writer refuses a strategy it has no representation for.
+def test_a_full_export_of_a_checker_problem_without_a_source_is_refused(tmp_path: Path) -> None:
+    """An output checker needs its source to be importable.
 
-    A ``checker`` problem cannot be created through any application path today,
-    so this guards the writer rather than a reachable flow: it is the one place
-    that would otherwise emit an archive nothing can read.
+    Writing one without it would emit an archive this build's own reader
+    rejects, exactly as an interactive problem without a source would.
     """
     source = write_zip(tmp_path / "in.zip", minimal_members(), metadata=_v2())
     with read_problem_package(source) as staged:
@@ -361,7 +366,7 @@ def test_a_full_export_of_a_checker_problem_is_refused(tmp_path: Path) -> None:
             warnings=package.warnings,
         )
 
-        with pytest.raises(PackageError, match="Output checker validation is not available in this build"):
+        with pytest.raises(PackageError, match="has no checker source"):
             build_package(checker, tmp_path / "out.zip", profile="full")
 
 

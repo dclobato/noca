@@ -30,6 +30,7 @@ from arena.services.arena_problem_assignment_service import (
 )
 from arena.services.pagination_service import parse_page
 from arena.services.problem_catalogue_query import safe_sort
+from arena.services.problem_source_filter import normalize_source_filter
 from arena.services.statement_language_service import safe_statement_language
 from shared.http_params import DbId
 from shared.services.problem_definition_view import safe_validator_type
@@ -53,6 +54,7 @@ async def arena_problem_problem_set_add(
     back_collection_slug: Annotated[str, Form()] = "",
     back_judge_type: Annotated[str, Form()] = "",
     back_language: Annotated[str, Form()] = "",
+    back_source: Annotated[str, Form()] = "",
     back_collection_path: Annotated[bool, Form()] = False,
     current_user: ArenaUser = Depends(require_arena_user),
     session: AsyncSession = Depends(get_db),
@@ -106,6 +108,7 @@ async def arena_problem_problem_set_add(
         back_collection_slug=back_collection_slug,
         back_judge_type=validator_type.value if validator_type else "",
         back_language=language.value if language else "",
+        back_source=normalize_source_filter(back_source),
         collection_path=back_collection_path,
     )
     return RedirectResponse(url=redirect_url, status_code=303)

@@ -26,8 +26,13 @@ REGISTRY = default_language_registry()
 
 def test_native_compile_keeps_flags_and_drops_sandbox_paths() -> None:
     assert display_command(REGISTRY["gcc-c17"].compile_cmd) == [
-        "gcc -std=c17 -O2 -D_GNU_SOURCE -o solution source.c -lm"
+        "gcc -std=gnu17 -O2 -D_GNU_SOURCE -o solution source.c -lm"
     ]
+
+
+def test_cpp_compile_keeps_gnu_dialect() -> None:
+    """Keep the GNU C++ dialect in the contestant-facing command."""
+    assert display_command(REGISTRY["gcc-cpp23"].compile_cmd) == ["g++ -std=gnu++23 -O2 -o solution source.cpp"]
 
 
 def test_sandbox_binary_runs_as_dot_slash() -> None:

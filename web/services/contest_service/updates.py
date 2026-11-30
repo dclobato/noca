@@ -17,10 +17,12 @@ from web.models.contest import Contest
 from web.models.language import Language
 from web.models.problem import Problem, ProblemLanguageLimit
 from web.models.users import UberAdmin, User
-from web.services.site_service import sync_contest_sites
+from web.services.site_service import get_site_names_from_sites, list_contest_sites, sync_contest_sites
 
 from .authorization import ensure_contest_admin_or_uberadmin
 from .forms import ContestMetadataInput
+from .lifecycle_events import record_settings_changed, settings_snapshot
+from .locking import lock_contest_for_update
 from .models import ContestMetadataResult
 from .presentation import build_contest_metadata_view
 from .queries import get_active_languages, get_contest_language_ids
@@ -164,8 +166,17 @@ async def update_contest_metadata(
     site_names: list[str],
     language_ids: list[str],
 ) -> ContestMetadataResult:
-    """Validate, authorize, and persist a contest metadata update."""
+    """Validate, authorize, and persist a contest metadata update.
+
+    The contest row is locked before anything is read or validated, so the settings
+    diff comes from the row being written and this save serializes with the
+    problem-set release route. A change on a started contest is recorded as a
+    ``CONTEST_SETTINGS_CHANGED`` contest event (#391).
+    """
     ensure_contest_admin_or_uberadmin(actor)
+    await lock_contest_for_update(session, contest)
+    before = settings_snapshot(contest)
+    old_sites = get_site_names_from_sites(await list_contest_sites(session, contest.id))
     _, selected_language_ids, language_errors = await validate_contest_language_selection(
         session,
         contest=contest,
@@ -205,6 +216,7 @@ async def update_contest_metadata(
             language_ids=selected_language_ids,
         )
 
+    await record_settings_changed(session, contest, actor, before, old_sites=old_sites, new_sites=persisted_site_names)
     await session.commit()
     await session.refresh(contest)
     return ContestMetadataResult(

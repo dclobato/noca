@@ -22,10 +22,10 @@ from _autojudge_worker_fakes import (
     _jobs_completed_value,
     _uid,
 )
+from _snapshot_helpers import make_snapshot, snapshot_db
 
 from autojudge.runner import CompileResult
 from autojudge.types import (
-    ArenaQueuedTestCase,
     QueuedArenaSubmission,
     RepetitionCaseResult,
 )
@@ -175,12 +175,8 @@ async def test_process_arena_submission_records_only_first_non_ac(monkeypatch) -
         language_id="python3",
         source_code="print('bad')",
         limits=ProblemLimits(time_limit_ms=1000, memory_limit_kb=65536, pids_limit=16, output_limit_in_bytes=65536),
-        test_cases=(
-            ArenaQueuedTestCase("case-1", 1, b"1\n", b"1\n"),
-            ArenaQueuedTestCase("case-2", 2, b"2\n", b"2\n"),
-        ),
     )
-    fake_db = AsyncMock()
+    fake_db = snapshot_db(make_snapshot(("case-1", 1, b"1\n", b"1\n"), ("case-2", 2, b"2\n", b"2\n")))
     fake_pool = AsyncMock()
     fake_pool.acquire = AsyncMock(return_value="container-1")
     fake_pool.release = AsyncMock(return_value=None)

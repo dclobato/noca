@@ -1,3 +1,9 @@
+//  NOCA -- Next Online Contest Administrator
+//  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+//  This program is distributed in the hope that it will be useful,
+//  but WITHOUT ANY WARRANTY; without even the implied warranty of
+//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 "use strict";
 
 const fs = require("fs");
@@ -66,7 +72,6 @@ function envNumber(name) {
 
 function printLimits() {
     const userLanguage = process.env.USER_LANGUAGE;
-    const perLanguageLimits = process.env.PER_LANGUAGE_LIMITS;
 
     const limits =
         "{" +
@@ -74,8 +79,7 @@ function printLimits() {
         `"problem_output_limit": ${envNumber("PROBLEM_OUTPUT_LIMIT")}, ` +
         `"problem_memory_limit": ${envNumber("PROBLEM_MEMORY_LIMIT")}, ` +
         `"problem_pid_limit": ${envNumber("PROBLEM_PID_LIMIT")}, ` +
-        `"user_language": ${userLanguage === undefined ? "null" : JSON.stringify(userLanguage)}, ` +
-        `"per_language_limits": ${perLanguageLimits === undefined ? "null" : perLanguageLimits}` +
+        `"user_language": ${userLanguage === undefined ? "null" : JSON.stringify(userLanguage)}` +
         "}";
     fs.writeSync(2, limits + "\n");
 }

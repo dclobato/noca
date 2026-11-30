@@ -116,6 +116,8 @@ data class RevealProjection(
     @SerialName("medal_cutoffs") val medalCutoffs: MedalCutoffs? = null,
     val teams: List<TeamRevealView> = emptyList(),
     @SerialName("next_cell") val nextCell: NextRevealCell? = null,
+    @SerialName("dataset_generation") val datasetGeneration: String? = null,
+    @SerialName("restart_notice") val restartNotice: String? = null,
 )
 
 /** One problem column in the public `/meta` feed. */

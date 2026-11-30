@@ -7,8 +7,8 @@
 """Build the public post-contest problem-set archive.
 
 Once a contest is over and its scoreboard has been released, the full problem
-materials stop being privileged: statements, every test case (not just the
-samples), validator sources, and editorials. This service bundles them as one
+materials become available: statements, test cases, validator sources, and
+editorials. Checker references stay private. This service bundles them as one
 ZIP — a small ``index.json`` plus, per problem, the problem's complete
 version-2 package spliced under ``problems/{ordinal:03d}-{label}/``. Embedded
 packages are a convenience artifact: because the build waives the version-2
@@ -32,6 +32,8 @@ from typing import Any
 import anyio
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from shared.services.locked_testcase_reads import TestCaseNotPublic, TestCaseReadUnavailable, lock_testcase_publication
+from shared.services.problem_package.errors import PackageError
 from shared.services.problem_package.merge import append_package_folder
 from shared.services.problem_package.upload import safe_package_filename, temporary_package_path
 from web.models.contest import Contest
@@ -97,7 +99,7 @@ async def _build_one_problem_package(
     testcase_dir: Path,
     statement_dir: Path,
 ) -> None:
-    """Build one problem's full package and splice it into the outer archive."""
+    """Build one problem's release package and splice it into the outer archive."""
     limits_map = await get_language_limits_map(session, problem)
     prefix = f"problems/{problem.ordinal:03d}-{_problem_label(problem.ordinal)}"
     with temporary_package_path() as package_path:
@@ -109,7 +111,7 @@ async def _build_one_problem_package(
                     testcase_dir,
                     statement_dir,
                     package_path,
-                    profile="full",
+                    profile="released",
                     language_limits=limits_map,
                     # A public archive must never become unavailable because one
                     # problem lost its validator source: the embedded package is a
@@ -148,6 +150,12 @@ async def build_problem_set_archive(
             than serving a silently incomplete archive.
     """
     problems = await get_contest_problems(session, contest)
+    try:
+        for problem in sorted(problems, key=lambda item: item.id):
+            await lock_testcase_publication(session, "contest", problem.id, testcase_dir)
+            await session.refresh(problem, attribute_names=["test_cases", "custom_validator", "sample_interactions"])
+    except (TestCaseNotPublic, TestCaseReadUnavailable) as exc:
+        raise PackageError("A problem publication changed or is unavailable. Retry the download.") from exc
     await anyio.to_thread.run_sync(_write_index, dest_path, _index_member(contest, problems))
     for problem in problems:
         await _build_one_problem_package(

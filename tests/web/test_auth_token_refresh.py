@@ -1,91 +1,24 @@
-import logging
-from http.cookies import SimpleCookie
+#  NOCA -- Next Online Contest Administrator
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 from time import time
-from typing import Annotated, cast
 from uuid import uuid4
 
 import jwt
 import pytest
-from fastapi import Depends, FastAPI, Request
-from fastapi_flash import FlashService
 from httpx import ASGITransport, AsyncClient
-from jwtservice import JWTService, load_token_config_from_dict
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from starlette.middleware.sessions import SessionMiddleware
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.enumerations import RoleEnum
-from shared.services.geolocation import GeolocationDetails, GeolocationIP
+from tests.web._auth_refresh_app import TEST_JWT_SECRET, build_auth_app, extract_cookie_value
 from web.config import settings
-from web.dependencies import get_request_user, get_uberadmin
-from web.middleware.auth_token_refresh import AuthTokenRefreshMiddleware
-from web.models.users import Login_History, UberAdmin, User
+from web.models.users import Login_History
 from web.services.authentication_service import AuthAction, AuthenticationService
 from web.services.session_service import SESSION_EXPIRED_MESSAGE
-
-TEST_JWT_SECRET = "test-secret-key-for-tests-only-32bytes"
-
-
-class _NoopGeo:
-    def get_details_by_ip(self, ip_address: str | None) -> GeolocationDetails | None:
-        return None
-
-
-def _build_auth_app(session: AsyncSession) -> tuple[FastAPI, AuthenticationService]:
-    app = FastAPI()
-    app.add_middleware(SessionMiddleware, secret_key="test-secret-key")
-    app.add_middleware(AuthTokenRefreshMiddleware)
-
-    jwt_service = JWTService(
-        config=load_token_config_from_dict(
-            {
-                "SECRET_KEY": TEST_JWT_SECRET,
-                "JWTSERVICE_ALGORITHM": "HS256",
-                "JWTSERVICE_ISSUER": "noca-test",
-            }
-        ),
-        logger=logging.getLogger(__name__),
-        action_enum=AuthAction,
-    )
-    app.state.auth_service = AuthenticationService(
-        jwt_service=jwt_service,
-        geolocation_service=cast(GeolocationIP, _NoopGeo()),
-        logger=logging.getLogger(__name__),
-    )
-    app.state.db_session = async_sessionmaker(session.bind, expire_on_commit=False)
-
-    @app.get("/login", name="login_get")
-    async def _login(request: Request) -> dict[str, object]:
-        return {"messages": FlashService(request).get_flashed_messages(with_categories=True)}
-
-    @app.get("/c/{slug}/login", name="contest_login_get")
-    async def _contest_login(request: Request, slug: str) -> dict[str, object]:
-        return {
-            "slug": slug,
-            "messages": FlashService(request).get_flashed_messages(with_categories=True),
-        }
-
-    @app.get("/contests", name="contests_list")
-    async def _contests() -> dict[str, str]:
-        return {"ok": "ok"}
-
-    @app.get("/protected")
-    async def _protected(user: Annotated[User, Depends(get_request_user)]) -> dict[str, str]:
-        return {"username": user.username}
-
-    @app.get("/uberprotected")
-    async def _uberprotected(user: Annotated[UberAdmin, Depends(get_uberadmin)]) -> dict[str, str]:
-        return {"username": user.username}
-
-    return app, app.state.auth_service
-
-
-def _extract_cookie_value(response, name: str) -> str | None:
-    cookie = SimpleCookie()
-    for header in response.headers.get_list("set-cookie"):
-        cookie.load(header)
-    morsel = cookie.get(name)
-    return morsel.value if morsel else None
 
 
 def _build_contest_token(
@@ -158,7 +91,7 @@ async def test_login_tokens_include_original_session_started_at(
     session: AsyncSession, team_user, running_contest, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "JWT_EXPIRE_SECONDS", 600)
-    _app, auth_service = _build_auth_app(session)
+    _app, auth_service = build_auth_app(session)
 
     token = await auth_service.user_login(
         username=team_user.username,
@@ -185,7 +118,7 @@ async def test_authenticated_request_outside_half_life_does_not_refresh_cookie(
     monkeypatch.setattr(settings, "JWT_EXPIRE_SECONDS", 10)
     monkeypatch.setattr(settings, "JWT_REFRESH_MAX_SESSION_SECONDS", 0)
     await session.commit()
-    app, auth_service = _build_auth_app(session)
+    app, auth_service = build_auth_app(session)
     token = _build_contest_token(
         auth_service,
         username=team_user.username,
@@ -199,7 +132,7 @@ async def test_authenticated_request_outside_half_life_does_not_refresh_cookie(
         response = await client.get("/protected", follow_redirects=True)
 
     assert response.status_code == 200
-    assert _extract_cookie_value(response, "noca_access_token") is None
+    assert extract_cookie_value(response, "noca_access_token") is None
 
 
 @pytest.mark.asyncio
@@ -209,7 +142,7 @@ async def test_authenticated_request_inside_half_life_refreshes_cookie_and_prese
     monkeypatch.setattr(settings, "JWT_EXPIRE_SECONDS", 10)
     monkeypatch.setattr(settings, "JWT_REFRESH_MAX_SESSION_SECONDS", 0)
     await session.commit()
-    app, auth_service = _build_auth_app(session)
+    app, auth_service = build_auth_app(session)
     token = _build_contest_token(
         auth_service,
         username=team_user.username,
@@ -223,7 +156,7 @@ async def test_authenticated_request_inside_half_life_refreshes_cookie_and_prese
         response = await client.get("/protected")
 
     assert response.status_code == 200
-    refreshed_token = _extract_cookie_value(response, "noca_access_token")
+    refreshed_token = extract_cookie_value(response, "noca_access_token")
     assert refreshed_token is not None
     refreshed = auth_service.jwt_service.validate(refreshed_token)
     assert refreshed.valid is True
@@ -245,7 +178,7 @@ async def test_semantically_invalid_token_is_not_refreshed(
     monkeypatch.setattr(settings, "JWT_EXPIRE_SECONDS", 10)
     monkeypatch.setattr(settings, "JWT_REFRESH_MAX_SESSION_SECONDS", 0)
     await session.commit()
-    app, auth_service = _build_auth_app(session)
+    app, auth_service = build_auth_app(session)
     token = _build_contest_token(
         auth_service,
         username=team_user.username,
@@ -260,7 +193,7 @@ async def test_semantically_invalid_token_is_not_refreshed(
 
     assert response.status_code == 302
     assert response.headers["location"] == "/login"
-    assert _extract_cookie_value(response, "noca_access_token") is None
+    assert extract_cookie_value(response, "noca_access_token") is None
 
 
 @pytest.mark.asyncio
@@ -270,7 +203,7 @@ async def test_expired_token_expires_cookie(
     monkeypatch.setattr(settings, "JWT_EXPIRE_SECONDS", 10)
     monkeypatch.setattr(settings, "JWT_REFRESH_MAX_SESSION_SECONDS", 0)
     await session.commit()
-    app, _auth_service = _build_auth_app(session)
+    app, _auth_service = build_auth_app(session)
     token = _build_expired_contest_token(
         username=team_user.username,
         contest_id=running_contest.id,
@@ -295,7 +228,7 @@ async def test_expired_contest_token_redirects_to_contest_login_with_flash(
     monkeypatch.setattr(settings, "JWT_EXPIRE_SECONDS", 10)
     monkeypatch.setattr(settings, "JWT_REFRESH_MAX_SESSION_SECONDS", 0)
     await session.commit()
-    app, _auth_service = _build_auth_app(session)
+    app, _auth_service = build_auth_app(session)
     token = _build_expired_contest_token(
         username=team_user.username,
         contest_id=running_contest.id,
@@ -320,7 +253,7 @@ async def test_expired_uberadmin_token_redirects_to_uberadmin_login_with_flash(
     monkeypatch.setattr(settings, "JWT_EXPIRE_SECONDS", 10)
     monkeypatch.setattr(settings, "JWT_REFRESH_MAX_SESSION_SECONDS", 0)
     await session.commit()
-    app, _auth_service = _build_auth_app(session)
+    app, _auth_service = build_auth_app(session)
     token = _build_expired_uberadmin_token(username=uberadmin.username)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
@@ -338,7 +271,7 @@ async def test_absolute_session_cap_blocks_access_and_expires_cookie(
     monkeypatch.setattr(settings, "JWT_EXPIRE_SECONDS", 10)
     monkeypatch.setattr(settings, "JWT_REFRESH_MAX_SESSION_SECONDS", 60)
     await session.commit()
-    app, auth_service = _build_auth_app(session)
+    app, auth_service = build_auth_app(session)
     current_time = 1_700_001_000
     token = _build_contest_token(
         auth_service,
@@ -367,7 +300,7 @@ async def test_legacy_token_without_session_started_at_is_not_refreshed_when_cap
     monkeypatch.setattr(settings, "JWT_EXPIRE_SECONDS", 10)
     monkeypatch.setattr(settings, "JWT_REFRESH_MAX_SESSION_SECONDS", 60)
     await session.commit()
-    app, auth_service = _build_auth_app(session)
+    app, auth_service = build_auth_app(session)
     token = _build_contest_token(
         auth_service,
         username=team_user.username,
@@ -381,4 +314,4 @@ async def test_legacy_token_without_session_started_at_is_not_refreshed_when_cap
         response = await client.get("/protected")
 
     assert response.status_code == 200
-    assert _extract_cookie_value(response, "noca_access_token") is None
+    assert extract_cookie_value(response, "noca_access_token") is None

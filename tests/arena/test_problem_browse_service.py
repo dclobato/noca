@@ -232,6 +232,7 @@ async def test_public_problem_list_marks_custom_validator_problems(
     )
     session.add(
         ArenaProblemCustomValidator(
+            validator_type=ProblemValidatorType.INTERACTIVE,
             problem_id=validator_problem.id,
             active_language_id=language.id,
             active_source="print('validator')\n",
@@ -241,6 +242,7 @@ async def test_public_problem_list_marks_custom_validator_problems(
     )
     session.add(
         ArenaProblemCustomValidator(
+            validator_type=ProblemValidatorType.INTERACTIVE,
             problem_id=candidate_problem.id,
             candidate_language_id=language.id,
             candidate_source="print('candidate')\n",
@@ -343,11 +345,11 @@ def test_problem_list_uses_distinct_aggregate_and_personal_solved_labels() -> No
     assert '<th class="column-width-tiny">Solved</th>' not in template
 
 
-def test_problem_list_template_includes_custom_validator_legend_and_marker() -> None:
+def test_problem_list_template_includes_interactive_validator_legend_and_marker() -> None:
     template = _TEMPLATE.read_text(encoding="utf-8")
 
     assert "Problems marked with" in template
-    assert "use a custom validator" in template
+    assert "use an interactive validator" in template
     assert "published_with_changes" in template
     assert "item.has_custom_validator" in template
 

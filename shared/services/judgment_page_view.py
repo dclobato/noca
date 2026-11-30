@@ -9,7 +9,8 @@
 A problem is edited through two doors. The *definition* editor holds what the
 problem is -- title, statement, limits -- and saves it in one form. The
 *judgment-data* editor holds what judging runs against: test cases, the custom
-validator, and (for an interactive problem) its sample interactions.
+validator or output checker, and (for an interactive problem) its sample
+interactions.
 
 They are separate because they are used differently. A statement is written once;
 test cases are iterated on, are numerous, and can be large. So judgment data is a
@@ -31,8 +32,10 @@ from typing import Literal
 from shared.enumerations import ProblemValidatorType
 from shared.services.custom_validator import ValidatorStatusView
 from shared.services.interactive_watchdog import InteractiveWatchdogView
+from shared.services.output_checker import CheckerStatusView
 from shared.services.problem_editor_header import ProblemEditorHeaderView
 from shared.services.problem_judgeability import ProblemJudgeabilityFacts, judgeability_error
+from shared.services.problem_package.testcase_output_policy import output_policy_for
 
 #: Canonical judgment page keys, in navigation order.
 PAGE_TEST_CASES = "test-cases"
@@ -114,6 +117,22 @@ class JudgmentShellView:
     problem_list_url: str
     read_only_reason: str = ""
 
+    @property
+    def is_checker(self) -> bool:
+        """Whether the stored strategy is an output checker."""
+        return self.validator_type is ProblemValidatorType.OUTPUT_CHECKER
+
+    @property
+    def output_policy(self) -> str:
+        """The strategy's ``.out`` policy value, for the inline add rows.
+
+        ``required`` rows carry an expected output, ``ignored`` (interactive) rows
+        carry input only and no sample flag, and ``optional`` (checker) rows carry
+        input and a sample flag but no reference output, which inline rows never
+        edit.
+        """
+        return output_policy_for(self.validator_type).value
+
 
 @dataclass(frozen=True)
 class TestCasesPageView:
@@ -158,6 +177,27 @@ class ValidatorPageView:
 
 
 @dataclass(frozen=True)
+class CheckerPageView:
+    """Action URLs and state for an output-checker problem's checker page.
+
+    Attributes:
+        upload_url: Stage a candidate with its source and language.
+        remove_url: Remove both revisions; the strategy stays ``checker``.
+        status_url: The HTMX-polled status fragment.
+        status: Both revisions' state, independently.
+        download_url: Download the current active source, when one exists.
+        source_url: View the current active source, when one exists.
+    """
+
+    upload_url: str
+    remove_url: str
+    status_url: str
+    status: CheckerStatusView
+    download_url: str | None = None
+    source_url: str | None = None
+
+
+@dataclass(frozen=True)
 class InteractionsPageView:
     """Action URLs for the sample-interactions page.
 
@@ -194,6 +234,7 @@ def build_judgment_readiness(
     """
     error = judgeability_error(facts)
     interactive = facts.strategy is ProblemValidatorType.INTERACTIVE
+    checker = facts.strategy is ProblemValidatorType.OUTPUT_CHECKER
     if error is not None:
         recovery: list[str] = []
         if facts.strategy is ProblemValidatorType.STANDARD:
@@ -210,10 +251,19 @@ def build_judgment_readiness(
                 )
             if facts.secret_case_count == 0:
                 recovery.append("Add at least one secret test case.")
+        elif checker:
+            if not facts.has_active_valid_validator:
+                recovery.append(
+                    "Checker compilation is still in progress."
+                    if validator_status.polling
+                    else "Upload and validate an output checker."
+                )
+            if facts.total_case_count == 0:
+                recovery.append("Add at least one test case.")
         else:
             recovery.append(error)
 
-        if interactive and validator_status.polling and len(recovery) == 1:
+        if (interactive or checker) and validator_status.polling and len(recovery) == 1:
             return JudgmentReadinessView(
                 state="pending",
                 label="Validator compiling",
@@ -231,7 +281,16 @@ def build_judgment_readiness(
             rejudge_return_path=rejudge_return_path,
         )
 
-    if interactive:
+    if checker:
+        detail = (
+            "The active checker keeps judging while a replacement compiles."
+            if validator_status.polling
+            else (
+                f"{facts.total_case_count} test case"
+                f"{'s are' if facts.total_case_count != 1 else ' is'} configured with an active checker."
+            )
+        )
+    elif interactive:
         detail = (
             "The active validator is ready while a replacement compiles."
             if validator_status.polling
@@ -262,6 +321,8 @@ def build_judgment_nav(
 
     A standard problem has no validator and no sample interactions, so offering
     those pages would invite an author to configure something that can never run.
+    An output checker has a checker page (on the ``validator`` key) but no sample
+    interactions: its examples are ordinary sample test cases.
 
     Args:
         validator_type: The problem's stored strategy.
@@ -276,8 +337,15 @@ def build_judgment_nav(
         PAGE_VALIDATOR: "Validator",
         PAGE_INTERACTIONS: "Sample interactions",
     }
-    interactive = validator_type is ProblemValidatorType.INTERACTIVE
-    keys = [PAGE_TEST_CASES] + ([PAGE_VALIDATOR, PAGE_INTERACTIONS] if interactive else [])
+    if validator_type is ProblemValidatorType.OUTPUT_CHECKER:
+        labels[PAGE_VALIDATOR] = "Output checker"
+    match validator_type:
+        case ProblemValidatorType.INTERACTIVE:
+            keys = [PAGE_TEST_CASES, PAGE_VALIDATOR, PAGE_INTERACTIONS]
+        case ProblemValidatorType.OUTPUT_CHECKER:
+            keys = [PAGE_TEST_CASES, PAGE_VALIDATOR]
+        case _:
+            keys = [PAGE_TEST_CASES]
     notes = badges or {}
     return tuple(
         JudgmentNavItem(key=key, label=labels[key], url=urls[key], badge=notes.get(key, ""))

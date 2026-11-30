@@ -15,33 +15,48 @@ from typing import Protocol, cast
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, Response
-from starlette.background import BackgroundTask
+from fastapi.responses import HTMLResponse, Response
 from starlette.staticfiles import StaticFiles
 
 from shared.enumerations import Environment, ProblemValidatorType, RoleEnum
+from shared.services.locked_archive_snapshot import (
+    read_locked_export_metadata,
+    snapshot_public_export,
+)
+from shared.services.locked_testcase_reads import (
+    RETRY_AFTER_SECONDS,
+    Recheck,
+    TestCaseNotPublic,
+    TestCaseReadUnavailable,
+    read_unavailable_error,
+)
+from shared.services.pinned_file import open_pinned_file, pinned_file_response
 from shared.services.problem_export_cache import ensure_cached_export, export_cache_dir
 from shared.services.problem_package import PackageError
 from shared.services.problem_package.upload import safe_package_filename, temporary_package_path
+from shared.services.public_sample_text import SampleText, load_locked_public_samples
 from web.config import settings
 from web.dependencies import ContestContext, get_contest_context
-from web.models.contest import Contest
 from web.models.language import Language
 from web.models.problem import Problem
-from web.models.users import UberAdmin, User
+from web.models.users import UberAdmin
 from web.routes.contest_admin_problem_helpers import _label
+from web.routes.contest_judging_fix import may_edit_judging_data
+from web.routes.contest_problem_access import (
+    _check_access,
+    _prestart_access_blocked,
+    contest_access_recheck,
+)
 from web.services.problem_export_rate_limit import web_problem_export_rate_limit
 from web.services.problem_list_service import build_problem_cards
 from web.services.problem_service import (
-    build_problem_export,
     get_active_statement_path,
     get_contest_languages,
     get_contest_problem_refs,
     get_contest_problems,
-    get_problem_in_contest,
     load_sample_interactions,
-    read_testcase_full,
 )
+from web.services.problem_service.files import build_public_problem_export_from_snapshot
 from web.services.scoreboard import ScoreboardService
 from web.services.user_read_rate_limit import web_user_read_rate_limit
 
@@ -63,31 +78,6 @@ _CONDITIONAL_FILES = StaticFiles()
 router = APIRouter(
     prefix="/c/{slug}/problems", tags=["contest_problems"], dependencies=[Depends(web_user_read_rate_limit)]
 )
-
-
-# ---------------------------------------------------------------------------
-# Access control
-# ---------------------------------------------------------------------------
-
-
-def _prestart_access_blocked(actor: UberAdmin | User, contest: Contest) -> bool:
-    role = actor.role
-    if role in (RoleEnum.UBERADMIN, RoleEnum.ADMIN):
-        return False
-    if role == RoleEnum.JUDGE:
-        return False
-    if role in (RoleEnum.TEAM, RoleEnum.STAFF):
-        return not (contest.is_running or contest.is_past)
-    raise HTTPException(status_code=403)
-
-
-def _check_access(actor: UberAdmin | User, contest: Contest) -> None:
-    role = actor.role
-    if role in (RoleEnum.UBERADMIN, RoleEnum.ADMIN, RoleEnum.JUDGE, RoleEnum.TEAM, RoleEnum.STAFF):
-        if _prestart_access_blocked(actor, contest):
-            raise HTTPException(status_code=403)
-        return
-    raise HTTPException(status_code=403)
 
 
 # ---------------------------------------------------------------------------
@@ -115,28 +105,31 @@ def _find_problem_by_label[T: _HasOrdinal](problems: Sequence[T], label: str) ->
     return None
 
 
-async def _build_public_export(ctx: ContestContext, problem_id: str, destination: Path) -> None:
-    """Write one problem's ``public`` package to ``destination``.
+async def _build_public_export(ctx: ContestContext, problem_id: str, destination: Path, recheck: Recheck) -> int:
+    """Write one problem's ``public`` package to ``destination`` from a locked snapshot.
 
-    Loads the eager graph the builder needs only at this point: a cache hit never
-    reaches here, so the heavy query is paid on a rebuild rather than per request.
+    Returns:
+        int: The ``public_export_generation`` read under ``FOR SHARE`` when the
+        snapshot was captured.
 
     Raises:
         PackageError: If a stored file the package needs is missing.
+        TestCaseNotPublic: If the problem no longer exists.
+        TestCaseReadUnavailable: If the lock timed out or an edit journal fences it.
     """
-    problem = await get_problem_in_contest(ctx.session, ctx.contest, problem_id)
-    if problem is None:
-        raise PackageError("Cannot export: the problem no longer exists.")
-    await anyio.to_thread.run_sync(
-        partial(
-            build_problem_export,
-            problem,
-            settings.PROBLEM_TESTCASE_DIR,
-            settings.PROBLEM_STATEMENT_DIR,
-            destination,
-            profile="public",
-        )
+    snapshot = await snapshot_public_export(
+        ctx.session,
+        domain="contest",
+        problem_id=problem_id,
+        testcase_dir=settings.PROBLEM_TESTCASE_DIR,
+        statement_dir=settings.PROBLEM_STATEMENT_DIR,
+        recheck=recheck,
     )
+    try:
+        await anyio.to_thread.run_sync(partial(build_public_problem_export_from_snapshot, snapshot, destination))
+        return snapshot.public_export_generation
+    finally:
+        await anyio.to_thread.run_sync(snapshot.close)
 
 
 async def _load_problem_view_data(ctx: ContestContext, problem: Problem) -> dict[str, object]:
@@ -151,22 +144,28 @@ async def _load_problem_view_data(ctx: ContestContext, problem: Problem) -> dict
 
     Returns:
         A mapping with statement flags (``has_pdf``/``has_md``/``md_content``), the
-        public sample test cases (``tc_contents``), sample interactions, the custom
-        validator flag, the per-language limits table, and the active language list.
+        public sample test cases (``tc_contents``, including checker sample outputs),
+        sample interactions, the custom validator flag,
+        the per-language limits table, and the active language list.
     """
-    public_tcs = sorted(
-        (tc for tc in problem.test_cases if tc.is_sample),
-        key=lambda t: t.ordinal,
-    )
-    testcase_dir = settings.PROBLEM_TESTCASE_DIR
-    tc_contents: list[tuple[int, str, str, str | None]] = []
-    for tc in public_tcs:
-
-        def _read_tc(ordinal: int = tc.ordinal) -> tuple[str, str]:
-            return read_testcase_full(problem.id, ordinal, testcase_dir)
-
-        in_text, out_text = await anyio.to_thread.run_sync(_read_tc)
-        tc_contents.append((tc.ordinal, in_text, out_text, tc.explanation))
+    samples_unavailable = False
+    validator_type = problem.validator_type
+    tc_contents: list[SampleText] = []
+    try:
+        locked_samples = await load_locked_public_samples(
+            ctx.session,
+            domain="contest",
+            problem_id=problem.id,
+            testcase_dir=settings.PROBLEM_TESTCASE_DIR,
+            recheck=contest_access_recheck(ctx.session, ctx.contest, ctx.actor),
+        )
+    except TestCaseNotPublic as exc:
+        raise HTTPException(status_code=404) from exc
+    except TestCaseReadUnavailable:
+        samples_unavailable = True
+    else:
+        validator_type = locked_samples.validator_type
+        tc_contents = locked_samples.samples
 
     # An interactive problem's public examples are conversations, not test cases.
     sample_interactions = await load_sample_interactions(ctx.session, problem.id)
@@ -200,9 +199,10 @@ async def _load_problem_view_data(ctx: ContestContext, problem: Problem) -> dict
 
     return {
         "tc_contents": tc_contents,
+        "samples_unavailable": samples_unavailable,
         "sample_interactions": sample_interactions,
-        "has_custom_validator": problem.validator_type is ProblemValidatorType.INTERACTIVE,
-        # Both sample test cases and sample interactions carry Markdown explanations,
+        "has_custom_validator": validator_type is ProblemValidatorType.INTERACTIVE,
+        # Sample test cases and sample interactions all carry Markdown explanations,
         # and an interactive problem has only the latter (all its cases are secret).
         "has_explanation_markdown": any(item[3] for item in tc_contents)
         or any(si.explanation for si in sample_interactions),
@@ -348,33 +348,66 @@ async def problem_export(
     problem_ref = _find_problem_by_label(refs, problem_label)
     if problem_ref is None:
         raise HTTPException(status_code=404)
+
+    problem_id = problem_ref.id
+    recheck_access = contest_access_recheck(ctx.session, ctx.contest, ctx.actor)
+
+    async def recheck_export() -> None:
+        """Recheck access and the label-to-problem mapping under the snapshot lock."""
+        await recheck_access()
+        refs = await get_contest_problem_refs(ctx.session, ctx.contest)
+        current = _find_problem_by_label(refs, problem_label)
+        if current is None or current.id != problem_id:
+            raise TestCaseNotPublic(problem_id)
+
     filename = safe_package_filename(problem_ref.title, suffix="-public.zip")
+
+    try:
+        meta = await read_locked_export_metadata(
+            ctx.session,
+            domain="contest",
+            problem_id=problem_ref.id,
+            testcase_dir=settings.PROBLEM_TESTCASE_DIR,
+            recheck=recheck_export,
+        )
+    except TestCaseNotPublic as exc:
+        raise HTTPException(status_code=404) from exc
+    except TestCaseReadUnavailable as exc:
+        raise read_unavailable_error() from exc
 
     if cache_dir is not None:
         try:
-            archive_path = await ensure_cached_export(
+            pinned = await ensure_cached_export(
                 export_cache_dir(cache_dir),
                 problem_ref.id,
-                problem_ref.public_export_generation,
-                lambda destination: _build_public_export(ctx, problem_ref.id, destination),
+                meta.public_export_generation,
+                lambda destination: _build_public_export(ctx, problem_id, destination, recheck_export),
+                filename=filename,
             )
         except PackageError as exc:
             return Response(content=str(exc), status_code=409)
-        # The archive belongs to the cache, so the response must not delete it.
-        return FileResponse(archive_path, media_type="application/zip", filename=filename)
+        except TestCaseNotPublic as exc:
+            raise HTTPException(status_code=404) from exc
+        except TestCaseReadUnavailable as exc:
+            raise read_unavailable_error() from exc
+        return pinned_file_response(pinned, media_type="application/zip")
 
     with temporary_package_path() as destination:
         try:
-            await _build_public_export(ctx, problem_ref.id, destination)
+            await _build_public_export(ctx, problem_id, destination, recheck_export)
+            pinned = await open_pinned_file(destination, filename)
         except PackageError as exc:
             destination.unlink(missing_ok=True)
             return Response(content=str(exc), status_code=409)
-    return FileResponse(
-        destination,
-        media_type="application/zip",
-        filename=filename,
-        background=BackgroundTask(destination.unlink, missing_ok=True),
-    )
+        except TestCaseNotPublic as exc:
+            destination.unlink(missing_ok=True)
+            raise HTTPException(status_code=404) from exc
+        except TestCaseReadUnavailable as exc:
+            destination.unlink(missing_ok=True)
+            raise read_unavailable_error() from exc
+        finally:
+            destination.unlink(missing_ok=True)
+    return pinned_file_response(pinned, media_type="application/zip")
 
 
 @router.get("/{problem_label}", response_class=HTMLResponse, name="contest_problem_detail")
@@ -396,7 +429,6 @@ async def problem_detail(
     prev_problem = problems[problem_index - 1] if problem_index > 0 else None
     next_problem = problems[problem_index + 1] if problem_index + 1 < len(problems) else None
     view_data = await _load_problem_view_data(ctx, problem)
-    tc_contents = cast("list[tuple[int, str, str, str | None]]", view_data["tc_contents"])
     all_languages = cast("list[Language]", view_data["all_languages"])
 
     # Quick-submit confirmation modal data, scoped to this single problem.
@@ -433,9 +465,12 @@ async def problem_detail(
                 "contest": ctx.contest,
                 "problem": problem,
                 "label": label,
+                "can_edit_judging_data": ctx.actor.role == RoleEnum.JUDGE
+                and may_edit_judging_data(ctx.contest, ctx.actor, ctx.actor.role),
                 "prev_label": _label(prev_problem.ordinal) if prev_problem else None,
                 "next_label": _label(next_problem.ordinal) if next_problem else None,
-                "tc_contents": tc_contents,
+                "tc_contents": view_data["tc_contents"],
+                "samples_unavailable": view_data["samples_unavailable"],
                 "sample_interactions": view_data["sample_interactions"],
                 "has_custom_validator": view_data["has_custom_validator"],
                 "has_explanation_markdown": view_data["has_explanation_markdown"],
@@ -468,6 +503,7 @@ async def problem_print(
         raise HTTPException(status_code=404)
     label = _label(problem.ordinal)
     view_data = await _load_problem_view_data(ctx, problem)
+    samples_unavailable = bool(view_data["samples_unavailable"])
     return _html(
         templates.TemplateResponse(
             request,
@@ -478,6 +514,7 @@ async def problem_print(
                 "problem": problem,
                 "label": label,
                 "tc_contents": view_data["tc_contents"],
+                "samples_unavailable": samples_unavailable,
                 "sample_interactions": view_data["sample_interactions"],
                 "has_custom_validator": view_data["has_custom_validator"],
                 "has_explanation_markdown": view_data["has_explanation_markdown"],
@@ -486,5 +523,7 @@ async def problem_print(
                 "md_content": view_data["md_content"],
                 "language_limits_rows": view_data["language_limits_rows"],
             },
+            status_code=503 if samples_unavailable else 200,
+            headers={"Retry-After": str(RETRY_AFTER_SECONDS)} if samples_unavailable else None,
         )
     )

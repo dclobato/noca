@@ -83,6 +83,8 @@ group "release" {
     "judge-php-run",
     "judge-prolog-compile",
     "judge-prolog-run",
+    "judge-pypy3-compile",
+    "judge-pypy3-run",
     "judge-python3-compile",
     "judge-python3-run",
     "judge-ruby-compile",
@@ -823,6 +825,40 @@ target "judge-prolog-run" {
         "${ALT_REPO}${ALT_NAME_SEPARATOR}judge-prolog:run",
         "${ALT_REPO}${ALT_NAME_SEPARATOR}judge-prolog:run-${VERSION}",
       ] : ["${ALT_REPO}${ALT_NAME_SEPARATOR}judge-prolog:run"]
+    ) : [],
+  )
+}
+
+target "judge-pypy3-compile" {
+  inherits = ["_plain-compile-consumer"]
+  context = "containers/languages/pypy3/compile"
+  tags = concat(
+    VERSION != "" ? [
+      "${REPO}${NAME_SEPARATOR}judge-pypy3:compile",
+      "${REPO}${NAME_SEPARATOR}judge-pypy3:compile-${VERSION}",
+    ] : ["${REPO}${NAME_SEPARATOR}judge-pypy3:compile"],
+    ALT_REPO != "" ? (
+      VERSION != "" ? [
+        "${ALT_REPO}${ALT_NAME_SEPARATOR}judge-pypy3:compile",
+        "${ALT_REPO}${ALT_NAME_SEPARATOR}judge-pypy3:compile-${VERSION}",
+      ] : ["${ALT_REPO}${ALT_NAME_SEPARATOR}judge-pypy3:compile"]
+    ) : [],
+  )
+}
+
+target "judge-pypy3-run" {
+  inherits = ["_run-consumer"]
+  context = "containers/languages/pypy3/run"
+  tags = concat(
+    VERSION != "" ? [
+      "${REPO}${NAME_SEPARATOR}judge-pypy3:run",
+      "${REPO}${NAME_SEPARATOR}judge-pypy3:run-${VERSION}",
+    ] : ["${REPO}${NAME_SEPARATOR}judge-pypy3:run"],
+    ALT_REPO != "" ? (
+      VERSION != "" ? [
+        "${ALT_REPO}${ALT_NAME_SEPARATOR}judge-pypy3:run",
+        "${ALT_REPO}${ALT_NAME_SEPARATOR}judge-pypy3:run-${VERSION}",
+      ] : ["${ALT_REPO}${ALT_NAME_SEPARATOR}judge-pypy3:run"]
     ) : [],
   )
 }

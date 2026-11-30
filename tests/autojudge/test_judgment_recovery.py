@@ -92,6 +92,29 @@ async def test_every_claim_spends_budget_and_a_claim_beyond_n_plus_one_is_refuse
     assert (row["held_at"], row["attempt_token"]) == (None, f"token-{_MAX_REQUEUES + 1}")
 
 
+async def test_redispatch_clears_test_data_generation_and_revokes_the_old_writer(
+    engine: AsyncEngine, session: AsyncSession, seed_data: dict[str, Any]
+) -> None:
+    """Only the active attempt may stamp the generation of its loaded snapshot."""
+    judgment_id = seed_data["judgment"].id
+    await session.close()
+    await _claim(engine, judgment_id, "first-claim")
+    async with open_db(engine) as db:
+        await db.record_contest_test_data_generation(judgment_id, "first-claim", 5)
+    assert (await _row(engine, judgment_id))["test_data_generation"] == 5
+
+    await _claim(engine, judgment_id, "replacement-claim")
+    assert (await _row(engine, judgment_id))["test_data_generation"] is None
+    async with open_db(engine) as db:
+        await db.record_contest_test_data_generation(judgment_id, "replacement-claim", 7)
+        with pytest.raises(JudgmentOwnershipLost):
+            await db.record_contest_test_data_generation(judgment_id, "first-claim", 5)
+        await db.set_judgment_done(judgment_id, Verdict.AC, autojudge_only=False, attempt_token="replacement-claim")
+        with pytest.raises(JudgmentOwnershipLost):
+            await db.record_contest_test_data_generation(judgment_id, "replacement-claim", 8)
+    assert (await _row(engine, judgment_id))["test_data_generation"] == 7
+
+
 async def test_a_refused_claim_never_revokes_the_last_healthy_attempt(
     engine: AsyncEngine, session: AsyncSession, seed_data: dict[str, Any]
 ) -> None:

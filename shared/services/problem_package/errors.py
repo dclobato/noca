@@ -42,6 +42,7 @@ class PackageWarning:
 # Warning codes, named so callers never have to spell a literal.
 WARN_MACOS_METADATA = "macos_metadata"
 WARN_ORPHAN_EXPLANATION = "orphan_explanation"
+WARN_IGNORED_SECRET_CHECKER_OUTPUT = "ignored_secret_checker_output"
 WARN_IGNORED_INTERACTIVE_OUTPUT = "ignored_interactive_output"
 WARN_INTERACTIONS_DROPPED = "interactions_dropped"
 WARN_UNKNOWN_CATEGORIES = "unknown_categories"
@@ -50,6 +51,7 @@ WARN_DISALLOWED_LANGUAGE_LIMITS = "disallowed_language_limits"
 WARN_INTEGRITY_MANIFEST_MISSING = "integrity_manifest_missing"
 WARN_UNDECLARED_EDITORIAL = "undeclared_editorial"
 WARN_VALIDATOR_EXTENSION_MISMATCH = "validator_extension_mismatch"
+WARN_IGNORED_VALIDATOR_MEMBER = "ignored_validator_member"
 WARN_STATEMENT_LANGUAGE_UNSTATED = "statement_language_unstated"
 WARN_OUTPUT_LIMIT_MISMATCH = "output_limit_mismatch"
 

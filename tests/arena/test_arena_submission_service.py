@@ -243,6 +243,7 @@ async def test_create_arena_submission_refuses_validator_problem_without_test_ca
     problem = await _make_problem(session, user, with_case=False)
     session.add(
         ArenaProblemCustomValidator(
+            validator_type=problem.validator_type,
             problem_id=problem.id,
             active_language_id=language.id,
             active_source="print('validator')\n",

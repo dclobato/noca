@@ -37,6 +37,7 @@ from arena.models.arena_problems import ArenaProblem, ArenaProblemCustomValidato
 from shared.enumerations import CustomValidatorActiveState, ProblemValidatorType
 from shared.problem_statement_markdown import validate_explanation_content
 from shared.services.problem_judgeability import ProblemJudgeabilityFacts, judgeability_error
+from shared.services.problem_package.testcase_output_policy import output_policy_for
 from shared.services.testcase_files import (
     delete_all_testcase_files,
     delete_testcase_files,
@@ -44,6 +45,7 @@ from shared.services.testcase_files import (
     renumber_testcase_files,
     save_testcase_files,
 )
+from shared.services.testcase_text_preview import TextPreview, read_checker_row_preview
 from shared.tc_zip import (
     MAX_INLINE_TESTCASE_BYTES,
     inline_oversized_side,
@@ -69,6 +71,7 @@ class TestCaseView:
     input_size_bytes: int
     output_size_bytes: int
     is_large: bool
+    reference: TextPreview | None = None
 
 
 def check_inline_size(in_bytes: bytes, out_bytes: bytes | None) -> None:
@@ -168,16 +171,25 @@ async def list_testcase_views(
     session: AsyncSession,
     problem_id: str,
     testcase_dir: Path,
+    *,
+    checker: bool = False,
 ) -> list[TestCaseView]:
     """Return lightweight per-case views with previews and size metadata.
 
     Previews are read from disk (first bytes only); sizes come from the DB
-    columns, coalescing nulls (pre-backfill rows) to 0.
+    columns, coalescing nulls (pre-backfill rows) to 0. With ``checker``, each
+    row also carries its reference output as observed on the file, since an
+    absent reference is neither an empty file nor a zero size.
     """
     test_cases = await list_testcases(session, problem_id)
     views: list[TestCaseView] = []
     for tc in test_cases:
-        in_preview, out_preview = read_testcase_preview(problem_id, tc.ordinal, testcase_dir)
+        reference: TextPreview | None = None
+        if checker:
+            row = read_checker_row_preview(problem_id, tc.ordinal, testcase_dir, is_sample=tc.is_sample)
+            in_preview, out_preview, reference = row.input_preview, row.output.text, row.reference
+        else:
+            in_preview, out_preview = read_testcase_preview(problem_id, tc.ordinal, testcase_dir)
         in_size = tc.input_size_bytes or 0
         out_size = tc.output_size_bytes or 0
         views.append(
@@ -191,6 +203,7 @@ async def list_testcase_views(
                 input_size_bytes=in_size,
                 output_size_bytes=out_size,
                 is_large=in_size > MAX_INLINE_TESTCASE_BYTES or out_size > MAX_INLINE_TESTCASE_BYTES,
+                reference=reference,
             )
         )
     return views
@@ -459,7 +472,7 @@ async def replace_all_from_zip(
         ValueError: Propagated from ``parse_testcases_zip`` on malformed ZIP.
     """
     interactive = await is_interactive(session, problem.id)
-    parsed = parse_testcases_zip(zip_bytes, require_output=not interactive)
+    parsed = parse_testcases_zip(zip_bytes, output_policy=output_policy_for(problem.validator_type))
     is_sample = False if interactive else default_is_sample
 
     await session.execute(delete(ArenaTestCase).where(ArenaTestCase.problem_id == problem.id))

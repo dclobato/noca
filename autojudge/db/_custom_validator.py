@@ -18,11 +18,10 @@ from sqlalchemy import delete, select, update
 from autojudge.db._arena_solver import _ArenaSolverMixin
 from autojudge.db._base import JUDGMENT_DISPATCHABLE_STATUSES, AttemptClaim, _utcnow
 from autojudge.db._judge_diagnostics import _JudgeDiagnosticsMixin
+from autojudge.db._validator_dispatch import _ValidatorDispatchMixin
 from autojudge.interactive_metrics import CaseAttemptTiming
 from autojudge.runtime_utils import decode_for_text_column
 from autojudge.types import (
-    ActiveCustomValidator,
-    CustomValidatorDispatchState,
     JudgmentOwnershipLost,
     RecoverableCustomValidatorJob,
 )
@@ -34,7 +33,6 @@ from shared.db_schema import (
     arena_submissions,
     arena_users,
     problem_custom_validators,
-    problems,
     solution_test_case_results,
     solution_test_runs,
     submission_interactive_attempts,
@@ -47,7 +45,6 @@ from shared.enumerations import (
     CustomValidatorActiveState,
     CustomValidatorCandidateState,
     JudgmentStatus,
-    ProblemValidatorType,
     Verdict,
 )
 from shared.queue_schema import CustomValidatorValidationJob
@@ -63,7 +60,7 @@ def _validator_revision(language_id: str | None, source: str | None) -> str:
     return digest.hexdigest()[:16]
 
 
-class _CustomValidatorMixin(_ArenaSolverMixin, _JudgeDiagnosticsMixin):
+class _CustomValidatorMixin(_ArenaSolverMixin, _JudgeDiagnosticsMixin, _ValidatorDispatchMixin):
     """List committed candidates for queue reconciliation."""
 
     async def list_recoverable_custom_validator_jobs(self) -> list[RecoverableCustomValidatorJob]:
@@ -93,60 +90,6 @@ class _CustomValidatorMixin(_ArenaSolverMixin, _JudgeDiagnosticsMixin):
                     )
                 )
         return jobs
-
-    async def get_custom_validator_dispatch_state(self, domain: str, problem_id: str) -> CustomValidatorDispatchState:
-        """Load the problem's stored strategy and its validator availability.
-
-        The strategy comes from the problem row, not from the validator table, so
-        a stale validator row cannot make a standard problem interactive and a
-        removed source cannot make an interactive problem standard. The validator
-        table is still read, but only to answer "is there an active valid
-        revision" for a problem the strategy already says is interactive.
-
-        Args:
-            domain: ``"contest"`` or ``"arena"`` identity domain.
-            problem_id: The problem being dispatched.
-
-        Returns:
-            CustomValidatorDispatchState: The strategy, the active revision when
-            one applies, and an unsupported reason for a strategy this build
-            cannot judge.
-        """
-        is_arena = domain == "arena"
-        problem_table = arena_problems if is_arena else problems
-        table = arena_problem_custom_validators if is_arena else problem_custom_validators
-
-        strategy_value = (
-            await self._conn.execute(select(problem_table.c.validator_type).where(problem_table.c.id == problem_id))
-        ).scalar_one_or_none()
-        if strategy_value is None:
-            # No such problem. Treat it as standard and let the caller's own
-            # missing-problem handling report it.
-            return CustomValidatorDispatchState(ProblemValidatorType.STANDARD, None)
-        strategy = ProblemValidatorType(strategy_value)
-
-        if strategy is ProblemValidatorType.OUTPUT_CHECKER:
-            return CustomValidatorDispatchState(
-                strategy,
-                None,
-                unsupported_reason="Output checker validation is not available in this build.",
-            )
-        if strategy is not ProblemValidatorType.INTERACTIVE:
-            return CustomValidatorDispatchState(strategy, None)
-
-        row = (
-            await self._conn.execute(
-                select(
-                    table.c.active_language_id,
-                    table.c.active_source,
-                    table.c.active_state,
-                ).where(table.c.problem_id == problem_id)
-            )
-        ).one_or_none()
-        active = None
-        if row is not None and row.active_state == CustomValidatorActiveState.VALID:
-            active = ActiveCustomValidator(str(row.active_language_id), str(row.active_source))
-        return CustomValidatorDispatchState(strategy, active)
 
     async def insert_interactive_attempt(
         self,
@@ -203,14 +146,14 @@ class _CustomValidatorMixin(_ArenaSolverMixin, _JudgeDiagnosticsMixin):
         judgment_id = owner_id
         if attempt_token is not None:
             judgment_table = arena_submission_judgments if domain == "arena" else submission_judgments
-            claim = AttemptClaim(judgment_table, judgment_id, attempt_token)
-            if not await self._holds_claim(claim):
-                # The delete below would drop the new owner's transcript, so a
-                # lost claim has to stop this write before it starts.
-                raise JudgmentOwnershipLost(
-                    f"Discarded interactive attempt {attempt_number} for judgment {judgment_id}: "
-                    "the judgment was claimed by another attempt"
-                )
+            # The delete below would drop the new owner's transcript, so a lost
+            # claim has to stop this write before it starts. The lock also keeps
+            # a takeover from committing until this write does.
+            await self._lock_claim(
+                AttemptClaim(judgment_table, judgment_id, attempt_token),
+                f"Discarded interactive attempt {attempt_number} for judgment {judgment_id}: "
+                "the judgment was claimed by another attempt",
+            )
         delete_where = table.c.judgment_id == judgment_id
         if attempt_number != 1:
             delete_where = delete_where & (table.c.attempt_number == attempt_number)
@@ -278,23 +221,24 @@ class _CustomValidatorMixin(_ArenaSolverMixin, _JudgeDiagnosticsMixin):
         Raises:
             JudgmentOwnershipLost: If another attempt has claimed the run.
         """
-        if attempt_token is not None and not await self._holds_claim(
-            AttemptClaim(solution_test_runs, solution_test_run_id, attempt_token)
-        ):
+        if attempt_token is not None:
             # The delete below would drop the new owner's rows, so a lost claim
-            # has to stop this write before it starts.
-            raise JudgmentOwnershipLost(
+            # has to stop this write before it starts. The lock also keeps a
+            # takeover from committing until this write does.
+            await self._lock_claim(
+                AttemptClaim(solution_test_runs, solution_test_run_id, attempt_token),
                 f"Discarded interactive attempt {attempt_number} for solution-test run "
-                f"{solution_test_run_id}: the run was claimed by another attempt"
+                f"{solution_test_run_id}: the run was claimed by another attempt",
             )
         ordinal = test_case_ordinal if test_case_ordinal is not None else 1
-        delete_where = solution_test_case_results.c.solution_test_run_id == solution_test_run_id
-        if attempt_number != 1:
-            delete_where = delete_where & (solution_test_case_results.c.attempt_number == attempt_number)
-        await self._conn.execute(delete(solution_test_case_results).where(delete_where))
         # Resolve the parametrizing case so an interactive row is not indistinguishable
         # from one whose test case was deleted (test_case_id IS NULL means exactly that
         # to the UI). Stays NULL only if the case really is gone by the time we persist.
+        # FOR KEY SHARE waits for an in-flight delete and keeps a found case from being
+        # deleted before the insert below commits, so the reference stays valid.
+        # It is taken before the delete below: holding a result row while waiting
+        # for a case could deadlock with an editor Save that renumbers the cases and
+        # then deletes one, whose ON DELETE SET NULL waits for that result row.
         test_case_id = (
             await self._conn.execute(
                 select(test_cases.c.id)
@@ -308,8 +252,13 @@ class _CustomValidatorMixin(_ArenaSolverMixin, _JudgeDiagnosticsMixin):
                     solution_test_runs.c.id == solution_test_run_id,
                     test_cases.c.ordinal == ordinal,
                 )
+                .with_for_update(read=True, key_share=True, of=test_cases)
             )
         ).scalar_one_or_none()
+        delete_where = solution_test_case_results.c.solution_test_run_id == solution_test_run_id
+        if attempt_number != 1:
+            delete_where = delete_where & (solution_test_case_results.c.attempt_number == attempt_number)
+        await self._conn.execute(delete(solution_test_case_results).where(delete_where))
         # The run itself is marked FAILED when the validator never exits cleanly;
         # the row still records the attempt, so a crash is stored as RE.
         verdict = result.classification.verdict or Verdict.RE
@@ -552,7 +501,7 @@ class _CustomValidatorMixin(_ArenaSolverMixin, _JudgeDiagnosticsMixin):
                 ArenaNotificationDraft(
                     user_id=str(owner_id),
                     notification_kind=ArenaNotificationKind.CUSTOM_VALIDATOR_DISABLED,
-                    title="Custom validator disabled",
+                    title="Interactive validator disabled",
                     message="The validator failed twice without a clean exit. Upload new source.",
                     source_ref=source_ref,
                     context=context,
@@ -562,7 +511,7 @@ class _CustomValidatorMixin(_ArenaSolverMixin, _JudgeDiagnosticsMixin):
             select(arena_users.c.id).where(arena_users.c.role == ArenaRole.ARENA_ADMIN.value, arena_users.c.ativo)
         )
         admin_message = (
-            f'Problem "{problem_label}" was disabled because its custom validator failed twice without a clean '
+            f'Problem "{problem_label}" was disabled because its interactive validator failed twice without a clean '
             f"exit. {held_count + 1} judgment(s) are on hold; resume them after the validator is repaired and the "
             "problem is re-enabled."
         )

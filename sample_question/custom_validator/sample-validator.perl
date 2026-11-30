@@ -1,3 +1,9 @@
+#  NOCA -- Next Online Contest Administrator
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 use strict;
 use warnings;
 use IO::Handle;
@@ -44,16 +50,13 @@ sub env_number {
 sub print_limits {
     my $user_language =
       defined $ENV{USER_LANGUAGE} ? '"' . $ENV{USER_LANGUAGE} . '"' : 'null';
-    my $per_language_limits =
-      defined $ENV{PER_LANGUAGE_LIMITS} ? $ENV{PER_LANGUAGE_LIMITS} : 'null';
 
     print STDERR '{'
       . '"problem_time_limit": ' . env_number('PROBLEM_TIME_LIMIT') . ', '
       . '"problem_output_limit": ' . env_number('PROBLEM_OUTPUT_LIMIT') . ', '
       . '"problem_memory_limit": ' . env_number('PROBLEM_MEMORY_LIMIT') . ', '
       . '"problem_pid_limit": ' . env_number('PROBLEM_PID_LIMIT') . ', '
-      . '"user_language": ' . $user_language . ', '
-      . '"per_language_limits": ' . $per_language_limits . "}\n";
+      . '"user_language": ' . $user_language . "}\n";
 }
 
 sub read_secret_value {

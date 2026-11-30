@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -100,7 +100,8 @@ class SolutionTestCaseResult(Base):
     test_case_id: Mapped[str | None]
     ordinal: Mapped[int]
     attempt_number: Mapped[int | None]
-    verdict: Mapped[Verdict]
+    verdict: Mapped[Verdict | None]
+    internal_failure: Mapped[bool]
     wall_time_ms: Mapped[int | None]
     memory_kb: Mapped[int | None]
     output_bytes: Mapped[int | None]

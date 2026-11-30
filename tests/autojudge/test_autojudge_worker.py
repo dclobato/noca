@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -146,7 +146,7 @@ async def test_all_ac_autojudge_only(
     fake_pool.release = AsyncMock()
 
     monkeypatch.setattr("autojudge.submission_job.compile_submission", _fake_compile)
-    monkeypatch.setattr("autojudge.submission_job.run_test_case", _fake_run)
+    monkeypatch.setattr("autojudge.repetitions.run_test_case", _fake_run)
 
     from autojudge.db import QueuedSubmission
     from autojudge.worker import _process_job
@@ -251,7 +251,7 @@ async def test_non_autojudge_only_finalizes_without_publishing_sse_event(
     fake_pool.release = AsyncMock()
 
     monkeypatch.setattr("autojudge.submission_job.compile_submission", _fake_compile)
-    monkeypatch.setattr("autojudge.submission_job.run_test_case", _fake_run)
+    monkeypatch.setattr("autojudge.repetitions.run_test_case", _fake_run)
 
     from autojudge.db import QueuedSubmission
     from autojudge.worker import _process_job
@@ -339,7 +339,7 @@ async def test_fail_fast_on_first_non_ac(
     fake_pool.release = AsyncMock()
 
     monkeypatch.setattr("autojudge.submission_job.compile_submission", _fake_compile)
-    monkeypatch.setattr("autojudge.submission_job.run_test_case", _fake_run)
+    monkeypatch.setattr("autojudge.repetitions.run_test_case", _fake_run)
 
     from autojudge.db import QueuedSubmission
     from autojudge.worker import _process_job

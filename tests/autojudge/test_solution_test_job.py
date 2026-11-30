@@ -17,9 +17,11 @@ import inspect
 from typing import Any
 
 import pytest
+from _snapshot_helpers import make_snapshot
 
 from autojudge import solution_test_job as solution_test_module
 from autojudge.solution_test_job import process_solution_test_job
+from autojudge.testcase_snapshot import TestCaseDataError, TestCaseSnapshot
 from autojudge.types import CompileResult, QueuedSolutionTestRun, RepetitionCaseResult
 from shared.enumerations import Verdict
 
@@ -27,10 +29,18 @@ from shared.enumerations import Verdict
 class _RecordingDb:
     """Records every solution-test transition the pipeline drives."""
 
-    def __init__(self, *, test_case_ids: dict[int, str] | None = None) -> None:
+    #: ``(input, reference)`` per case, in ordinal order; tests replace it.
+    cases: list[tuple[bytes, bytes | None]] = [(b"in-0", b"out-0")]
+
+    def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.case_results: list[dict[str, Any]] = []
-        self._test_case_ids = test_case_ids if test_case_ids is not None else {1: "tc-1", 2: "tc-2", 3: "tc-3"}
+
+    async def load_test_case_snapshot(self, domain: str, problem_id: str) -> TestCaseSnapshot:
+        return make_snapshot(
+            *((f"tc-{ordinal}", ordinal, data, reference) for ordinal, (data, reference) in enumerate(self.cases, 1)),
+            problem_id=problem_id,
+        )
 
     async def set_solution_test_dispatched(self, run_id: str, worker_id: str, attempt_token: str) -> None:
         self.calls.append(("dispatched", {"run_id": run_id, "worker_id": worker_id, "attempt_token": attempt_token}))
@@ -61,9 +71,6 @@ class _RecordingDb:
         from autojudge.types import ProblemLimits
 
         return ProblemLimits(time_limit_ms=1000, memory_limit_kb=65536, pids_limit=16, output_limit_in_bytes=65536)
-
-    async def get_test_case_id_map(self, problem_id: str) -> dict[int, str]:
-        return self._test_case_ids
 
     @property
     def outcome(self) -> tuple[str, dict[str, Any]]:
@@ -119,7 +126,7 @@ def _patch_cases(monkeypatch: pytest.MonkeyPatch, verdicts: list[Verdict]) -> li
     """Run ``len(verdicts)`` cases, returning the ordinals actually executed."""
     executed: list[int] = []
     cases = [(f"in-{i}".encode(), f"out-{i}".encode()) for i in range(len(verdicts))]
-    monkeypatch.setattr(solution_test_module, "_load_test_cases", lambda problem_id: cases)
+    monkeypatch.setattr(_RecordingDb, "cases", cases)
 
     async def _repeat(**kwargs: Any) -> RepetitionCaseResult:
         ordinal = len(executed) + 1
@@ -166,11 +173,7 @@ async def test_case_detail_values_are_truncated_to_ten_kilobytes(monkeypatch: py
     oversized_input = b"i" * (solution_test_module._CASE_DETAIL_MAX_BYTES + 100)
     oversized_expected = b"e" * (solution_test_module._CASE_DETAIL_MAX_BYTES + 100)
     oversized_output = b"o" * (solution_test_module._CASE_DETAIL_MAX_BYTES + 100)
-    monkeypatch.setattr(
-        solution_test_module,
-        "_load_test_cases",
-        lambda problem_id: [(oversized_input, oversized_expected)],
-    )
+    monkeypatch.setattr(_RecordingDb, "cases", [(oversized_input, oversized_expected)])
 
     async def _repeat(**kwargs: Any) -> RepetitionCaseResult:
         return RepetitionCaseResult(
@@ -186,7 +189,7 @@ async def test_case_detail_values_are_truncated_to_ten_kilobytes(monkeypatch: py
         )
 
     monkeypatch.setattr(solution_test_module, "_run_repeated_test_case", _repeat)
-    db = _RecordingDb(test_case_ids={1: "tc-1"})
+    db = _RecordingDb()
 
     await process_solution_test_job(_run(), db, _Pool(), {}, None, None, "worker-1", "worker-test:attempt-1")  # type: ignore[arg-type]
 
@@ -226,17 +229,29 @@ async def test_compile_error_is_a_verdict_not_a_failure(monkeypatch: pytest.Monk
     assert db.case_results == []
 
 
-async def test_filesystem_db_mismatch_fails_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fewer test_case rows than files on disk is infrastructure failure, not a verdict."""
+async def test_missing_test_data_fails_the_run_before_compiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A row without its file is infrastructure failure, not a verdict, and is found before compiling."""
     _patch_common(monkeypatch)
-    _patch_cases(monkeypatch, [Verdict.AC, Verdict.AC, Verdict.AC])
-    db = _RecordingDb(test_case_ids={1: "tc-1"})
+    compiled: list[bool] = []
+
+    async def _compile(*args: Any, **kwargs: Any) -> CompileResult:
+        compiled.append(True)
+        return CompileResult(success=True, exit_code=0, compile_log="", artifact_data=b"binary")
+
+    monkeypatch.setattr(solution_test_module, "compile_submission", _compile)
+    db = _RecordingDb()
+
+    async def _missing(domain: str, problem_id: str) -> TestCaseSnapshot:
+        raise TestCaseDataError("Input file of test case 002 is missing")
+
+    db.load_test_case_snapshot = _missing  # type: ignore[method-assign]
 
     await process_solution_test_job(_run(), db, _Pool(), {}, None, None, "worker-1", "worker-test:attempt-1")  # type: ignore[arg-type]
 
     kind, payload = db.outcome
     assert kind == "failed"
-    assert "Filesystem/DB mismatch" in payload["error_message"]
+    assert "002 is missing" in payload["error_message"]
+    assert compiled == []
 
 
 async def test_retry_clears_prior_rows_via_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -296,7 +311,7 @@ async def test_completed_run_touches_only_solution_test_accessors(monkeypatch: p
     """A completed run writes only solution-test rows.
 
     ``_RecordingDb`` implements *only* the solution-test accessors plus the two
-    read-only problem lookups, so reaching for a judgment or balloon accessor
+    read-only problem lookups (limits and the test-case snapshot), so reaching for a judgment or balloon accessor
     would raise AttributeError and fail this test.
     """
     _patch_common(monkeypatch)
@@ -345,11 +360,7 @@ def _patch_interactive(monkeypatch: pytest.MonkeyPatch, verdicts: list[Verdict])
     captured: dict[str, Any] = {"executed": [], "attempt_target": None, "attempts": []}
 
     monkeypatch.setattr(solution_test_module, "prepare_custom_validator", _prepared_validator)
-    monkeypatch.setattr(
-        solution_test_module,
-        "_load_test_case_inputs",
-        lambda problem_id: [(index + 1, b"input") for index in range(len(verdicts))],
-    )
+    monkeypatch.setattr(_RecordingDb, "cases", [(b"input", None) for _ in verdicts])
 
     async def _replay(**kwargs: Any) -> tuple[Any, None]:
         captured["attempt_target"] = kwargs["attempt_target"]
@@ -395,9 +406,6 @@ class _InteractiveDb(_RecordingDb):
     def __init__(self) -> None:
         super().__init__()
         self.attempts: list[dict[str, Any]] = []
-
-    async def get_problem_effective_limits_by_language(self, problem_id: str) -> dict[str, Any]:
-        return {}
 
     async def insert_interactive_attempt(self, **kwargs: Any) -> None:
         self.attempts.append(kwargs)
@@ -463,7 +471,7 @@ async def test_interactive_crash_without_verdict_fails_the_run(monkeypatch: pyte
         )
 
     monkeypatch.setattr(solution_test_module, "prepare_custom_validator", _prepared_validator)
-    monkeypatch.setattr(solution_test_module, "_load_test_case_inputs", lambda problem_id: [(1, b"input")])
+    monkeypatch.setattr(_RecordingDb, "cases", [(b"input", None)])
     monkeypatch.setattr(solution_test_module, "run_custom_validator_submission", _replay)
     db = _InteractiveDb()
 

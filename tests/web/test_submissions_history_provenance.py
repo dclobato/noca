@@ -91,6 +91,7 @@ async def test_all_origins_overlap_current_role_and_both_batch_creators(
         "individual": 1,
         "limit_change_batch": 1,
         "failure_recovery_batch": 1,
+        "judging_fix": 0,
         LEGACY: 1,
     }
     requests = [

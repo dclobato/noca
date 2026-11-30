@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -9,18 +9,20 @@
 from __future__ import annotations
 
 from fastapi import HTTPException
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
+from shared.contest_events import ContestEventKind
 from shared.enumerations import JudgmentStatus, Verdict
+from shared.services.balloon_reconciliation import reconcile_problem_balloons
 from shared.timing import compute_timestamp_seconds
-from web.models import Contest, Submission, SubmissionJudgment, User, VerdictOverride
+from web.models import Contest, User, VerdictOverride
 from web.models._base import _utcnow
+from web.services.contest_event_service import contest_event_scope, record_contest_event
 from web.services.judgment_utils import get_active_judgment
 
 from .errors import JudgmentNotDoneError, SameVerdictError
 from .permissions import can_override_verdict
+from .rejudge import lock_submission_for_rejudge
 
 
 async def override_verdict(
@@ -31,17 +33,16 @@ async def override_verdict(
     actor: User,
     contest: Contest,
 ) -> VerdictOverride:
-    """Persist a verdict override by the chief judge or a contest admin."""
-    result = await session.execute(
-        select(Submission)
-        .where(Submission.id == submission_id)
-        .options(
-            selectinload(Submission.judgments).selectinload(SubmissionJudgment.overrides),
-            selectinload(Submission.problem),
-        )
-    )
-    submission = result.scalar_one_or_none()
-    if submission is None or submission.problem.contest_id != contest.id:
+    """Persist a verdict override by the chief judge or a contest admin.
+
+    The submission is locked with the same lock every rejudge takes, so an override
+    and a rejudge of one submission serialize: an override cannot land on a judgment
+    a concurrent rejudge has just superseded (#391). The override is recorded as a
+    staff-only ``VERDICT_OVERRIDE`` contest event, linked from the override row and
+    from the final-verdict transition it induces.
+    """
+    submission = await lock_submission_for_rejudge(session, submission_id, contest)
+    if submission is None:
         raise HTTPException(status_code=404)
     if not can_override_verdict(actor, contest):
         raise HTTPException(status_code=403)
@@ -59,6 +60,18 @@ async def override_verdict(
         raise SameVerdictError
 
     now = _utcnow()
+    event = await record_contest_event(
+        session,
+        contest,
+        ContestEventKind.VERDICT_OVERRIDE,
+        actor=actor,
+        staff={"original_verdict": current_verdict.value, "new_verdict": new_verdict.value},
+        reason=reason,
+        problem_id=submission.problem_id,
+        submission_id=submission.id,
+        team_id=submission.team_id,
+        now=now,
+    )
     override = VerdictOverride(
         judgment=active_judgment,
         submission=submission,
@@ -68,7 +81,15 @@ async def override_verdict(
         reason=reason,
         created_at=now,
         timestamp_seconds=compute_timestamp_seconds(contest.start_time, now),
+        contest_event_id=event.id if event is not None else None,
     )
     session.add(override)
-    await session.flush()
+    with contest_event_scope(session, event):
+        await session.flush()
+    await reconcile_problem_balloons(
+        session,
+        submission.problem_id,
+        cause_id=event.id if event else None,
+        override_timestamp_seconds=submission.timestamp_seconds,
+    )
     return override

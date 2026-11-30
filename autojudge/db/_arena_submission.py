@@ -22,12 +22,10 @@ from autojudge.db._base import (
     _utcnow,
 )
 from autojudge.db._judge_diagnostics import standard_case_attempt_insert
-from autojudge.operational import JudgeConfigurationError, OperationalFailureReason
 from autojudge.recovery_policy import RETRY_EXHAUSTED_HOLD_REASON, is_exhausted, next_retry_at
 from autojudge.runtime_utils import decode_for_text_column
 from autojudge.standard_case_attempts import StandardCaseAttempt
 from autojudge.types import (
-    ArenaQueuedTestCase,
     ArenaSubmissionRecoveryIdentity,
     JobIdentityNotFound,
     JobNotDispatchable,
@@ -42,14 +40,9 @@ from shared.db_schema.arena import arena_submission_judgments as _arena_submissi
 from shared.db_schema.arena import arena_submission_test_results as _arena_submission_test_result
 from shared.db_schema.arena import arena_submissions as _arena_submission
 from shared.db_schema.arena import arena_test_cases as _arena_test_case
-from shared.enumerations import ArenaNotificationKind, JudgmentStatus, ProblemValidatorType, Verdict
+from shared.enumerations import ArenaNotificationKind, JudgmentStatus, Verdict
 from shared.services.arena_account_lifecycle import lock_arena_submission
 from shared.services.arena_notification_service import create_arena_notification
-from shared.services.testcase_files import get_testcase_path
-from shared.tc_zip import normalize_testcase_bytes
-
-# Maximum bytes read from a single Arena test case file (input or expected output).
-_ARENA_TEST_FILE_MAX_BYTES = 256 * 1024 * 1024  # 256 MB
 
 #: Statuses an Arena judgment may still be dispatched from (stored as strings).
 _DISPATCHABLE_STATUSES = (*(status.value for status in JUDGMENT_DISPATCHABLE_STATUSES),)
@@ -61,7 +54,11 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
     """Worker-side Arena submission database operations."""
 
     async def get_arena_submission_for_judging(self, judgment_id: str) -> QueuedArenaSubmission:
-        """Load the full Arena submission payload for a pending judgment."""
+        """Load the Arena submission payload for a pending judgment.
+
+        Test cases are not part of it: the job reads them with
+        ``load_test_case_snapshot`` once its attempt is claimed.
+        """
         row = await self._conn.execute(
             select(
                 _arena_submission_judgment.c.id.label("judgment_id"),
@@ -94,26 +91,6 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
         if status in {JudgmentStatus.DONE.value, JudgmentStatus.FAILED.value, JudgmentStatus.SUPERSEDED.value}:
             raise JobNotDispatchable(f"Arena judgment '{judgment_id}' is not judgeable (status={status})")
 
-        problem_id = cast(str, result["problem_id"])
-        strategy = await self._conn.scalar(
-            select(_arena_problem.c.validator_type).where(_arena_problem.c.id == problem_id)
-        )
-        # An interactive problem's cases carry input only: the input parametrizes
-        # the validator, which decides the verdict instead of an expected-output
-        # file. This follows the stored strategy, so a stale validator row cannot
-        # make a standard problem's cases look output-less and a removed source
-        # cannot make an interactive problem's cases look like they need output.
-        interactive = strategy == ProblemValidatorType.INTERACTIVE
-        test_cases = await self._get_arena_test_cases(
-            problem_id,
-            require_expected_output=not interactive,
-        )
-        if not test_cases:
-            raise JudgeConfigurationError(
-                OperationalFailureReason.UNEXPECTED,
-                f"Arena problem '{result['problem_id']}' has no test cases",
-            )
-
         return QueuedArenaSubmission(
             judgment_id=cast(str, result["judgment_id"]),
             submission_id=cast(str, result["submission_id"]),
@@ -129,7 +106,6 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
                 pids_limit=cast(int, result["pids_limit"]),
                 output_limit_in_bytes=cast(int, result["output_limit_in_bytes"]),
             ),
-            test_cases=tuple(test_cases),
         )
 
     async def list_recoverable_arena_submission_jobs(self) -> list[RecoverableArenaSubmissionJob]:
@@ -227,6 +203,8 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
                 max_wall_time_ms=None,
                 max_memory_kb=None,
                 error_message=None,
+                # The new attempt records its own snapshot's generation once loaded.
+                test_data_generation=None,
             )
         )
         if result.rowcount == 0:
@@ -314,6 +292,27 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
         await self._conn.commit()
         return bool(result.rowcount)
 
+    async def record_arena_test_data_generation(
+        self, judgment_id: str, attempt_token: str, test_data_generation: int
+    ) -> None:
+        """Record which publication of the test cases this attempt runs, if it still owns the judgment.
+
+        Written as soon as the job's snapshot is loaded, before compilation or
+        anything else can end the attempt, so readers can tell whether the files
+        now on disk are the ones it judged. Dispatch clears the value, so a
+        replacement never inherits the previous attempt's.
+
+        Args:
+            judgment_id: UUID of the Arena judgment.
+            attempt_token: Claim stamped by this attempt's dispatch.
+            test_data_generation: ``artifact_generation`` of the job's snapshot.
+
+        Raises:
+            JudgmentOwnershipLost: If another attempt has claimed the judgment
+                or it is already terminal.
+        """
+        await self._update_owned_arena_judgment(judgment_id, attempt_token, test_data_generation=test_data_generation)
+
     async def set_arena_judgment_judging(self, judgment_id: str, attempt_token: str) -> None:
         """Mark an Arena judgment as JUDGING, if this attempt still owns it.
 
@@ -329,13 +328,17 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
             JudgmentOwnershipLost: If another attempt has claimed the judgment
                 or it is already terminal.
         """
+        await self._update_owned_arena_judgment(judgment_id, attempt_token, status=JudgmentStatus.JUDGING.value)
+
+    async def _update_owned_arena_judgment(self, judgment_id: str, attempt_token: str, **values: object) -> None:
+        """Update a non-terminal judgment this attempt owns and commit, or raise ``JudgmentOwnershipLost``."""
         result = await self._conn.execute(
             update(_arena_submission_judgment)
             .where(
                 self._claim_predicate(AttemptClaim(_arena_submission_judgment, judgment_id, attempt_token)),
                 _arena_submission_judgment.c.status.in_(_DISPATCHABLE_STATUSES),
             )
-            .values(status=JudgmentStatus.JUDGING.value)
+            .values(**values)
         )
         if result.rowcount == 0:
             await self._conn.rollback()
@@ -497,7 +500,8 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
         *,
         judgment_id: str,
         test_case_id: str,
-        verdict: Verdict,
+        test_case_ordinal: int,
+        verdict: Verdict | None,
         wall_time_ms: int | None,
         memory_kb: int | None,
         exit_code: int | None,
@@ -506,39 +510,52 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
         stderr_excerpt: bytes,
         attempt_token: str | None = None,
         case_attempt: StandardCaseAttempt | None = None,
+        internal_failure: bool = False,
     ) -> None:
-        """Persist the first non-AC Arena test result for the owning attempt.
+        """Persist one Arena test result for the owning attempt.
+
+        Standard judgments write only their stopping (first non-AC) case; an
+        output-checker judgment writes every executed case, the stopping one last.
+        ``verdict`` is ``None`` exactly when ``internal_failure`` is set: the
+        checker, not the contestant, failed.
 
         Written only while this attempt still holds the judgment's claim, and
         tolerant of the attempt replaying its own write. See
         ``_insert_result_row_once``. ``case_attempt``, the case's diagnostics
-        row, is written in the same transaction.
+        row, is written in the same transaction. The row is keyed by the case's
+        ordinal in the job's snapshot, so a case deleted since then still gets
+        its row, with a ``NULL`` case id -- as ``ON DELETE SET NULL`` leaves one
+        written earlier.
 
         Raises:
             JudgmentOwnershipLost: If another attempt has claimed the judgment.
             RuntimeError: If a committed row blames a different case or verdict.
         """
+        claim = self._arena_claim(judgment_id, attempt_token)
+        live_case_id = await self._lock_claim_then_live_case(claim, _arena_test_case, test_case_id)
         await self._insert_result_row_once(
             _arena_submission_test_result,
             values={
                 "id": str(uuid.uuid4()),
                 "judgment_id": judgment_id,
-                "test_case_id": test_case_id,
-                "verdict": verdict.value,
+                "test_case_id": live_case_id,
+                "test_case_ordinal": test_case_ordinal,
+                "verdict": verdict.value if verdict is not None else None,
                 "wall_time_ms": wall_time_ms,
                 "memory_kb": memory_kb,
                 "exit_code": exit_code,
                 "exit_signal": exit_signal,
                 "stdout_excerpt": decode_for_text_column(stdout_excerpt),
                 "stderr_excerpt": decode_for_text_column(stderr_excerpt),
+                "internal_failure": internal_failure,
                 "created_at": _utcnow(),
             },
-            index_elements=("judgment_id",),
-            # The row is keyed by judgment alone, so which case failed and how
-            # are both part of what the two attempts must agree on.
-            identity_columns=("test_case_id", "verdict"),
+            index_elements=("judgment_id", "test_case_ordinal"),
+            # The case is part of the key, so only the outcome is left to
+            # disagree about.
+            identity_columns=("verdict", "internal_failure"),
             volatile_columns=RESULT_VOLATILE_COLUMNS,
-            claim=self._arena_claim(judgment_id, attempt_token),
+            claim=claim,
         )
         if case_attempt is not None:
             await self._conn.execute(standard_case_attempt_insert(case_attempt))
@@ -550,57 +567,3 @@ class _ArenaSubmissionMixin(_ArenaSolverMixin):
         if attempt_token is None:
             return None
         return AttemptClaim(_arena_submission_judgment, judgment_id, attempt_token)
-
-    async def _get_arena_test_cases(
-        self,
-        problem_id: str,
-        *,
-        require_expected_output: bool = True,
-    ) -> list[ArenaQueuedTestCase]:
-        """Load Arena test cases: ordinals from the DB, content from the filesystem.
-
-        Content lives under ``<root>/arena/<problem_id>/NNN.in|out`` (the Arena
-        identity domain). The DB row supplies only the stable ``test_case_id`` and
-        ``ordinal``; bytes are read and LF-normalized from disk.
-
-        Args:
-            problem_id: Arena problem whose cases to load.
-            require_expected_output: False for validator problems, whose cases hold
-                input only; their ``expected_output`` comes back empty.
-
-        Raises:
-            FileNotFoundError: If a referenced ``.in`` file (or, when required, its
-                ``.out`` file) is missing.
-        """
-        from autojudge.config import settings
-
-        rows = await self._conn.execute(
-            select(
-                _arena_test_case.c.id,
-                _arena_test_case.c.ordinal,
-            )
-            .where(_arena_test_case.c.problem_id == problem_id)
-            .order_by(_arena_test_case.c.ordinal)
-        )
-        testcase_dir = settings.arena_testcase_dir
-        cases: list[ArenaQueuedTestCase] = []
-        for row in rows.fetchall():
-            ordinal = cast(int, row.ordinal)
-            in_path = get_testcase_path(problem_id, ordinal, "in", testcase_dir)
-            out_path = get_testcase_path(problem_id, ordinal, "out", testcase_dir)
-            if not in_path.exists() or (require_expected_output and not out_path.exists()):
-                raise FileNotFoundError(
-                    f"Missing Arena test case file for problem '{problem_id}' ordinal {ordinal:03d}."
-                )
-            expected_output = b""
-            if require_expected_output:
-                expected_output = normalize_testcase_bytes(out_path.read_bytes()[:_ARENA_TEST_FILE_MAX_BYTES])
-            cases.append(
-                ArenaQueuedTestCase(
-                    test_case_id=cast(str, row.id),
-                    ordinal=ordinal,
-                    input_data=normalize_testcase_bytes(in_path.read_bytes()[:_ARENA_TEST_FILE_MAX_BYTES]),
-                    expected_output=expected_output,
-                )
-            )
-        return cases

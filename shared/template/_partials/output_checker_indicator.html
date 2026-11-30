@@ -1,0 +1,22 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{% from "_partials/icons.html" import render_icon %}
+{% macro output_checker_marker(extra_classes=[]) %}
+    {{ render_icon(icon="rule", classes=["text-info-emphasis"] + extra_classes, title="Output checker", label="Output checker") }}
+{% endmacro %}
+{% macro output_checker_banner(help_url=none) %}
+    <div class="alert alert-info d-flex align-items-start gap-2 mb-3 small"
+         role="alert">
+        {{ render_icon(icon="rule", classes="flex-shrink-0 mt-1") }}
+        <span>
+            This problem uses an <strong>output checker</strong>. Different outputs can be accepted if they
+            satisfy the rules in the statement.
+            {% if help_url %}<a href="{{ help_url }}">Read how output checker problems work.</a>{% endif %}
+        </span>
+    </div>
+{% endmacro %}

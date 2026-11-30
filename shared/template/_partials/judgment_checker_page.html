@@ -1,0 +1,143 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  The output-checker page of the judgment-data editor, shared by both modules.
+
+  Uploading and removing are each one immediate POST. An upload stages a
+  candidate over any active checker, which keeps judging until the candidate
+  compiles. Removing clears both revisions and pauses judging until a new
+  checker compiles.
+
+  Only the current active source is offered for download or viewing, labelled
+  as such: no judgment records which checker judged it.
+
+  Required context:
+    shell                          JudgmentShellView
+    page                           shared.services.judgment_page_view.CheckerPageView
+    validator_languages            list of globally active languages
+    validator_language_extensions  {language id: source extension}
+    is_edit_allowed                bool
+#}
+{% from "_macros.html" import render_icon with context %}
+{% set status = page.status %}
+{% set selected_language = status.candidate_language_id or status.active_language_id %}
+{% set validator_language_extensions = validator_language_extensions | default({}) %}
+<div class="card noca-operational-card mb-4">
+    <h2 class="card-header h6 mb-0 fw-semibold">Output checker</h2>
+    <div class="card-body">
+        {% with checker_status = status, status_poll_url = page.status_url %}
+            {% include "_partials/checker_status.html" %}
+        {% endwith %}
+        {% if page.download_url or (is_edit_allowed and status.configured) %}
+            <div class="d-flex flex-wrap gap-2 mt-3">
+                {% if page.download_url %}
+                    <a class="btn btn-outline-secondary btn-sm"
+                       href="{{ page.download_url }}">
+                        {{ render_icon(icon="download", classes="me-1") }}Download current active checker
+                    </a>
+                {% endif %}
+                {% if page.source_url %}
+                    <a class="btn btn-outline-secondary btn-sm"
+                       href="{{ page.source_url }}"
+                       target="_blank"
+                       rel="noopener noreferrer">{{ render_icon(icon="visibility", classes="me-1") }}View current active checker</a>
+                {% endif %}
+                {% if is_edit_allowed and status.configured %}
+                    <button class="btn btn-outline-danger btn-sm"
+                            type="button"
+                            data-bs-toggle="modal"
+                            data-bs-target="#checker-remove-modal">
+                        {{ render_icon(icon="delete", classes="me-1") }}Remove checker
+                    </button>
+                {% endif %}
+            </div>
+        {% endif %}
+        {% if is_edit_allowed %}
+            <h3 class="h6 fw-semibold mt-4">{{ "Replace the checker" if status.configured else "Upload a checker" }}</h3>
+            <script id="validator-language-extensions" type="application/json">
+                {{ validator_language_extensions | tojson }}
+            </script>
+            <form method="post"
+                  action="{{ page.upload_url }}"
+                  enctype="multipart/form-data"
+                  class="row g-2 align-items-end">
+                <div class="col-md-6">
+                    <label for="language_id" class="form-label">Language</label>
+                    <select id="language_id"
+                            name="language_id"
+                            class="form-select form-select-sm"
+                            required>
+                        {% for language in validator_languages | default([]) %}
+                            <option value="{{ language.id }}"
+                                    {% if language.id == selected_language %}selected{% endif %}>
+                                {{ language.name }}
+                            </option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-6">
+                    <label for="source_file" class="form-label">UTF-8 source file</label>
+                    <input id="source_file"
+                           type="file"
+                           name="source_file"
+                           class="form-control form-control-sm"
+                           data-language-file-accept
+                           data-language-select="language_id"
+                           data-language-extensions="validator-language-extensions"
+                           required>
+                </div>
+                <div class="col-12">
+                    <button class="btn btn-primary btn-sm" type="submit">
+                        {{ "Upload replacement" if status.configured else "Upload" }}
+                    </button>
+                </div>
+            </form>
+        {% elif not status.configured %}
+            <p class="text-muted small mb-0 mt-3">This problem has no output checker yet.</p>
+        {% endif %}
+        <div class="form-text">
+            The checker runs after the submission, once per test case, and decides whether its
+            output is a valid answer. The checker code defines the validation rules.
+            Validation compiles the checker asynchronously.
+        </div>
+    </div>
+</div>
+{% if is_edit_allowed and status.configured %}
+    <div class="modal fade"
+         id="checker-remove-modal"
+         tabindex="-1"
+         aria-labelledby="checker-remove-modal-label"
+         aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="checker-remove-modal-label">Remove output checker</h5>
+                    <button type="button"
+                            class="btn-close"
+                            data-bs-dismiss="modal"
+                            aria-label="Close"></button>
+                </div>
+                <form method="post" action="{{ page.remove_url }}">
+                    <div class="modal-body">
+                        <p class="mb-0">
+                            This problem stays an output-checker problem: a problem's validation
+                            strategy is chosen when it is created and cannot be changed. Removing the
+                            checker and any uploaded replacement leaves it with no way to judge, so it
+                            stops accepting submissions until a new checker compiles successfully.
+                        </p>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button"
+                                class="btn btn-outline-secondary"
+                                data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-danger">Remove checker</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+{% endif %}

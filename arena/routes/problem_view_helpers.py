@@ -19,6 +19,38 @@ from arena.models.arena_users import ArenaUser
 from arena.services import (
     problem_browse_service,
 )
+from arena.services.problem_access_service import can_view_problem, current_actor_privileges
+from shared.services.locked_testcase_reads import Recheck, TestCaseNotPublic
+
+
+def recheck_arena_problem_access(
+    session: AsyncSession,
+    problem: ArenaProblem,
+    current_user: ArenaUser,
+) -> Recheck:
+    """Re-verify Arena visibility and viewer standing from fresh rows under the lock.
+
+    An editor action can replace sample files and disable the problem in the
+    same transaction. Re-checking access once the lock is held ensures a waiting
+    request does not serve newly committed files after its visibility was revoked.
+    """
+    user_id = current_user.id
+
+    async def _recheck() -> None:
+        privileges = await current_actor_privileges(session, user_id)
+        if privileges is None:
+            raise TestCaseNotPublic(problem.id)
+        await session.refresh(problem, attribute_names=["enabled", "retired_at", "owner_id"])
+        if not await can_view_problem(
+            session,
+            problem,
+            viewer_id=user_id,
+            viewer_role=privileges.role,
+            viewer_can_edit=privileges.can_edit,
+        ):
+            raise TestCaseNotPublic(problem.id)
+
+    return _recheck
 
 
 async def _accessible_problem(

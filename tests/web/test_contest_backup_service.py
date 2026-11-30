@@ -58,6 +58,7 @@ from web.services.contest_backup_service import (
     build_contest_backup,
     import_contest_backup,
 )
+from web.services.contest_backup_service import models as backup_models
 from web.services.contest_backup_service.export import _append_problem_folder
 from web.services.problem_service.files import save_md_statement, save_testcase_files
 
@@ -185,6 +186,7 @@ async def _seed_contest(session: AsyncSession, uberadmin: UberAdmin) -> Contest:
     now = datetime.now(UTC)
     await session.execute(
         insert(validators_t).values(
+            validator_type=problem.validator_type,
             problem_id=problem.id,
             active_language_id=LANGUAGE_ID,
             active_source="print('validator')",
@@ -252,6 +254,7 @@ async def _seed_run(
             id="tr-1",
             judgment_id=new_judgment,
             test_case_id=sample_id,
+            test_case_ordinal=1,
             verdict=Verdict.AC,
             created_at=now,
         )
@@ -1260,7 +1263,7 @@ async def test_a_current_backup_missing_an_acquisition_column_is_refused(
 
 @pytest.mark.asyncio
 async def test_a_version_7_archive_restores_with_converted_time_limits(
-    session: AsyncSession, uberadmin: UberAdmin, tmp_path: Path
+    session: AsyncSession, uberadmin: UberAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A backup taken before per-run limits is still restorable, and is converted.
 
@@ -1271,6 +1274,7 @@ async def test_a_version_7_archive_restores_with_converted_time_limits(
     earlier version. Refusing it would have made every backup taken before the
     upgrade unrestorable.
     """
+    monkeypatch.setattr(backup_models, "FORMAT_VERSION", 9)
     contest = await _seed_contest(session, uberadmin)
     problem_id = (await session.execute(select(Problem.id).where(Problem.contest_id == contest.id))).scalar_one()
     await session.execute(

@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+import autojudge.repetitions as repetitions_module
 import autojudge.submission_job as submission_job
 from autojudge.pool import PoolExhaustedError
 from autojudge.runner import RunResult
@@ -96,7 +97,7 @@ def _run(verdict: Verdict, wall_time_ms: int = 10) -> RunResult:
 
 
 async def _repeat(monkeypatch: pytest.MonkeyPatch, runs: list[RunResult], *, repetitions: int, limit_ms: int) -> Any:
-    monkeypatch.setattr(submission_job, "run_test_case", AsyncMock(side_effect=runs))
+    monkeypatch.setattr(repetitions_module, "run_test_case", AsyncMock(side_effect=runs))
     return await submission_job._run_repeated_test_case(
         container_id="c",
         language=default_language_registry()["python3"],
@@ -324,7 +325,7 @@ async def test_the_runner_receives_the_current_container() -> None:
 
 async def test_the_contest_loop_passes_a_keyword_runner(monkeypatch: pytest.MonkeyPatch) -> None:
     """The loops hand over ``partial(_run_repeated_test_case, ...)``; it must accept ``container_id``."""
-    monkeypatch.setattr(submission_job, "run_test_case", AsyncMock(return_value=_run(Verdict.AC)))
+    monkeypatch.setattr(repetitions_module, "run_test_case", AsyncMock(return_value=_run(Verdict.AC)))
     runner = partial(
         submission_job._run_repeated_test_case,
         language=default_language_registry()["python3"],

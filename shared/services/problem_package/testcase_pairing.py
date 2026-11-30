@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from shared.services.problem_package.constants import MAX_TEST_CASES
 from shared.services.problem_package.errors import WARN_ORPHAN_EXPLANATION, WARN_UNMATCHED_TESTCASE, PackageWarning
 from shared.services.problem_package.testcase_index import SourceKey, TestCaseMemberIndex, numeric_key
+from shared.services.problem_package.testcase_output_policy import TestCaseOutputPolicy
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,10 +40,25 @@ def resolve_numeric_reference(identity: SourceKey, keys: Iterable[SourceKey]) ->
     return matches[0] if matches else None
 
 
-def select_testcases(index: TestCaseMemberIndex, *, require_output: bool) -> TestCaseSelection:
-    """Pair and sort source keys and attach explanations before renumbering."""
+def select_testcases(index: TestCaseMemberIndex, *, output_policy: TestCaseOutputPolicy) -> TestCaseSelection:
+    """Pair and sort source keys and attach explanations before renumbering.
+
+    A required output drops (version 5) or refuses (older versions) any case
+    missing a side. An optional output keeps every case with an input, but an
+    sample output or reference without its input is an error.
+
+    Raises:
+        ValueError: On an orphan optional output, no usable case, or too many.
+    """
     warnings = list(index.warnings)
-    if require_output:
+    if output_policy is TestCaseOutputPolicy.OPTIONAL:
+        for label, members in (("Output", index.outputs), ("Reference", index.references)):
+            orphans = set(members) - index.inputs.keys()
+            if orphans:
+                files = [members[key] for key in sorted(orphans, key=_sort_key)]
+                raise ValueError(f"{label} files without matching input: {files!r}.")
+        kept = set(index.inputs)
+    elif output_policy is TestCaseOutputPolicy.REQUIRED:
         missing_outputs = set(index.inputs) - set(index.outputs)
         missing_inputs = set(index.outputs) - set(index.inputs)
         for unmatched, stream, paths in (

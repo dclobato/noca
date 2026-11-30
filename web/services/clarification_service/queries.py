@@ -15,6 +15,7 @@ from sqlalchemy import ColumnElement, Select, and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.enumerations import RoleEnum
+from shared.services.clarification_ownership import clarification_in_contest
 from shared.services.lock_service import LockClient, get_locks
 from web.models.clarification import Clarification, ClarificationRead
 from web.models.contest import Contest
@@ -79,9 +80,7 @@ async def get_clarification(
 ) -> Clarification | None:
     """Fetch a single clarification scoped to the given contest."""
     result = await session.execute(
-        select(Clarification)
-        .join(User, Clarification.team_id == User.id)
-        .where(Clarification.id == clarification_id, User.contest_id == contest.id)
+        select(Clarification).where(Clarification.id == clarification_id, clarification_in_contest(contest.id))
     )
     return result.scalar_one_or_none()
 
@@ -166,10 +165,8 @@ async def count_unread_announcements(
         ClarificationRead.user_id == team_id,
     )
     result = await session.execute(
-        select(func.count(Clarification.id))
-        .join(User, Clarification.team_id == User.id)
-        .where(
-            User.contest_id == contest.id,
+        select(func.count(Clarification.id)).where(
+            clarification_in_contest(contest.id),
             announcement_visible_to_teams(),
             is_contest_team,
             ~already_read,
@@ -239,9 +236,8 @@ async def list_clarifications(
     """Return clarifications visible to the given actor."""
     base_stmt = (
         select(Clarification)
-        .join(User, Clarification.team_id == User.id)
         .outerjoin(Problem, Clarification.problem_id == Problem.id)
-        .where(User.contest_id == contest.id)
+        .where(clarification_in_contest(contest.id))
     )
 
     if isinstance(actor, UberAdmin) or actor.role == RoleEnum.ADMIN:

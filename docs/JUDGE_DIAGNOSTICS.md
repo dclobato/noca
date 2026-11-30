@@ -42,8 +42,8 @@ The closing states and reasons are:
 | State | Reason | Meaning |
 | --- | --- | --- |
 | `completed` | `verdict` | The verdict, including `CE`, was persisted. |
-| `interrupted` | `judge_failed` | The pipeline persisted `FAILED` (no verdict) and returned: a problem without a usable custom validator, or a validator that fails to compile. A missing language, a test-file mismatch or no container are operational: they close as `error` and the judgment is retried or held. |
-| `interrupted` | `validator_failure` | Interactive only: the validator exited uncleanly twice on one case. |
+| `interrupted` | `judge_failed` | The pipeline persisted `FAILED` (no verdict) and returned: a problem without a usable custom validator, a validator that fails to compile, or an output checker's contract failure (exit `3` or an undocumented code). A missing language, a test-file mismatch or no container are operational: they close as `error` and the judgment is retried or held. |
+| `interrupted` | `validator_failure` | The interactive validator, or the output checker, failed by its own fault twice on one case. |
 | `interrupted` | `ownership_lost` | Another attempt took the run over. |
 | `interrupted` | `error` | An exception ended the job, including a failed terminal write. |
 | `abandoned` | `superseded` | A later dispatch of the same owner opened while this one was still `active`. |
@@ -91,6 +91,14 @@ failure writes the attempt with `internal_error` and ends the dispatch with
 `error`. If recording itself fails, an ownership loss takes precedence over the
 execution error, so the attempt never persists `FAILED`; any other recording
 error is logged and the execution error stands.
+
+An output-checker judgment (#381) runs the standard pipeline and is recorded
+with `judge_mode = standard`. A case's row carries the checker's verdict; when
+the checker failed internally the row keeps the contestant's measurements with
+no verdict and `internal_error`, since that failure ended the dispatch. Checker
+retries are not case attempts: they live in the owner's
+`*_output_checker_attempts` table (see
+[DATA_FLOW_FROM_SUBMISSION_TO_VERDICT.md](DATA_FLOW_FROM_SUBMISSION_TO_VERDICT.md#output-checker-judging)).
 
 ## Writes and ownership
 
@@ -210,8 +218,9 @@ No route leaves a superseded owner claimed by a running attempt (#372):
   path keeps the failing attempt's token. `DONE` and `FAILED` judgments keep
   their token when superseded, because the current-attempt reading above
   depends on it.
-- The Arena `rejudge-all` skips the non-terminal judgments its statement
-  sees.
+- The Arena `rejudge-all` locks the problem's submission rows first and then,
+  in a second statement, skips every submission with a non-terminal judgment, so
+  it also skips one an individual rejudge queued while it waited (#14).
 - The Contest rejudge refuses queued or running judgments, and its holds clear
   the claim.
 

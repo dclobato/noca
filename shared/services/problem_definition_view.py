@@ -186,8 +186,8 @@ def safe_validator_type(raw: str | None) -> ProblemValidatorType | None:
 def judge_type_filter_options() -> list[tuple[str, str]]:
     """Return the ``(value, label)`` options of the judge-type list filter.
 
-    Every strategy is offered, including the reserved output checker: it is a
-    plain equality filter, so it simply matches nothing until such problems exist.
+    Every strategy is offered, including the output checker: it is a plain
+    equality filter, so it simply matches nothing while no such problem exists.
 
     Returns:
         list[tuple[str, str]]: One pair per strategy, labelled by :func:`label_for_strategy`.

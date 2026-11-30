@@ -1,6 +1,6 @@
 {#
   NOCA -- Next Online Contest Administrator
-  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
   This program is distributed in the hope that it will be useful,
   but WITHOUT ANY WARRANTY; without even the implied warranty of
   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -36,6 +36,25 @@
             {% with diff=test_result.output_diff %}
                 {% include "_partials/_submission_output_diff.html" %}
             {% endwith %}
+        {% elif is_output_mismatch and test_result.diff_withheld %}
+            {# The expected output on disk is not provably the one this judgment saw (#14). #}
+            {% if test_result.test_data_changed %}
+                <p class="small text-muted mb-2" data-test-data-changed>
+                    {{ render_icon(icon="history") }}
+                    The test cases may have changed since this submission was judged, so its output
+                    is not compared with the current expected output. A rejudgment would compare it
+                    with the current test cases.
+                </p>
+            {% else %}
+                <p class="small text-muted mb-2" data-diff-unavailable>
+                    {{ render_icon(icon="hourglass_empty") }}
+                    The expected output could not be loaded, so this output is not compared with it.
+                </p>
+            {% endif %}
+            {% if test_result.stdout_excerpt %}
+                <p class="fw-semibold small mb-1">{{ output_label }}</p>
+                <pre class="arena-output-pre">{{ test_result.stdout_excerpt | e }}</pre>
+            {% endif %}
         {% endif %}
         {% if test_result.stderr_excerpt %}
             <div class="mt-2">

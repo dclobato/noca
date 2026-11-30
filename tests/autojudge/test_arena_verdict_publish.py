@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from _snapshot_helpers import snapshot_db
 
 import autojudge.arena_submission_job as job_module
 from autojudge.arena_submission_job import process_arena_submission_job
@@ -19,7 +20,7 @@ from autojudge.interactive_runner import InteractiveAttemptResult
 from autojudge.interactive_transcript import InteractiveTranscript, TranscriptLine
 from autojudge.interactive_verdict import InteractiveVerdict
 from autojudge.operational import JudgeOperationalError, OperationalFailureReason
-from autojudge.types import ArenaQueuedTestCase, ProblemLimits, QueuedArenaSubmission, RepetitionCaseResult
+from autojudge.types import ProblemLimits, QueuedArenaSubmission, RepetitionCaseResult
 from shared.enumerations import CustomValidatorCrashReason, Verdict
 from shared.language_registry import default_language_registry
 from shared.queue_schema import ArenaVerdictEvent
@@ -40,7 +41,6 @@ def _submission() -> QueuedArenaSubmission:
         language_id=_LANGUAGE_ID,
         source_code="x",
         limits=ProblemLimits(time_limit_ms=1000, memory_limit_kb=65536, pids_limit=16, output_limit_in_bytes=65536),
-        test_cases=(ArenaQueuedTestCase(test_case_id="tc-1", ordinal=1, input_data=b"1\n", expected_output=b"1\n"),),
     )
 
 
@@ -61,7 +61,7 @@ async def test_compile_error_exit_publishes_arena_verdict(monkeypatch: pytest.Mo
         "compile_submission",
         AsyncMock(return_value=SimpleNamespace(success=False, compile_log="boom", artifact_data=None)),
     )
-    db = AsyncMock()
+    db = snapshot_db()
     valkey = AsyncMock()
 
     await process_arena_submission_job(
@@ -109,7 +109,7 @@ async def test_normal_verdict_exit_publishes_arena_verdict(monkeypatch: pytest.M
             )
         ),
     )
-    db = AsyncMock()
+    db = snapshot_db()
     valkey = AsyncMock()
     pool_manager = AsyncMock()
     pool_manager.acquire = AsyncMock(return_value="container-1")
@@ -164,7 +164,7 @@ async def test_contestant_watchdog_tle_does_not_contain_validator(monkeypatch: p
         "run_custom_validator_submission",
         AsyncMock(return_value=(interactive_result, None)),
     )
-    db = AsyncMock()
+    db = snapshot_db()
     valkey = AsyncMock()
 
     await process_arena_submission_job(
@@ -239,7 +239,7 @@ async def test_validator_failure_contains_the_problem_and_publishes_nothing(monk
     _interactive_job_mocks(monkeypatch, AsyncMock(return_value=(failed, None)))
     remove_jobs = AsyncMock()
     monkeypatch.setattr(job_module, "_remove_contained_jobs", remove_jobs)
-    db = AsyncMock()
+    db = snapshot_db()
     db.contain_arena_validator_crash.return_value = ["queued-1"]
     valkey = AsyncMock()
 
@@ -260,7 +260,7 @@ async def test_local_interactive_failure_reaches_dispatch_without_containment(
     """A worker-local failure propagates as operational, so one bad worker disables nothing."""
     failure = JudgeOperationalError(OperationalFailureReason.POOL_EXHAUSTED, "no containers")
     _interactive_job_mocks(monkeypatch, AsyncMock(side_effect=failure))
-    db = AsyncMock()
+    db = snapshot_db()
 
     with pytest.raises(JudgeOperationalError) as raised:
         await _process(db, AsyncMock())

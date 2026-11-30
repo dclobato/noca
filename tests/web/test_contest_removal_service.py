@@ -29,11 +29,14 @@ from shared.db_schema import (
     problem_custom_validators,
     problems,
     profiling_case_results,
+    profiling_output_checker_attempts,
     profiling_runs,
     security_events,
     solution_test_case_results,
+    solution_test_output_checker_attempts,
     solution_test_runs,
     submission_judgments,
+    submission_output_checker_attempts,
     submissions,
     tasks,
     test_cases,
@@ -143,6 +146,7 @@ async def _seed_complete_graph(session: AsyncSession, *, contest_id: str, uberad
     await session.execute(insert(problem_categories_map).values(problem_id=PROBLEM_ID, category_id=CATEGORY_ID))
     await session.execute(
         insert(problem_custom_validators).values(
+            validator_type=ProblemValidatorType.STANDARD,
             problem_id=PROBLEM_ID,
             candidate_language_id=LANGUAGE_ID,
             candidate_source="validator",
@@ -219,6 +223,25 @@ async def _seed_complete_graph(session: AsyncSession, *, contest_id: str, uberad
             verdict=Verdict.AC,
         )
     )
+    # Output-checker attempts of each owner (#8) leave with it.
+    for table, owner_column, owner_id in (
+        (submission_output_checker_attempts, "judgment_id", JUDGMENT_ID),
+        (solution_test_output_checker_attempts, "solution_test_run_id", SOLUTION_TEST_ID),
+        (profiling_output_checker_attempts, "profiling_run_id", PROFILING_ID),
+    ):
+        await session.execute(
+            insert(table).values(
+                {
+                    "id": f"checker-attempt-{owner_id}",
+                    owner_column: owner_id,
+                    "test_case_ordinal": 1,
+                    "attempt_number": 1,
+                    "exit_code": 0,
+                    "checker_verdict": "AC",
+                    "created_at": datetime.now(UTC),
+                }
+            )
+        )
     now = datetime.now(UTC)
     for dispatch_id, owner in (
         (JUDGMENT_DISPATCH_ID, {"submission_judgment_id": JUDGMENT_ID}),
@@ -319,6 +342,9 @@ async def test_removal_deletes_complete_graph_and_keeps_global_data(
     for seeded_table, seeded_id in (
         (solution_test_runs, SOLUTION_TEST_ID),
         (solution_test_case_results, SOLUTION_TEST_CASE_ID),
+        (submission_output_checker_attempts, f"checker-attempt-{JUDGMENT_ID}"),
+        (solution_test_output_checker_attempts, f"checker-attempt-{SOLUTION_TEST_ID}"),
+        (profiling_output_checker_attempts, f"checker-attempt-{PROFILING_ID}"),
         (judge_dispatches, JUDGMENT_DISPATCH_ID),
         (judge_dispatches, SOLUTION_TEST_DISPATCH_ID),
     ):
@@ -392,6 +418,13 @@ async def test_removal_deletes_complete_graph_and_keeps_global_data(
             )
         )
         assert (await session.execute(select(func.count()).select_from(table).where(condition))).scalar_one() == 0
+
+    for attempts_table in (
+        submission_output_checker_attempts,
+        solution_test_output_checker_attempts,
+        profiling_output_checker_attempts,
+    ):
+        assert (await session.execute(select(func.count()).select_from(attempts_table))).scalar_one() == 0
 
     # The interactive diagnostics history leaves with its judgments and solution tests.
     for diagnostics_table in (judge_dispatches, judge_case_attempts):

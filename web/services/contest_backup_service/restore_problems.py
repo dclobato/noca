@@ -11,6 +11,7 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import anyio
 from sqlalchemy import insert
@@ -34,9 +35,10 @@ from shared.db_schema import (
 from shared.db_schema import (
     test_cases as test_cases_t,
 )
+from shared.enumerations import CustomValidatorCandidateState, ProblemValidatorType
 from shared.profiling_limits import ceil_div
 from shared.services.problem_package.testcase_names import testcase_member_names
-from shared.services.testcase_files import save_testcase_files
+from shared.services.testcase_files import save_testcase_files, save_testcase_reference
 from web.services.category_service import get_or_create_categories
 from web.services.problem_service.files import save_md_statement, save_problem_statement
 
@@ -77,7 +79,9 @@ async def restore_problems(
         )
 
         await _restore_test_cases(session, entry, new_id, zip_path, archive_index, testcase_dir, state)
-        await _restore_validator(session, entry["custom_validator"], new_id)
+        await _restore_validator(
+            session, entry["custom_validator"], new_id, ProblemValidatorType(problem["validator_type"])
+        )
         await _restore_language_limits(session, entry["language_limits"], new_id, format_version)
         await _restore_categories(session, entry["categories"], new_id)
         await _restore_sample_interactions(session, entry["sample_interactions"], new_id)
@@ -101,37 +105,66 @@ async def _restore_test_cases(
     state: RestoreState,
 ) -> None:
     directory = entry["dir"]
+    checker = ProblemValidatorType(entry["problem"]["validator_type"]) is ProblemValidatorType.OUTPUT_CHECKER
     for test_case in entry["test_cases"]:
         new_id = str(uuid.uuid4())
         state.test_case_map[test_case["id"]] = new_id
-        await session.execute(
-            insert(test_cases_t),
-            [build_insert_values(test_cases_t, test_case, overrides={"id": new_id, "problem_id": problem_id})],
-        )
         ordinal = int(test_case["ordinal"])
-        input_name = f"{directory}/{testcase_member_names(ordinal, 3).input}"
-        output_name = f"{directory}/{testcase_member_names(ordinal, 3).output}"
+        state.test_case_ordinals[test_case["id"]] = ordinal
+        names = testcase_member_names(ordinal, 3)
+        input_name = f"{directory}/{names.input}"
+        output_name = f"{directory}/{names.output}"
+        reference_name = f"{directory}/{names.reference}"
         in_bytes = await anyio.to_thread.run_sync(read_member_bytes, zip_path, archive_index, input_name)
         out_bytes = (
             await anyio.to_thread.run_sync(read_member_bytes, zip_path, archive_index, output_name)
-            if output_name in archive_index
+            if output_name in archive_index and (not checker or test_case["is_sample"])
             else None
         )
-        await anyio.to_thread.run_sync(save_testcase_files, problem_id, ordinal, in_bytes, out_bytes, testcase_dir)
+        in_size, out_size = await anyio.to_thread.run_sync(
+            save_testcase_files, problem_id, ordinal, in_bytes, out_bytes, testcase_dir
+        )
+        reference_size = None
+        if checker and reference_name in archive_index:
+            data = await anyio.to_thread.run_sync(read_member_bytes, zip_path, archive_index, reference_name)
+            reference_size = await anyio.to_thread.run_sync(
+                save_testcase_reference, problem_id, ordinal, data, testcase_dir
+            )
+        overrides = {
+            "id": new_id,
+            "problem_id": problem_id,
+            "input_size_bytes": in_size,
+            "output_size_bytes": out_size,
+            "reference_size_bytes": reference_size,
+        }
+        await session.execute(insert(test_cases_t), [build_insert_values(test_cases_t, test_case, overrides=overrides)])
 
 
-async def _restore_validator(session: AsyncSession, validator: dict[str, Any] | None, problem_id: str) -> None:
+async def _restore_validator(
+    session: AsyncSession,
+    validator: dict[str, Any] | None,
+    problem_id: str,
+    strategy: ProblemValidatorType,
+) -> None:
+    """Restore the active revision and any compiled candidate ready for publication.
+
+    Integrity validation checks the archived strategy. Restore copies the
+    problem's strategy so archives predating that column work as well.
+    """
     if validator is None:
         return
-    overrides = {
-        "problem_id": problem_id,
-        "candidate_language_id": None,
-        "candidate_source": None,
-        "candidate_token": None,
-        "candidate_state": None,
-        "candidate_compile_log": None,
-        "candidate_validated_at": None,
-    }
+    overrides: dict[str, Any] = {"problem_id": problem_id, "validator_type": strategy.value}
+    if validator["candidate_state"] == CustomValidatorCandidateState.VALIDATED:
+        overrides["candidate_token"] = str(uuid4())
+    else:
+        overrides.update(
+            candidate_language_id=None,
+            candidate_source=None,
+            candidate_token=None,
+            candidate_state=None,
+            candidate_compile_log=None,
+            candidate_validated_at=None,
+        )
     await session.execute(insert(validators_t), [build_insert_values(validators_t, validator, overrides=overrides)])
 
 

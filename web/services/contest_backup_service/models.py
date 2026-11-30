@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 #: Backup ZIP format version. Bump on any breaking layout change.
-FORMAT_VERSION = 9
+FORMAT_VERSION = 10
 
 #: Every archive version this server restores.
 #:
@@ -41,13 +41,35 @@ FORMAT_VERSION = 9
 #: restore as NULL. Only the row checks differ, by treating these columns as
 #: optional below version 9. Global actors and batches are deliberately not
 #: relinked on restore.
-SUPPORTED_FORMAT_VERSIONS: tuple[int, ...] = (7, 8, FORMAT_VERSION)
+SUPPORTED_FORMAT_VERSIONS: tuple[int, ...] = tuple(dict.fromkeys((7, 8, 9, FORMAT_VERSION)))
 
 #: First archive version containing explicit rejudge request metadata.
 REJUDGE_AUDIT_VERSION = 9
 
 #: First archive version whose ``tasks.json`` rows carry ``auto_concluded``.
 TASK_AUTO_CONCLUDED_VERSION = 9
+
+#: First archive version whose custom-validator rows carry ``validator_type`` and
+#: the output-checker comparison-rule columns, whose judgment entries carry
+#: ``output_checker_attempts`` and whose test results carry ``internal_failure``
+#: (#381, #8). Below it they may be absent: restore derives the strategy copy
+#: from the problem row, restores no checker attempts and records no internal
+#: failure.
+OUTPUT_CHECKER_VERSION = 10
+
+#: First archive version carrying the contest event log (#391): the
+#: ``contest_events.json`` member and ``contest_event_id`` on judgment audit and
+#: verdict override rows. Earlier archives may omit them. From this version
+#: on, the event member and the link columns are required.
+CONTEST_EVENTS_VERSION = 10
+
+#: First archive version recording the snapshot generation of Web judgments.
+JUDGMENT_PROVENANCE_VERSION = 10
+
+#: First archive version for typed balloon retrievals and their delivery links.
+BALLOON_RECONCILIATION_VERSION = 10
+JUDGING_FIXES_MEMBER = "judging_fixes.json"
+PENDING_REJUDGES_MEMBER = "pending_rejudges.json"
 
 #: First archive version whose ``problem_language_limits.time_limit_ms`` is the
 #: limit for one repetition rather than the budget shared by all of them.
@@ -62,6 +84,8 @@ SUBMISSIONS_MEMBER = "submissions.json"
 JUDGMENTS_MEMBER = "judgments.json"
 CLARIFICATIONS_MEMBER = "clarifications.json"
 TASKS_MEMBER = "tasks.json"
+#: Optional below ``CONTEST_EVENTS_VERSION``, required from it (checked by event validation).
+CONTEST_EVENTS_MEMBER = "contest_events.json"
 
 REQUIRED_MEMBERS: tuple[str, ...] = (
     MANIFEST_MEMBER,
@@ -124,9 +148,13 @@ class RestoreState:
     user_map: dict[str, str] = field(default_factory=dict)
     site_map: dict[str, str] = field(default_factory=dict)
     problem_map: dict[str, str] = field(default_factory=dict)
+    test_case_ordinals: dict[str, int] = field(default_factory=dict)
     test_case_map: dict[str, str] = field(default_factory=dict)
     submission_map: dict[str, str] = field(default_factory=dict)
     judgment_map: dict[str, str] = field(default_factory=dict)
+    clarification_map: dict[str, str] = field(default_factory=dict)
+    task_map: dict[str, str] = field(default_factory=dict)
+    event_map: dict[str, str] = field(default_factory=dict)
     created_problem_ids: list[str] = field(default_factory=list)
 
 

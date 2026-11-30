@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -240,6 +240,7 @@ async def test_cascade_delete_test_result_on_judgment(
     result_row = ArenaSubmissionTestResult(
         judgment_id=arena_judgment.id,
         test_case_id=arena_test_case.id,
+        test_case_ordinal=arena_test_case.ordinal,
         verdict="WA",
     )
     session.add(result_row)
@@ -254,7 +255,7 @@ async def test_cascade_delete_test_result_on_judgment(
 
 
 # ---------------------------------------------------------------------------
-# UNIQUE constraint on test results (one per judgment)
+# UNIQUE constraint on test results (one per judgment and case ordinal)
 # ---------------------------------------------------------------------------
 
 
@@ -264,10 +265,11 @@ async def test_duplicate_test_result_rejected(
     arena_judgment: ArenaSubmissionJudgment,
     arena_test_case: ArenaTestCase,
 ) -> None:
-    """Two test result rows for the same judgment violate the UNIQUE constraint."""
+    """Two test result rows for the same judgment and case ordinal violate the UNIQUE constraint."""
     r1 = ArenaSubmissionTestResult(
         judgment_id=arena_judgment.id,
         test_case_id=arena_test_case.id,
+        test_case_ordinal=arena_test_case.ordinal,
         verdict="WA",
     )
     session.add(r1)
@@ -275,7 +277,8 @@ async def test_duplicate_test_result_rejected(
 
     r2 = ArenaSubmissionTestResult(
         judgment_id=arena_judgment.id,
-        test_case_id=arena_test_case.id,
+        test_case_id=None,
+        test_case_ordinal=arena_test_case.ordinal,
         verdict="TLE",
     )
     session.add(r2)

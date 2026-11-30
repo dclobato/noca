@@ -38,7 +38,7 @@ async def test_hits_generation_rotation_and_outage_bypass(
     assert await cache.get_submissions_history_data(session, running_contest, valkey) == build.return_value
     await cache.get_submissions_history_data(session, running_contest, valkey)
     assert build.await_count == 1
-    assert any(":history:v5:" in key and ttl == 600 for key, value, ttl in valkey.writes)
+    assert any(":history:v6:" in key and ttl == 600 for key, value, ttl in valkey.writes)
     await invalidate_contest_report_cache(valkey, running_contest.id)
     await cache.get_submissions_history_data(session, running_contest, valkey)
     assert build.await_count == 2
@@ -90,7 +90,7 @@ async def test_racing_old_builder_does_not_publish_under_new_generation(
 async def test_malformed_cache_rebuilds(value: str, session: AsyncSession, running_contest: Contest) -> None:
     """Bad envelopes never break an administrative export."""
     valkey = _FakeValkey()
-    valkey.values[f"noca:web:contest-report:history:v5:{running_contest.id}:initial"] = value
+    valkey.values[f"noca:web:contest-report:history:v6:{running_contest.id}:initial"] = value
     data = await cache.get_submissions_history_data(session, running_contest, valkey)
     assert data["rows"] == []
 

@@ -43,6 +43,7 @@ COPY scripts/arena/upsert_arena_categories.py   /app/scripts/arena/upsert_arena_
 COPY scripts/backfill_email_reputation.py       /app/scripts/backfill_email_reputation.py
 COPY scripts/backfill_login_geolocation.py      /app/scripts/backfill_login_geolocation.py
 COPY scripts/bootstrap_languages.py             /app/scripts/bootstrap_languages.py
+COPY scripts/build_pkg.py                       /app/scripts/build_pkg.py
 COPY scripts/migrate_arena_tc_to_fs.py          /app/scripts/migrate_arena_tc_to_fs.py
 COPY scripts/run_migrations.py                  /app/scripts/run_migrations.py
 COPY scripts/secrets_config.py                  /app/scripts/secrets_config.py

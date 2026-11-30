@@ -6,6 +6,9 @@
 
 """Cross-module package round trips for the version-2 strategy discriminator.
 
+Output-checker problems (version 6) have their own module,
+``test_problem_package_checker_cross_module.py``.
+
 The point of storing the strategy in the package is that a problem keeps its
 kind when it crosses the Contest/Arena boundary. These tests exercise the real
 importers and exporters of *both* domains against one another, which is the only
@@ -23,7 +26,6 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.config import settings as arena_settings
@@ -32,7 +34,7 @@ from arena.services import admin_problem_service
 from shared.enumerations import ArenaEditorialReleasePolicy, ProblemValidatorType
 from shared.services.custom_validator import stage_candidate
 from shared.services.imageprocessing_service import ImageProcessingService
-from shared.services.problem_package import PackageError, read_problem_package
+from shared.services.problem_package import read_problem_package
 from tests.arena.test_admin_problem_io import (  # reuse the Arena io harness
     _build_validator_package,
     _export_zip,
@@ -220,7 +222,7 @@ async def test_a_standard_arena_problem_with_a_stale_validator_exports_as_standa
     )
     problem = arena_side.problem
 
-    stale = ArenaProblemCustomValidator(problem_id=problem.id)
+    stale = ArenaProblemCustomValidator(validator_type=ProblemValidatorType.STANDARD, problem_id=problem.id)
     stage_candidate(stale, language_id=_PYTHON, source="print('stale')\n")
     session.add(stale)
     await session.commit()
@@ -247,7 +249,7 @@ async def test_a_standard_contest_problem_with_a_stale_validator_exports_as_stan
         web_settings.PROBLEM_STATEMENT_DIR,
         ImageProcessingService(),
     )
-    stale = ProblemCustomValidator(problem_id=imported.problem.id)
+    stale = ProblemCustomValidator(validator_type=ProblemValidatorType.STANDARD, problem_id=imported.problem.id)
     stage_candidate(stale, language_id=_PYTHON, source="print('stale')\n")
     session.add(stale)
     await session.commit()
@@ -298,65 +300,6 @@ def _standard_package(editorial: str = "# Editorial\n\nAdd the two values.\n") -
         archive.writestr("in/001.in", "1 2\n")
         archive.writestr("out/001.out", "3\n")
     return buffer.getvalue()
-
-
-# ── Output checker is refused identically by both importers ───────────────────
-
-
-def _checker_package() -> bytes:
-    """A version-2 package declaring the reserved output-checker strategy."""
-    import io
-    import json
-    import zipfile
-
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr(
-            "problem.json",
-            json.dumps({"format_version": 2, "validator_type": "checker", "title": "Checker"}),
-        )
-        archive.writestr("statement.md", "# Checker\n\nNo external links here.\n")
-        archive.writestr("in/001.in", "1 2\n")
-        archive.writestr("out/001.out", "3\n")
-    return buffer.getvalue()
-
-
-_UNSUPPORTED = "Output checker validation is not available in this build"
-
-
-@pytest.mark.asyncio
-async def test_both_importers_refuse_a_checker_package_identically(session: AsyncSession, uberadmin) -> None:
-    """One rejection, raised in the shared parser, surfaced the same way by both.
-
-    Neither importer implements the check, which is precisely what stops the two
-    domains from diverging on it -- so both must fail with the same message, and
-    neither may persist a disabled draft.
-    """
-    author = await _make_author(session)
-    contest = await _make_contest(session, created_by_uberadmin_id=uberadmin.id)
-    await session.commit()
-
-    with pytest.raises(PackageError, match=_UNSUPPORTED):
-        await import_problem_from_zip(
-            session,
-            contest,
-            _checker_package(),
-            web_settings.PROBLEM_TESTCASE_DIR,
-            web_settings.PROBLEM_STATEMENT_DIR,
-            ImageProcessingService(),
-        )
-
-    with pytest.raises(PackageError, match=_UNSUPPORTED):
-        await _import_zip(
-            session,
-            zip_bytes=_checker_package(),
-            caller_id=author.id,
-            image_service=ImageProcessingService(),
-            testcase_dir=arena_settings.PROBLEM_TESTCASE_DIR,
-        )
-
-    # Nothing was persisted on either side.
-    assert (await session.execute(select(ArenaProblemCustomValidator))).scalars().first() is None
 
 
 @pytest.mark.asyncio

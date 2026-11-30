@@ -255,7 +255,7 @@ differently. All files named below were verified to exist.
   the reader, not in metadata parsing, because only the reader holds the
   extracted archive index.
 - `writer.py`: emit `format_version: 2` and `validator_type`.
-  `checker_semantics` stays out of scope until the checker itself lands.
+  The checker source defines its validation rules.
   Public exports remain non-importable and carry no strategy metadata or
   validator source.
 
@@ -729,11 +729,9 @@ documentation-impact rules:
   Save, pending operations.
 - `docs/custom-validator/INTERACTIVE_VALIDATOR.md` — immutability now
   enforced; `docs/custom-validator/OUTPUT_CHECKER_VALIDATOR.md` — mark the
-  package-representation section adopted for the discriminator, pending for
-  `checker_semantics`.
+  package representation adopted for the discriminator.
 - Gitea issues — close the ones covering strategy persistence, immutability,
-  and the applicable package work; keep checker runtime,
-  `checker_semantics`, and diagnostics open.
+  and the applicable package work. The runtime and diagnostics are separate work.
 - `web/docs/ROUTES.md` + `URL_FOR_REFERENCE.md` and the Arena pair — new
   chooser routes, changed create paths, deprecated satellite routes. Update
   route documentation only for routes actually added, changed, deprecated,
@@ -870,7 +868,7 @@ Run validation in bounded stages:
 
 These decisions are locked for implementation:
 
-- Output checker runtime, persistence, semantics, and editor stay out of
+- Output checker runtime, persistence, and editor stay out of
   scope; its chooser card is disabled and its packages are rejected, not
   imported as disabled drafts.
 - Contest keeps its existing Limits tab and running-contest permissions;

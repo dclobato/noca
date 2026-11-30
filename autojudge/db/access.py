@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -17,6 +17,7 @@ from autojudge.db._arena_submission import _ArenaSubmissionMixin
 from autojudge.db._custom_validator import _CustomValidatorMixin
 from autojudge.db._judgment import _JudgmentMixin
 from autojudge.db._languages import _LanguagesMixin
+from autojudge.db._output_checker_attempts import _OutputCheckerAttemptsMixin
 from autojudge.db._problem import _ProblemMixin
 from autojudge.db._profiling import _ProfilingMixin
 from autojudge.db._results import _ResultsMixin
@@ -27,6 +28,7 @@ from autojudge.db._submission import _SubmissionMixin
 class DatabaseAccess(
     _LanguagesMixin,
     _CustomValidatorMixin,
+    _OutputCheckerAttemptsMixin,
     _ArenaSubmissionMixin,
     _SubmissionMixin,
     _ProblemMixin,

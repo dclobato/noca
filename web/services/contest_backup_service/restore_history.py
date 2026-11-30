@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from typing import Any
 
 from sqlalchemy import Table, insert
@@ -30,6 +31,9 @@ from shared.db_schema import (
     submission_judgments as judgments_t,
 )
 from shared.db_schema import (
+    submission_output_checker_attempts as checker_attempts_t,
+)
+from shared.db_schema import (
     submission_test_results as test_results_t,
 )
 from shared.db_schema import (
@@ -41,6 +45,7 @@ from shared.db_schema import (
 from shared.db_schema import (
     verdict_overrides as verdict_overrides_t,
 )
+from shared.enumerations import TERMINAL_JUDGMENT_STATUSES
 
 from .models import RestoreState, remap_optional
 from .serialization import build_insert_values
@@ -75,17 +80,20 @@ async def restore_judgments(
     session: AsyncSession,
     judgments: list[dict[str, Any]],
     state: RestoreState,
+    *,
+    generation_by_submission: Mapping[str, int],
 ) -> None:
-    """Restore judgments and every persisted child row."""
+    """Restore judgments and grandfather legacy rows at their problem generation."""
     for entry in judgments:
         judgment = entry["judgment"]
         new_id = str(uuid.uuid4())
         state.judgment_map[judgment["id"]] = new_id
-        submission_id = state.submission_map[judgment["submission_id"]]
-        await session.execute(
-            insert(judgments_t),
-            [build_insert_values(judgments_t, judgment, overrides={"id": new_id, "submission_id": submission_id})],
-        )
+        original_submission_id = judgment["submission_id"]
+        submission_id = state.submission_map[original_submission_id]
+        overrides: dict[str, Any] = {"id": new_id, "submission_id": submission_id}
+        if "test_data_generation" not in judgment and judgment["status"] in TERMINAL_JUDGMENT_STATUSES:
+            overrides["test_data_generation"] = generation_by_submission[original_submission_id]
+        await session.execute(insert(judgments_t), [build_insert_values(judgments_t, judgment, overrides=overrides)])
     # The related judgment can occur later in the archive. Build the full map
     # before inserting any audit children that reference it.
     for entry in judgments:
@@ -111,13 +119,17 @@ async def _restore_judgment_children(
         ("confirmations", confirmations_t, {"judge_id": state.user_map}),
         ("overrides", verdict_overrides_t, {"overridden_by": state.user_map}),
         ("interactive_attempts", interactive_attempts_t, {}),
+        # Optional below OUTPUT_CHECKER_VERSION; absent means none.
+        ("output_checker_attempts", checker_attempts_t, {}),
         ("audit", judgment_audit_t, {"actor_user_id": state.user_map}),
     )
     for key, table, remappings in child_groups:
-        for row in entry[key]:
+        for row in entry.get(key, []):
             overrides: dict[str, Any] = {"id": str(uuid.uuid4()), "judgment_id": judgment_id}
             if "submission_id" in table.c:
                 overrides["submission_id"] = submission_id
+            if key == "test_results" and "test_case_ordinal" not in row:
+                overrides["test_case_ordinal"] = state.test_case_ordinals[row["test_case_id"]]
             if key == "audit":
                 # Global identities and batches (limit-change and failure-recovery)
                 # are not portable contest content. Never link the clone to the
@@ -130,6 +142,9 @@ async def _restore_judgment_children(
                 )
             for column, mapping in remappings.items():
                 overrides[column] = remap_optional(mapping, row.get(column))
+            if "contest_event_id" in table.c:
+                # Events are restored first (restore order), so their new ids are known (#391).
+                overrides["contest_event_id"] = remap_optional(state.event_map, row.get("contest_event_id"))
             await session.execute(insert(table), [build_insert_values(table, row, overrides=overrides)])
 
 
@@ -152,6 +167,8 @@ async def restore_clarifications(
     """
     for clarification in clarifications:
         answered = clarification.get("answered_at") is not None
+        new_id = str(uuid.uuid4())
+        state.clarification_map[clarification["id"]] = new_id
         await session.execute(
             insert(clarifications_t),
             [
@@ -159,8 +176,8 @@ async def restore_clarifications(
                     clarifications_t,
                     clarification,
                     overrides={
-                        "id": str(uuid.uuid4()),
-                        "team_id": state.user_map[clarification["team_id"]],
+                        "id": new_id,
+                        "team_id": remap_optional(state.user_map, clarification["team_id"]),
                         "problem_id": remap_optional(state.problem_map, clarification.get("problem_id")),
                         "judge_id": remap_optional(state.user_map, clarification.get("judge_id")),
                         "hidden_by_judge_id": remap_optional(state.user_map, clarification.get("hidden_by_judge_id")),
@@ -173,16 +190,13 @@ async def restore_clarifications(
 
 
 async def restore_tasks(session: AsyncSession, tasks: list[dict[str, Any]], state: RestoreState) -> None:
-    """Restore staff tasks with nullable actors and problems remapped.
-
-    ``acquired_at`` / ``acquired_timestamp_seconds`` are contest history for a
-    *finished* task -- restored as archived, the same as ``finished_at``. For
-    one still open, they describe a Valkey lock that is not restored along with
-    it, so they are cleared: left archived, they would report a growing service
-    time against a handler who no longer holds anything.
-    """
-    for task in tasks:
-        finished = task.get("finished_at") is not None
+    """Restore balloon acquisition history and remap its exact delivery links."""
+    state.task_map.update({task["id"]: str(uuid.uuid4()) for task in tasks})
+    # Insert referenced deliveries first to satisfy the self-referential FK.
+    for task in sorted(tasks, key=lambda row: row.get("retrieval_delivery_id") is not None):
+        keep_acquisition = task.get("finished_at") is not None or (
+            "retrieval_delivery_id" in task and task["type"] in ("BALLOON", "FIRST_BALLOON", "REVOKE_BALLOON")
+        )
         await session.execute(
             insert(tasks_t),
             [
@@ -190,11 +204,12 @@ async def restore_tasks(session: AsyncSession, tasks: list[dict[str, Any]], stat
                     tasks_t,
                     task,
                     overrides={
-                        "id": str(uuid.uuid4()),
+                        "id": state.task_map[task["id"]],
                         "team_id": state.user_map[task["team_id"]],
                         "staff_id": remap_optional(state.user_map, task.get("staff_id")),
                         "problem_id": remap_optional(state.problem_map, task.get("problem_id")),
-                        **({} if finished else {"acquired_at": None, "acquired_timestamp_seconds": None}),
+                        "retrieval_delivery_id": remap_optional(state.task_map, task.get("retrieval_delivery_id")),
+                        **({} if keep_acquisition else {"acquired_at": None, "acquired_timestamp_seconds": None}),
                     },
                 )
             ],

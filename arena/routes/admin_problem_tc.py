@@ -18,7 +18,8 @@ their own problems; ARENA_ADMIN users may manage any problem's test cases.
 
 from __future__ import annotations
 
-from typing import Any, cast
+from functools import partial
+from typing import Annotated, Any, Literal, cast
 
 import anyio
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
@@ -32,19 +33,34 @@ from arena.dependencies.admin import require_arena_problem_editor
 from arena.models.arena_problems import ArenaProblem, ArenaTestCase
 from arena.models.arena_users import ArenaUser
 from arena.routes.admin_problem_common import flash_auto_disabled
-from arena.routes.admin_problem_form_views import build_testcase_row_views
+from arena.routes.admin_problem_judgment_reference import _AccessLost, _recheck_owner, recheck_problem_owner
 from arena.routes.admin_problem_judgment_urls import judgment_page_url
+from arena.routes.admin_problem_tc_row_views import build_testcase_row_views, reference_panel_urls
 from arena.services import admin_problem_service, admin_problem_tc_service
 from arena.services.admin_problem_case_actions import ProblemVanished, apply_case_action
 from arena.services.admin_problem_tc_service import check_inline_size
 from shared.enumerations import ArenaRole, ProblemValidatorType
 from shared.http_params import PG_INT32_MAX
 from shared.services.editor_urls import editor_url
+from shared.services.locked_testcase_edit import load_locked_testcase_edit_data
+from shared.services.locked_testcase_reads import (
+    TestCaseNotPublic,
+    TestCaseReadUnavailable,
+    open_case_reference_file,
+    read_unavailable_error,
+)
 from shared.services.output_limit_flash import flash_output_limit_advisories
-from shared.services.problem_save_errors import unsupported_strategy_message
-from shared.services.testcase_files import read_testcase_full
-from shared.services.testcase_pending_ops import CaseContent, PendingTestCaseOps, case_content_from_single_archive
-from shared.tc_zip import MAX_INLINE_TESTCASE_BYTES, build_single_testcase_zip, parse_single_testcase_zip
+from shared.services.pinned_file import pinned_file_response
+from shared.services.problem_package.testcase_output_policy import output_policy_for, ships_output
+from shared.services.testcase_files import read_checker_case_files, read_testcase_full
+from shared.services.testcase_pending_ops import (
+    PendingTestCaseOps,
+    case_content_from_single_archive,
+    inline_edit_content,
+    sample_output_change_content,
+)
+from shared.services.testcase_reference_upload import SAMPLE_OUTPUT_UPLOAD_FIELD, read_sample_output_upload
+from shared.tc_zip import build_single_testcase_zip, parse_single_testcase_zip
 
 router = APIRouter(prefix="/admin", tags=["arena-admin"])
 
@@ -94,16 +110,14 @@ async def admin_problem_tc_edit(
 ) -> Response:
     """Render the edit form for a single test case."""
     problem = await _get_problem_or_403(problem_id, current_user, session)
-    tc = await admin_problem_tc_service.get_testcase(session, tc_id, problem_id=problem.id)
-    if tc is None:
-        raise HTTPException(status_code=404, detail="Test case not found")
-    return await _render_testcase_form(request, problem, tc, current_user)
+    return await _render_testcase_form(request, session, problem, tc_id, current_user)
 
 
 async def _render_testcase_form(
     request: Request,
+    session: AsyncSession,
     problem: ArenaProblem,
-    tc: ArenaTestCase,
+    tc_id: str,
     current_user: ArenaUser,
     *,
     submitted: dict[str, str | bool] | None = None,
@@ -113,16 +127,26 @@ async def _render_testcase_form(
     problem_id = problem.id
     templates = request.app.state.arena_templates
 
-    in_size = tc.input_size_bytes or 0
-    out_size = tc.output_size_bytes or 0
-    offline = in_size > MAX_INLINE_TESTCASE_BYTES or out_size > MAX_INLINE_TESTCASE_BYTES
-
-    input_content = ""
-    output_content = ""
-    if submitted is None and not offline:
-        input_content, output_content = await anyio.to_thread.run_sync(
-            read_testcase_full, problem.id, tc.ordinal, settings.PROBLEM_TESTCASE_DIR
+    try:
+        locked = await load_locked_testcase_edit_data(
+            session,
+            domain="arena",
+            problem_id=problem_id,
+            tc_id=tc_id,
+            testcase_dir=settings.PROBLEM_TESTCASE_DIR,
+            load_inline_content=submitted is None,
+            recheck=recheck_problem_owner(session, problem, current_user),
         )
+    except (TestCaseNotPublic, _AccessLost) as exc:
+        raise HTTPException(status_code=404, detail="Test case not found") from exc
+    except TestCaseReadUnavailable as exc:
+        raise read_unavailable_error() from exc
+
+    reference_panel: dict[str, Any] = (
+        {"reference": locked.reference_preview, **reference_panel_urls(request, problem_id, locked.id)}
+        if locked.validator_type is ProblemValidatorType.OUTPUT_CHECKER
+        else {}
+    )
 
     return _html(
         templates.TemplateResponse(
@@ -130,31 +154,33 @@ async def _render_testcase_form(
             "admin/problem_tc_form.html",
             {
                 "problem": problem,
-                "tc": tc,
-                "interactive": problem.validator_type is ProblemValidatorType.INTERACTIVE,
-                "offline": offline,
-                "input_size_bytes": in_size,
-                "output_size_bytes": out_size,
+                "tc": locked,
+                "interactive": locked.validator_type is ProblemValidatorType.INTERACTIVE,
+                "output_policy": output_policy_for(locked.validator_type).value,
+                "offline": locked.offline,
+                "input_size_bytes": locked.input_size_bytes,
+                "output_size_bytes": locked.output_size_bytes,
                 "download_url": str(
-                    request.url_for("arena_admin_problem_tc_download", problem_id=problem_id, tc_id=tc.id)
+                    request.url_for("arena_admin_problem_tc_download", problem_id=problem_id, tc_id=locked.id)
                 ),
                 "replace_url": str(
-                    request.url_for("arena_admin_problem_tc_replace", problem_id=problem_id, tc_id=tc.id)
+                    request.url_for("arena_admin_problem_tc_replace", problem_id=problem_id, tc_id=locked.id)
                 ),
                 "form": submitted
                 if submitted is not None
                 else {
-                    "input_content": input_content,
-                    "output_content": output_content,
-                    "explanation": tc.explanation or "",
-                    "is_sample": tc.is_sample,
+                    "input_content": locked.input_content,
+                    "output_content": locked.output_content,
+                    "explanation": locked.explanation or "",
+                    "is_sample": locked.is_sample,
                 },
                 "back_url": editor_url(
                     request.url_for("arena_admin_problem_judgment_cases", problem_id=problem_id).path,
-                    anchor=f"tc-{tc.id}",
+                    anchor=f"tc-{locked.id}",
                 ),
                 "current_user": current_user,
                 "errors": errors or [],
+                **reference_panel,
             },
             status_code=422 if errors else 200,
         )
@@ -183,20 +209,26 @@ async def admin_problem_tc_update(
     tc = await admin_problem_tc_service.get_testcase(session, tc_id, problem_id=problem.id)
     if tc is None:
         raise HTTPException(status_code=404, detail="Test case not found")
-    interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
-    content = CaseContent(
-        input_bytes=input_content.encode(),
-        output_bytes=None if interactive else output_content.encode(),
-        explanation=explanation.strip() or None,
-        is_sample=not interactive and is_sample,
-        states_metadata=True,
+    sample_error = None
+    if problem.validator_type is ProblemValidatorType.OUTPUT_CHECKER:
+        form = await request.form()
+        if "input_content" not in form:
+            sample_error = "A test case requires an input."
+        elif is_sample and "output_content" not in form:
+            sample_error = "A sample test case requires output."
+    content = inline_edit_content(
+        input_text=input_content,
+        output_text=output_content,
+        explanation=explanation,
+        is_sample=is_sample,
+        output_policy=output_policy_for(problem.validator_type),
     )
-    exp_error = "; ".join(content.explanation_errors)
-    if exp_error:
+    if errors := [error for error in (sample_error, *content.explanation_errors) if error]:
         return await _render_testcase_form(
             request,
+            session,
             problem,
-            tc,
+            tc.id,
             current_user,
             submitted={
                 "input_content": input_content,
@@ -204,21 +236,13 @@ async def admin_problem_tc_update(
                 "explanation": explanation,
                 "is_sample": is_sample,
             },
-            errors=[exp_error],
+            errors=errors,
         )
-    unsupported = unsupported_strategy_message(problem.validator_type)
-    if unsupported is not None:
-        flash(unsupported, FlashCategory.DANGER)
-        return _tab_redirect(request, problem_id)
-    interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
     ordinal = tc.ordinal
     # An inline edit and an offline ZIP replace are the same operation on the same
     # row, so they take the same path: the case is replaced in place, in staging.
     try:
-        check_inline_size(
-            input_content.encode("utf-8"),
-            None if interactive else output_content.encode("utf-8"),
-        )
+        check_inline_size(content.input_bytes, content.output_bytes)
         outcome = await apply_case_action(
             session,
             problem,
@@ -240,8 +264,9 @@ async def admin_problem_tc_update(
             raise HTTPException(status_code=404, detail="Test case not found") from exc
         return await _render_testcase_form(
             request,
+            session,
             problem,
-            tc,
+            tc.id,
             current_user,
             submitted={
                 "input_content": input_content,
@@ -274,12 +299,6 @@ async def admin_problem_tc_move(
     if tc is None:
         raise HTTPException(status_code=404, detail="Test case not found")
 
-    unsupported = unsupported_strategy_message(problem.validator_type)
-    if unsupported is not None:
-        # This endpoint answers a `fetch`, not a form post: a redirect would be
-        # followed and swapped into the list, so a refusal must be a status code.
-        raise HTTPException(status_code=400, detail=unsupported)
-
     # Reordering permutes files, so it goes through staging like every other
     # file-touching action. It used to permute the live directory first and commit
     # afterwards, which left permuted files against unpermuted rows on a failure.
@@ -293,7 +312,12 @@ async def admin_problem_tc_move(
         )
     except (ValueError, ProblemVanished) as exc:
         raise HTTPException(status_code=400, detail=str(exc) or "Problem not found.") from exc
-    test_cases = await admin_problem_tc_service.list_testcase_views(session, problem.id, settings.PROBLEM_TESTCASE_DIR)
+    test_cases = await admin_problem_tc_service.list_testcase_views(
+        session,
+        problem.id,
+        settings.PROBLEM_TESTCASE_DIR,
+        checker=problem.validator_type is ProblemValidatorType.OUTPUT_CHECKER,
+    )
     rows = build_testcase_row_views(request, problem.id, test_cases)
     templates = request.app.state.arena_templates
     is_interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
@@ -320,6 +344,7 @@ async def admin_problem_tc_download(
     tc_id: str,
     current_user: ArenaUser = Depends(require_arena_problem_editor),
     session: AsyncSession = Depends(get_db),
+    file: Literal["output"] | None = None,
 ) -> Response:
     """Download a single test case as a ZIP (``input.txt`` / ``output.txt``)."""
     problem = await _get_problem_or_403(problem_id, current_user, session)
@@ -327,14 +352,53 @@ async def admin_problem_tc_download(
     if tc is None:
         raise HTTPException(status_code=404, detail="Test case not found")
 
-    input_text, output_text = await anyio.to_thread.run_sync(
-        read_testcase_full, problem.id, tc.ordinal, settings.PROBLEM_TESTCASE_DIR
-    )
-    interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
+    checker = problem.validator_type is ProblemValidatorType.OUTPUT_CHECKER
+    if file == "output":
+        if not checker:
+            raise HTTPException(status_code=404, detail="Not found")
+        try:
+            pinned = await open_case_reference_file(
+                session,
+                domain="arena",
+                problem_id=problem_id,
+                test_case_id=tc_id,
+                testcase_dir=settings.PROBLEM_TESTCASE_DIR,
+                recheck=_recheck_owner(session, problem, current_user),
+                sample_output=True,
+            )
+        except (TestCaseNotPublic, _AccessLost) as exc:
+            raise HTTPException(status_code=404, detail="Not found") from exc
+        except TestCaseReadUnavailable as exc:
+            raise read_unavailable_error() from exc
+        return pinned_file_response(pinned)
+
+    if checker:
+        try:
+            input_bytes, output_bytes, reference = await anyio.to_thread.run_sync(
+                partial(
+                    read_checker_case_files,
+                    problem_id,
+                    tc.ordinal,
+                    settings.PROBLEM_TESTCASE_DIR,
+                    is_sample=tc.is_sample,
+                    has_reference=tc.reference_size_bytes is not None,
+                )
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=409, detail="A configured test-case file is missing") from exc
+    else:
+        input_text, output_text = await anyio.to_thread.run_sync(
+            read_testcase_full, problem_id, tc.ordinal, settings.PROBLEM_TESTCASE_DIR
+        )
+        input_bytes = input_text.encode("utf-8")
+        output_bytes = (
+            output_text.encode("utf-8")
+            if ships_output(output_policy_for(problem.validator_type), is_sample=tc.is_sample)
+            else None
+        )
+        reference = None
     zip_bytes = build_single_testcase_zip(
-        input_text.encode("utf-8"),
-        None if interactive else output_text.encode("utf-8"),
-        tc.explanation,
+        input_bytes, output_bytes, tc.explanation, checker=checker, reference_bytes=reference
     )
     return Response(
         content=zip_bytes,
@@ -352,7 +416,9 @@ async def admin_problem_tc_replace(
     problem_id: str,
     tc_id: str,
     flash: FlashDep,
-    zip_file: UploadFile = File(...),
+    zip_file: UploadFile | None = File(None),
+    sample_output_file: Annotated[UploadFile | None, File(alias=SAMPLE_OUTPUT_UPLOAD_FIELD)] = None,
+    make_sample: Annotated[bool, Form()] = False,
     current_user: ArenaUser = Depends(require_arena_problem_editor),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -362,44 +428,49 @@ async def admin_problem_tc_replace(
     if tc is None:
         raise HTTPException(status_code=404, detail="Test case not found")
 
-    zip_bytes = await zip_file.read()
-    unsupported = unsupported_strategy_message(problem.validator_type)
-    if unsupported is not None:
-        flash(unsupported, FlashCategory.DANGER)
-        return _tab_redirect(request, problem_id)
-    interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
+    if (zip_file is None) == (sample_output_file is None):
+        flash("Choose one test-case ZIP or sample output file.", FlashCategory.DANGER)
+        return _tab_redirect(request, problem_id, tc_id)
+
+    policy = output_policy_for(problem.validator_type)
     try:
-        single = parse_single_testcase_zip(zip_bytes, require_output=not interactive)
+        if sample_output_file is not None:
+            content = sample_output_change_content(
+                await read_sample_output_upload(sample_output_file), make_sample=make_sample
+            )
+            warnings = []
+        else:
+            assert zip_file is not None
+            single = parse_single_testcase_zip(await zip_file.read(), output_policy=policy)
+            content = case_content_from_single_archive(
+                single, interactive=problem.validator_type is ProblemValidatorType.INTERACTIVE
+            )
+            warnings = single.warnings
     except ValueError as exc:
         flash(str(exc), FlashCategory.DANGER)
         return _tab_redirect(request, problem_id, tc_id)
 
     ordinal = tc.ordinal
-    # An archive with no `explanation.txt` leaves the stored text alone rather
-    # than erasing it, which is what `set_explanation` on the plan expresses.
+    ops = PendingTestCaseOps(replacements={tc_id: content})
     try:
         outcome = await apply_case_action(
             session,
             problem,
-            PendingTestCaseOps(
-                replacements={
-                    tc_id: case_content_from_single_archive(
-                        single,
-                        interactive=interactive,
-                        is_sample=tc.is_sample,
-                    )
-                }
-            ),
+            ops,
             testcase_dir=settings.PROBLEM_TESTCASE_DIR,
+            recheck=_recheck_owner(session, problem, current_user) if sample_output_file is not None else None,
         )
         flash_output_limit_advisories(flash, outcome.advisories)
         flash_auto_disabled(flash, problem, outcome.disabled_reason)
-    except (ValueError, ProblemVanished) as exc:
+    except (ValueError, ProblemVanished, _AccessLost) as exc:
         flash(str(exc) or "Problem not found.", FlashCategory.DANGER)
         return _tab_redirect(request, problem_id, tc_id)
-    for warning in single.warnings:
+    for warning in warnings:
         flash(warning.message, FlashCategory.WARNING)
-    flash(f"Test case #{ordinal} replaced.", FlashCategory.SUCCESS)
+    if sample_output_file is not None:
+        flash(f"Sample output of test case #{ordinal} saved.", FlashCategory.SUCCESS)
+    else:
+        flash(f"Test case #{ordinal} replaced.", FlashCategory.SUCCESS)
     return _tab_redirect(request, problem_id, tc_id)
 
 

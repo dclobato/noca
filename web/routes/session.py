@@ -15,9 +15,10 @@ redirect turns a ``POST`` into a ``GET``, the form body went with it.
 This endpoint is that missing request. Its handler is deliberately inert: no
 Valkey, no request body, and no actor of its own. The rotation is a side effect
 of the request being authenticated at all, since the global
-``enforce_web_default_auth`` dependency calls ``mark_auth_refresh_eligible`` for
-every authenticated non-public path. Keeping the path off the public allowlist is
-therefore the whole of its authentication.
+``enforce_web_default_auth`` dependency calls ``mark_auth_refresh_eligible`` after
+checking that an UberAdmin account is enabled or that the contest session policy
+allows the request. Keeping the path off the public allowlist is therefore the
+whole of its authentication.
 
 That inertness is exactly why the single-session policy is applied by the global
 dependency rather than by the actor resolvers: this route resolves nobody, so a

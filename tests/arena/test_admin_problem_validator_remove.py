@@ -132,7 +132,7 @@ async def _interactive_problem_with_interaction(
     session: AsyncSession,
     owner: ArenaUser,
     *,
-    validator_type: ProblemValidatorType = ProblemValidatorType.STANDARD,
+    validator_type: ProblemValidatorType = ProblemValidatorType.INTERACTIVE,
 ) -> ArenaProblem:
     """Create an interactive problem carrying one sample interaction."""
     language = Language(
@@ -175,6 +175,7 @@ async def _interactive_problem_with_interaction(
     )
     session.add(
         ArenaProblemCustomValidator(
+            validator_type=problem.validator_type,
             problem_id=problem.id,
             active_language_id=language.id,
             active_source="print('validator')\n",
@@ -229,7 +230,7 @@ async def test_source_view_renders_active_validator_source(session: AsyncSession
     assert 'body class="arena-validator-source-viewer"' in response.text
     assert "NOCA Arena" in response.text
     assert "Problem 1: Guess The Number" in response.text
-    assert "Custom validator source code" in response.text
+    assert "Interactive validator source code" in response.text
     assert "print(&#39;validator&#39;)" in response.text
     assert "language-plaintext" in response.text
     assert "data-highlight-line-numbers" in response.text

@@ -22,7 +22,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.profiling_limits import ceil_div
-from shared.services.custom_validator import stage_candidate
 from shared.services.imageprocessing_service import ImageProcessingService
 from shared.services.problem_image import load_staged_image
 from shared.services.problem_package import PackageError, PackageWarning, ProblemPackage
@@ -32,6 +31,7 @@ from shared.services.problem_package.journal import journal_root_for
 from shared.services.problem_package.model import PackageLanguageLimit
 from shared.services.problem_package.promotion import ArtifactPromoter, commit_with_promotion
 from shared.services.problem_package.reconcile import reconcile_import_journals
+from shared.services.problem_package.validator_projection import stage_packaged_validator
 from web.models.contest import Contest
 from web.models.problem import Problem, ProblemCustomValidator, ProblemSampleInteraction, ProblemTestCase
 from web.services.category_service import get_or_create_categories, replace_problem_categories
@@ -138,6 +138,7 @@ async def import_problem_package(
             explanation=case.explanation,
             input_size_bytes=case.input_path.stat().st_size,
             output_size_bytes=(case.output_path.stat().st_size if case.output_path is not None else None),
+            reference_size_bytes=(case.reference_path.stat().st_size if case.reference_path is not None else None),
         )
         await append_test_case(session, problem, test_case)
 
@@ -163,15 +164,10 @@ async def import_problem_package(
         # question the shared reader cannot answer; ask it before committing.
         active_ids = {language.id for language in await get_active_languages(session)}
         if package.validator.language_id not in active_ids:
-            raise PackageError(
-                f"The package's custom validator language {package.validator.language_id!r} is not active."
-            )
-        validator = ProblemCustomValidator(problem_id=problem.id)
-        validator_candidate_token = stage_candidate(
-            validator,
-            language_id=package.validator.language_id,
-            source=package.validator.source,
-        )
+            raise PackageError(f"The package's validator language {package.validator.language_id!r} is not active.")
+        validator = ProblemCustomValidator(problem_id=problem.id, validator_type=problem.validator_type)
+        # An output checker's rules are staged with its source, as one candidate.
+        validator_candidate_token = stage_packaged_validator(validator, package)
         session.add(validator)
 
     for ordinal, packaged in enumerate(package.interactions, start=1):

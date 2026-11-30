@@ -65,6 +65,9 @@ class RunResult:
     stdout_excerpt: bytes = field(default_factory=bytes)
     stderr_excerpt: bytes = field(default_factory=bytes)
     checker_output: str | None = None
+    # The complete stdout of a run whose validation was deferred to an output
+    # checker (``expected_output=None``); ``None`` on every compared run.
+    captured_stdout: bytes | None = None
 
 
 @dataclass(frozen=True)
@@ -127,6 +130,17 @@ class ActiveCustomValidator:
 
 
 @dataclass(frozen=True)
+class ActiveOutputChecker:
+    """Active output-checker configuration loaded together at dispatch.
+
+    Language and source come from the same active revision.
+    """
+
+    language_id: str
+    source_code: str
+
+
+@dataclass(frozen=True)
 class CustomValidatorDispatchState:
     """The problem's validation strategy and validator availability at dispatch.
 
@@ -135,20 +149,23 @@ class CustomValidatorDispatchState:
     validator row dispatches as standard and an interactive problem whose source
     was removed is refused rather than judged by the token comparator.
 
-    ``unsupported_reason`` is set when the strategy names something this build
-    cannot judge (currently the reserved output checker). It is modelled
-    separately from "no validator configured" precisely so it cannot fall through
-    to the standard comparator.
+    ``active`` is the interactive validator revision; ``checker`` the output
+    checker's.
     """
 
     strategy: ProblemValidatorType
     active: ActiveCustomValidator | None
-    unsupported_reason: str | None = None
+    checker: ActiveOutputChecker | None = None
 
     @property
     def is_interactive(self) -> bool:
         """Whether this problem is judged by a concurrently-running validator."""
         return self.strategy is ProblemValidatorType.INTERACTIVE
+
+    @property
+    def is_output_checker(self) -> bool:
+        """Whether this problem is judged by a post-execution output checker."""
+        return self.strategy is ProblemValidatorType.OUTPUT_CHECKER
 
 
 @dataclass(frozen=True)
@@ -167,6 +184,15 @@ class IsolateMeta:
 
 class IsolateError(RuntimeError):
     """Raised when isolate itself fails or its meta file is unusable."""
+
+
+class RecoverableIsolateError(IsolateError):
+    """A sandbox failure known to be transient: the case is retried once on a fresh container.
+
+    Raised when a run that must hand its complete output to an output checker
+    cannot read that output back. Staging an empty ``contestant.out`` instead
+    would let the checker judge output the contestant never produced.
+    """
 
 
 class JobNotDispatchable(LookupError):
@@ -236,6 +262,9 @@ class RepetitionCaseResult:
     stdout_excerpt: bytes
     stderr_excerpt: bytes
     runs: int = 0
+    # The last repetition's complete stdout when validation was deferred to an
+    # output checker; only that repetition's output is ever checked.
+    captured_stdout: bytes | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -293,18 +322,11 @@ class QueuedSolutionTestRun:
 
 
 @dataclass(frozen=True)
-class ArenaQueuedTestCase:
-    """Arena test case payload loaded from database text columns."""
-
-    test_case_id: str
-    ordinal: int
-    input_data: bytes
-    expected_output: bytes
-
-
-@dataclass(frozen=True)
 class QueuedArenaSubmission:
-    """Arena submission payload loaded from the database for judging."""
+    """Arena submission payload loaded from the database for judging.
+
+    It carries no test cases: the job reads them as a snapshot after its claim.
+    """
 
     judgment_id: str
     submission_id: str
@@ -315,7 +337,6 @@ class QueuedArenaSubmission:
     language_id: str
     source_code: str
     limits: ProblemLimits
-    test_cases: tuple[ArenaQueuedTestCase, ...]
 
 
 @dataclass(frozen=True)

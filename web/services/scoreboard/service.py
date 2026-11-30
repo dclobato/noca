@@ -19,6 +19,7 @@ from sqlalchemy.future import select
 
 from shared.enumerations import JudgmentStatus, RoleEnum
 from shared.services.contest_report_cache import get_contest_report_generation
+from shared.services.judgment_provenance import current_judgment_generation
 from shared.services.scoreboard_cache import (
     invalidate_contest_result_caches,
     scoreboard_frozen_key,
@@ -204,6 +205,9 @@ class ScoreboardService:
                     and_(
                         SubmissionJudgment.submission_id == Submission.id,
                         SubmissionJudgment.status != JudgmentStatus.SUPERSEDED,
+                        current_judgment_generation(
+                            SubmissionJudgment.test_data_generation, Problem.artifact_generation
+                        ),
                     ),
                 )
                 .where(Problem.contest_id == contest.id)

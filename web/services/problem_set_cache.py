@@ -89,13 +89,13 @@ def _cache_hit(archive_path: Path) -> bool:
         return False
     if not isinstance(recorded, dict) or recorded.get("format_version") != FORMAT_VERSION:
         return False
-    return _sha256_of(archive_path) == recorded.get("sha256")
+    return recorded.get("excludes_checker_references") is True and _sha256_of(archive_path) == recorded.get("sha256")
 
 
 def _publish(temp_path: Path, archive_path: Path) -> None:
     """Write the sidecar for the built temp file and atomically publish both."""
     sidecar_temp = _sidecar_path(temp_path)
-    payload = {"sha256": _sha256_of(temp_path), "format_version": FORMAT_VERSION}
+    payload = {"sha256": _sha256_of(temp_path), "format_version": FORMAT_VERSION, "excludes_checker_references": True}
     sidecar_temp.write_text(json.dumps(payload), encoding="ascii")
     os.replace(temp_path, archive_path)
     os.replace(sidecar_temp, _sidecar_path(archive_path))

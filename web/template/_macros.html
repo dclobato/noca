@@ -125,7 +125,8 @@
    script for the freeze-safety reasoning (the SSE payload itself is never
    trusted, only the server-rendered status after the swap). #}
 {% set _PROBLEM_STATUS = {'solved': ('Accepted', 'solved'), 'pending': ('Judging', 'pending'), 'attempted': ('Attempted', 'attempted'), 'untried': ('Not attempted', 'untried')} %}
-{% macro problem_card(statement_url, download_url, balloon_url, label, title, solving_rate, problem_id, viewer_status=None) %}
+{% from "_partials/output_checker_indicator.html" import output_checker_marker %}
+{% macro problem_card(statement_url, download_url, balloon_url, label, title, solving_rate, problem_id, viewer_status=None, has_output_checker=False) %}
     <div class="col-sm-6 col-md-4 col-lg-3">
         <div class="noca-dashboard-card noca-problem-card h-100 {{ 'noca-problem-card--' ~ viewer_status if viewer_status else '' }}"
              data-problem-id="{{ problem_id }}"
@@ -143,7 +144,10 @@
                 <div>
                     <div class="fw-semibold">
                         <a href="{{ statement_url }}"
-                           class="text-reset text-decoration-none stretched-link">{{ label }}. {{ title }}</a>
+                           class="text-reset text-decoration-none stretched-link">
+                            {{ label }}. {{ title }}
+                            {% if has_output_checker %}{{ output_checker_marker(extra_classes=["position-relative", "z-2"]) }}{% endif %}
+                        </a>
                     </div>
                     <div class="text-muted small">{{ solving_rate }}% solved</div>
                 </div>

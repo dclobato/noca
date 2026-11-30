@@ -11,6 +11,10 @@
     is_edit_allowed    bool   whether inputs are writable (Web gates; Arena True)
     interactive        bool   problem has a custom validator, so the case carries
                               input only and no expected output is collected
+    output_policy      str    optional; the strategy's test-case output policy
+                              (`required`, `ignored`, `optional`), defaulting from
+                              `interactive`. Checker samples show a public
+                              sample output and a separate private reference.
     offline            bool   case too large for inline editing
     input_size_bytes   int    (offline notice)
     output_size_bytes  int    (offline notice)
@@ -27,6 +31,11 @@
   render_icon is called without `title=` so it resolves under either module.
 #}
 {% from "_macros.html" import render_icon with context %}
+{% set output_policy = output_policy | default("ignored" if interactive else "required") %}
+{% set checker_case = output_policy == "optional" %}
+{% set shows_output = output_policy != "ignored" %}
+{% set shows_sample = output_policy != "ignored" %}
+{% set shows_reference = output_policy == "optional" and reference is defined %}
 {% if offline %}
     <div class="alert alert-warning d-flex align-items-start gap-2"
          role="alert">
@@ -34,12 +43,15 @@
         <div>
             This test case is too large to edit inline
             (input {{ input_size_bytes | filesizeformat(true) }}
-            {%- if not interactive %}, output {{ output_size_bytes | filesizeformat(true) }}
+            {%- if shows_output %}, output {{ output_size_bytes | filesizeformat(true) }}
             {% endif -%}
             ).
             Download it, edit the files locally, then upload to replace.
         </div>
     </div>
+    {% if shows_reference %}
+        {% include "_partials/testcase_reference_panel.html" %}
+    {% endif %}
     <div class="d-flex flex-wrap gap-2 mb-3">
         <a href="{{ download_url }}" class="btn btn-outline-secondary">
             {{ render_icon(icon="download", classes="me-1") }}Download (ZIP)
@@ -60,9 +72,14 @@
             </button>
         </form>
         <div class="form-text mb-3">
-            The ZIP must contain <code>input.txt</code>
-            {% if not interactive %}and <code>output.txt</code>{% endif %}
-            (optionally <code>explanation.txt</code>), or exactly one usable case in a supported import layout.
+            {% if checker_case %}
+                Include one input and, for a sample, its public output. The private reference belongs
+                under <code>reference/</code>. Omit the reference to remove it.
+            {% else %}
+                Include <code>input.txt</code> and an optional explanation.
+                {% if shows_output %}Include <code>output.txt</code> as well.{% endif %}
+                A supported import layout with one test case also works.
+            {% endif %}
             {% include "_partials/testcase_zip_limits.html" %}
         </div>
     {% endif %}
@@ -73,7 +90,8 @@
           action="{{ post_action_url }}"
           {% if errors %}data-noca-unsaved="true"{% endif %}>
         <div class="row g-3">
-            <div class="{% if interactive %} col-12 {% else %} col-12 col-md-6 {% endif %}">
+            <div class="{% if shows_output %} col-12 col-md-6 {% else %} col-12 {% endif %}">
+                {# HTML strips the first newline in a textarea. The prefix preserves checker text during sample-only edits. #}
                 <label class="form-label" for="tc_in">Input</label>
                 <textarea id="tc_in"
                           name="{{ input_field_name }}"
@@ -81,26 +99,29 @@
                           maxlength="10240"
                           class="form-control form-control-sm font-monospace"
                           placeholder="Test case input…"
-                          {% if not is_edit_allowed %} readonly {% endif %}>{{ input_value }}</textarea>
+                          {% if not is_edit_allowed %} readonly {% endif %}>{{ "\n" if checker_case else "" }}{{ input_value }}</textarea>
                 <div class="form-text">
                     Up to 10 KB for inline editing. Larger cases must be edited offline.
                     {% if interactive %}
-                        This input is fed to the custom validator's standard input before it starts
+                        This input is fed to the validator's standard input before it starts
                         interacting with the contestant.
                     {% endif %}
                 </div>
             </div>
-            {% if not interactive %}
+            {% if shows_output %}
                 <div class="col-12 col-md-6">
-                    <label class="form-label" for="tc_out">Expected output</label>
+                    <label class="form-label" for="tc_out">{{ "Sample output" if checker_case else "Expected output" }}</label>
                     <textarea id="tc_out"
                               name="{{ output_field_name }}"
                               rows="16"
                               maxlength="10240"
                               class="form-control form-control-sm font-monospace"
-                              placeholder="Expected output…"
-                              {% if not is_edit_allowed %} readonly {% endif %}>{{ output_value }}</textarea>
-                    <div class="form-text">Up to 10 KB for inline editing.</div>
+                              placeholder="{{ "Sample output…" if checker_case else "Expected output…" }}"
+                              {% if not is_edit_allowed %} readonly {% endif %}>{{ "\n" if checker_case else "" }}{{ output_value }}</textarea>
+                    <div class="form-text">
+                        Up to 10 KB for inline editing.
+                        {% if checker_case %}Only saved for samples. Leave blank for an empty sample output.{% endif %}
+                    </div>
                 </div>
             {% endif %}
             <div class="col-12">
@@ -120,14 +141,14 @@
                             class="btn btn-link btn-sm p-0 align-baseline"
                             data-bs-toggle="modal"
                             data-bs-target="#syntaxModal">Syntax examples</button>
-                    {% if interactive %}
-                        Notes for judges; interactive cases are never shown to contestants.
-                    {% else %}
+                    {% if shows_sample %}
                         Only public sample explanations are shown to contestants.
+                    {% else %}
+                        Notes for judges; interactive cases are never shown to contestants.
                     {% endif %}
                 </div>
             </div>
-            {% if not interactive %}
+            {% if shows_sample %}
                 <div class="col-12">
                     <div class="form-check">
                         <input type="checkbox"
@@ -137,7 +158,7 @@
                                value="true"
                                {% if is_sample %}checked{% endif %}
                                {% if not is_edit_allowed %}disabled{% endif %}>
-                        <label class="form-check-label" for="is_sample">Sample — show input/output to contestants</label>
+                        <label class="form-check-label" for="is_sample">Sample — show input and output to contestants</label>
                     </div>
                 </div>
             {% endif %}
@@ -156,12 +177,15 @@
             <a href="{{ cancel_url }}" class="btn btn-outline-secondary">Cancel</a>
         </div>
     </form>
+    {% if shows_reference %}
+        <div class="mt-4">{% include "_partials/testcase_reference_panel.html" %}</div>
+    {% endif %}
     {% if is_edit and is_edit_allowed %}
         <hr class="my-4">
         <p class="text-muted small mb-2">
             Prefer to edit the files locally? Download this case, edit it, and upload to replace.
             Use <code>input.txt</code>
-            {% if not interactive %}and <code>output.txt</code>{% endif %}
+            {{ zip_output }}
             (optionally <code>explanation.txt</code>), or exactly one usable case in a supported import layout.
             {% include "_partials/testcase_zip_limits.html" %}
         </p>
@@ -184,4 +208,36 @@
             </form>
         </div>
     {% endif %}
+{% endif %}
+{% if checker_case and is_edit and (is_sample or offline) %}
+    <div class="mt-3">
+        {% if is_sample %}
+            <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+                <a href="{{ download_url }}?file=output"
+                   class="btn btn-outline-secondary btn-sm">
+                    {{ render_icon(icon="download", classes="me-1") }}Download sample output
+                </a>
+            </div>
+        {% endif %}
+        {% if is_edit_allowed %}
+            <form method="post"
+                  action="{{ replace_url }}"
+                  enctype="multipart/form-data"
+                  class="d-flex flex-wrap align-items-end gap-2">
+                <div>
+                    <label for="sample_output_file" class="form-label">Sample output file</label>
+                    <input type="file"
+                           id="sample_output_file"
+                           name="sample_output_file"
+                           class="form-control form-control-sm"
+                           accept=".out,.txt"
+                           required>
+                </div>
+                {% if not is_sample %}<input type="hidden" name="make_sample" value="true">{% endif %}
+                <button type="submit" class="btn btn-outline-primary btn-sm">
+                    {{ "Replace sample output" if is_sample else "Make sample with this output" }}
+                </button>
+            </form>
+        {% endif %}
+    </div>
 {% endif %}

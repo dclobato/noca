@@ -16,10 +16,9 @@ It exercises the real compile containers, run containers, pool warmup, and the
 current `isolate`-backed `run_test_case()` path using the files in
 `sample_question/token_validator/`.
 
-That sample is the token-compared (non-interactive) problem, so it is the only
-one carrying matching `in/` and `out/` pairs. The `custom_validator/` sample has
-inputs only — it is judged by an interactive validator rather than by comparing
-against a stored expected output — so it cannot drive this pipeline.
+That sample uses each `out/` file as the expected output for token comparison.
+The interactive sample uses a validator process. The output-checker samples
+have their own harness in `smoke_test_output_checker.py`.
 
 Usage:
     uv run scripts/autojudge/smoke_test_judge.py
@@ -58,6 +57,7 @@ SOURCE_FILES: dict[str, Path] = {
     "gcc-c17": SAMPLE_DIR / "main.c",
     "gcc-cpp23": SAMPLE_DIR / "main.cpp",
     "python3": SAMPLE_DIR / "main.py",
+    "pypy3": SAMPLE_DIR / "main.py",
     "java": SAMPLE_DIR / "main.java",
     "javascript": SAMPLE_DIR / "main.js",
     "kotlin": SAMPLE_DIR / "main.kt",

@@ -1,3 +1,9 @@
+#  NOCA -- Next Online Contest Administrator
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 EXIT_CODES = {
   "AC" => 0,
   "WA" => 1,
@@ -33,7 +39,6 @@ end
 
 def print_limits
   user_language = ENV.fetch("USER_LANGUAGE", nil)
-  per_language_limits = ENV.fetch("PER_LANGUAGE_LIMITS", nil)
 
   $stderr.puts(
     "{" \
@@ -41,8 +46,7 @@ def print_limits
     "\"problem_output_limit\": #{env_number('PROBLEM_OUTPUT_LIMIT')}, " \
     "\"problem_memory_limit\": #{env_number('PROBLEM_MEMORY_LIMIT')}, " \
     "\"problem_pid_limit\": #{env_number('PROBLEM_PID_LIMIT')}, " \
-    "\"user_language\": #{user_language ? "\"#{user_language}\"" : 'null'}, " \
-    "\"per_language_limits\": #{per_language_limits || 'null'}" \
+    "\"user_language\": #{user_language ? "\"#{user_language}\"" : 'null'}" \
     "}"
   )
   $stderr.flush

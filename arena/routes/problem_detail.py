@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import select
@@ -21,7 +20,12 @@ from arena.database import get_db
 from arena.dependencies.auth import require_arena_user
 from arena.models.arena_users import ArenaUser
 from arena.routes.problem_list_back_state import problem_detail_url, problem_list_back_url
-from arena.routes.problem_view_helpers import _accessible_problem, _html, _relative_time
+from arena.routes.problem_view_helpers import (
+    _accessible_problem,
+    _html,
+    _relative_time,
+    recheck_arena_problem_access,
+)
 from arena.services import (
     admin_collection_service,
     admin_problem_interaction_service,
@@ -35,6 +39,7 @@ from arena.services.arena_problem_set_service import (
 )
 from arena.services.problem_access_service import accepts_free_practice
 from arena.services.problem_catalogue_query import safe_sort
+from arena.services.problem_source_filter import normalize_source_filter
 from arena.services.statement_language_service import safe_statement_language
 from shared.db_schema.arena import arena_submissions
 from shared.enumerations import (
@@ -43,8 +48,9 @@ from shared.enumerations import (
 )
 from shared.http_params import DbId
 from shared.services.arena_difficulty_display import difficulty_display
+from shared.services.locked_testcase_reads import TestCaseNotPublic, TestCaseReadUnavailable
 from shared.services.problem_definition_view import safe_validator_type
-from shared.services.testcase_files import read_testcase_full
+from shared.services.public_sample_text import SampleText, load_locked_public_samples
 
 router = APIRouter(tags=["arena-problems"])
 
@@ -63,6 +69,7 @@ async def arena_problem_detail(
     back_language: str = "",
     back_collection_slug: str = "",
     back_judge_type: str = "",
+    back_source: str = "",
     continue_submission: str | None = Query(default=None, alias="continue"),
     current_user: ArenaUser = Depends(require_arena_user),
     session: AsyncSession = Depends(get_db),
@@ -88,6 +95,8 @@ async def arena_problem_detail(
         back_collection_slug: Collection scope to restore on the way back.
         back_judge_type: Judge-type filter to restore; it also keeps the prev/next
             arrows inside the judge type the list was filtered by.
+        back_source: Exact-source filter to restore; like the judge type, it also
+            keeps the prev/next arrows inside the filtered list.
         continue_submission: Optional submission UUID whose source code should
             pre-fill the editor.  Silently ignored if the submission does not
             belong to the current user or targets a different problem.
@@ -120,25 +129,29 @@ async def arena_problem_detail(
 
     back_sort_by = safe_sort(back_sort_by, back_search)
 
-    raw_sample_tcs = sorted([tc for tc in problem.test_cases if tc.is_sample], key=lambda tc: tc.ordinal)
+    samples_unavailable = False
+    validator_type = problem.validator_type
+    sample_test_cases: list[SampleText] = []
     # PROBLEM_TESTCASE_DIR already resolves to the arena namespace (<root>/arena);
     # do not append ARENA_TC_SUBDIR again or the path becomes <root>/arena/arena.
-    tc_dir = settings.PROBLEM_TESTCASE_DIR
-    sample_test_cases = []
-    for tc in raw_sample_tcs:
-
-        def _read(ordinal: int = tc.ordinal) -> tuple[str, str]:
-            return read_testcase_full(problem.id, ordinal, tc_dir)
-
-        in_content, out_content = await anyio.to_thread.run_sync(_read)
-        sample_test_cases.append(
-            {
-                "input_content": in_content,
-                "output_content": out_content,
-                "explanation": tc.explanation,
-                "ordinal": tc.ordinal,
-            }
+    # Standard and output-checker samples show the same way, in full; read under
+    # the problem lock and edit-journal fence so concurrent edits cannot expose
+    # secret files.
+    try:
+        locked_samples = await load_locked_public_samples(
+            session,
+            domain="arena",
+            problem_id=problem.id,
+            testcase_dir=settings.PROBLEM_TESTCASE_DIR,
+            recheck=recheck_arena_problem_access(session, problem, current_user),
         )
+    except TestCaseNotPublic as exc:
+        raise HTTPException(status_code=404, detail="Problem not found") from exc
+    except TestCaseReadUnavailable:
+        samples_unavailable = True
+    else:
+        validator_type = locked_samples.validator_type
+        sample_test_cases = locked_samples.samples
 
     # An interactive problem's public examples are conversations, not test cases.
     sample_interactions = await admin_problem_interaction_service.list_interactions(session, problem.id)
@@ -209,6 +222,7 @@ async def arena_problem_detail(
     # here instead of riding along on every arrow and back link.
     back_validator_type = safe_validator_type(back_judge_type)
     canonical_back_judge_type = back_validator_type.value if back_validator_type else ""
+    back_source = normalize_source_filter(back_source)
     back_url = problem_list_back_url(
         request,
         back_page=back_page,
@@ -218,6 +232,7 @@ async def arena_problem_detail(
         back_language=back_language,
         back_collection_slug=back_collection_slug,
         back_judge_type=canonical_back_judge_type,
+        back_source=back_source,
         collection_path=path_slug is not None,
     )
     back_url += f"#{problem.id}"
@@ -253,6 +268,7 @@ async def arena_problem_detail(
         collection_id=back_collection.id if back_collection else None,
         language=safe_statement_language(back_language),
         validator_type=back_validator_type,
+        source=back_source,
         search=back_search,
         sort_by=back_sort_by,
     )
@@ -269,6 +285,7 @@ async def arena_problem_detail(
             back_language=back_language,
             back_collection_slug=back_collection_slug,
             back_judge_type=canonical_back_judge_type,
+            back_source=back_source,
             collection_path=path_slug is not None,
         )
     if next_number is not None:
@@ -282,6 +299,7 @@ async def arena_problem_detail(
             back_language=back_language,
             back_collection_slug=back_collection_slug,
             back_judge_type=canonical_back_judge_type,
+            back_source=back_source,
             collection_path=path_slug is not None,
         )
 
@@ -302,6 +320,7 @@ async def arena_problem_detail(
                 "problem": problem,
                 "author_info": author_info,
                 "sample_test_cases": sample_test_cases,
+                "samples_unavailable": samples_unavailable,
                 "sample_interactions": sample_interactions,
                 "language_choices": language_choices,
                 "solved_at": solved_at,
@@ -317,13 +336,14 @@ async def arena_problem_detail(
                 "back_collection_path": path_slug is not None,
                 "back_language": back_language,
                 "back_judge_type": canonical_back_judge_type,
+                "back_source": back_source,
                 "difficulty": difficulty,
                 "prefill_source_code": prefill_source_code,
                 "prefill_language_id": prefill_language_id,
                 "accepting_set": accepting_set,
                 "problem_set_assignments": problem_set_assignments,
                 "problem_set_assignment_options": problem_set_assignment_options,
-                "has_custom_validator": problem.validator_type is ProblemValidatorType.INTERACTIVE,
+                "has_custom_validator": validator_type is ProblemValidatorType.INTERACTIVE,
                 "editorial_url": editorial_url,
                 "editorial_pending_ac": editorial_pending_ac,
                 "prev_problem_url": prev_problem_url,

@@ -87,7 +87,7 @@ async def _judge(
             else CompileResult(success=False, exit_code=1, compile_log="syntax error")
         ),
     )
-    monkeypatch.setattr("autojudge.submission_job.run_test_case", AsyncMock(side_effect=runs))
+    monkeypatch.setattr("autojudge.repetitions.run_test_case", AsyncMock(side_effect=runs))
     if pool is None:
         pool = AsyncMock()
         pool.acquire = AsyncMock(side_effect=["container-1", "container-2", "container-3"])
@@ -205,11 +205,12 @@ async def test_a_compile_error_records_a_dispatch_that_never_reached_its_cases(
 async def test_an_asset_mismatch_closes_the_dispatch_in_error_and_keeps_the_judgment_retryable(
     engine, session: AsyncSession, seed_data, monkeypatch, tmp_path
 ) -> None:
-    """Three test files on disk but two test-case rows: an asset problem, retried instead of FAILED."""
+    """Two test-case rows but one file pair on disk: an asset problem, retried instead of FAILED."""
     judgment_id = seed_data["judgment"].id
-    await _judge(engine, session, seed_data, monkeypatch, tmp_path, runs=[], cases=3)
+    await _judge(engine, session, seed_data, monkeypatch, tmp_path, runs=[], cases=1)
 
-    assert await _status(engine, judgment_id) == JudgmentStatus.JUDGING
+    # The snapshot is read right after the claim, before compilation.
+    assert await _status(engine, judgment_id) == JudgmentStatus.DISPATCHED
     [dispatch], cases = await _history(engine, judgment_id)
     assert (dispatch["state"], dispatch["end_reason"]) == ("interrupted", "error")
     assert dispatch["finished_at"] is not None

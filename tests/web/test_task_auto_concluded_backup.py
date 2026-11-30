@@ -21,6 +21,7 @@ from tests.web.test_contest_backup_service import _export, _restore, _seed_conte
 from web.models.contest import Contest, Task
 from web.models.users import UberAdmin, User
 from web.services.contest_backup_service import ContestBackupError
+from web.services.contest_backup_service import models as backup_models
 
 
 def _rewrite_tasks(zip_path: Path, target: Path, *, version: int | None, drop_auto_concluded: bool) -> Path:
@@ -61,9 +62,10 @@ async def test_auto_concluded_round_trips(session: AsyncSession, uberadmin: Uber
 @pytest.mark.asyncio
 @pytest.mark.parametrize("version", [7, 8])
 async def test_an_older_archive_without_auto_concluded_restores_as_false(
-    session: AsyncSession, uberadmin: UberAdmin, tmp_path: Path, version: int
+    session: AsyncSession, uberadmin: UberAdmin, tmp_path: Path, version: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Archives from before version 9 lack the column; their tasks restore as not auto-concluded."""
+    monkeypatch.setattr(backup_models, "FORMAT_VERSION", 9)
     contest = await _seed_contest(session, uberadmin)
     await session.commit()
     zip_path = await _export(session, contest, tmp_path)

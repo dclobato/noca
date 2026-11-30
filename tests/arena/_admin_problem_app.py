@@ -30,8 +30,10 @@ import arena.models.arena_users  # noqa: F401
 from arena.middleware.auth_middleware import ArenaAuthMiddleware
 from arena.models.arena_users import ArenaUser
 from arena.routes.admin_problem_api import router as arena_admin_problem_api_router
+from arena.routes.admin_problem_checker import router as arena_admin_problem_checker_router
 from arena.routes.admin_problem_io import router as arena_admin_problem_io_router
 from arena.routes.admin_problem_judgment import router as arena_admin_problem_judgment_router
+from arena.routes.admin_problem_judgment_reference import router as arena_admin_problem_judgment_reference_router
 from arena.routes.admin_problem_lifecycle import router as arena_admin_problem_lifecycle_router
 from arena.routes.admin_problem_new import router as arena_admin_problem_new_router
 from arena.routes.admin_problem_save import router as arena_admin_problem_save_router
@@ -196,10 +198,12 @@ def build_admin_app(session: AsyncSession) -> FastAPI:
     app.include_router(arena_admin_problem_lifecycle_router)
     app.include_router(arena_admin_problem_save_router)
     app.include_router(arena_admin_problem_judgment_router)
+    app.include_router(arena_admin_problem_judgment_reference_router)
     app.include_router(arena_admin_problem_io_router)
     app.include_router(arena_admin_problem_tc_router)
     app.include_router(arena_admin_problem_api_router)
     app.include_router(arena_admin_problem_validator_router)
+    app.include_router(arena_admin_problem_checker_router)
     app.include_router(arena_ranking_router)
     app.include_router(arena_legal_router)
     return app

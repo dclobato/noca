@@ -28,8 +28,9 @@ Query budget (independent of team/problem/submission/site counts):
 The snapshot's pending-submission list and its recent-activity backlog are both
 derived from those same loaded rows, so neither costs a query of its own.
 
-A pre-start request runs fewer: meta skips the problem query, and snapshot runs
-none at all.
+A started snapshot also consults the durable rejudge revision before and
+after loading. A snapshot with rejudge history loads the updates and active
+problem labels on a cache miss. A pre-start snapshot runs no queries.
 """
 
 from __future__ import annotations
@@ -62,6 +63,7 @@ from animator.services.contest_queries import (
     load_teams,
 )
 from animator.services.recent_events_service import build_recent_events
+from animator.services.rejudge_snapshot import snapshot_with_rejudges
 from shared.services.balloon_assets import medal_band_for_rank
 from shared.services.scoreboard_projection import (
     ScoreboardSnapshot,
@@ -238,10 +240,8 @@ def build_pending_submissions(
 ) -> list[PendingSubmissionResponse]:
     """Build the authoritative, freeze-safe pending-submission list.
 
-    One entry is emitted per scoreboard cell whose ``is_pending`` is True (so the
-    list agrees with the ``?`` cells and the not-solved rule). ``is_pending`` marks
-    a *cell* visible but not which *submissions* in it are visible, so the cell's
-    candidates are filtered to unresolved submissions (judgment absent or
+    One entry is emitted per unsolved cell with a pending judgment in the
+    scoring projection. The candidates are unresolved submissions (judgment absent or
     ``final_verdict is None``) at or before the freeze boundary — the same boundary
     ``compute_icpc`` uses — and the newest of that filtered set supplies
     ``submission_id`` / ``created_at``. This keeps a newer post-freeze unresolved
@@ -313,6 +313,7 @@ def snapshot_to_response(
     has_started: bool,
     recent_events: list[RecentEventResponse] | None = None,
     absent: frozenset[str] = frozenset(),
+    frozen_attempts: frozenset[tuple[str, str]] = frozenset(),
 ) -> ScoreboardSnapshotResponse:
     """Map a shared snapshot to the typed public response model.
 
@@ -337,6 +338,7 @@ def snapshot_to_response(
             started. Defaults to empty, so a caller that omits it marks nobody
             absent -- the safe direction, since a wrongly absent team is the
             visible mistake and a wrongly present one merely says nothing.
+        frozen_attempts: Team and problem pairs with a submission after the freeze.
 
     Returns:
         The typed snapshot response, each row carrying its medal band.
@@ -369,8 +371,9 @@ def snapshot_to_response(
                     attempts=cell.attempts,
                     solved_at_minutes=cell.solved_at_minutes,
                     penalty=cell.attempts * wa_penalty,
-                    is_pending=cell.is_pending,
-                    is_first_balloon=cell.is_first_balloon,
+                    is_pending=cell.is_pending
+                    or (not cell.solved and (row.team_id, cell.problem_id) in frozen_attempts),
+                    is_first_balloon=cell.solved and cell.is_first_balloon,
                 )
                 for label, cell in row.problems.items()
             },
@@ -460,6 +463,15 @@ async def build_snapshot_response_cached(
 
     async def build() -> ScoreboardSnapshotResponse:
         projection = await _project(session, contest, now=reference, site_id=site_id, valkey=valkey)
+        frozen_attempts = (
+            frozenset(
+                (submission.team_id, submission.problem_id)
+                for submission in projection.submission_records
+                if submission.timestamp_seconds > contest.freeze_at_seconds
+            )
+            if projection.snapshot.is_frozen
+            else frozenset()
+        )
         pending_submissions = build_pending_submissions(
             projection.standings,
             projection.submission_records,
@@ -486,8 +498,9 @@ async def build_snapshot_response_cached(
             has_started=projection.has_started,
             recent_events=recent_events,
             absent=projection.absent,
+            frozen_attempts=frozen_attempts,
         )
 
-    if cache is None:
-        return await build(), 0
-    return await cache.snapshot(contest, site_id=site_id, cutoffs=cutoffs, now=reference, build=build)
+    return await snapshot_with_rejudges(
+        session, contest, site_id=site_id, cutoffs=cutoffs, now=reference, cache=cache, build=build
+    )

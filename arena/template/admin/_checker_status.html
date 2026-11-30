@@ -1,0 +1,14 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  Arena-side wrapper for the shared output-checker status, rendered by the HTMX
+  poll. It exists to bind the Arena polling route; the status itself is shared so
+  the two modules cannot describe the same revisions differently.
+#}
+{% with status_poll_url = request.url_for('arena_admin_problem_checker_status', problem_id=problem.id) %}
+    {% include "_partials/checker_status.html" %}
+{% endwith %}

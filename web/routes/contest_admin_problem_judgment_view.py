@@ -16,15 +16,15 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 from typing import Any
 
-import anyio
 from fastapi import Request
 from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.enumerations import ProblemValidatorType
+from shared.enumerations import ProblemValidatorType, RoleEnum
 from shared.services.custom_validator import ValidatorStatusView, status_view
 from shared.services.interactive_watchdog import InteractiveWatchdogView, build_watchdog_view, read_watchdog_ceiling
 from shared.services.judgment_page_view import (
+    CheckerPageView,
     InteractionsPageView,
     JudgmentShellView,
     TestCasesPageView,
@@ -32,6 +32,7 @@ from shared.services.judgment_page_view import (
     build_judgment_nav,
     build_judgment_readiness,
 )
+from shared.services.output_checker import checker_status_view
 from shared.services.problem_definition_view import label_for_strategy
 from shared.services.problem_editor_header import EditorLink, ProblemEditorHeaderView
 from shared.services.problem_judgeability import ProblemJudgeabilityFacts
@@ -41,13 +42,14 @@ from web.dependencies import ContestAdminContext
 from web.models.problem import Problem
 from web.models.submission import Submission
 from web.routes.contest_admin_problem_helpers import (
-    _is_edit_allowed,
     _label,
-    _read_testcase_preview_for,
     build_testcase_row_views,
+    load_testcase_row_previews,
 )
 from web.routes.contest_admin_problem_interactions import build_interaction_row_views
 from web.routes.contest_admin_problem_judgment_urls import PAGE_ENDPOINTS, judgment_page_url
+from web.routes.contest_judging_fix import editor_fix_allowed, judging_fix_form
+from web.routes.contest_problem_access import contest_access_recheck, lock_web_problem_data
 from web.services.interactive_watchdog_budgets import contest_case_budgets
 from web.services.problem_service import (
     get_active_languages,
@@ -78,6 +80,12 @@ async def build_judgment_context(
     Raises:
         Exception: If the problem does not belong to this contest.
     """
+    await lock_web_problem_data(
+        ctx.session,
+        ctx.contest,
+        problem_id,
+        recheck=contest_access_recheck(ctx.session, ctx.contest, ctx.actor, require_judging_editor=True),
+    )
     problem = await get_problem_in_contest(ctx.session, ctx.contest, problem_id)
     if problem is None:
         raise Exception("Problem not found")
@@ -103,10 +111,14 @@ async def build_judgment_context(
         "contest": ctx.contest,
         "problem": problem,
         "shell": shell,
+        "judging_fix": await judging_fix_form(ctx, problem),
         "is_edit_allowed": shell.is_edit_allowed,
     }
     if active_page == "test-cases":
         context |= await _test_cases_context(request, ctx, problem)
+    elif active_page == "validator" and problem.validator_type is ProblemValidatorType.OUTPUT_CHECKER:
+        context |= _checker_context(request, slug, problem)
+        context |= await _validator_language_context(ctx)
     elif active_page == "validator":
         watchdog = build_watchdog_view(
             await read_watchdog_ceiling(getattr(request.app.state, "valkey_runtime", None)),
@@ -120,11 +132,7 @@ async def build_judgment_context(
             interaction_count=len(interactions),
             watchdog=watchdog,
         )
-        languages = await get_active_languages(ctx.session)
-        context["validator_languages"] = languages
-        context["validator_language_extensions"] = {
-            language.id: PurePosixPath(language.source_filename).suffix for language in languages
-        }
+        context |= await _validator_language_context(ctx)
         context["interaction_rows"] = build_interaction_row_views(request, ctx.contest, interactions)
     else:
         context |= _interactions_context(request, slug, problem, interaction_count=len(interactions))
@@ -154,8 +162,15 @@ def _build_shell(
             badges["validator"] = "none yet"
         if interaction_count == 0:
             badges["interactions"] = "none yet"
+    elif problem.validator_type is ProblemValidatorType.OUTPUT_CHECKER and problem.custom_validator is None:
+        badges["validator"] = "none yet"
     problem_label = f"{_label(problem.ordinal)}. {problem.title}"
-    definition_url = str(request.url_for("edit_problem_form", slug=slug, problem_id=problem.id))
+    chief_view = ctx.actor.role == RoleEnum.JUDGE
+    problem_list_url = str(request.url_for("contest_problems" if chief_view else "manage_problems", slug=slug))
+    definition_url = "" if chief_view else str(request.url_for("edit_problem_form", slug=slug, problem_id=problem.id))
+    definition_links = (
+        (EditorLink(label="Problem definition", url=definition_url, icon="edit"),) if definition_url else ()
+    )
     return JudgmentShellView(
         header=ProblemEditorHeaderView(
             title="Judgment data",
@@ -164,18 +179,16 @@ def _build_shell(
             form_id="",
             subtitle=problem_label,
             icon="rule",
-            back_url=str(request.url_for("manage_problems", slug=slug)),
-            links=(EditorLink(label="Problem definition", url=definition_url, icon="edit"),),
+            back_url=problem_list_url,
+            links=definition_links,
             strategy_label=label_for_strategy(problem.validator_type),
         ),
         problem_label=problem_label,
         validator_type=problem.validator_type,
         is_interactive=problem.validator_type is ProblemValidatorType.INTERACTIVE,
-        is_edit_allowed=_is_edit_allowed(ctx.contest),
+        is_edit_allowed=editor_fix_allowed(ctx),
         read_only_reason=(
-            ""
-            if _is_edit_allowed(ctx.contest)
-            else "This contest has started, so its judgment data can be viewed but not changed."
+            "" if editor_fix_allowed(ctx) else "This account does not have permission to edit judgment data."
         ),
         active_page=active_page,
         pages=build_judgment_nav(validator_type=problem.validator_type, urls=urls, badges=badges),
@@ -185,7 +198,7 @@ def _build_shell(
             has_submissions=has_submissions,
         ),
         definition_url=definition_url,
-        problem_list_url=str(request.url_for("manage_problems", slug=slug)),
+        problem_list_url=problem_list_url,
     )
 
 
@@ -197,13 +210,9 @@ async def _test_cases_context(
     """Rows, previews and the page's own action URLs."""
     slug = ctx.contest.login_slug
     testcase_dir = settings.PROBLEM_TESTCASE_DIR
-    previews: dict[str, tuple[str, str]] = {}
-    for test_case in problem.test_cases:
-        previews[test_case.id] = await anyio.to_thread.run_sync(
-            _read_testcase_preview_for(problem.id, test_case.ordinal, testcase_dir)
-        )
+    previews, checker_previews = await load_testcase_row_previews(problem, testcase_dir)
     return {
-        "rows": build_testcase_row_views(request, ctx.contest, list(problem.test_cases), previews),
+        "rows": build_testcase_row_views(request, ctx.contest, list(problem.test_cases), previews, checker_previews),
         "interactive": problem.validator_type is ProblemValidatorType.INTERACTIVE,
         "page": TestCasesPageView(
             bulk_url=str(request.url_for("problem_judgment_cases_replace_all", slug=slug, problem_id=problem.id)),
@@ -244,6 +253,41 @@ def _validator_context(
             interaction_count=interaction_count,
             watchdog=watchdog,
         ),
+    }
+
+
+def _checker_context(request: Request, slug: str, problem: Problem) -> dict[str, Any]:
+    """Both checker revisions, the active-source links, and action URLs."""
+    status = checker_status_view(problem.custom_validator)
+    return {
+        "validator_status": status_view(problem.custom_validator),
+        "page": CheckerPageView(
+            upload_url=str(request.url_for("upload_problem_output_checker", slug=slug, problem_id=problem.id)),
+            remove_url=str(request.url_for("remove_problem_output_checker", slug=slug, problem_id=problem.id)),
+            status_url=str(request.url_for("problem_output_checker_status", slug=slug, problem_id=problem.id)),
+            status=status,
+            download_url=(
+                str(request.url_for("download_problem_output_checker", slug=slug, problem_id=problem.id))
+                if status.has_active
+                else None
+            ),
+            source_url=(
+                str(request.url_for("view_problem_output_checker_source", slug=slug, problem_id=problem.id))
+                if status.has_active
+                else None
+            ),
+        ),
+    }
+
+
+async def _validator_language_context(ctx: ContestAdminContext) -> dict[str, Any]:
+    """Every globally active language a validator or checker may be written in."""
+    languages = await get_active_languages(ctx.session)
+    return {
+        "validator_languages": languages,
+        "validator_language_extensions": {
+            language.id: PurePosixPath(language.source_filename).suffix for language in languages
+        },
     }
 
 

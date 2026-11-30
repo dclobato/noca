@@ -148,6 +148,8 @@ def _scan_orphaned_testcase_dirs(
     """
     orphans: list[Path] = []
     for path in sorted(testcase_dir.iterdir()):
+        if path.name.startswith("."):
+            continue
         if not path.is_dir():
             logger.warning("Unexpected non-directory in testcase dir (skipping): %s", path.name)
             continue

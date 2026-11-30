@@ -43,6 +43,10 @@
                       aria-live="polite">Enter the operator secret to begin.</span>
             </p>
         </header>
+        <p id="control-restart-notice"
+           class="alert alert-info"
+           role="status"
+           hidden></p>
         <div id="control-error" class="control-error" role="alert" hidden></div>
         <form id="control-secret-form" class="control-secret-form">
             <label class="form-label" for="control-secret">Operator secret</label>
@@ -286,5 +290,6 @@
     <script src="{{ request.url_for('animator_static_js', path='ceremony-media-cue.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('animator_static_js', path='control-lease.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('animator_static_js', path='control-ownership.js') }}?v={{ app_version }}"></script>
+    <script src="{{ request.url_for('animator_static_js', path='control-rejudge.js') }}?v={{ app_version }}"></script>
     <script src="{{ request.url_for('animator_static_js', path='control.js') }}?v={{ app_version }}"></script>
 {% endblock %}

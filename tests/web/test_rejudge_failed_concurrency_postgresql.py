@@ -29,6 +29,7 @@ from shared.enumerations import JudgmentStatus, ProblemValidatorType, RoleEnum, 
 from tests.conftest import skip_unless_schema_at_head
 from web.database import create_engine
 from web.models import (
+    Clarification,
     Contest,
     Language,
     Problem,
@@ -148,6 +149,8 @@ async def _cleanup(engine: AsyncEngine, suffix: str) -> None:
                 delete(ProblemLimitChangeBatch).where(ProblemLimitChangeBatch.contest_id == contest.id)
             )
             await session.execute(delete(Submission).where(Submission.id.in_(submission_ids)))
+            problem_ids = select(Problem.id).where(Problem.contest_id == contest.id)
+            await session.execute(delete(Clarification).where(Clarification.problem_id.in_(problem_ids)))
             await session.execute(delete(Problem).where(Problem.contest_id == contest.id))
             await session.execute(delete(User).where(User.contest_id == contest.id))
             await session.execute(delete(Contest).where(Contest.id == contest.id))

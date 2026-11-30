@@ -13,11 +13,18 @@
   no render path echoed `tc_in_N` back -- so a malformed transcript or a blank
   title quietly took the test cases with it.
 
+  The row follows the strategy's test-case output policy, exactly like the
+  script: `required` (standard) shows the expected output and the sample toggle,
+  `ignored` (interactive) neither. Checker rows collect public output for samples.
+
   Required context:
-    row          shared.services.testcase_pending_ops.SubmittedCaseRow
-    interactive  bool, the problem's stored strategy
+    row    shared.services.testcase_pending_ops.SubmittedCaseRow
+    shell  the judgment shell; `output_policy` may be passed to override it
 #}
 {% set form_id = form_id | default("tc-add-form") %}
+{% set output_policy = output_policy | default(shell.output_policy) %}
+{% set shows_output = output_policy != "ignored" %}
+{% set shows_sample = output_policy != "ignored" %}
 {% set row_error_id = "tc_error_" ~ row.index %}
 <div class="noca-inline-entry mb-3 position-relative">
     <button type="button"
@@ -25,7 +32,7 @@
             aria-label="Remove"
             data-tc-add-remove></button>
     <div class="row g-2">
-        <div class="{{ 'col-12' if interactive else 'col-12 col-md-6' }}">
+        <div class="{{ 'col-12 col-md-6' if shows_output else 'col-12' }}">
             <label class="form-label" for="tc_in_{{ row.index }}">Input</label>
             <textarea name="tc_in_{{ row.index }}"
                       id="tc_in_{{ row.index }}"
@@ -36,9 +43,11 @@
                       {% if row.error_field == "input" %}autofocus{% endif %}
                       class="form-control form-control-sm font-monospace{% if row.error_field == 'input' %} is-invalid{% endif %}">{{ row.input_text }}</textarea>
         </div>
-        {% if not interactive %}
+        {% if shows_output %}
             <div class="col-12 col-md-6">
-                <label class="form-label" for="tc_out_{{ row.index }}">Expected output</label>
+                <label class="form-label" for="tc_out_{{ row.index }}">
+                    {{ "Sample output" if output_policy == "optional" else "Expected output" }}
+                </label>
                 <textarea name="tc_out_{{ row.index }}"
                           id="tc_out_{{ row.index }}"
                           rows="6"
@@ -66,10 +75,10 @@
                         class="btn btn-link btn-sm p-0 align-baseline"
                         data-bs-toggle="modal"
                         data-bs-target="#syntaxModal">Syntax examples</button>
-                {% if interactive %}
-                    Notes for judges; interactive cases are never shown to contestants.
-                {% else %}
+                {% if shows_sample %}
                     Only public sample explanations are shown to contestants.
+                {% else %}
+                    Notes for judges; interactive cases are never shown to contestants.
                 {% endif %}
             </div>
         </div>
@@ -79,7 +88,7 @@
              id="{{ row_error_id }}"
              role="alert">{{ row.error }}</div>
     {% endif %}
-    {% if not interactive %}
+    {% if shows_sample %}
         <div class="form-check mt-2">
             <input type="checkbox"
                    name="tc_is_sample_{{ row.index }}"
@@ -88,7 +97,9 @@
                    form="{{ form_id }}"
                    class="form-check-input"
                    {% if row.is_sample %}checked{% endif %}>
-            <label class="form-check-label" for="tc_sample_{{ row.index }}">Sample — show input/output to contestants</label>
+            <label class="form-check-label" for="tc_sample_{{ row.index }}">
+                {{ "Sample — show input/output to contestants" if shows_output else "Sample — show input to contestants" }}
+            </label>
         </div>
     {% endif %}
 </div>

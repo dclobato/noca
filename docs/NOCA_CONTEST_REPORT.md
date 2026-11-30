@@ -9,6 +9,12 @@ how activity was spread across teams and time.
 This document explains what each table and chart on that page means, how its
 numbers are computed, and how to read the cells.
 
+The same roles also see the **Contest events** report (`/c/{slug}/stats/events`,
+linked from this page), which lists every unusual change to the contest --
+rejudges, overrides, users added after the start, timing, settings and limit
+changes -- with its own PDF. It is described with the contest event service in
+`web/docs/SERVICES.md`.
+
 ## Who can see it
 
 Access is limited to the **uberadmin**, **admin**, and **judge** roles for the

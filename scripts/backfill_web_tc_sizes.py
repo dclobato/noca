@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -11,9 +11,12 @@ Web already stores test-case content on the filesystem under
 ``<root>/contest/<problem_id>/NNN.in|out`` but historically left the
 ``input_size_bytes`` / ``output_size_bytes`` columns null. This script reads each
 file's on-disk size via ``stat`` and populates the columns so the inline-edit
-gate and size badges work for pre-existing cases.
+gate and size badges work for pre-existing cases. A case with no ``.out`` file
+(interactive, or a checker case without a reference output) gets a ``NULL``
+output size, never ``0``: zero means a present empty file.
 
-Idempotent: rows that already have both size columns populated are skipped.
+Idempotent: rows that already have both size columns populated are skipped; a
+row whose output size is legitimately ``NULL`` is re-read and rewritten unchanged.
 Run with:
 
     uv run scripts/backfill_web_tc_sizes.py

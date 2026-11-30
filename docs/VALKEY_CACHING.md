@@ -31,13 +31,13 @@ routine sets; "none" means the entry lives until something deletes it.
 
 | Cache | Key | TTL | Written by |
 | --- | --- | --- | --- |
-| Scoreboard snapshot, admin/judge view | `scoreboard:v2:<contest_id>:full:<phase>:<policy>:<generation>` | 5 s | `web/services/scoreboard/service.py` |
-| Scoreboard snapshot, public live view | `scoreboard:v2:<contest_id>:public:live:<policy>:<generation>` | 180 s | `web/services/scoreboard/service.py` |
-| Scoreboard snapshot, public frozen view | `scoreboard:v2:<contest_id>:public:frozen:<policy>:<generation>` | 5 s | `web/services/scoreboard/service.py` |
-| Scoreboard snapshot, released final | `scoreboard:v2:<contest_id>:final:released:<policy>:<generation>` | 5 s | `web/services/scoreboard/service.py` |
+| Scoreboard snapshot, admin/judge view | `scoreboard:v3:<contest_id>:full:<phase>:<policy>:<generation>` | 5 s | `web/services/scoreboard/service.py` |
+| Scoreboard snapshot, public live view | `scoreboard:v3:<contest_id>:public:live:<policy>:<generation>` | 180 s | `web/services/scoreboard/service.py` |
+| Scoreboard snapshot, public frozen view | `scoreboard:v3:<contest_id>:public:frozen:<policy>:<generation>` | 5 s | `web/services/scoreboard/service.py` |
+| Scoreboard snapshot, released final | `scoreboard:v3:<contest_id>:final:released:<policy>:<generation>` | 5 s | `web/services/scoreboard/service.py` |
 | Scoreboard display decoration | `noca:scoreboard:display:<contest_id>` | 5 s | `web/services/scoreboard_display_cache.py` |
-| Contest report aggregate | `noca:web:contest-report:v1:<contest_id>:<generation>:<site-or-all>` | 600 s | `web/services/contest_report_cache.py` |
-| Complete submission history | `noca:web:contest-report:history:v5:<contest_id>:<generation>` | 600 s | `web/services/submissions_history_cache.py` |
+| Contest report aggregate | `noca:web:contest-report:v4:<contest_id>:<generation>:<site-or-all>` | 600 s | `web/services/contest_report_cache.py` |
+| Complete submission history | `noca:web:contest-report:history:v6:<contest_id>:<generation>` | 600 s | `web/services/submissions_history_cache.py` |
 | Reverse-geocoded cell | `noca:geocode:cache:<lat>:<lon>` | `NOCA_ARENA_GEOCODE_CACHE_TTL_SECONDS` (86400 s) | `arena/services/geocode_service.py` |
 | AI batch turnaround statistics | `ai:batch:turnaround:stats` | none | `aiassistant/turnaround_stats.py` |
 | Rating cycle metadata | `arena:rating:next_update`, `arena:rating:interval_text`, `arena:rating:affiliation_factor` | `NOCA_RATING_INTERVAL` + 600 s | `rating/worker.py` |
@@ -116,7 +116,7 @@ site validation, and the running contest's live elapsed-minute marker remain
 outside the entry. The optional site filter gets its own cache scope.
 
 The data key includes the payload version and a per-contest generation token:
-`noca:web:contest-report:v1:<contest_id>:<generation>:<site-or-all>`. A report-
+`noca:web:contest-report:v4:<contest_id>:<generation>:<site-or-all>`. A report-
 relevant commit rotates
 `noca:web:contest-report:generation:<contest_id>` instead of scanning and
 deleting every site-scoped data key. A computation already in flight may finish
@@ -305,7 +305,7 @@ this catalogue.
 ## Complete submission history data
 
 `web/services/submissions_history_cache.py` caches the complete administrative
-history under `noca:web:contest-report:history:v5:<contest>:<generation>` for
+history under `noca:web:contest-report:history:v6:<contest>:<generation>` for
 600 seconds. This is a dedicated data key sharing the existing per-contest
 report generation; the renderer separately caches PDFs by content hash.
 Request-specific absolute review URLs are added after data lookup.

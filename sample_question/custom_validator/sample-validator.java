@@ -1,3 +1,9 @@
+//  NOCA -- Next Online Contest Administrator
+//  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+//  This program is distributed in the hope that it will be useful,
+//  but WITHOUT ANY WARRANTY; without even the implied warranty of
+//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -40,15 +46,13 @@ public class Main {
 
     private static void printLimits() {
         String userLanguage = System.getenv("USER_LANGUAGE");
-        String perLanguageLimits = System.getenv("PER_LANGUAGE_LIMITS");
 
         System.err.println("{"
                 + "\"problem_time_limit\": " + envNumber("PROBLEM_TIME_LIMIT") + ", "
                 + "\"problem_output_limit\": " + envNumber("PROBLEM_OUTPUT_LIMIT") + ", "
                 + "\"problem_memory_limit\": " + envNumber("PROBLEM_MEMORY_LIMIT") + ", "
                 + "\"problem_pid_limit\": " + envNumber("PROBLEM_PID_LIMIT") + ", "
-                + "\"user_language\": " + (userLanguage == null ? "null" : "\"" + userLanguage + "\"") + ", "
-                + "\"per_language_limits\": " + (perLanguageLimits == null ? "null" : perLanguageLimits)
+                + "\"user_language\": " + (userLanguage == null ? "null" : "\"" + userLanguage + "\"")
                 + "}");
         System.err.flush();
     }

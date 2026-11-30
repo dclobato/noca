@@ -19,30 +19,34 @@ test-case action that is staging the problem's directory.
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi_flash import FlashCategory, FlashDep
 
-from shared.enumerations import ProblemValidatorType
+from shared.enumerations import CustomValidatorCandidateState, ProblemValidatorType
+from shared.services.custom_validator import promote_candidate
 from shared.services.interaction_pending_ops import (
     SubmittedInteractionError,
     SubmittedInteractionRow,
     parse_pending_interactions,
     submitted_interaction_rows,
 )
-from shared.services.problem_editor_save import lock_problem_row
 from shared.services.public_export_generation import bump_public_export_generation
 from shared.services.sample_interactions import MAX_SAMPLE_INTERACTIONS
-from web.dependencies import ContestAdminContext, get_contest_admin_context
-from web.routes.contest_admin_problem_helpers import _html, _is_edit_allowed, _redirect
+from web.dependencies import ContestAdminContext
+from web.routes.contest_admin_problem_helpers import _html, _redirect
 from web.routes.contest_admin_problem_judgment_urls import judgment_page_url
 from web.routes.contest_admin_problem_judgment_view import build_judgment_context
+from web.routes.contest_judging_fix import JudgingEdit, get_judging_data_context
 from web.services.problem_service import (
     append_sample_interaction,
+    convert_sample_test_cases_to_secret,
     get_problem_in_contest,
     load_sample_interactions,
     remove_sample_interaction_and_resequence,
+    unhide_sample_interactions,
 )
 
 router = APIRouter(prefix="/c/{slug}/admin/problems", tags=["contest_admin_problems"])
@@ -57,13 +61,13 @@ router = APIRouter(prefix="/c/{slug}/admin/problems", tags=["contest_admin_probl
 async def problem_judgment_validator(
     request: Request,
     problem_id: str,
-    ctx: ContestAdminContext = Depends(get_contest_admin_context),
+    ctx: ContestAdminContext = Depends(get_judging_data_context),
 ) -> HTMLResponse | RedirectResponse:
-    """Render the validator page, for an interactive problem."""
+    """Render the validator page: the interactive validator, or the output checker."""
     problem = await get_problem_in_contest(ctx.session, ctx.contest, problem_id)
     if problem is None:
         raise Exception("Problem not found")
-    if problem.validator_type is not ProblemValidatorType.INTERACTIVE:
+    if problem.validator_type is ProblemValidatorType.STANDARD:
         return _redirect(judgment_page_url(request, ctx.contest.login_slug, problem_id, "test-cases"))
 
     templates = request.app.state.templates
@@ -80,7 +84,7 @@ async def problem_judgment_validator(
 async def problem_judgment_interactions(
     request: Request,
     problem_id: str,
-    ctx: ContestAdminContext = Depends(get_contest_admin_context),
+    ctx: ContestAdminContext = Depends(get_judging_data_context),
 ) -> HTMLResponse | RedirectResponse:
     """Render the sample-interactions page, for an interactive problem."""
     problem = await get_problem_in_contest(ctx.session, ctx.contest, problem_id)
@@ -99,16 +103,13 @@ async def problem_judgment_interactions_save(
     request: Request,
     problem_id: str,
     flash: FlashDep,
-    ctx: ContestAdminContext = Depends(get_contest_admin_context),
+    ctx: ContestAdminContext = Depends(get_judging_data_context),
 ) -> Response:
     """Add the transcripts typed inline on the page."""
     page_url = judgment_page_url(request, ctx.contest.login_slug, problem_id, "interactions")
     problem = await get_problem_in_contest(ctx.session, ctx.contest, problem_id)
     if problem is None or problem.validator_type is not ProblemValidatorType.INTERACTIVE:
         flash("Problem not found.", FlashCategory.DANGER)
-        return _redirect(page_url)
-    if not _is_edit_allowed(ctx.contest):
-        flash("Contest is not editable.", FlashCategory.DANGER)
         return _redirect(page_url)
 
     form = await request.form()
@@ -146,9 +147,8 @@ async def problem_judgment_interactions_save(
             "Remove a submitted row or an existing interaction before saving.",
         )
 
-    if not await lock_problem_row(ctx.session, "contest", problem.id):
-        flash("Problem not found.", FlashCategory.DANGER)
-        return _redirect(page_url)
+    edit = JudgingEdit(request, ctx, problem)
+    await edit.authorize()
     for item in pending:
         try:
             await append_sample_interaction(
@@ -170,7 +170,7 @@ async def problem_judgment_interactions_save(
     # After the loop: a rejected item rolls the transaction back above, which
     # would discard a bump made before it.
     await bump_public_export_generation(ctx.session, "contest", problem.id)
-    await ctx.session.commit()
+    await edit.commit()
 
     flash(f"{len(pending)} sample interaction(s) added.", FlashCategory.SUCCESS)
     return _redirect(page_url)
@@ -207,7 +207,7 @@ async def problem_judgment_interaction_delete(
     problem_id: str,
     si_id: str,
     flash: FlashDep,
-    ctx: ContestAdminContext = Depends(get_contest_admin_context),
+    ctx: ContestAdminContext = Depends(get_judging_data_context),
 ) -> RedirectResponse:
     """Delete one sample interaction immediately."""
     page_url = judgment_page_url(request, ctx.contest.login_slug, problem_id, "interactions")
@@ -215,13 +215,9 @@ async def problem_judgment_interaction_delete(
     if problem is None:
         flash("Problem not found.", FlashCategory.DANGER)
         return _redirect(page_url)
-    if not _is_edit_allowed(ctx.contest):
-        flash("Contest is not editable.", FlashCategory.DANGER)
-        return _redirect(page_url)
 
-    if not await lock_problem_row(ctx.session, "contest", problem.id):
-        flash("Problem not found.", FlashCategory.DANGER)
-        return _redirect(page_url)
+    edit = JudgingEdit(request, ctx, problem)
+    await edit.authorize()
     interactions = await load_sample_interactions(ctx.session, problem.id)
     interaction = next((item for item in interactions if item.id == si_id), None)
     if interaction is None:
@@ -230,7 +226,39 @@ async def problem_judgment_interaction_delete(
     await remove_sample_interaction_and_resequence(ctx.session, problem, interaction)
     # Sample interactions are public package members.
     await bump_public_export_generation(ctx.session, "contest", problem.id)
-    await ctx.session.commit()
+    await edit.commit()
 
     flash("Sample interaction removed.", FlashCategory.SUCCESS)
     return _redirect(page_url)
+
+
+@router.post("/{problem_id}/judgment/validator/publish", name="publish_judging_validator")
+async def publish_judging_validator(
+    request: Request,
+    problem_id: str,
+    flash: FlashDep,
+    candidate_token: Annotated[str, Form()],
+    ctx: ContestAdminContext = Depends(get_judging_data_context),
+) -> RedirectResponse:
+    """Publish the exact validated revision the staff member confirmed."""
+    problem = await get_problem_in_contest(ctx.session, ctx.contest, problem_id)
+    if problem is None or problem.validator_type == ProblemValidatorType.STANDARD:
+        raise HTTPException(404)
+    edit = JudgingEdit(request, ctx, problem)
+    await edit.authorize()
+    await ctx.session.refresh(problem, attribute_names=["custom_validator"])
+    validator = problem.custom_validator
+    if validator is None or not promote_candidate(
+        validator,
+        token=candidate_token,
+        expected_state=CustomValidatorCandidateState.VALIDATED,
+    ):
+        raise HTTPException(409, "The compiled revision changed. Reload before publishing.")
+    await edit.prepare_changes()
+    if problem.validator_type == ProblemValidatorType.INTERACTIVE:
+        await convert_sample_test_cases_to_secret(ctx.session, problem.id)
+        await unhide_sample_interactions(ctx.session, problem.id)
+    await bump_public_export_generation(ctx.session, "contest", problem.id)
+    await edit.commit()
+    flash("Validated revision published.", FlashCategory.SUCCESS)
+    return _redirect(judgment_page_url(request, ctx.contest.login_slug, problem.id, "validator"))

@@ -32,7 +32,7 @@ Purpose:
 
 **It enforces nothing.** No route, service, or ORM hook consults this package. The
 enforcing layers are unchanged: the route guards, the per-domain `permissions.py`
-predicates, and the `before_flush` hook in `web/models/submission.py`. Editing a
+predicates, and the `before_flush` hook in `web/models/submission_invariants.py`. Editing a
 cell here changes documentation and UI and grants nobody anything. Change
 behaviour first, then update the declaration.
 
@@ -244,7 +244,12 @@ Purpose:
 
 Main entrypoints:
 - `get_actor_from_token(request, contest, session) -> UberAdmin | User`
-  Use when a route accepts either a contest user from the same contest or an UberAdmin.
+  Use when a route accepts either a contest user from the same contest or an enabled UberAdmin.
+- `load_enabled_uberadmin(request, session, username) -> UberAdmin | None`
+  Loads an enabled account by token subject and reuses it for the same request,
+  database session, and username. The global auth guard checks it before
+  enabling refresh, and the contest, dashboard, and avatar resolvers use the
+  same loader. Missing and disabled accounts both return `None`.
 
 Typical consumers:
 - `web.dependencies.get_contest_context`
@@ -542,7 +547,14 @@ Purpose:
 - collect the complete contest-owned identifier set before cleanup, including the
   per-team announcement read markers in `clarification_reads`, which are deleted
   explicitly just before their clarifications rather than left to the FK cascade,
-  so the deletion graph stays readable and testable
+  so the deletion graph stays readable and testable; the output-checker attempts
+  of its judgments, solution tests and profiling runs
+  (`submission_output_checker_attempts`, `solution_test_output_checker_attempts`,
+  `profiling_output_checker_attempts`, #8) are deleted explicitly with their owners
+  the same way
+- delete the contest event log (`contest_events`, #391) explicitly, after the
+  audit and override rows that link to it and before the submissions, tasks,
+  clarifications, users, and problems it references
 - quarantine PDF, Markdown, and test-case artifacts until the database
   transaction commits
 - retain global languages, global problem categories, UberAdmins, unrelated
@@ -600,6 +612,9 @@ Internal structure:
 - `presentation.py` — metadata view-building, dashboard grouping, and clock/status helpers
 - `validation.py` — metadata field validation and in-memory update staging
 - `updates.py` — persisted metadata/language update flows
+- `locking.py` — `lock_contest_for_update()`: re-reads the contest `FOR NO KEY UPDATE` before a contest-level decision (#391); it serializes contest-level writers without conflicting with the foreign-key key share of inserted sites, users and events
+- `lifecycle_actions.py` — `start_contest_now()`, `release_final_scoreboard()`, `set_problem_set_release()`: decided on the locked row, each records its contest event; a concurrent second request reports `unchanged` and writes nothing
+- `lifecycle_events.py` — `settings_snapshot()` and the recorders of `CONTEST_STARTED_EARLY`, `CONTEST_ENDED_EARLY`, `CONTEST_SETTINGS_CHANGED` and the release events
 - `creation.py` — create-contest flow and blank create form defaults
 - `metadata.py` — compatibility re-export module that preserves the previous import surface
 
@@ -679,6 +694,8 @@ Notes:
 - `ContestMetadataView` now carries `site_names` for the metadata page's editable site list.
 - `create_contest_with_owner` bootstraps each new contest with a default `"Main"` site and inserts the `contest_languages` rows in the same transaction. `language_ids` must be non-empty.
 - `build_blank_contest_form` defaults a 300-minute contest to stop scoreboard updates at minute 280 and answers at minute 290, matching the create wizard's duration-relative offsets.
+- `update_contest_metadata` locks the contest row before validating, so its diff comes from the row it writes and it serializes with the problem-set release route; a change on a started contest records `CONTEST_SETTINGS_CHANGED` (public only when duration, answer cutoff, freeze, print requests or the problem-set release flag changed; timeouts and sites stay in the staff part)
+- `lock_contest_for_update` relabels the SQLite-naive `start_time` as UTC (`shared.db_datetime.as_utc`) without marking it dirty, so callers comparing it with an aware clock behave as on PostgreSQL
 - `update_contest_metadata` now also synchronizes `contest_languages` while the contest is upcoming. Removed languages trigger transactional cleanup of stale `problem_language_limits` rows across that contest's problems; newly added languages rely on fallback problem limits until explicit overrides are set.
 - contest metadata includes `allow_print_requests`, which remains editable even while the contest is running/past (explicit exception to the general lock behavior for non-timing fields).
 - contest metadata accepts a blank `contest_url`; create and edit persist an empty string when no website is provided.
@@ -697,7 +714,7 @@ Purpose:
 - human verdict confirmation for non-`autojudge_only` contests
 - submission rejudging
 - admin bulk rejudging for persisted problem-limit-change batches
-- balloon task creation after accepted verdicts
+- balloon task reconciliation after final verdict changes
 - submission judging-history assembly
 
 Internal structure:
@@ -714,6 +731,7 @@ Internal structure:
 - `failure_recovery_confirm.py` — confirms a prepared batch: revalidation under lock and one-transaction recovery
 - `failure_recovery_view.py` — paginated read models for the failure list and the batch preview/result
 - `rejudge_history.py` — explicit/legacy request provenance and separate batch creator resolution
+- `rejudge_events.py` — contest-event helpers: the pending individual `REJUDGE` event, the `OVERRIDE_SUPERSEDED` consequence, and recovery-batch problem snapshots (#391)
 
 Main types:
 - `VerdictOverrideRequest`
@@ -742,9 +760,9 @@ Main entrypoints:
 - `list_contest_judges(session, contest) -> list[User]` — returns contest judges ordered by full name then username
 - `get_chief_judge_admin_panel(session, contest) -> ChiefJudgeAdminPanel` — returns current chief judge, assignable judges, and whether removal is allowed (`can_remove` is only true for a judgeless contest with no override history)
 - `remove_chief_judge(session, contest, requesting_user) -> Contest` — owner or UberAdmin only; blocked once the current chief judge has executed any verdict override in the contest, and refused with `400` while the contest still has judges (chief-judge invariant)
-- `override_verdict(session, submission_id, new_verdict, reason, actor, contest) -> VerdictOverride` — chief judge or ADMIN; contest-scoped DONE-only override; creates the `VerdictOverride` row and relies on the submission model hook to update `SubmissionJudgment.final_verdict`
+- `override_verdict(session, submission_id, new_verdict, reason, actor, contest) -> VerdictOverride` — chief judge or ADMIN; contest-scoped DONE-only override; locks the submission with `lock_submission_for_rejudge` (so an override and a rejudge serialize), records a staff `VERDICT_OVERRIDE` contest event linked from the override row, creates the `VerdictOverride` row and relies on the submission model hook to update `SubmissionJudgment.final_verdict` (that transition is linked to the event too)
 - `get_judging_history(session, submission_id, requesting_user, contest) -> JudgingHistoryResponse` — assembles audit-derived status/verdict-change rows, explicit rejudge requests and overrides. Includes request actor/type/current role, reason, origin, predecessor/replacement IDs, batch reference/creator, legacy unavailability and `worker_name` (read back from the autojudge's "Worker <name> dispatched judgment" message, so the review page can render it as code); lists `OPERATIONAL_HOLD` rows (kind `hold`, staff only, since the history is never served to teams); preserves other status-only transitions, including FAILED before SUPERSEDED, and suppresses the replacement hook-created duplicate
-- `lock_submission_for_rejudge(session, submission_id, contest) -> Submission | None` — locks the contest submission `FOR UPDATE` and reloads its judgments under the lock; shared by the individual and batch paths so they serialize
+- `lock_submission_for_rejudge(session, submission_id, contest) -> Submission | None` — locks the contest submission `FOR UPDATE` and reloads its judgments and their overrides under the lock; shared by the individual and batch paths and by `override_verdict`, so they all serialize
 - `rejudge_submission(session, submission_id, actor, contest, lock_client=None, *, reason, expected_judgment_id) -> SubmissionJudgment` — chief judge, ADMIN or UBERADMIN; locks the submission, requires `expected_judgment_id` to still be the current judgment (`get_current_judgment`, which includes `FAILED`), recovers a `FAILED` judgment without a verdict or a non-terminal one the judge held after exhausting its attempts (`is_held_judgment`), or rejudges a `DONE` one with a final verdict, supersedes it, force-releases its Valkey review lock when available, and creates a new `QUEUED` judgment with an atomic `REJUDGE_REQUESTED` event. Requires a trimmed 10–500 character reason; audit identity supports both User and UberAdmin
 - `queue_limit_change_batch_rejudges(session, batch, contest, actor, lock_client, *, language_id=None) -> list[SubmissionJudgment]` — ADMIN/UBERADMIN only; re-reads the batch rows `FOR UPDATE` (so two overlapping requests serialize and the loser finds them already `QUEUED`), then locks the submissions in id order like the individual path, requeues the pending ones and marks drifted rows as `STALE`
 - `count_interventions(session, contest, filters=None) -> InterventionCounts` / `list_intervention_ids(...)` / `intervention_entities_query(...)` (`failure_selection.py`) — current judgments needing intervention, split into `FAILED` (no verdict) and held. A submission counts by its newest non-`SUPERSEDED` judgment, never by a historical failure; held is a non-terminal judgment with `held_at`, so it is not also counted as queued or running. `condition_of(judgment)` is the Python-side twin used under lock
@@ -754,7 +772,7 @@ Main entrypoints:
 - `release_review_locks(lock_client, contest, judgment_ids)` / `normalize_rejudge_reason(reason)` (`rejudge.py`) — shared by the individual and batch paths
 - `confirm_verdict(session, submission_id, verdict, judge, contest, lock_client) -> HumanSubmissionConfirmation` — JUDGE or ADMIN; creates a human confirmation for the active `DONE` judgment; requires the caller to hold the review lock when Valkey is available; the submission model hook derives `final_verdict` from confirmations
 - `can_confirm_verdict(actor, contest) -> bool` / `confirmation_is_decisive(actor, contest) -> bool` / `can_override_verdict(actor, contest) -> bool` / `is_chief_judge(actor, contest) -> bool` — the single source of truth the routes and templates share. The chief-authority pair (chief judge **and contest admins**, from `chief_judge_permissions.py`) cast decisive confirmations and may override; uberadmins may do neither, since `human_submission_confirmations.judge_id` and `verdict_overrides.overridden_by` are foreign keys into `users`
-- `create_balloon_task_if_needed(session, submission_id, contest) -> Task | None` — idempotent balloon creation after accepted final verdict; skipped if the scoreboard is frozen or a balloon-like task already exists for the same (team, problem) pair; creates `FIRST_BALLOON` for the earliest accepted submission on the problem and `BALLOON` otherwise
+- `create_balloon_task_if_needed(session, submission_id, contest) -> Task | None` — reconciles balloons after a normal accepted final verdict and returns any new delivery for that submission’s team
 
 Reuse this module when:
 - assigning or changing `contest.chief_judge_id`
@@ -791,7 +809,9 @@ Notes:
 - batch requests record the actor who queues the batch, separately from its creator; no individual justification is required
 - explicit request metadata is committed with supersession and replacement; history suppresses its hook-created duplicate and never attributes missing requester information to the system
 - the routes that call it add the throttled password reconfirmation, the batch-wide per-problem cooldown (`shared/services/rejudge_cooldown.py`, `NOCA_WEB_REJUDGE_COOLDOWN_SECONDS`) and the warning-severity `admin_action` audit row; none of that lives in the service
-- override authority lives in the `web.models.submission` hook; this service only inserts `VerdictOverride`
+- the `web.models.submission_invariants` hook enforces override authority and derives the final verdict; the override service reconciles eligible balloon tasks before committing
+- every rejudge path writes its contest event through a `PendingContestEvent` that `queue_rejudge_for_loaded_submission(..., event=...)` ensures only after its eligibility checks: one public `REJUDGE`, `REJUDGE_LIMIT_BATCH` or `REJUDGE_RECOVERY_BATCH` per request, plus an `OVERRIDE_SUPERSEDED` consequence when the superseded judgment had an override; a request that queues or recovers nothing writes none (see `contest_event_service/`)
+- `set_chief_judge` and `remove_chief_judge` lock the contest row first and record `CHIEF_JUDGE_CHANGED` on a real change
 - TEAM callers are forbidden from judging-history and review access; STAFF may fetch history JSON but cannot access the HTML review page
 
 ---
@@ -856,6 +876,14 @@ Main entrypoints:
 - `team_run_views(session, contest, submissions)` — current eligible verdicts
   and first-solve IDs; later runs expose only uniform pending status, no final
   verdict, and no automatic verdict
+- `team_result_masked(contest, submission)` — whether silence withholds every
+  judgment field of one submission from its team; `team_submission_views` and
+  the team's output-checker feedback page (#15) share it
+
+`TeamSubmissionResult` stays limited to status and final verdict. The
+output-checker feedback link and page (`web/routes/contest_submissions_checker.py`)
+read a judgment's hold themselves, and only for submissions this rule leaves
+visible, so a hold is never exposed for a silenced submission.
 
 The dashboard applies the same eligibility predicate to its solved shelf and
 pending counter. First-solve queries use the same optional submission cutoff.
@@ -1385,6 +1413,118 @@ repeat their headers across pages and keep individual rows together.
 
 ---
 
+## `contest_event_service/`
+
+The contest event log (#391) records every unusual change to a contest:
+anything outside the normal submit, judge and answer flow. Staff read it in the
+**Contest events** report, and #392 reads its public projection. The log is a
+record, not the mechanism: each action keeps changing its own data and writes
+its event in the same transaction, before its commit.
+
+Purpose:
+- the only owner of writing and reading `contest_events`
+- the audience-safe public projection of public events
+
+Internal structure:
+- `writer.py` — `record_contest_event()`, `PendingContestEvent`, `contest_event_scope()`, `actor_label()`, `contest_has_started()`
+- `reader.py` — `list_staff_events()`, `list_public_events()`, `list_contest_events(audience=...)`, `event_problem_ids()`
+- `restore.py` — `restore_contest_events()`, the only inserter used by contest backup restore
+- `report.py` — staff report rows, per-kind summaries and the `contest_events` PDF job
+
+The vocabulary lives in `shared/contest_events.py` (kinds, visibility, reason
+categories, the per-kind visibility policy) and the payload schemas in
+`shared/contest_event_payloads.py`.
+
+Main entrypoints:
+- `record_contest_event(session, contest, kind, *, actor, public=None, staff=None, reason_category=None, reason=None, problem_id=None, submission_id=None, team_id=None, task_id=None, clarification_id=None, caused_by=None, now=None) -> ContestEvent | None` — adds and flushes one event, never commits. The visibility follows the kind's fixed policy (`KIND_ALLOWED_VISIBILITY`); a settings change is public exactly when its public part records a change. The payload is validated against the kind's Pydantic schemas (`extra="forbid"`, nested and typed). The reason is trimmed and bounded to 1000 characters, and the actor label is snapshotted (`Full Name (username)`, an UberAdmin marked as such, `System` for no actor). Returns `None` before the contest starts, except for `CONTEST_STARTED_EARLY`
+- `PendingContestEvent(session, contest, kind, *, actor, **fields)` — async context manager for actions that may change nothing: `ensure()` creates the event on the first item that actually changes (after that item's checks), and `finalize(public=, staff=, problem_id=)` replaces the payload with the final counts by reassignment. While open with an event, the session carries its id, so the judgment audit hook links the transitions this action causes
+- `contest_event_scope(session, event)` — the same audit scope for a single event (verdict overrides)
+- `list_staff_events(session, contest, *, kinds=None, problem_id=None)` — full rows; only behind a contest-staff role check
+- `list_public_events(session, contest, *, kinds=None, problem_id=None) -> list[PublicContestEvent]` — public rows only: kind, contest time, problem letter and title, reason category, the reason only for the judging-fix kinds, the actor label, and the re-validated public payload part. A row whose kind cannot be public, whose public part breaks its schema, or a settings change with an empty public part is dropped and logged
+- `list_contest_events(..., audience=...)` — raises `ValueError` for any audience other than `"staff"` or `"public"`
+
+Kinds and writers. Every primary event is written by the action's own service
+after the action's own checks pass. Every rejudge is public (owner decision on
+#391), without team or free-text reason in the public projection.
+
+| Kind | Visibility | Writer |
+| --- | --- | --- |
+| `REJUDGE` | public | `judging_service.rejudge_submission` (individual rejudge and recovery of a `FAILED` or held judgment) |
+| `REJUDGE_LIMIT_BATCH` | public | `queue_limit_change_batch_rejudges` (one per request that queues something) |
+| `REJUDGE_RECOVERY_BATCH` | public | `confirm_recovery_batch` (one per confirmation that recovers something; problem snapshots and ids) |
+| `JUDGING_FIX_STARTED`, `JUDGING_FIX_COMPLETED` | public | judging-data fix queue and settlement |
+| `REJUDGE_COMPLETED` | public | ordinary rejudge settlement |
+| `VERDICT_OVERRIDE` | staff | `override_verdict` |
+| `OVERRIDE_SUPERSEDED` | staff | `queue_rejudge_for_loaded_submission`, as a consequence of a rejudge (`caused_by_event_id`) |
+| `USER_ADDED`, `USER_UPDATED` | staff | `contest_user_service.create_user` / `update_user` (single and batch rows; `subject` snapshot; email and password only as `"changed"`) |
+| `BALLOON_TASK_REMOVED`, `BALLOON_REVOKED`, `BALLOON_TASK_ADJUSTED` | staff | shared balloon reconciliation |
+| `CONTEST_STARTED_EARLY` | public | `contest_service.lifecycle_actions.start_contest_now` (contest time 0) |
+| `CONTEST_ENDED_EARLY` | public | `contest_admin` end-now route via `lifecycle_events.record_ended_early` (timeouts in the staff part) |
+| `CONTEST_SETTINGS_CHANGED` | public or staff | `contest_service.update_contest_metadata` |
+| `CHIEF_JUDGE_CHANGED` | staff | `judging_service.set_chief_judge` / `remove_chief_judge` |
+| `SCOREBOARD_RELEASED` | public | `lifecycle_actions.release_final_scoreboard` |
+| `PROBLEM_SET_RELEASED`, `PROBLEM_SET_WITHDRAWN` | public | `lifecycle_actions.set_problem_set_release` (a withdrawal before the start writes nothing) |
+| `LIMITS_CHANGED` | public | `problem_service.limit_changes.apply_limits_tab_change` / `apply_fallback_limit_change` |
+
+Rules:
+- **Exactly one event per action.** Batch rejudges write one event per
+  request, never one per submission. A user batch import commits per row, so each
+  committed row is its own action. Consequence events name their primary through
+  `caused_by_event_id` when a rejudge or override caused them. Balloon changes
+  caused by ordinary judgments finishing out of order have no parent event. A
+  no-op, a batch that queues or recovers nothing, or a request that loses a race
+  writes nothing; a rolled-back action leaves no event.
+- **Decisions under the row lock.** Contest-level actions re-read the contest
+  `FOR NO KEY UPDATE` (`contest_service.locking.lock_contest_for_update`) before
+  their guard and diff, and recheck their eligibility there (a user cannot be
+  added or edited once the locked row shows the contest over); judging actions
+  hold the submission lock (`lock_submission_for_rejudge`, which overrides now take
+  too); limit changes hold the problem's save lock and lock the override rows they
+  snapshot. Lock order: the contest row before any user row (`remove_user`
+  included); a problem's `FOR KEY SHARE` before its submissions
+  (`lock_problems_before_submissions`), so a rejudge or override waits for an
+  in-flight limit save instead of forming a lock cycle with it. The contest lock is
+  `FOR NO KEY UPDATE` rather than `FOR UPDATE` so it does not conflict with the
+  foreign-key key share that inserting a site, user or event takes on the contest.
+- **Audit links.** The action's explicit rows carry `contest_event_id`: the
+  `REJUDGE_REQUESTED` audit row and the `verdict_overrides` row. The `model_hook`
+  audits the action causes are stamped through the session scope
+  (`web.models.submission_invariants.CONTEST_EVENT_SESSION_KEY`); every other
+  transition, including the autojudge's, stays NULL. `request_origin` keeps its
+  three values: the event kind carries the cause.
+- **Append-only.** There is no update or delete API; contest removal deletes the
+  log with the contest.
+
+Not logged (decided in #391):
+- the normal flow: submissions, autojudge, human review confirmation,
+  clarifications and announcements, tasks and the task reaper
+- security and operations that `security_events` covers: team session policy and
+  clearing an IP lock; credential emails
+- credential changes: the admin credentials-only edit after the end
+  (`update_user_credentials`) and the self-service `POST /profile/email` and
+  `POST /profile/password`; they change no contest or scoring data
+- the self-service display-name change of an admin, user photos and audio,
+  animator settings, medals and secrets, and booklet requests
+- failure-recovery prepare/cancel, review pages, exports and backups
+- actions already blocked after the start (problem and judging-data edits,
+  profiling enqueue, languages, user removal), UberAdmin deactivation of a past
+  contest, and contest removal
+- a profiling run queued before the start that finishes after it
+  (`autojudge/db/_profiling.py::set_profiling_done`): its limits are written by the
+  autojudge, which cannot use this service; accepted without an event by owner
+  decision
+
+Notes:
+- the contest timeline export (`contest_timeline_export_service`) deliberately
+  does not read the log: it already derives rejudges and overrides from the
+  per-submission rows, so the log would list them twice. The report reuses its
+  pieces instead: the actor label format, problem letters, and the records time
+  format and stylesheet
+- nothing in this package imports `web.routes`, so services everywhere can import
+  the writer without reopening the `web.dependencies` startup cycle
+
+---
+
 ## `contest_timeline_export_service/`
 
 Purpose:
@@ -1431,7 +1571,8 @@ Internal structure:
   language's neutral compile and run commands), always in English
 - `problems.py` — `problem_parts(...)`: one `problem` render job per problem (header,
   figure, Markdown statement as authored, per-language limits when `show_limits` is set,
-  and the public samples, or the visible sample interactions of an interactive problem);
+  and the public samples, or the visible sample interactions of an interactive problem; an
+  output-checker sample prints its public sample output, while an empty reference still prints one);
   for a PDF statement, the PDF itself and then a render job with the rest of the problem.
   Figure normalization uses `shared.services.render_problem_image`, also used by Arena printing.
   Loads only test cases, sample interactions, and language limits, because the status
@@ -1479,6 +1620,28 @@ Notes:
 
 ---
 
+## Judging-data fixes
+
+The judging editor holds the contest row and then the problem write lock.
+Submission creation takes a compatible read lock on the problem, so the
+acknowledged count includes every committed submission the fix supersedes.
+`problem_fix.queue_problem_fix` links each replacement to the start event,
+including judgments still owned by a worker. The transaction clears old
+attempt claims, retains the historical rows and records superseded overrides.
+After commit, replacement jobs go on the normal queue. The fix bypasses the
+per-problem rejudge cooldown so staff can correct another defect in the same
+problem immediately. Each correction revalidates the current generation.
+
+`fix_completion.settle_problem_fixes` checks the current descendants of the
+original membership. It settles a failure without a verdict, and keeps an
+operational hold or a pending human confirmation open. It writes a completion
+linked to the start and removes pending rows under the problem lock. The shared
+balloon reconciler then checks the final solves against the delivery queue.
+Never-acquired deliveries can be deleted. Previously acquired or delivered
+balloons get a typed retrieval when they need to be collected.
+The Web lifespan reconciler resumes this work after a restart. The
+`active_judging_fix_generations` query exposes pending generations to #392.
+
 ## `contest_backup_service/`
 
 This package creates and restores bounded historical-replay archives.
@@ -1503,9 +1666,38 @@ Internal structure:
 - `row_validation.py` — generic table-driven row/identifier validation primitives
 - `integrity.py` — composes the primitives into contest-scope, foreign-key, and
   manifest-to-payload checks across the whole archive graph before restore
+- `validator_validation.py` — checks a problem's custom-validator row against the
+  problem: its `validator_type` copy (optional below `OUTPUT_CHECKER_VERSION`)
+  must name the problem's strategy
+- `checker_attempt_validation.py` — checks a judgment entry's
+  `output_checker_attempts` against every constraint of the attempt table, and a
+  test result's verdict against its `internal_failure` flag; both are optional below
+  `OUTPUT_CHECKER_VERSION` and restored whenever present (#381, #8)
 - `restore.py` — coordinates the one-transaction Core restore and rollback cleanup
-- `restore_problems.py` — restores problem rows and lazily reads their files
-- `restore_history.py` — restores submissions, judgments, clarifications, and tasks
+- `restore_problems.py` — restores problem rows and lazily reads their files.
+  It restores the active validator revision and derives `validator_type` from the
+  restored problem, so older archives without that column restore too
+- `restore_history.py` — restores submissions, judgments, clarifications, and tasks,
+  recording the clarification and task id maps and remapping `contest_event_id`
+  on audit and override rows
+- `event_validation.py` — validates `contest_events.json` and the event links of
+  audit and override rows (#391): kind, allowed visibility, payload schema, actor
+  exclusivity, contest scope, in-archive references, one level of causes, and link
+  scope (same submission, or the batch's problem). The member and the
+  `contest_event_id` column are optional below `CONTEST_EVENTS_VERSION` (10,
+  pending) and required from it; while `FORMAT_VERSION` is 9 the exporter keeps
+  the released shape (no member, link stripped). Restore order: submissions →
+  clarifications → tasks → events (`contest_event_service.restore`) → judgments.
+  An event's problem and team must agree with its submission, and only a
+  `model_hook` audit row may link to a `VERDICT_OVERRIDE` event.
+  `validate_backup_integrity` returns the validated, normalized event rows, and
+  restore writes those, never the raw archive values. The exporter reads every
+  metadata member from one `REPEATABLE READ` snapshot (a separate connection), so
+  a rejudge committed during an export cannot leave a dangling event link
+- `export_payload.py` includes the worker's `test_data_generation` in
+  judgment rows from `JUDGMENT_PROVENANCE_VERSION` (10, pending).
+  `restore_history.py` uses the archived problem generation for completed
+  judgments in older backups that omit the field.
 - `importing.py` — coordinates validation and restoration, and normalizes a
   pre-NOT-NULL backup's `null` `output_limit_in_bytes` to 65536 **before**
   integrity validation, which would otherwise reject the whole archive
@@ -1517,7 +1709,7 @@ Main entrypoints:
   `session_epoch`, `locked_ip` and `locked_at`, each problem's `validator_type`,
   `artifact_generation`, `public_export_generation`, and optional `editorial`,
   plus each clarification's `is_announcement`, in the payload rows and
-  embedding version-5 problem packages. It builds those packages with
+  embedding version-6 problem packages. It builds those packages with
   `require_importable=False`, so a
   contest holding an interactive problem whose validator source was removed stays
   backupable; restore never parses the embedded `problem.json`, and the validator
@@ -1567,7 +1759,7 @@ archive layout and fidelity notes.
 
 Purpose:
 - build the public post-contest problem-set archive: one ZIP bundling every
-  problem of a contest as its full version-5 package (statement, all test
+  problem of a contest as its full version-6 package (statement, all test
   cases — including secret ones, validator source, and `editorial.md` when
   set) plus a top-level `index.json` manifest, for anonymous download once the
   contest is over and its scoreboard has been released
@@ -1701,6 +1893,21 @@ Main entrypoints:
 - `release_task(session, contest, actor, task, lock_client) -> Task` — STAFF and the chief judge may release own lock; ADMIN/UBERADMIN may force-release any lock through Valkey
 - `finish_task(session, contest, actor, task, lock_client) -> Task` — STAFF, ADMIN, or the chief judge; enforces the Valkey lock when available; PostgreSQL remains authoritative for finished state and finisher identity
 - `can_view_tasks(actor, contest) -> bool` / `can_handle_tasks(actor, contest) -> bool` / `can_force_release_tasks(actor) -> bool` / `is_chief_judge(actor, contest) -> bool` — the single source of truth the routes and templates share (`is_chief_judge` comes from `chief_judge_permissions.py`); uberadmins may force-release but never handle a task, since `tasks.staff_id` is a foreign key into `users`
+
+For retrieval tasks, `list_tasks` reads `TaskView.is_first_balloon` from the
+delivery referenced by `tasks.retrieval_delivery_id`. The task list and modal
+explicitly name the star or regular balloon, including in finished history. The
+task reaper automatically closes open retrievals when the contest ends.
+Format 10 archives preserve delivery references and balloon acquisition history.
+
+`list_tasks` includes revoked deliveries in staff and admin views. Acquiring a
+balloon delivery records its handler in `tasks.staff_id`, and an explicit
+release clears that assignment on unfinished deliveries. Active task views
+still use the live Valkey lock for assignment. The assigned handler can
+record an already-delivered balloon after revocation, even after the lock
+expires or the contest ends. The delivery stays revoked and the separate
+retrieval task keeps its own state. Older acquisitions require a surviving
+lock if the delivery has no stored handler.
 
 Reuse this module when:
 - building any staff/team/admin task workflow
@@ -1900,6 +2107,7 @@ Internal structure:
 - `imports.py` — CSV and JSON batch payload parsing
 - `permissions.py` — contest-state and actor-authorization guards
 - `crud.py` — create, update, and remove flows
+- `events.py` — `USER_ADDED`, `USER_UPDATED` and `CHIEF_JUDGE_CHANGED` contest events: `subject` snapshot, safe diff, chief-judge delta (#391)
 - `batch.py` — batch import orchestration
 - `session_binding.py` — the organiser's side of the single-session policy: the contest-wide team toggle and the counts the enrolled page reports
 - `validation.py` — compatibility re-export module that preserves the previous validation import surface
@@ -1939,15 +2147,15 @@ Main entrypoints:
 - `count_teams_by_site(session, contest) -> dict[str, int]` — TEAM-role user counts per site (one grouped query, a team with no site excluded); labels each tile in the Stats page's site picker without a query per site
 - `get_user_in_contest(session, contest, user_id) -> User | None`
 - `get_user_by_username_in_contest(session, contest, username) -> User | None`
-- `create_user(session, contest, actor, *, username, fullname, role, password, email=None, site_id=None, allow_concurrent_login=True) -> tuple[User, str]`
-- `update_user(session, contest, user, *, fullname, role, password=None, email=..., site_id=None, allow_concurrent_login=None) -> str | None`
+- `create_user(session, contest, actor, *, username, fullname, role, password, email=None, site_id=None, allow_concurrent_login=True) -> tuple[User, str]` — locks the contest row first; a user added after the start records a staff `USER_ADDED` event with the chief-judge change reconciliation made, before the commit
+- `update_user(session, contest, user, *, actor, fullname, role, password=None, email=..., site_id=None, allow_concurrent_login=None, session_policy_for_teams_only=False) -> str | None` — `actor` is required (#391); locks the contest row (rechecking that the contest is not over), then re-reads the user `FOR UPDATE`. `role=None` keeps the locked row's role (the single-user edit form, so a concurrent role change is never undone), and `session_policy_for_teams_only=True` applies `allow_concurrent_login` only when the locked row is a team. Records a staff `USER_UPDATED` event only when something changed (profile fields old/new, email and password only as `"changed"`, IP-lock fields never, the chief-judge delta)
   `allow_concurrent_login` is **tri-state** here, and that is the point: `None` leaves the stored flag alone. The
   credentials-only path after a contest ends renders no such control, and neither does the edit form for a non-team,
   so a plain `bool` would have silently reset an organiser's decision on every unrelated save.
 - `update_user_credentials(session, contest, user, *, email=..., password=None) -> str | None` — updates only the email and optional password; permitted even after the contest ends (unlike `update_user`, it skips the `is_past` guard and never touches profile fields). The edit route dispatches here when `contest.is_past`.
 - `list_contest_sites_for_form(session, contest) -> list[tuple[str, str]]`
 - `list_users_for_export(session, contest) -> list[User]`
-- `remove_user(session, contest, user) -> None`
+- `remove_user(session, contest, user) -> None` — locks the contest row first, the order every user writer follows (deleting the chief judge updates the contest through `ON DELETE SET NULL`), and rechecks that removal is allowed there
 - `batch_import_users(session, contest, actor, users_data, *, allow_concurrent_login=True) -> BatchImportResult`
   The parameter is the **default** for rows that say nothing, and only for rows the import creates. A row carrying its
   own `allow_concurrent_login` field states that user's policy, so it wins over the default and applies on **update**
@@ -2104,8 +2312,8 @@ point — no row is ever committed ahead of a file write that could still fail.
 
 | Function | Purpose |
 |----------|---------|
-| `current_cases(test_cases)` | The planner's view of the problem's rows. |
-| `apply_materialized_cases(session, problem, materialized)` | Make the rows describe the staged directory exactly. Every row is first pushed into a disjoint high range, then the dropped ones are deleted, and only then do survivors and added rows take their final 1..n positions in one flush — because `(problem_id, ordinal)` is unique, a flush emits UPDATEs before DELETEs, and `web.models.problem` maintains dense ordinals on every flush, so a naive delete-then-renumber collides with the row it is deleting. |
+| `load_current_cases(session, problem_id)` | The planner's view of the problem's rows, in ordinal order. Called after the problem-row lock; it selects plain columns, not entities, because instances the request loaded before the lock keep their old ordinals in the identity map, and planning from them would park and restore the wrong files after a concurrent reorder. |
+| `apply_materialized_cases(session, problem, materialized)` | Make the rows describe the staged directory exactly. It loads the rows with `load_problem_test_cases(..., fresh=True)` (`populate_existing`). Every row is first pushed into a disjoint high range, then the dropped ones are deleted, and only then do survivors and added rows take their final 1..n positions in one flush — because `(problem_id, ordinal)` is unique, a flush emits UPDATEs before DELETEs, and `web.models.problem` maintains dense ordinals on every flush, so a naive delete-then-renumber collides with the row it is deleting. |
 
 ---
 
@@ -2134,13 +2342,17 @@ Internal structure:
 - `language_limits.py` — per-language limits and effective-limit diff helpers
 - `profiling.py` — profiling-run creation, lookup, derived limits, and queueing
 - `limit_batches.py` — persisted running-contest limit-change batch helpers
+- `limit_changes.py` — `apply_limits_tab_change()` / `apply_fallback_limit_change()`: take the problem's save lock, snapshot the **stored** limits (locking the override rows, so a late profiling result waits instead of being attributed to the admin), apply the change, create the batch and record `LIMITS_CHANGED` in one transaction (#391); both running-contest limit paths call these. The fallback path computes effective limits before and after the mutation, so a language whose override inherits the output limit counts as changed
 
 Main entrypoints:
 - `append_problem(session, contest, problem) -> Problem`
 - `append_test_case(session, problem, test_case) -> ProblemTestCase`
 - `move_problem(session, contest, problem, new_ordinal) -> None`
 - `move_test_case(session, problem, test_case, new_ordinal) -> None`
-- `remove_problem_and_resequence(session, contest, problem) -> None`
+- `remove_problem_and_resequence(session, contest, problem) -> None` — locks the problem's profiling
+  and solution-test runs `FOR UPDATE` before deleting it. The delete cascades to its test cases and
+  runs in an order PostgreSQL chooses, and a worker writing a result locks its run before the case,
+  so taking the runs first keeps the removal from deadlocking with an in-flight job (#390).
 - `remove_test_case_and_resequence(session, problem, test_case) -> None`
 
 Sample interactions (`interactions.py`) — an interactive problem has no public test cases; its
@@ -2168,7 +2380,7 @@ Additional entrypoints (query helpers):
 Additional entrypoints (language helpers):
 - `get_active_languages(session) -> list[Language]` — all active languages globally; used for contest creation form and uberadmin screens
 - `get_contest_languages(session, contest) -> list[Language]` — languages allowed for the given contest, ordered by name; use this instead of `get_active_languages` for all contest-scoped callers
-- `import_problem_package(session, contest, package, testcase_dir, statement_dir, image_service) -> ProblemImportResult` — persists an already-validated `ProblemPackage`, setting the new problem's immutable `validator_type` from the package's normalized strategy — stated explicitly by a version-2 package, derived from `custom_validator` presence by the shared parser for a version-1 one (the shared reader having handled every format decision); supports PDF and Markdown statements; picks an unused balloon color when the package states none; filters `language_limits` to the contest's currently allowed languages, reporting the skipped ones as structured warnings; validates a staged illustration image through `shared.services.problem_image.load_staged_image`. Test-case and statement files are **promoted before** the commit and deleted again if it fails, and stale import journals are reconciled first
+- `import_problem_package(session, contest, package, testcase_dir, statement_dir, image_service) -> ProblemImportResult` — persists an already-validated `ProblemPackage`, setting the new problem's immutable `validator_type` from the package's normalized strategy — stated explicitly by a version-2 package, derived from `custom_validator` presence by the shared parser for a version-1 one (the shared reader having handled every format decision); stages a packaged validator through the shared `stage_packaged_validator`, so a version-6 output checker's source and language become a `PENDING` candidate whose token the route enqueues; supports PDF and Markdown statements; picks an unused balloon color when the package states none; filters `language_limits` to the contest's currently allowed languages, reporting the skipped ones as structured warnings; validates a staged illustration image through `shared.services.problem_image.load_staged_image`. Test-case and statement files are **promoted before** the commit and deleted again if it fails, and stale import journals are reconciled first
 - `get_language_limits_map(session, problem) -> dict[str, ProblemLanguageLimit]`
 - `problem_fallback_limits(problem) -> EffectiveProblemLimits` — normalized snapshot of the problem's own limits (the UI calls these the *simple limits*) with `repetitions=1`
 - `submitted_language_limits(languages, submitted_form, existing_limits) -> dict[str, LanguageLimitInput]` — extracts posted per-language limits and preserves repetitions for unchanged rows; a language with no existing row is created with the registry's `profiling_repetitions_default` (3 or 10), **not** with 1. That count decides how many times a case runs, not what the submitted time limit means
@@ -2211,12 +2423,16 @@ code stay literal. Rejected operations retain the previous case data. No new
 inline explanation size cap is imposed; existing archive limits remain.
 
 Additional entrypoints (ZIP):
-- `parse_testcases_zip(zip_bytes) -> ParsedTestCases` — uses v5 aliases and arbitrary
-  paired names, root and `test/`/`tests/` flat layouts, shared archive safety, and
-  numeric-first ordering. Returns `.pairs`, `.explanations`, and structured
-  `.warnings`. Ambiguous streams and mixed layouts fail; unmatched members warn.
-- `problem_to_package(problem, testcase_dir, statement_dir, language_limits) -> ProblemPackage` — projects a contest problem onto the shared package contract, carrying its stored `validator_type` and attaching validator source **only** when that strategy is interactive, so a standard problem holding a stale validator row cannot produce a self-contradictory version-2 package; raises `PackageError` when no statement file is stored
-- `build_problem_export(problem, testcase_dir, statement_dir, destination, *, profile, language_limits=None, require_importable=True, testcase_width=4) -> Path` — writes through the shared version-5 package writer. A full package includes optional `editorial.md` with an independent nested digest, all test cases, the legacy `sha256` manifest, and validator source; a public package omits the editorial, private data, and `problem.json`. Full interactive exports still require validator source unless the Contest backup exporter passes `require_importable=False`. Backups also pass
+- `parse_testcases_zip(zip_bytes, *, output_policy=REQUIRED) -> ParsedTestCases` — uses v5
+  aliases and arbitrary paired names, root and `test/`/`tests/` flat layouts, shared archive
+  safety, and numeric-first ordering. Returns `.pairs`, `.explanations`, and structured
+  `.warnings`. Ambiguous streams and mixed layouts fail; unmatched members warn for a
+  standard problem. Callers pass `output_policy_for(problem.validator_type)`: an interactive
+  archive's outputs are ignored, and a checker archive keeps each `.out` when present and
+  refuses an `.out` without its `.in`.
+- `problem_to_package(problem, testcase_dir, statement_dir, language_limits) -> ProblemPackage` — projects a contest problem onto the shared package contract, carrying its stored `validator_type` and attaching validator source **only** when that strategy is interactive or output checker through the shared `project_validator`, so a standard problem holding a stale validator row cannot produce a self-contradictory version-2 package. Each case's `output_path` follows `packaged_output_path`: none for an interactive case, and for a checker case only when its `output_size_bytes` is not null; raises `PackageError` when no statement file is stored
+- `build_problem_export(problem, testcase_dir, statement_dir, destination, *, profile, language_limits=None, require_importable=True, testcase_width=4) -> Path` — writes through the shared version-6 package writer. For an output-checker problem, the shared `project_validator` chooses the source and language from one revision. A full package includes optional `editorial.md` with an independent nested digest, all test cases, the legacy `sha256` manifest, and validator source; a public package omits the editorial, private data, and `problem.json`. Full and released packages require an explicit `language_limits` map, which may be empty. Full interactive exports still require validator source unless the Contest backup exporter passes `require_importable=False`. Backups also pass
+- `build_public_problem_export_from_snapshot(snapshot, destination, *, testcase_width=4) -> Path` — writes the contestant-facing `public` package exclusively from a `PublicExportSnapshot` captured under `FOR SHARE` (`shared/services/locked_archive_snapshot.py`, #393), never reading ORM relationships or live test-case directories.
   `testcase_width=3` to preserve exact manifest-driven member names.
 
 Reuse this module when:
@@ -2375,9 +2591,10 @@ Notes:
 - uses route names via `request.url_for(...)`
 - respects the middleware-populated cached JWT validation result when available
 - sends contest users back to their contest login page when possible
-- `mark_auth_refresh_eligible` is what makes the sliding session slide, and the
-  app-wide `enforce_web_default_auth` dependency calls it for every authenticated
-  non-public path. That is the whole mechanism behind `POST /session/heartbeat`
+- `mark_auth_refresh_eligible` allows the refresh middleware to rotate a cookie
+  when it is due. The app-wide `enforce_web_default_auth` dependency marks
+  eligible requests after checking the UberAdmin account or contest session
+  policy. This also governs `POST /session/heartbeat`
   (`web/routes/session.py`), the keepalive an open page pings so a long edit does
   not end at the login page with the form discarded; the interval comes from
   `web/template_globals.py::session_heartbeat_config`
@@ -2485,7 +2702,7 @@ Purpose:
 - active judgment selection for submissions
 
 Main entrypoints:
-- `get_active_judgment(submission) -> SubmissionJudgment | None` — returns the latest non-superseded, non-failed judgment; picks by `created_at` when multiple candidates exist
+- `get_active_judgment(submission) -> SubmissionJudgment | None` — returns the latest non-superseded, non-failed judgment eligible for the current problem generation, ordered by `created_at`
 - `is_held_judgment(judgment) -> bool` — a non-terminal judgment the judge gave up on (`held_at` set)
 - `judgment_operational_state(judgment) -> "failed" | "held" | "retrying" | None` — staff-facing recovery state of the current judgment: `failed` is a `FAILED` judgment without a verdict (the review page shows its `error_message`), `held` and `retrying` are non-terminal; never shown to teams
 
@@ -2552,7 +2769,27 @@ through `effective_limits_for_language()`, groups limits that resolve to the sam
 uses Web's shared `NOCA_JUDGE_OUTPUT_LIMIT_BYTES` ceiling. Test-case actions pass their final staged
 sizes while the problem row remains locked; definition/limit saves and other callers may load the
 stored sizes. `problem_case_actions.apply_case_action()` returns the computed advisories only after
-the row/file commit succeeds.
+the row/file commit succeeds. Only a problem whose cases require an expected output (the `REQUIRED`
+policy, standard) is assessed: an interactive case has none, and an output checker's reference
+output is not what the contestant prints, so a large or missing one never produces an advisory
+(#13).
+
+## Output-checker reference outputs (#13)
+
+Public samples need no Web service: `contest_problems._load_problem_view_data` reads every sample's
+full text with `shared/services/public_sample_text.load_sample_texts`, for the problem page and the
+print view alike, and both render it with `_partials/sample_test_cases.html`. Each checker sample shows its own public output. The private reference stays in the
+judging data and administrative exports.
+
+Case actions for a reference output alone (`contest_admin_problem_judgment_reference.py`) use
+`problem_case_actions.apply_case_action()` with `testcase_pending_ops.reference_change_content()`,
+under the same `_is_edit_allowed` gate as every judgment-data edit. They pass `recheck=`, which
+`apply_case_action()` runs once it holds the problem row lock and before it stages anything: it
+refreshes the contest's start and active flag, re-reads the actor's role
+(`contest_problem_access.current_contest_role`: a contest user still in the contest, an UberAdmin
+still present and enabled) and refreshes the problem's strategy, and refuses by raising, so a
+request that waited past the contest's start, or whose actor was demoted, removed or disabled
+meanwhile, changes nothing.
 
 ## `interactive_watchdog_budgets.py`
 
@@ -2569,9 +2806,8 @@ languages".
 
 Contest problem import and export services persist full-package validator
 metadata in `problem.json` and source in `validator/validator<ext>` (named for the
-validator's language; the legacy `validator/source.txt` is still accepted on import). Imports always
-stage a fresh `PENDING` candidate and mark every packaged test case as a public
-sample. Public exports omit validator source.
+validator's language; the legacy `validator/source.txt` is still accepted on import). Imports stage a fresh `PENDING` candidate and preserve the package’s sample
+flags. Public statement bundles omit validator source and checker references.
 
 
 ### Test-case archive imports (version 5)
@@ -2655,3 +2891,26 @@ hold, and current operational retry, with their union counted once. Rejudge
 origins also use distinct sets and may overlap. Dispatch counts count only
 stored rows. Attempt results are attributed only to the matching claim of a
 completed dispatch; the last case result is presented independently.
+
+## Rejudge announcements and settlement
+
+`judging_service/rejudge_lifecycle.py` writes problem-scoped system clarifications
+and links them to rejudge events in the caller's transaction. Every actual queue
+action announces its affected problems. The pending-rejudges table and the
+existing fix state record which problems are still awaiting terminal judgments.
+The reconciler uses `judging_service/rejudge_settlement.py` to check linked
+audit members under the problem lock and write a single completion per start
+and problem. Judging-data fixes use strict generation checking and defer all
+balloon changes for the problem until settlement. Ordinary rejudges keep the
+previous verdict for each pending member in the balloon projection. Both
+settlement paths use the shared balloon reconciler. Verdict overrides invoke it
+in their own transaction.
+
+`clarification_service/announcements.py` builds both manual and system
+announcements. System messages are answered, public, problem-scoped, and
+authorless. They use the usual per-team unread/read markers. The event log keeps
+the requester's identity for public history. Manual role and timing checks
+continue to apply to human-authored announcements.
+
+`contest_backup_service/rejudge_state.py` validates and remaps event,
+announcement, and pending-work links in format 10 archives.

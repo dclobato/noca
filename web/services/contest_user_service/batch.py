@@ -246,6 +246,7 @@ async def batch_import_users(
                 session,
                 contest,
                 existing_user,
+                actor=actor,
                 fullname=fullname,
                 role=role,
                 password=resolved_password,

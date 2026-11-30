@@ -1,6 +1,6 @@
 {#
   NOCA -- Next Online Contest Administrator
-  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
   This program is distributed in the hope that it will be useful,
   but WITHOUT ANY WARRANTY; without even the implied warranty of
   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -27,6 +27,11 @@
                 {{ render_icon(icon="lock", classes="me-1") }}Contest is running — this sample interaction is view-only.
             </div>
         {% endif %}
+        {% include "admin/problems/_judging_fix_form.html" %}
         {% include "_partials/sample_interaction_edit_form.html" %}
     </div>
+{% endblock %}
+{% block extra_script %}
+    <script src="{{ request.url_for('static_js', path='judging-fix.js') }}?v={{ app_version }}"
+            defer></script>
 {% endblock %}

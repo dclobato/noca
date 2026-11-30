@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -12,10 +12,13 @@ from typing import TypedDict
 
 from fastapi import Request
 
+from shared.db_schema import profiling_output_checker_attempts
+from shared.enumerations import ProblemValidatorType
+from shared.services.checker_attempt_view import CheckerAttemptView, load_checker_attempts, stopping_case_ordinal
 from web.config import settings
 from web.dependencies import ContestAdminContext
 from web.models.language import Language
-from web.models.problem import Problem, ProblemLimitChangeBatch, ProblemLimitChangeBatchSubmission
+from web.models.problem import Problem, ProblemLimitChangeBatch, ProblemLimitChangeBatchSubmission, ProfilingRun
 from web.routes.contest_admin_problem_helpers import _is_edit_allowed, _is_limits_edit_allowed
 from web.services.problem_service import (
     compute_profiling_limits_map,
@@ -37,6 +40,31 @@ class LimitBatchGroup(TypedDict):
     pending_count: int
     queued_count: int
     stale_count: int
+
+
+async def _profiling_checker_context(
+    ctx: ContestAdminContext, problem: Problem, run: ProfilingRun | None
+) -> dict[str, object]:
+    """Return the latest profiling run's retained checker attempts, for staff (#15).
+
+    Args:
+        ctx: Contest admin context.
+        problem: The problem being edited.
+        run: Its latest profiling run, if any.
+
+    Returns:
+        ``profiling_checker_attempts`` and the run's stopping case, or nothing
+        outside output-checker problems.
+    """
+    if run is None or problem.validator_type is not ProblemValidatorType.OUTPUT_CHECKER:
+        return {}
+    attempts: list[CheckerAttemptView] = await load_checker_attempts(
+        ctx.session, profiling_output_checker_attempts, "profiling_run_id", run.id
+    )
+    stopping = stopping_case_ordinal(
+        (result.ordinal, result.verdict.value if result.verdict is not None else None) for result in run.case_results
+    )
+    return {"profiling_checker_attempts": attempts, "profiling_checker_stopping_ordinal": stopping}
 
 
 async def _build_profiling_limits_context(
@@ -84,7 +112,7 @@ async def _build_profiling_limits_context(
         "latest_profiling_run": latest_profiling_run,
         "profiling_selected_language_id": selected_language_id,
         "profiling_computed_limits_map": compute_profiling_limits_map(profiling_runs),
-    }
+    } | await _profiling_checker_context(ctx, problem, latest_profiling_run)
 
 
 def _limit_batch_groups(batch: ProblemLimitChangeBatch) -> list[LimitBatchGroup]:

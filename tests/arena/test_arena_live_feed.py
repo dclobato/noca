@@ -189,9 +189,11 @@ async def test_live_events_yields_initial_ping_without_waiting() -> None:
 
 
 @pytest.mark.asyncio
-async def test_live_feed_returns_only_finalized_newest_first(session: AsyncSession) -> None:
+@pytest.mark.parametrize("icon", ["devicon-python-plain", "noca-pypy"])
+async def test_live_feed_returns_only_finalized_newest_first(session: AsyncSession, icon: str) -> None:
     """Only finalized (final_verdict set) submissions appear, newest first."""
     language = await _make_language(session)
+    language.icon = icon
     user = await _make_user(session)
     affiliation = await _make_affiliation(session)
     user.affiliation_id = affiliation.id
@@ -239,7 +241,7 @@ async def test_live_feed_returns_only_finalized_newest_first(session: AsyncSessi
     assert rows[0].country_name == "Brazil"
     assert rows[0].subdivision_code == "BR-SP"
     assert rows[0].subdivision_name == "São Paulo"
-    assert rows[0].language_icon == "devicon-python-plain"
+    assert rows[0].language_icon == icon
     assert rows[0].problem_number == problem.arena_number
 
     payload = _serialize_live_feed_row(  # type: ignore[arg-type]
@@ -247,6 +249,8 @@ async def test_live_feed_returns_only_finalized_newest_first(session: AsyncSessi
         user,
         rows[0],
     )
+    expected_icon = "img/languages/pypy-original.svg" if icon == "noca-pypy" else "img/devicon/python-original.svg"
+    assert payload["language_icon_svg_url"] == f"http://testserver/static/vendor/{expected_icon}"
     assert payload["subdivision_code"] == "BR-SP"
     assert payload["subdivision_name"] == "São Paulo"
     assert payload["country_flag_url"] == "http://testserver/static/vendor/img/state-flags/BR.svg"

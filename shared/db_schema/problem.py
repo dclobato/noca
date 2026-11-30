@@ -15,6 +15,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Table,
@@ -24,14 +25,18 @@ from sqlalchemy import (
 from sqlalchemy import Enum as SAEnum
 
 from shared.enumerations import (
-    CustomValidatorActiveState,
-    CustomValidatorCandidateState,
     ProblemValidatorType,
     ProfilingStatus,
     Verdict,
 )
 
 from ._base import _created_at_column, _id_column, _updated_at_column, metadata
+from ._custom_validator_table import build_custom_validator_table
+from ._output_checker_attempt_table import (
+    build_output_checker_attempt_table,
+    internal_failure_check,
+    internal_failure_column,
+)
 
 _artifact_generation_type = BigInteger().with_variant(Integer, "sqlite")
 
@@ -126,49 +131,16 @@ problems = Table(
     CheckConstraint("memory_limit_kb >= 1", name="ck_problems_memory_limit_positive"),
     CheckConstraint("pids_limit >= 1", name="ck_problems_pids_limit_positive"),
     CheckConstraint("output_limit_in_bytes >= 1", name="ck_problems_output_limit_positive"),
+    # The target of the validator table's composite strategy FK.
+    Index("uq_problems_id_validator_type", "id", "validator_type", unique=True),
 )
 
-problem_custom_validators = Table(
-    "problem_custom_validators",
+problem_custom_validators = build_custom_validator_table(
     metadata,
-    Column("problem_id", String(36), ForeignKey("problems.id", ondelete="CASCADE"), primary_key=True),
-    Column("active_language_id", String(64), ForeignKey("languages.id", ondelete="RESTRICT"), nullable=True),
-    Column("active_source", Text, nullable=True),
-    Column(
-        "active_state",
-        SAEnum(CustomValidatorActiveState, values_callable=lambda e: [m.value for m in e]),
-        nullable=True,
-    ),
-    Column("active_validated_at", DateTime(timezone=True), nullable=True),
-    Column("candidate_language_id", String(64), ForeignKey("languages.id", ondelete="RESTRICT"), nullable=True),
-    Column("candidate_source", Text, nullable=True),
-    Column("candidate_token", String(36), nullable=True, unique=True),
-    Column(
-        "candidate_state",
-        SAEnum(CustomValidatorCandidateState, values_callable=lambda e: [m.value for m in e]),
-        nullable=True,
-    ),
-    Column("candidate_compile_log", Text, nullable=True),
-    Column("candidate_validated_at", DateTime(timezone=True), nullable=True),
-    _created_at_column(),
-    _updated_at_column(),
-    CheckConstraint(
-        "(active_language_id IS NULL AND active_source IS NULL AND active_state IS NULL "
-        "AND active_validated_at IS NULL) OR "
-        "(active_language_id IS NOT NULL AND active_source IS NOT NULL AND active_state IS NOT NULL "
-        "AND active_validated_at IS NOT NULL)",
-        name="ck_problem_custom_validator_active_complete",
-    ),
-    CheckConstraint(
-        "(candidate_language_id IS NULL AND candidate_source IS NULL AND candidate_token IS NULL "
-        "AND candidate_state IS NULL AND candidate_compile_log IS NULL AND candidate_validated_at IS NULL) OR "
-        "(candidate_language_id IS NOT NULL AND candidate_source IS NOT NULL "
-        "AND candidate_token IS NOT NULL AND ((candidate_state = 'PENDING' "
-        "AND candidate_compile_log IS NULL AND candidate_validated_at IS NULL) OR "
-        "(candidate_state = 'INVALID' AND candidate_compile_log IS NOT NULL "
-        "AND candidate_validated_at IS NOT NULL)))",
-        name="ck_problem_custom_validator_candidate_complete",
-    ),
+    name="problem_custom_validators",
+    problem_table="problems",
+    constraint_prefix="problem_custom_validator",
+    allow_validated_candidate=True,
 )
 
 test_cases = Table(
@@ -191,6 +163,7 @@ test_cases = Table(
     ),
     Column("input_size_bytes", Integer, nullable=True),
     Column("output_size_bytes", Integer, nullable=True),
+    Column("reference_size_bytes", Integer, nullable=True),
     Column(
         "explanation",
         Text,
@@ -339,10 +312,27 @@ profiling_case_results = Table(
     Column("peak_memory_kb", Integer, nullable=True),
     Column("peak_output_bytes", Integer, nullable=True),
     Column("peak_pids", Integer, nullable=True),
-    Column("verdict", SAEnum(Verdict, values_callable=lambda e: [m.value for m in e]), nullable=False),
+    Column(
+        "verdict",
+        SAEnum(Verdict, values_callable=lambda e: [m.value for m in e]),
+        nullable=True,
+        comment="Null only when internal_failure is set: the output checker failed, not the reference.",
+    ),
     Column("exit_code", Integer, nullable=True),
+    Column("stdout_excerpt", Text, nullable=True, comment="Bounded contestant stdout of the last repetition."),
+    Column("stderr_excerpt", Text, nullable=True, comment="Bounded contestant stderr."),
+    internal_failure_column(),
     _created_at_column(),
     UniqueConstraint("profiling_run_id", "test_case_id", name="uq_profiling_case_results_case"),
+    internal_failure_check("profiling_case_results"),
+)
+
+profiling_output_checker_attempts = build_output_checker_attempt_table(
+    metadata,
+    name="profiling_output_checker_attempts",
+    owner_column="profiling_run_id",
+    owner_table="profiling_runs",
+    prefix="profiling_output_checker",
 )
 
 problem_categories = Table(

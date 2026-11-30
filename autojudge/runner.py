@@ -31,7 +31,13 @@ import docker.errors
 
 from autojudge.compiler import compile_submission
 from autojudge.config import settings
-from autojudge.container_io import _get_file_bytes_safe, _get_file_size_safe, _get_file_text_safe, _put_bytes
+from autojudge.container_io import (
+    _get_file_bytes_safe,
+    _get_file_bytes_strict,
+    _get_file_size_safe,
+    _get_file_text_safe,
+    _put_bytes,
+)
 from autojudge.languages import SANDBOX_DIR, STDERR_PATH, STDOUT_PATH, LanguageConfig
 from autojudge.metrics import RUN_CPU_TIME_SECONDS, RUN_MEMORY_KB, RUN_TIMEOUT_TOTAL, RUN_WALL_TIME_SECONDS
 from autojudge.sandbox import (
@@ -135,7 +141,7 @@ async def run_test_case(
     limits: ProblemLimits,
     artifact_data: bytes,
     input_data: bytes,
-    expected_output: bytes,
+    expected_output: bytes | None,
     docker_client: docker.DockerClient,
     executor: ThreadPoolExecutor,
 ) -> RunResult:
@@ -150,6 +156,13 @@ async def run_test_case(
     5. Parse the isolate meta file and classify verdicts.
     6. Read stdout/stderr excerpts and compare output when execution succeeds.
 
+    ``expected_output=None`` defers validation to an output checker (#381): a run
+    that exits normally within every limit is never compared here. It returns a
+    pending ``AC`` -- meaning only "ran cleanly" -- carrying its complete stdout in
+    ``captured_stdout``, read strictly so a failed read is retried instead of
+    becoming an empty output. Execution verdicts (TLE, MLE, OLE, RE) are the same
+    on both paths.
+
     The container is NOT removed here — the worker's finally block handles
     destruction via PoolManager.release() after all test cases finish. The one
     exception is the outer safety timeout, which has to SIGKILL the container to
@@ -162,7 +175,8 @@ async def run_test_case(
         limits: Time and memory limits, already adjusted for language multiplier.
         artifact_data: Raw bytes of the compiled artifact.
         input_data: Raw bytes of the test case input file.
-        expected_output: Raw bytes of the expected output file.
+        expected_output: Raw bytes of the expected output file, or ``None`` when
+            an output checker validates the run instead.
         docker_client: Synchronous Docker client.
         executor: ThreadPoolExecutor for blocking Docker SDK calls.
 
@@ -334,6 +348,28 @@ async def run_test_case(
             output_bytes=stdout_size,
             peak_pids=peak_pids,
             stderr_excerpt=stderr_excerpt,
+        )
+
+    if expected_output is None:
+        captured = await loop.run_in_executor(
+            executor, _get_file_bytes_strict, container, STDOUT_PATH, effective_output_limit
+        )
+        # The contestant's own stderr is part of its normal case result, kept even
+        # when the checker later fails internally on this case.
+        stderr_excerpt = await loop.run_in_executor(
+            executor, _get_file_bytes_safe, container, STDERR_PATH, settings.STDERR_EXCERPT_BYTES
+        )
+        return RunResult(
+            verdict=Verdict.AC,
+            exit_code=meta.exit_code,
+            exit_signal=meta.exit_signal,
+            wall_time_ms=meta.wall_time_ms,
+            memory_kb=meta.memory_kb,
+            output_bytes=len(captured),
+            peak_pids=peak_pids,
+            stdout_excerpt=captured[: settings.STDOUT_EXCERPT_BYTES],
+            stderr_excerpt=stderr_excerpt,
+            captured_stdout=captured,
         )
 
     stdout = await loop.run_in_executor(executor, _get_file_bytes_safe, container, STDOUT_PATH, effective_output_limit)

@@ -23,7 +23,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from shared.db_schema import contest_languages as contest_languages_table
 from shared.db_schema import solution_test_runs as solution_test_runs_table
 from shared.db_schema import submissions as submissions_table
-from shared.enumerations import JudgmentStatus, RoleEnum, Verdict
+from shared.enumerations import JudgmentStatus, ProblemValidatorType, RoleEnum, Verdict
 from tests.web._web_templates import web_templates
 from web.dependencies import ContestContext, get_contest_context
 from web.models.contest import Contest
@@ -908,7 +908,7 @@ async def test_unavailable_custom_validator_blocks_the_route(
     back to the token comparator.
     """
     from shared.db_schema import problem_custom_validators
-    from shared.enumerations import CustomValidatorCandidateState, ProblemValidatorType
+    from shared.enumerations import CustomValidatorCandidateState
 
     language = await _make_language(session, running_contest)
     interactive_problem = Problem(
@@ -930,6 +930,7 @@ async def test_unavailable_custom_validator_blocks_the_route(
     )
     await session.execute(
         problem_custom_validators.insert().values(
+            validator_type=ProblemValidatorType.INTERACTIVE,
             problem_id=interactive_problem.id,
             # A complete PENDING candidate and no active revision at all: the
             # problem is interactive, but nothing is judgeable yet.

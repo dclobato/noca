@@ -13,37 +13,27 @@ saturate the worker-thread pool during a live contest, so when
 ``NOCA_WEB_PUBLIC_PROBLEM_PACK_PATH`` is configured each problem's ZIP is built
 once and reused.
 
-The idiom is :mod:`web.services.problem_set_cache`'s, with one difference that
-matters. That cache needs no invalidation bookkeeping: its route re-checks a
-release gate that can only be reached once a contest is over, so its archive can
-never go stale. This one caches a problem that is still being *edited* -- the
-Limits tab stays open while a contest runs -- so it must be able to tell a
-current file from an outdated one:
+The idiom is :mod:`web.services.problem_set_cache`'s, with two properties that
+matter for mutable problems:
 
 - the path is canonical per problem, overwritten in place. Keying the filename by
   generation instead would leave a new, never-collected file behind on every save;
-- the sidecar records both the SHA-256 of the ZIP it accompanies **and** the
-  ``public_export_generation`` and package format version it was built from, as JSON, so the full
-  ``BigInteger`` range round-trips exactly;
-- a cached file is served only when the digest matches *and* the recorded
-  format version matches this writer and generation equals the problem row's
-  current one, read fresh from PostgreSQL on
-  the request. That read is what lets every replica detect its own stale copy
-  with no cross-replica invalidation at all;
+- the sidecar records the SHA-256 of the ZIP it accompanies, the
+  ``public_export_generation`` read under the problem lock, the package format
+  version, ``excludes_checker_references``, and ``snapshot_provenance: true``
+  (proving the archive was built from a locked snapshot rather than unlocked ORM
+  state);
+- a cached file is served only when opened first, its sidecar's recorded format
+  version, provenance flag, and generation match the locked generation read for
+  this request, and the SHA-256 computed over the **opened handle** matches the
+  sidecar. The verified handle is rewound and returned as a :class:`PinnedFile`,
+  so a concurrent ``os.replace`` cannot swap the bytes served after validation;
 - publishing is atomic: the ZIP is built under a temporary name in the same
-  directory and ``os.replace``-d into place, so no reader observes a half-written
-  archive;
-- a per-problem :class:`anyio.Lock` serializes concurrent builds, so a burst of
+  directory, pinned with an open handle before ``os.replace`` publishes both the
+  archive and its sidecar, and any failure removes every leftover without
+  touching the cache;
+- a per-artifact :class:`anyio.Lock` serializes concurrent builds, so a burst of
   requests costs one build per process.
-
-The two sidecar fields answer different questions, and neither substitutes for
-the other: the digest says the archive is intact, the generation says it is
-current. Verifying the digest re-reads the archive on every hit -- our own
-publish is atomic so it cannot produce a torn file, so the check is there for
-damage from outside, and it is what the problem-set cache already pays. It
-remains far cheaper than rebuilding the package, which is the comparison that
-matters here. It is emphatically *not* a tamper check: see :func:`_read_sidecar`
-for why the cache directory is treated as trusted storage.
 
 Nothing in this module deletes a cache entry on its own. Removal is explicit:
 :func:`discard_cached_export` is called when a problem is removed on its own and
@@ -58,9 +48,11 @@ import os
 import tempfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import BinaryIO
 
 import anyio
 
+from shared.services.pinned_file import PinnedFile
 from shared.services.problem_package.constants import FORMAT_VERSION
 
 #: Subdirectory of ``NOCA_WEB_PUBLIC_PROBLEM_PACK_PATH`` holding these archives.
@@ -71,6 +63,10 @@ EXPORT_CACHE_SUBDIR = "problem-export"
 _CHUNK_BYTES = 1024 * 1024
 
 _build_locks: dict[str, anyio.Lock] = {}
+
+#: Writes the archive to ``destination`` and optionally returns the locked
+#: ``public_export_generation`` observed when snapshotting it.
+type ExportBuilder = Callable[[Path], Awaitable[int | None]]
 
 
 def export_cache_dir(pack_path: Path) -> Path:
@@ -101,38 +97,28 @@ def _sidecar_path(archive_path: Path) -> Path:
     return archive_path.with_suffix(".zip.sha256")
 
 
+def _sha256_of_handle(handle: BinaryIO) -> str:
+    """Hash an open binary handle from offset 0 in bounded chunks."""
+    handle.seek(0)
+    digest = hashlib.sha256()
+    while chunk := handle.read(_CHUNK_BYTES):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _sha256_of(path: Path) -> str:
     """Hash a file in bounded chunks (an archive can be larger than RAM)."""
-    digest = hashlib.sha256()
     with path.open("rb") as handle:
-        while chunk := handle.read(_CHUNK_BYTES):
-            digest.update(chunk)
-    return digest.hexdigest()
+        return _sha256_of_handle(handle)
 
 
 def _read_sidecar(archive_path: Path) -> tuple[str, int] | None:
     """Return the recorded ``(digest, generation)``, or ``None`` if unusable.
 
     Every malformed shape -- missing file, invalid JSON, wrong types, a digest of
-    the wrong length -- is treated as a miss, so a damaged sidecar rebuilds the
-    entry instead of failing the request.
-
-    The generation is deliberately bounded only by the type. JSON and Python
-    integers are arbitrary precision, so a sidecar represents anything the
-    ``BigInteger`` column can hold (through 2**63 - 1) exactly, and no upper
-    bound is checked here. None is needed for correctness: a recorded value that
-    does not equal the row's current one is a miss whatever it is -- negative,
-    past the column's range, or merely outdated -- so an out-of-range number
-    rebuilds rather than being trusted.
-
-    That is a statement about *malformed and stale* sidecars, not about tampering.
-    The digest establishes that the sidecar matches the archive beside it, which
-    catches corruption; it says nothing about whether that archive is current.
-    Freshness rests entirely on the generation, so editing a stale entry's
-    generation to the row's current value -- leaving its correct digest alone --
-    is accepted as a hit. This is not a hole to close: the cache directory is
-    trusted storage, and anyone able to rewrite a sidecar can replace the archive
-    itself, which no check here could detect either.
+    the wrong length, or a missing ``snapshot_provenance`` marker -- is treated
+    as a miss, so a damaged or pre-snapshot entry rebuilds instead of being
+    reused.
     """
     sidecar = _sidecar_path(archive_path)
     try:
@@ -141,7 +127,11 @@ def _read_sidecar(archive_path: Path) -> tuple[str, int] | None:
         return None
     if not isinstance(payload, dict):
         return None
-    if payload.get("format_version") != FORMAT_VERSION:
+    if (
+        payload.get("format_version") != FORMAT_VERSION
+        or payload.get("excludes_checker_references") is not True
+        or payload.get("snapshot_provenance") is not True
+    ):
         return None
     digest = payload.get("sha256")
     generation = payload.get("generation")
@@ -152,30 +142,69 @@ def _read_sidecar(archive_path: Path) -> tuple[str, int] | None:
     return digest, generation
 
 
-def _cache_hit(archive_path: Path, generation: int) -> bool:
-    """Return whether the cached export is present, intact, and current."""
-    if not archive_path.is_file():
-        return False
-    recorded = _read_sidecar(archive_path)
-    if recorded is None:
-        return False
-    recorded_digest, recorded_generation = recorded
-    if recorded_generation != generation:
-        return False
-    return _sha256_of(archive_path) == recorded_digest
+def _open_verified_hit(archive_path: Path, generation: int, filename: str) -> PinnedFile | None:
+    """Open ``archive_path`` and verify sidecar provenance, generation, and digest on that handle.
+
+    Opening the archive *before* verifying its digest ensures the returned
+    :class:`PinnedFile` pins the exact inode whose SHA-256 matched the sidecar.
+    If a concurrent publish replaced the archive between opening and reading the
+    sidecar, the digest check fails and this returns ``None`` (cache miss).
+    """
+    try:
+        handle = archive_path.open("rb")
+    except OSError:
+        return None
+    try:
+        recorded = _read_sidecar(archive_path)
+        if recorded is None:
+            handle.close()
+            return None
+        recorded_digest, recorded_generation = recorded
+        if recorded_generation != generation:
+            handle.close()
+            return None
+        if _sha256_of_handle(handle) != recorded_digest:
+            handle.close()
+            return None
+        handle.seek(0)
+        size = os.fstat(handle.fileno()).st_size
+        return PinnedFile(handle=handle, size=size, filename=filename)
+    except BaseException:
+        handle.close()
+        raise
 
 
-def _write_sidecar(temp_path: Path, generation: int) -> None:
-    """Write the built file's digest and generation beside it."""
-    payload = {"sha256": _sha256_of(temp_path), "generation": generation, "format_version": FORMAT_VERSION}
+def _write_sidecar(temp_path: Path, generation: int, digest: str) -> None:
+    """Write the built file's digest, generation, and provenance beside it."""
+    payload = {
+        "sha256": digest,
+        "generation": generation,
+        "format_version": FORMAT_VERSION,
+        "excludes_checker_references": True,
+        "snapshot_provenance": True,
+    }
     _sidecar_path(temp_path).write_text(json.dumps(payload), encoding="ascii")
 
 
-def _publish(temp_path: Path, archive_path: Path, generation: int) -> None:
-    """Write the sidecar for the built temp file and atomically publish both."""
-    _write_sidecar(temp_path, generation)
-    os.replace(temp_path, archive_path)
-    os.replace(_sidecar_path(temp_path), _sidecar_path(archive_path))
+def _publish_and_pin(temp_path: Path, archive_path: Path, generation: int, filename: str) -> PinnedFile:
+    """Hash, pin, write the sidecar, and atomically publish ``temp_path``.
+
+    The handle is opened on ``temp_path`` *before* ``os.replace`` so the caller
+    serves the exact inode just built even if another process immediately
+    replaces ``archive_path``.
+    """
+    handle = temp_path.open("rb")
+    try:
+        digest = _sha256_of_handle(handle)
+        handle.seek(0)
+        size = os.fstat(handle.fileno()).st_size
+        _write_sidecar(temp_path, generation, digest)
+        os.replace(temp_path, archive_path)
+        os.replace(_sidecar_path(temp_path), _sidecar_path(archive_path))
+        return PinnedFile(handle=handle, size=size, filename=filename)
+    except BaseException:
+        handle.close()
+        raise
 
 
 def _cleanup_partial(temp_path: Path) -> None:
@@ -193,9 +222,10 @@ def _discard(archive_path: Path) -> None:
 async def _build_and_publish(
     archive_path: Path,
     generation: int,
-    build: Callable[[Path], Awaitable[None]],
-) -> None:
-    """Build the export under a temporary sibling name and publish it.
+    build: ExportBuilder,
+    filename: str,
+) -> PinnedFile:
+    """Build the export under a temporary sibling name, publish it, and return a pinned handle.
 
     The temporary file lives in the same directory as the final path, so the
     publish step is a same-filesystem rename and therefore atomic. A failed build
@@ -210,8 +240,9 @@ async def _build_and_publish(
     os.close(handle)
     temp_path = Path(temp_name)
     try:
-        await build(temp_path)
-        await anyio.to_thread.run_sync(_publish, temp_path, archive_path, generation)
+        built_generation = await build(temp_path)
+        effective_generation = generation if built_generation is None else built_generation
+        return await anyio.to_thread.run_sync(_publish_and_pin, temp_path, archive_path, effective_generation, filename)
     finally:
         await anyio.to_thread.run_sync(_cleanup_partial, temp_path)
 
@@ -219,15 +250,10 @@ async def _build_and_publish(
 async def discard_cached_export(cache_dir: Path, problem_id: str, *, suffix: str = PUBLIC_PACKAGE_SUFFIX) -> None:
     """Drop one problem's cached artifact and sidecar.
 
-    Called when the problem is removed, so an entry never outlives its row. Like
-    the problem-set cache's discard this reaches only the filesystem the handling
-    replica can see; a deployment whose replicas do not share the directory keeps
-    its other copies until each is rebuilt, which is wasted work rather than a
-    disclosure -- no replica serves an export without passing the access gate.
-
     Args:
         cache_dir: The per-problem export cache directory.
         problem_id: The problem whose entry to remove.
+        suffix: Artifact suffix to discard.
     """
     await anyio.to_thread.run_sync(_discard, cached_export_path(cache_dir, problem_id, suffix=suffix))
 
@@ -236,28 +262,32 @@ async def ensure_cached_export(
     cache_dir: Path,
     problem_id: str,
     generation: int,
-    build: Callable[[Path], Awaitable[None]],
+    build: ExportBuilder,
     *,
     suffix: str = PUBLIC_PACKAGE_SUFFIX,
-) -> Path:
-    """Return the problem's artifact path, building and caching it when needed.
+    filename: str = "export.zip",
+) -> PinnedFile:
+    """Return a pinned handle to the problem's artifact, building and caching it when needed.
 
     Args:
         cache_dir: The per-problem export cache directory.
         problem_id: The problem being exported.
-        generation: The problem row's current ``public_export_generation``, read
-            for this request. A cached file recorded under a different value is
-            outdated and is rebuilt in place.
-        build: Writes the artifact to the path it is given.
+        generation: The problem row's ``public_export_generation`` read under the
+            problem lock. A cached file recorded under a different value or
+            without snapshot provenance is rebuilt in place.
+        build: Writes the artifact to the path it is given and optionally returns
+            the locked generation observed during snapshotting.
         suffix: Which of the problem's artifacts; each is cached under its own
             key and each records the same generation.
+        filename: Download filename carried on the returned :class:`PinnedFile`.
 
     Returns:
-        Path: The cached archive, safe to serve. The caller must not delete it.
+        PinnedFile: Open, verified handle to the cached archive. The caller owns
+        closing it (normally via :func:`shared.services.pinned_file.pinned_file_response`).
     """
     archive_path = cached_export_path(cache_dir, problem_id, suffix=suffix)
-    if await anyio.to_thread.run_sync(_cache_hit, archive_path, generation):
-        return archive_path
+    if (pinned := await anyio.to_thread.run_sync(_open_verified_hit, archive_path, generation, filename)) is not None:
+        return pinned
 
     # Keyed on the path, not the problem, so the two artifacts of one problem
     # never wait on each other's build.
@@ -265,7 +295,8 @@ async def ensure_cached_export(
     async with lock:
         # Re-check inside the lock: a concurrent request may have built this
         # export while this one waited, and rebuilding would be pure waste.
-        if not await anyio.to_thread.run_sync(_cache_hit, archive_path, generation):
-            await _build_and_publish(archive_path, generation, build)
-
-    return archive_path
+        if (
+            pinned := await anyio.to_thread.run_sync(_open_verified_hit, archive_path, generation, filename)
+        ) is not None:
+            return pinned
+        return await _build_and_publish(archive_path, generation, build, filename)

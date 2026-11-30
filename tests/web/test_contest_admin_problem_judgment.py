@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import io
 import zipfile
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
@@ -32,7 +33,10 @@ from tests.web.test_contest_admin_problem_chooser import (  # reuse the editor h
     upcoming_contest,  # noqa: F401
 )
 from web.config import settings
+from web.dependencies import ContestContext, get_contest_context
+from web.error_handlers import register_error_handlers
 from web.models.contest import Contest
+from web.models.contest_event import ContestEvent
 from web.models.language import Language
 from web.models.problem import Problem, ProblemTestCase
 from web.models.submission import Submission
@@ -123,6 +127,12 @@ async def client(session: AsyncSession, upcoming_contest: Contest, uberadmin: Ub
     # The judgment pages link to the per-case pages and the retained endpoints.
     app.include_router(problem_tc_router)
     app.include_router(problem_tc_pages_router)
+    register_error_handlers(app)
+
+    async def contest_context() -> ContestContext:
+        return ContestContext(contest=upcoming_contest, session=session, actor=uberadmin)
+
+    app.dependency_overrides[get_contest_context] = contest_context
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test", follow_redirects=False)
 
 
@@ -479,14 +489,12 @@ async def test_replacing_one_case_keeps_the_others(
 
 
 @pytest.mark.asyncio
-async def test_a_running_contest_makes_the_pages_read_only(
+async def test_a_running_contest_shows_fix_confirmation(
     client: AsyncClient,
     session: AsyncSession,
     upcoming_contest: Contest,  # noqa: F811
 ) -> None:
-    """Judgment data is gated uniformly; there is no running-contest exception."""
-    from datetime import UTC, datetime, timedelta
-
+    """The form allows an explicit fix and rejects a save submitted without it."""
     problem = await _make_problem(session, upcoming_contest)
     problem_id = problem.id
     upcoming_contest.start_time = datetime.now(UTC) - timedelta(hours=1)
@@ -497,8 +505,8 @@ async def test_a_running_contest_makes_the_pages_read_only(
     posted = await client.post(_page(problem_id), data={"tc_in_0": "nope\n", "tc_out_0": "nope\n"})
 
     assert page.status_code == 200
-    assert "viewed but not changed" in page.text
-    assert posted.status_code == 303
+    assert "I confirm the rejudge of 0 submission(s)." in page.text
+    assert posted.status_code == 409
     assert len(await _cases(session, problem_id)) == 2
     assert _on_disk(problem_id) == before
 
@@ -606,25 +614,15 @@ async def test_a_toggle_flips_the_value_the_row_holds_now(
     assert flipped.is_sample is False, "the toggle must flip the stored value, not the loaded one"
 
 
-@pytest.mark.asyncio
-async def test_the_test_cases_page_warns_when_the_problem_has_submissions(
-    client: AsyncClient,
-    session: AsyncSession,
-    upcoming_contest: Contest,  # noqa: F811
-) -> None:
-    """Changing judgment data invalidates verdicts, and only the author can rejudge."""
-    problem = await _make_problem(session, upcoming_contest)
-    problem_id = problem.id
-
-    assert "rejudge all submissions" not in (await client.get(_page(problem_id))).text
-
+async def _add_submission(session: AsyncSession, contest: Contest, problem_id: str) -> None:
+    """Add a submission to the problem and commit it."""
     team = User(
-        contest_id=upcoming_contest.id,
+        contest_id=contest.id,
         username="team-1",
         fullname="Team One",
         password_hash="x",
         role=RoleEnum.TEAM.value,
-        created_by_uberadmin_id=upcoming_contest.created_by_uberadmin_id,
+        created_by_uberadmin_id=contest.created_by_uberadmin_id,
     )
     language = Language(
         id="python3-judgment",
@@ -655,4 +653,64 @@ async def test_the_test_cases_page_warns_when_the_problem_has_submissions(
     )
     await session.commit()
 
+
+@pytest.mark.asyncio
+async def test_the_test_cases_page_warns_when_the_problem_has_submissions(
+    client: AsyncClient,
+    session: AsyncSession,
+    upcoming_contest: Contest,  # noqa: F811
+) -> None:
+    """Changing judgment data invalidates verdicts, and only the author can rejudge."""
+    problem = await _make_problem(session, upcoming_contest)
+    problem_id = problem.id
+
+    assert "rejudge all submissions" not in (await client.get(_page(problem_id))).text
+    await _add_submission(session, upcoming_contest, problem_id)
     assert "rejudge all submissions" in (await client.get(_page(problem_id))).text
+
+
+@pytest.mark.asyncio
+async def test_stale_confirmation_returns_the_browser_to_the_case_editor(
+    client: AsyncClient,
+    session: AsyncSession,
+    upcoming_contest: Contest,  # noqa: F811
+) -> None:
+    """A new submission invalidates the form and the refreshed editor shows the warning."""
+    problem = await _make_problem(session, upcoming_contest)
+    problem_id = problem.id
+    case_id = (await _cases(session, problem_id))[0].id
+    path = f"/c/{SLUG}/admin/problems/{problem_id}/test-cases/{case_id}/edit"
+    browser_headers = {"accept": "text/html", "referer": f"http://test{path}"}
+    upcoming_contest.start_time = datetime.now(UTC) - timedelta(minutes=10)
+    await session.commit()
+    original_files = _on_disk(problem_id)
+
+    page = await client.get(path, headers=browser_headers)
+    assert page.status_code == 200
+    assert 'name="fix_count" value="0"' in page.text
+    await _add_submission(session, upcoming_contest, problem_id)
+
+    form = {
+        "fix_problem": problem_id,
+        "fix_generation": str(problem.artifact_generation),
+        "fix_count": "0",
+        "fix_ack": "yes",
+        "fix_category": "test_cases",
+        "fix_reason": "Repair the incorrect expected output.",
+        "fix_password": "TestPass1!",
+        "tc_in": "9\n",
+        "tc_out": "9\n",
+    }
+    message = "The judging data or submission count changed. Reload and confirm again."
+    api_response = await client.post(path, data=form, headers={"accept": "application/json"})
+    assert api_response.status_code == 409
+    assert api_response.json() == {"detail": message}
+
+    page = await client.post(path, data=form, headers=browser_headers, follow_redirects=True)
+    assert [response.status_code for response in page.history] == [303]
+    assert page.url.path == path
+    assert page.status_code == 200
+    assert message in page.text
+    assert 'name="fix_count" value="1"' in page.text
+    assert _on_disk(problem_id) == original_files
+    assert await session.scalar(select(ContestEvent).where(ContestEvent.problem_id == problem_id)) is None

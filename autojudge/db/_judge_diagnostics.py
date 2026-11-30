@@ -150,7 +150,9 @@ def standard_case_attempt_values(attempt: StandardCaseAttempt) -> dict[str, Any]
         "memory_kb": result.peak_memory_kb if result is not None else None,
         "output_bytes": result.peak_output_bytes if result is not None else None,
         "repetitions_run": result.runs if result is not None else None,
-        "verdict": result.verdict if result is not None else None,
+        # A case that ran but whose output checker failed internally keeps its
+        # measurements, without a verdict (#381).
+        "verdict": result.verdict if result is not None and attempt.failure_reason is None else None,
         "failure_reason": attempt.failure_reason.value if attempt.failure_reason is not None else None,
     }
 
@@ -364,8 +366,9 @@ class _JudgeDiagnosticsMixin(_DatabaseBase):
         """Insert and commit one standard case row while this attempt owns the run.
 
         For cases with no result row to share a transaction with: Arena AC
-        cases, and attempts that ended in an exception. The insert is fenced on
-        the claim in the same statement. On any failure the transaction is
+        cases, and attempts that ended in an exception. The run row is locked
+        on the claim first (``_lock_claim``), and the insert is also fenced on
+        it in the same statement. On any failure the transaction is
         rolled back before propagating, so the shared connection stays usable
         for the retry and the terminal write; every earlier write of the job is
         already committed.
@@ -382,20 +385,17 @@ class _JudgeDiagnosticsMixin(_DatabaseBase):
         """
         owner, _column = _owner(domain, attempt_target)
         values = standard_case_attempt_values(attempt)
+        claim = AttemptClaim(owner, owner_id, attempt_token)
+        lost = f"Discarded case {attempt.ordinal} diagnostics of run {owner_id}: the run was claimed by another attempt"
         try:
+            await self._lock_claim(claim, lost)
             inserted = await self._conn.execute(
                 judge_case_attempts.insert().from_select(
-                    list(values),
-                    self._claimed_insert_source(
-                        judge_case_attempts, values, AttemptClaim(owner, owner_id, attempt_token)
-                    ),
+                    list(values), self._claimed_insert_source(judge_case_attempts, values, claim)
                 )
             )
             if inserted.rowcount == 0:
-                raise JudgmentOwnershipLost(
-                    f"Discarded case {attempt.ordinal} diagnostics of run {owner_id}: "
-                    "the run was claimed by another attempt"
-                )
+                raise JudgmentOwnershipLost(lost)
             await self._conn.commit()
             await self._invalidate_history(attempt_token=attempt_token)
         except Exception:

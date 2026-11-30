@@ -1,10 +1,10 @@
-"""Chief judge management helpers."""
-
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+"""Chief judge management helpers."""
 
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ from shared.enumerations import RoleEnum
 from web.models import Contest, Problem, Submission, User, VerdictOverride
 from web.models.users import UberAdmin
 from web.services.contest_service import list_contest_judge_ids, validate_chief_judge_assignment
+from web.services.contest_service.locking import lock_contest_for_update
+from web.services.contest_user_service.events import record_chief_judge_changed
 
 
 class ChiefJudgeAdminPanel(NamedTuple):
@@ -94,13 +96,21 @@ async def set_chief_judge(
     judge_id: str | None,
     requesting_user: UberAdmin | User,
 ) -> Contest:
-    """Assign or clear the contest chief judge."""
+    """Assign or clear the contest chief judge.
+
+    The contest row is locked before the current chief judge is read, the same order
+    the user writers use, and a real change after the start is recorded as a staff
+    ``CHIEF_JUDGE_CHANGED`` contest event (#391).
+    """
     if not isinstance(requesting_user, UberAdmin) and requesting_user.id != contest.owner_user_id:
         raise HTTPException(status_code=403)
+    await lock_contest_for_update(session, contest)
+    before = contest.chief_judge_id
     if judge_id is None or not judge_id.strip():
         await _ensure_contest_has_no_judges(session, contest)
         contest.chief_judge_id = None
         await session.flush()
+        await record_chief_judge_changed(session, contest, requesting_user, before=before)
         return contest
 
     errors = await validate_chief_judge_assignment(session, contest, judge_id)
@@ -109,6 +119,7 @@ async def set_chief_judge(
 
     contest.chief_judge_id = judge_id
     await session.flush()
+    await record_chief_judge_changed(session, contest, requesting_user, before=before)
     return contest
 
 
@@ -122,9 +133,11 @@ async def remove_chief_judge(
 
     if not isinstance(requesting_user, UberAdmin) and requesting_user.id != contest.owner_user_id:
         raise HTTPException(status_code=403)
+    await lock_contest_for_update(session, contest)
     if contest.chief_judge_id is None:
         await session.flush()
         return contest
+    before = contest.chief_judge_id
 
     has_override = (
         await session.execute(
@@ -145,4 +158,5 @@ async def remove_chief_judge(
 
     contest.chief_judge_id = None
     await session.flush()
+    await record_chief_judge_changed(session, contest, requesting_user, before=before)
     return contest

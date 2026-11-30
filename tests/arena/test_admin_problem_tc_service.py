@@ -341,6 +341,7 @@ async def test_zip_replace_normalizes_crlf(session: AsyncSession) -> None:
 async def _add_validator(session: AsyncSession, problem: ArenaProblem) -> ArenaProblemCustomValidator:
     """Attach a compiled, active validator to ``problem``."""
     validator = ArenaProblemCustomValidator(
+        validator_type=problem.validator_type,
         problem_id=problem.id,
         active_language_id="python3",
         active_source="print('validator')\n",
@@ -410,4 +411,4 @@ async def test_removing_the_validator_keeps_the_problem_interactive_and_ungateda
     assert await admin_problem_tc_service.is_interactive(session, problem.id) is True
     error = await admin_problem_tc_service.judgeability_error_for(session, problem)
     assert error is not None
-    assert "no active valid custom validator" in error
+    assert "no active validator that compiled successfully" in error

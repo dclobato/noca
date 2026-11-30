@@ -1105,20 +1105,21 @@ class ValkeyRuntime:
         token: str,
         state_json: str,
         ttl_seconds: int,
+        metadata_key: str | None = None,
+        metadata_json: str = "",
     ) -> int | None:
         """Write reveal state only while ``lock_key`` still holds ``token``.
 
-        The check and the write are one Lua transaction, so an expired-then-
-        reacquired lease can never let a stale writer overwrite the new owner's
-        state (a plain ``SET`` would not be fenced — the lock only guards
-        release, not the write itself).
+        One Lua script verifies the token and writes both keys atomically.
 
         Args:
             lock_key: The single-writer lock key for this scope.
             state_key: The persisted-state key for this scope.
             token: The caller's lock-owner token.
             state_json: The serialized state to persist.
-            ttl_seconds: Expiry applied to the state key on a successful write.
+            ttl_seconds: Expiry applied to both keys on a successful write.
+            metadata_key: Optional generation metadata key.
+            metadata_json: Generation metadata, or empty to clear it.
 
         Returns:
             ``1`` when the state was written, ``0`` when ownership was lost, and
@@ -1126,15 +1127,12 @@ class ValkeyRuntime:
             transient error, deliberately: the caller must not treat unavailable
             as ownership loss).
         """
-        result = await self.eval(
-            fenced_save_state_script(),
-            2,
-            lock_key,
-            state_key,
-            token,
-            state_json,
-            str(int(ttl_seconds)),
-        )
+        keys = [lock_key, state_key]
+        arguments = [token, state_json, str(ttl_seconds)]
+        if metadata_key is not None:
+            keys.append(metadata_key)
+            arguments.append(metadata_json)
+        result = await self.eval(fenced_save_state_script(), len(keys), *keys, *arguments)
         if result is None:
             return None
         return int(cast(int, result))

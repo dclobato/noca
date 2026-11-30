@@ -221,6 +221,8 @@ class Task(Base):
     finished_at: Mapped[datetime | None]
     finished_timestamp_seconds: Mapped[int | None]
     auto_concluded: Mapped[bool]
+    balloon_revoked: Mapped[bool]
+    retrieval_delivery_id: Mapped[str | None]
     source_code: Mapped[str]
     source_hash: Mapped[str]
     source_size_bytes: Mapped[int]

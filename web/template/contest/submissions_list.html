@@ -344,6 +344,12 @@
                                                class="btn btn-outline-secondary btn-sm noca-icon-btn"
                                                aria-label="Download source code for submission {{ s.id }}"
                                                title="Download source code">{{ render_icon(icon="download") }}</a>
+                                            {% if checker_feedback_ids is defined and s.id in checker_feedback_ids %}
+                                                <a href="{{ request.url_for('submission_checker_feedback', slug=contest.login_slug, submission_id=s.id) }}"
+                                                   class="btn btn-outline-secondary btn-sm noca-icon-btn"
+                                                   aria-label="Output checker feedback for submission {{ s.id }}"
+                                                   title="Output checker feedback">{{ render_icon(icon="fact_check") }}</a>
+                                            {% endif %}
                                         </td>
                                     {% endif %}
                                 </tr>

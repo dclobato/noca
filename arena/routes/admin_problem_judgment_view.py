@@ -28,10 +28,10 @@ from arena.models.arena_users import ArenaUser
 from arena.routes.admin_problem_common import validator_languages
 from arena.routes.admin_problem_form_views import (
     build_interaction_row_views,
-    build_testcase_row_views,
     safe_next_path,
 )
 from arena.routes.admin_problem_judgment_urls import PAGE_ENDPOINTS, judgment_page_url, with_query
+from arena.routes.admin_problem_tc_row_views import build_testcase_row_views
 from arena.services import admin_problem_interaction_service, admin_problem_tc_service
 from shared.enumerations import ArenaRole, ProblemValidatorType
 from shared.services.custom_validator import ValidatorStatusView, status_view
@@ -42,6 +42,7 @@ from shared.services.interactive_watchdog import (
     read_watchdog_ceiling,
 )
 from shared.services.judgment_page_view import (
+    CheckerPageView,
     InteractionsPageView,
     JudgmentShellView,
     TestCasesPageView,
@@ -49,6 +50,7 @@ from shared.services.judgment_page_view import (
     build_judgment_nav,
     build_judgment_readiness,
 )
+from shared.services.output_checker import checker_status_view
 from shared.services.problem_definition_view import label_for_strategy
 from shared.services.problem_editor_header import (
     EditorLink,
@@ -82,7 +84,12 @@ async def build_judgment_context(
         dict[str, Any]: Context for the page template.
     """
     interactions = await admin_problem_interaction_service.list_interactions(session, problem.id)
-    test_cases = await admin_problem_tc_service.list_testcase_views(session, problem.id, settings.PROBLEM_TESTCASE_DIR)
+    test_cases = await admin_problem_tc_service.list_testcase_views(
+        session,
+        problem.id,
+        settings.PROBLEM_TESTCASE_DIR,
+        checker=problem.validator_type is ProblemValidatorType.OUTPUT_CHECKER,
+    )
     validator_status = status_view(problem.custom_validator)
     has_submissions = bool(await session.scalar(select(exists().where(ArenaSubmission.problem_id == problem.id))))
     judgeability_facts = await admin_problem_tc_service.judgeability_facts_for(session, problem)
@@ -126,6 +133,36 @@ async def build_judgment_context(
                     str(request.url_for("arena_admin_problem_judgment_cases_save", problem_id=problem.id)), query
                 ),
                 case_count=len(test_cases),
+            ),
+        }
+    elif active_page == "validator" and problem.validator_type is ProblemValidatorType.OUTPUT_CHECKER:
+        languages = await validator_languages(session)
+        status = checker_status_view(problem.custom_validator)
+        context |= {
+            "validator_status": validator_status,
+            "validator_languages": languages,
+            "validator_language_extensions": {
+                language.id: PurePosixPath(language.source_filename).suffix for language in languages
+            },
+            "page": CheckerPageView(
+                upload_url=with_query(
+                    str(request.url_for("arena_admin_problem_checker_upload", problem_id=problem.id)), query
+                ),
+                remove_url=with_query(
+                    str(request.url_for("arena_admin_problem_checker_remove", problem_id=problem.id)), query
+                ),
+                status_url=str(request.url_for("arena_admin_problem_checker_status", problem_id=problem.id)),
+                status=status,
+                download_url=(
+                    str(request.url_for("arena_admin_problem_checker_download", problem_id=problem.id))
+                    if status.has_active
+                    else None
+                ),
+                source_url=(
+                    str(request.url_for("arena_admin_problem_checker_source_view", problem_id=problem.id))
+                    if status.has_active
+                    else None
+                ),
             ),
         }
     elif active_page == "validator":
@@ -221,6 +258,8 @@ def _build_shell(
             badges["validator"] = "none yet"
         if interaction_count == 0:
             badges["interactions"] = "none yet"
+    elif problem.validator_type is ProblemValidatorType.OUTPUT_CHECKER and problem.custom_validator is None:
+        badges["validator"] = "none yet"
     definition_url = with_query(
         str(request.url_for("arena_admin_problem_edit", problem_id=problem.id)), request.url.query
     )

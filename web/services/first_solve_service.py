@@ -12,6 +12,7 @@ from sqlalchemy import select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.enumerations import JudgmentStatus, Verdict
+from shared.services.judgment_provenance import current_judgment_generation
 from web.models.contest import Contest
 from web.models.problem import Problem
 from web.models.submission import Submission, SubmissionJudgment
@@ -39,6 +40,7 @@ async def first_accepted_submission_ids_by_problem(
         .where(
             Problem.contest_id == contest.id,
             SubmissionJudgment.status != JudgmentStatus.SUPERSEDED,
+            current_judgment_generation(SubmissionJudgment.test_data_generation, Problem.artifact_generation),
             SubmissionJudgment.final_verdict.in_(accepted_verdicts(accept_pe=contest.accept_pe)),
             Submission.timestamp_seconds <= submitted_before_seconds
             if submitted_before_seconds is not None
@@ -50,13 +52,3 @@ async def first_accepted_submission_ids_by_problem(
     for problem_id, submission_id in result.all():
         first_by_problem.setdefault(str(problem_id), str(submission_id))
     return first_by_problem
-
-
-async def is_first_accepted_submission(
-    session: AsyncSession,
-    contest: Contest,
-    submission: Submission,
-) -> bool:
-    """Return whether *submission* is the earliest accepted solve for its problem."""
-    first_by_problem = await first_accepted_submission_ids_by_problem(session, contest)
-    return first_by_problem.get(str(submission.problem_id)) == str(submission.id)

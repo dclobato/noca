@@ -21,7 +21,7 @@ from dataclasses import dataclass
 # pairs for the same input: the Dolos parameters, the uncomparable-source
 # policy, the tie-break, or the language map. Persisted next to the Dolos
 # version so a stored result names the exact contract that produced it.
-ENGINE_ADAPTER_VERSION = 1
+ENGINE_ADAPTER_VERSION = 2
 
 
 @dataclass(frozen=True, slots=True)

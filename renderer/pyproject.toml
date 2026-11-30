@@ -25,7 +25,7 @@ requires-python = ">=3.14"
 dependencies = [
     "jinja2==3.1.6",
     "noca-shared",
-    "playwright==1.58.0",
+    "playwright==1.61.0",
 ]
 
 [project.scripts]

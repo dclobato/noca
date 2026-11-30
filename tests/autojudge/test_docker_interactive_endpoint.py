@@ -395,3 +395,29 @@ async def test_the_http_response_closes_before_the_descriptor_and_cleanup_repeat
 
     assert events == ["response-closed-with-socket-open", "response-closed-late"]
     assert ours.fileno() == -1
+
+
+@pytest.mark.parametrize("cut", [3, 10], ids=["inside-the-header", "inside-the-payload"])
+async def test_a_stream_ending_inside_a_frame_is_reported(executor: _RecordingExecutor, cut: int) -> None:
+    """A truncated frame is a broken transport the output checker must not take for a clean end (#381)."""
+    ours, daemon = socket.socketpair()
+    endpoint = _endpoint(ours, executor)
+    daemon.sendall(_frame(STDOUT, b"kept\n") + _frame(STDOUT, b"lost payload")[:cut])
+    daemon.close()
+
+    stdout = await _drain(endpoint.read_stdout)
+    await endpoint.wait()
+
+    assert stdout == b"kept\n"
+    assert isinstance(endpoint.reader_error, ConnectionError)
+
+
+async def test_a_clean_end_reports_no_reader_error(executor: _RecordingExecutor) -> None:
+    ours, daemon = socket.socketpair()
+    endpoint = _endpoint(ours, executor)
+    daemon.sendall(_frame(STDOUT, b"done\n"))
+    daemon.close()
+
+    assert await _drain(endpoint.read_stdout) == b"done\n"
+    await endpoint.wait()
+    assert endpoint.reader_error is None

@@ -17,6 +17,7 @@ class OperationalFailureReason(StrEnum):
     DATABASE = "database"
     DOCKER = "docker"
     ASSET_UNAVAILABLE = "asset_unavailable"
+    CHECKER_STAGING = "checker_staging"
     COMPILE_TIMEOUT = "compile_timeout"
     INTERACTION = "interaction"
     MISSING_IMAGE = "missing_image"

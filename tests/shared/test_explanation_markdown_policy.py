@@ -14,6 +14,7 @@ from shared.problem_statement_markdown import validate_explanation_content
 from shared.services.problem_package.content import read_explanation
 from shared.services.problem_package.errors import PackageError
 from shared.services.problem_package.testcase_archive import decode_testcase_explanation
+from shared.services.problem_package.testcase_output_policy import TestCaseOutputPolicy
 from shared.services.problem_save_errors import PendingOpsError
 from shared.services.testcase_pending_ops import (
     CaseContent,
@@ -113,11 +114,12 @@ def test_form_feedback_and_save_gate_parse_each_case_only_once(monkeypatch: pyte
 
     monkeypatch.setattr(testcase_pending_ops, "validate_explanation_content", observe)
     rows, contents = testcase_pending_ops.parse_inline_case_submission(
-        {"tc_in_3": "in", "tc_explanation_3": "**why**"}, interactive=False
+        {"tc_in_3": "in", "tc_explanation_3": "**why**"}, output_policy=TestCaseOutputPolicy.REQUIRED
     )
     assert not rows[0].error
     build_desired_cases([], PendingTestCaseOps(added=contents), interactive=False)
     assert calls == ["**why**"]
     with pytest.raises(PendingOpsError, match="tc_explanation_8"):
         case = testcase_pending_ops.SubmittedCaseRow(8, "in", "out", "https://bad.example", False)
-        build_desired_cases([], PendingTestCaseOps(added=(case.to_content(interactive=False),)), interactive=False)
+        content = case.to_content(output_policy=TestCaseOutputPolicy.REQUIRED)
+        build_desired_cases([], PendingTestCaseOps(added=(content,)), interactive=False)

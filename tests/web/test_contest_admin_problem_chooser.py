@@ -33,7 +33,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from shared.enumerations import ProblemValidatorType
 from shared.services.imageprocessing_service import ImageProcessingService
 from tests.web._web_templates import web_templates
-from web.dependencies import ContestAdminContext, get_contest_admin_context
+from web.dependencies import ContestAdminContext, ContestContext, get_contest_admin_context, get_contest_context
 from web.models.contest import Contest
 from web.models.problem import Problem, ProblemCustomValidator
 from web.models.users import UberAdmin
@@ -41,10 +41,12 @@ from web.routes.contest_admin_problem import router as problem_router
 from web.routes.contest_admin_problem_edit import router as problem_edit_router
 from web.routes.contest_admin_problem_io import router as problem_io_router
 from web.routes.contest_admin_problem_judgment_pages import router as problem_judgment_pages_router
+from web.routes.contest_admin_problem_judgment_reference import router as problem_judgment_reference_router
 from web.routes.contest_admin_problem_judgment_tc import router as problem_judgment_tc_router
 from web.routes.contest_admin_problem_limits import router as problem_limits_router
 from web.routes.contest_admin_problem_new import router as problem_new_router
 from web.routes.contest_admin_problem_validator import router as problem_validator_router
+from web.routes.contest_judging_fix import get_judging_data_context
 from web.routes.session import router as session_router
 from web.template_globals import register_template_globals
 
@@ -70,7 +72,8 @@ async def upcoming_contest(session: AsyncSession, uberadmin: UberAdmin) -> Conte
     return contest
 
 
-def _build_app(session: AsyncSession, contest: Contest, actor: UberAdmin) -> FastAPI:
+def _build_app(session: AsyncSession, contest: Contest, actor: UberAdmin, *, override_auth: bool = True) -> FastAPI:
+    """Build the editor harness with either stubbed or real contest authorization."""
     app = FastAPI()
     app.add_middleware(SessionMiddleware, secret_key="test-secret-key")
 
@@ -108,6 +111,7 @@ def _build_app(session: AsyncSession, contest: Contest, actor: UberAdmin) -> Fas
     async def _stub() -> dict[str, str]:
         return {"ok": "ok"}
 
+    @app.get("/c/{slug}/problems/", name="contest_problems")
     @app.get("/c/{slug}", name="contest_dashboard")
     @app.get("/c/{slug}/clock", name="contest_clock")
     @app.get("/c/{slug}/admin", name="view")
@@ -131,14 +135,23 @@ def _build_app(session: AsyncSession, contest: Contest, actor: UberAdmin) -> Fas
     app.include_router(problem_edit_router)
     app.include_router(problem_judgment_tc_router)
     app.include_router(problem_judgment_pages_router)
+    app.include_router(problem_judgment_reference_router)
     app.include_router(problem_validator_router)
     app.include_router(problem_limits_router)
     app.include_router(problem_io_router)
 
+    if not override_auth:
+        return app
+
     async def _override_ctx() -> ContestAdminContext:
         return ContestAdminContext(contest=contest, session=session, actor=actor)
 
+    async def _override_contest_ctx() -> ContestContext:
+        return ContestContext(contest=contest, session=session, actor=actor)
+
+    app.dependency_overrides[get_contest_context] = _override_contest_ctx
     app.dependency_overrides[get_contest_admin_context] = _override_ctx
+    app.dependency_overrides[get_judging_data_context] = _override_ctx
     return app
 
 
@@ -167,16 +180,14 @@ def _create_form(**overrides: str) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
-async def test_chooser_offers_the_two_live_strategies_and_import(
-    client: AsyncClient, upcoming_contest: Contest
-) -> None:
-    """Standard, Interactive and Import are actionable links out of the chooser."""
+async def test_chooser_offers_every_strategy_and_import(client: AsyncClient, upcoming_contest: Contest) -> None:
+    """Standard, Interactive, Output checker and Import are actionable links."""
     response = await client.get(f"/c/{upcoming_contest.login_slug}/admin/problems/new")
 
     assert response.status_code == 200
     markup = response.text
-    assert f"/c/{upcoming_contest.login_slug}/admin/problems/new/standard" in markup
-    assert f"/c/{upcoming_contest.login_slug}/admin/problems/new/interactive" in markup
+    for strategy in ProblemValidatorType:
+        assert f'href="http://test/c/{upcoming_contest.login_slug}/admin/problems/new/{strategy.value}"' in markup
     assert f"/c/{upcoming_contest.login_slug}/admin/problems/import" in markup
 
 
@@ -188,35 +199,21 @@ async def test_chooser_states_what_each_strategy_means(client: AsyncClient, upco
     markup = response.text
     assert "compares your program's output against a fixed expected output" in markup
     assert "The problem is a conversation." in markup
-    assert "your checker inspects its output" in markup
+    assert "your checker program inspects its output" in markup
 
 
 @pytest.mark.asyncio
-async def test_output_checker_card_is_disabled_and_not_actionable(
-    client: AsyncClient, upcoming_contest: Contest
-) -> None:
-    """The reserved strategy is inert: no link, no focus, and marked disabled."""
+async def test_no_strategy_card_is_disabled(client: AsyncClient, upcoming_contest: Contest) -> None:
+    """The Output checker card is released: nothing on the chooser is inert."""
     response = await client.get(f"/c/{upcoming_contest.login_slug}/admin/problems/new")
 
     markup = response.text
-    assert 'aria-disabled="true"' in markup
-    assert f"/c/{upcoming_contest.login_slug}/admin/problems/new/checker" not in markup
-    assert "Coming soon" in markup
+    assert "aria-disabled" not in markup
+    assert "Coming soon" not in markup
+    assert "noca-validator-choice-card-disabled" not in markup
 
 
 # ── Route-parameter resolution ───────────────────────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_checker_redirects_to_the_chooser_rather_than_opening_an_editor(
-    client: AsyncClient, upcoming_contest: Contest
-) -> None:
-    """Typing the reserved URL cannot bypass the disabled card."""
-    slug = upcoming_contest.login_slug
-    response = await client.get(f"/c/{slug}/admin/problems/new/checker")
-
-    assert response.status_code == 303
-    assert response.headers["location"].endswith(f"/c/{slug}/admin/problems/new")
 
 
 @pytest.mark.asyncio
@@ -224,8 +221,7 @@ async def test_unknown_strategy_is_404_not_422(client: AsyncClient, upcoming_con
     """The parameter is resolved in the handler, so an unknown value is a 404.
 
     Annotated as the enum it would be a framework 422 rendered as neutral JSON,
-    which is wrong for an HTML admin page and would make an unknown strategy
-    indistinguishable from the reserved one.
+    which is wrong for an HTML admin page.
     """
     response = await client.get(f"/c/{upcoming_contest.login_slug}/admin/problems/new/bogus")
 
@@ -233,17 +229,17 @@ async def test_unknown_strategy_is_404_not_422(client: AsyncClient, upcoming_con
 
 
 @pytest.mark.asyncio
-async def test_each_strategy_opens_its_own_creation_editor(client: AsyncClient, upcoming_contest: Contest) -> None:
-    """Both live strategies render, and only Interactive offers a validator card."""
+@pytest.mark.parametrize("strategy", list(ProblemValidatorType))
+async def test_each_strategy_opens_its_own_creation_editor(
+    client: AsyncClient, upcoming_contest: Contest, strategy: ProblemValidatorType
+) -> None:
+    """Every strategy renders its editor, which posts back to its own path."""
     slug = upcoming_contest.login_slug
 
-    standard = await client.get(f"/c/{slug}/admin/problems/new/standard")
-    interactive = await client.get(f"/c/{slug}/admin/problems/new/interactive")
+    response = await client.get(f"/c/{slug}/admin/problems/new/{strategy.value}")
 
-    assert standard.status_code == 200
-    assert interactive.status_code == 200
-    assert f"/c/{slug}/admin/problems/new/standard" in standard.text
-    assert f"/c/{slug}/admin/problems/new/interactive" in interactive.text
+    assert response.status_code == 200
+    assert f"/c/{slug}/admin/problems/new/{strategy.value}" in response.text
 
 
 # ── The strategy is stored from the path, never from the body ────────────────
@@ -296,29 +292,31 @@ async def test_interactive_path_stores_interactive_without_any_validator_source(
 
 
 @pytest.mark.asyncio
-async def test_a_tampered_validator_type_field_is_never_read(client: AsyncClient, session: AsyncSession) -> None:
-    """A crafted body field cannot select a strategy: only the path is read."""
+@pytest.mark.parametrize(
+    ("path_strategy", "body_strategy"),
+    [
+        (ProblemValidatorType.STANDARD, ProblemValidatorType.INTERACTIVE),
+        (ProblemValidatorType.INTERACTIVE, ProblemValidatorType.STANDARD),
+        (ProblemValidatorType.STANDARD, ProblemValidatorType.OUTPUT_CHECKER),
+        (ProblemValidatorType.OUTPUT_CHECKER, ProblemValidatorType.STANDARD),
+    ],
+    ids=lambda strategy: strategy.value,
+)
+async def test_a_tampered_validator_type_field_is_never_read(
+    client: AsyncClient,
+    session: AsyncSession,
+    path_strategy: ProblemValidatorType,
+    body_strategy: ProblemValidatorType,
+) -> None:
+    """A crafted body field cannot select a strategy: the path wins, in both directions."""
     response = await client.post(
-        "/c/chooser-contest/admin/problems/new/standard",
-        data=_create_form(title="Tampered Body", validator_type="interactive"),
+        f"/c/chooser-contest/admin/problems/new/{path_strategy.value}",
+        data=_create_form(title="Tampered Body", validator_type=body_strategy.value),
     )
 
     assert response.status_code == 303
     problem = (await session.execute(select(Problem).where(Problem.title == "Tampered Body"))).scalar_one()
-    assert problem.validator_type is ProblemValidatorType.STANDARD
-
-
-@pytest.mark.asyncio
-async def test_the_reverse_tamper_is_also_ignored(client: AsyncClient, session: AsyncSession) -> None:
-    """The path wins in both directions, not just the safe one."""
-    response = await client.post(
-        "/c/chooser-contest/admin/problems/new/interactive",
-        data=_create_form(title="Reverse Tamper", validator_type="standard"),
-    )
-
-    assert response.status_code == 303
-    problem = (await session.execute(select(Problem).where(Problem.title == "Reverse Tamper"))).scalar_one()
-    assert problem.validator_type is ProblemValidatorType.INTERACTIVE
+    assert problem.validator_type is path_strategy
 
 
 @pytest.mark.asyncio
@@ -457,12 +455,14 @@ def test_only_the_shared_controller_writes_the_active_tab() -> None:
 
 
 def test_the_shared_row_builder_honours_the_strategy() -> None:
-    """The row builder reads the flag; without it the fields render unconditionally."""
+    """The row builder reads the strategy's output policy; without it the fields render unconditionally.
+
+    ``tests/js/tc_add_row.test.js`` checks what each policy renders.
+    """
     script = (REPO_ROOT / "shared" / "static" / "js" / "tc-add-row.js").read_text(encoding="utf-8")
 
-    assert "dataset.tcInteractive" in script
-    assert "interactive ? '' :" in script
-    assert "addTcRow(formId, interactive)" in script
+    assert "dataset.tcOutputPolicy" in script
+    assert "addTcRow(formId, policy)" in script
 
 
 def test_the_validator_status_badge_is_shared_and_url_parameterized() -> None:

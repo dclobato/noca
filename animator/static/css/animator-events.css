@@ -10,7 +10,7 @@
    session-local, chronological event strip crosses from right to left. */
 .animator-events {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: stretch;
     margin: 0 0 1rem;
     min-height: 2.4rem;
@@ -23,6 +23,10 @@
 
 .animator-events[hidden] {
     display: none;
+}
+
+#animator-judging-updates {
+    margin: 1rem 0 0;
 }
 
 .animator-events-heading {
@@ -63,13 +67,16 @@
 .animator-events-viewport {
     position: relative;
     min-width: 0;
-    overflow: hidden;
+    overflow: auto hidden;
+    scrollbar-width: thin;
     color: var(--noca-on-surface);
 }
 
+.animator-events-viewport[data-moving="true"] {
+    overflow: clip;
+}
+
 .animator-events-list {
-    position: relative;
-    left: 100%;
     display: inline-flex;
     align-items: center;
     width: max-content;
@@ -78,30 +85,36 @@
     padding: 0;
     list-style: none;
     white-space: nowrap;
-    animation-name: animator-events-marquee;
-    animation-timing-function: linear;
-    animation-iteration-count: infinite;
-    will-change: transform;
 }
 
-/* The empty rail is a standing label, not a one-item marquee: it parks at the
-   left edge with no animation so "No activity yet" stays readable. */
-.animator-events-list[data-pace="idle"] {
-    left: 0;
-    animation: none;
-    will-change: auto;
+.animator-events-toggle {
+    display: grid;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    place-items: center;
+    border: 0;
+    border-left: 1px solid var(--noca-border);
+    background: var(--noca-surface-container-high);
+    color: var(--noca-on-surface);
 }
 
-.animator-events-list[data-pace="short"] {
-    animation-duration: 16s;
+.animator-events-toggle:hover:not(:disabled),
+.animator-events-toggle:focus-visible {
+    background: var(--noca-surface-container-highest);
 }
 
-.animator-events-list[data-pace="medium"] {
-    animation-duration: 32s;
+.animator-events-toggle:focus-visible {
+    outline: 2px solid var(--noca-on-surface);
+    outline-offset: -3px;
 }
 
-.animator-events-list[data-pace="long"] {
-    animation-duration: 55s;
+.animator-events-toggle:disabled {
+    color: var(--noca-on-surface-variant);
+}
+
+.animator-events-toggle[data-paused="true"] .animator-events-pause-icon,
+.animator-events-toggle[data-paused="false"] .animator-events-play-icon {
+    display: none;
 }
 
 .animator-events-item {
@@ -141,42 +154,22 @@
     font-weight: 600;
 }
 
-.animator-events:hover .animator-events-list,
-.animator-events:focus-within .animator-events-list {
-    animation-play-state: paused;
-}
-
-@keyframes animator-events-marquee {
-    from {
-        transform: translateX(0);
-    }
-
-    to {
-        transform: translateX(calc(-100% - 100vw));
-    }
-}
-
 @media (max-width: 575.98px) {
     .animator-events {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr) auto;
     }
 
     .animator-events-heading {
+        grid-column: 1 / -1;
         justify-content: center;
         border-right: 0;
         border-bottom: 1px solid var(--noca-border);
     }
 }
 
-@media (prefers-reduced-motion: reduce) {
-    .animator-events-viewport {
-        overflow-x: auto;
-        scrollbar-width: thin;
-    }
-
-    .animator-events-list {
-        position: static;
-        animation: none;
-        will-change: auto;
-    }
+.animator-judging-message {
+    max-inline-size: min(64ch, 70vw);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }

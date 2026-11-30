@@ -16,8 +16,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, load_only
 from sqlalchemy.orm.attributes import set_committed_value
 
+from shared.contest_events import ContestEventKind
 from web.models import (
     Contest,
+    ContestEvent,
     HumanSubmissionConfirmation,
     Problem,
     ProblemLimitChangeBatch,
@@ -42,6 +44,7 @@ class HistoryData:
     limit_batches: dict[str, ProblemLimitChangeBatch]
     recovery_batches: dict[str, JudgmentRecoveryBatch]
     batch_by_judgment: dict[str, str]
+    fix_events: dict[str, ContestEvent]
 
     def user_name(self, actor_id: str | None) -> str | None:
         """Return a contest user's current display name, when available."""
@@ -177,6 +180,20 @@ async def load_history_data(
     for submission in rows:
         set_committed_value(submission, "judgments", by_submission[submission.id])
         set_committed_value(submission, "overrides", overrides_by_submission[submission.id])
+    fix_events = {
+        event.id: event
+        for event in await session.scalars(
+            select(ContestEvent).where(
+                ContestEvent.contest_id == contest.id,
+                ContestEvent.kind == ContestEventKind.JUDGING_FIX_STARTED,
+                ContestEvent.id.in_(
+                    select(SubmissionJudgmentAudit.contest_event_id).where(
+                        SubmissionJudgmentAudit.submission_id.in_(scope)
+                    )
+                ),
+            )
+        )
+    }
     return HistoryData(
         rows,
         users,
@@ -184,4 +201,5 @@ async def load_history_data(
         limits,
         recovery,
         {row.queued_judgment_id: row.batch_id for row in batch_rows if row.queued_judgment_id is not None},
+        fix_events,
     )

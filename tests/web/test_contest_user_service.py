@@ -1,3 +1,9 @@
+#  NOCA -- Next Online Contest Administrator
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -118,6 +124,7 @@ async def test_create_and_update_allow_missing_site_for_non_required_roles(
         session,
         running_contest,
         user,
+        actor=uberadmin,
         fullname="Judge Updated",
         role=RoleEnum.JUDGE,
         password=None,
@@ -149,6 +156,7 @@ async def test_create_and_update_persist_optional_email(session: AsyncSession, r
         session,
         running_contest,
         user,
+        actor=uberadmin,
         fullname="Judge Email",
         role=RoleEnum.JUDGE,
         password=None,
@@ -178,6 +186,7 @@ async def test_update_user_requires_site_for_existing_team(session: AsyncSession
             session,
             running_contest,
             user,
+            actor=uberadmin,
             fullname="Team Edit",
             role=RoleEnum.TEAM,
             password=None,
@@ -739,6 +748,7 @@ async def test_updating_a_user_without_naming_the_flag_leaves_it_alone(
         session,
         running_contest,
         user,
+        actor=uberadmin,
         fullname="Renamed",
         role=RoleEnum.TEAM,
         site_id=site.id,
@@ -765,6 +775,7 @@ async def test_updating_a_user_can_set_the_flag_both_ways(session: AsyncSession,
         session,
         running_contest,
         user,
+        actor=uberadmin,
         fullname="Toggle",
         role=RoleEnum.TEAM,
         site_id=site.id,
@@ -776,6 +787,7 @@ async def test_updating_a_user_can_set_the_flag_both_ways(session: AsyncSession,
         session,
         running_contest,
         user,
+        actor=uberadmin,
         fullname="Toggle",
         role=RoleEnum.TEAM,
         site_id=site.id,
@@ -1064,6 +1076,7 @@ async def test_lifting_the_flag_for_one_user_releases_that_user_s_binding(
         session,
         running_contest,
         user,
+        actor=uberadmin,
         fullname="Release",
         role=RoleEnum.TEAM,
         site_id=site.id,
@@ -1097,6 +1110,7 @@ async def test_applying_the_flag_to_one_user_leaves_the_binding_to_the_next_requ
         session,
         running_contest,
         user,
+        actor=uberadmin,
         fullname="Apply",
         role=RoleEnum.TEAM,
         site_id=site.id,

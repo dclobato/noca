@@ -81,7 +81,7 @@
                                         {% endif %}
                                     </td>
                                     {% if current_user.role in (RoleEnum.UBERADMIN.value, RoleEnum.ADMIN.value) %}
-                                        <td class="small">{{ user_map.get(c.team_id, '?') }}</td>
+                                        <td class="small">{{ user_map.get(c.team_id, '?') if c.team_id else 'System' }}</td>
                                         <td class="small text-muted">{{ user_map.get(c.judge_id, '—') if c.judge_id else '—' }}</td>
                                         <td class="text-end small text-muted">{{ service_time_map.get(c.id) or '—' }}</td>
                                     {% endif %}

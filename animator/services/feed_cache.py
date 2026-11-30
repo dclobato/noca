@@ -42,7 +42,7 @@ from animator.services.reveal_loader import RevealDataset
 from shared.reveal_schema import GLOBAL_SCOPE
 from shared.services.single_flight_cache import SingleFlightCache
 
-type SnapshotKey = tuple[str, str, bool, bool, tuple[int, int, int] | None]
+type SnapshotKey = tuple[str, str, bool, bool, tuple[int, int, int] | None, int]
 type MetaKey = tuple[str, bool, bool]
 type RevealKey = tuple[str, str, str]
 
@@ -82,6 +82,7 @@ class AnimatorFeedCache:
         cutoffs: MedalCutoffs | None,
         now: datetime,
         build: Callable[[], Awaitable[ScoreboardSnapshotResponse]],
+        judging_revision: int = 0,
     ) -> tuple[ScoreboardSnapshotResponse, int]:
         """Return the cached scoped snapshot, building it once per TTL.
 
@@ -102,6 +103,7 @@ class AnimatorFeedCache:
             contest.has_started_at(now),
             contest.is_frozen_at(now),
             _cutoff_key(cutoffs),
+            judging_revision,
         )
         return await self._snapshots.get(key, build, ttl_seconds=self.snapshot_ttl(contest, now))
 

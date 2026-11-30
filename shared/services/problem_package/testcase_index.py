@@ -26,6 +26,7 @@ class TestCaseMemberIndex:
     explanations: dict[SourceKey, str]
     warnings: list[PackageWarning] = field(default_factory=list)
     format_version: int = FORMAT_VERSION
+    references: dict[SourceKey, str] = field(default_factory=dict)
 
 
 def numeric_key(key: SourceKey) -> str | None:

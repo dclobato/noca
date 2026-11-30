@@ -43,6 +43,7 @@
   // second notion of "newer" that could disagree with it.
   function createSnapshotGate() {
     var appliedVersion = null;
+    var appliedJudgingRevision = 0;
 
     return {
       // Records the snapshot as applied and answers whether it may be. A
@@ -52,9 +53,13 @@
       accept: function (snapshot) {
         // ISO-8601 UTC strings compare lexicographically in chronological order.
         var candidate = snapshot ? snapshot.version : undefined;
-        if (appliedVersion !== null && candidate !== undefined && candidate < appliedVersion) {
+        var revision = snapshot && snapshot.judging_revision || 0;
+        if (revision < appliedJudgingRevision ||
+            (revision === appliedJudgingRevision && appliedVersion !== null &&
+              candidate !== undefined && candidate < appliedVersion)) {
           return false;
         }
+        appliedJudgingRevision = revision;
         if (candidate !== undefined) {
           appliedVersion = candidate;
         }

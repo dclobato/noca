@@ -1,3 +1,9 @@
+--  NOCA -- Next Online Contest Administrator
+--  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+--  This program is distributed in the hope that it will be useful,
+--  but WITHOUT ANY WARRANTY; without even the implied warranty of
+--  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 local EXIT_CODES = {
     AC = 0,
     WA = 1,
@@ -39,7 +45,6 @@ end
 
 local function print_limits()
     local user_language = os.getenv("USER_LANGUAGE")
-    local per_language_limits = os.getenv("PER_LANGUAGE_LIMITS")
 
     io.stderr:write(
         "{",
@@ -47,8 +52,7 @@ local function print_limits()
         '"problem_output_limit": ', env_number("PROBLEM_OUTPUT_LIMIT"), ", ",
         '"problem_memory_limit": ', env_number("PROBLEM_MEMORY_LIMIT"), ", ",
         '"problem_pid_limit": ', env_number("PROBLEM_PID_LIMIT"), ", ",
-        '"user_language": ', user_language and ('"' .. user_language .. '"') or "null", ", ",
-        '"per_language_limits": ', per_language_limits or "null",
+        '"user_language": ', user_language and ('"' .. user_language .. '"') or "null",
         "}\n"
     )
     io.stderr:flush()

@@ -29,6 +29,15 @@
 {% endblock %}
 {% block content %}
     <div class="py-4 px-4">
+        {% if not access_blocked %}
+            <div class="d-flex justify-content-end mb-2">
+                <a class="btn btn-link btn-sm d-inline-flex align-items-center gap-1"
+                   href="{{ request.url_for('contest_events_report', slug=contest.login_slug) }}">
+                    {{ render_icon(icon="history") }}
+                    Contest events
+                </a>
+            </div>
+        {% endif %}
         {% if not access_blocked and report and report.total_submissions > 0 %}
             <div class="d-flex justify-content-end mb-3">
                 <a class="btn btn-secondary d-inline-flex align-items-center gap-1 noca-report-pdf-button"

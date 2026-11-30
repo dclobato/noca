@@ -12,9 +12,9 @@ from typing import Any
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import aliased, joinedload
 
-from shared.enumerations import RoleEnum
+from shared.enumerations import RoleEnum, TaskType
 from shared.services.lock_service import LockClient, get_locks
 from web.models.contest import Contest, Task
 from web.models.problem import Problem
@@ -103,8 +103,12 @@ async def list_tasks(
     """Return tasks visible to the given actor."""
     from web.models.users import User as UserModel
 
+    delivery = aliased(Task)
+    retrieved_type = (
+        select(delivery.type).where(delivery.id == Task.retrieval_delivery_id).correlate(Task).scalar_subquery()
+    )
     base_stmt = (
-        select(Task)
+        select(Task, retrieved_type)
         .outerjoin(Problem, Task.problem_id == Problem.id)
         .outerjoin(UserModel, Task.team_id == UserModel.id)
         .where(
@@ -120,16 +124,20 @@ async def list_tasks(
         raise ForbiddenTaskActionError("Your role does not have permission to list tasks.")
 
     if isinstance(actor, UberAdmin) or actor.role != RoleEnum.TEAM:
-        stmt = base_stmt
+        stmt = base_stmt.where(
+            or_(Task.balloon_revoked.is_(False), Task.type.in_((TaskType.BALLOON, TaskType.FIRST_BALLOON)))
+        )
     else:
-        stmt = base_stmt.where(Task.team_id == actor.id)
+        stmt = base_stmt.where(
+            Task.team_id == actor.id, Task.type != TaskType.REVOKE_BALLOON, Task.balloon_revoked.is_(False)
+        )
 
     result = await session.execute(stmt)
-    tasks = list(result.scalars().all())
+    tasks = list(result.tuples().all())
     lock_batch = await get_locks(
         lock_client,
         kind="task",
         contest_id=contest.id,
-        resource_ids=[task.id for task in tasks],
+        resource_ids=[task.id for task, _ in tasks],
     )
     return merge_task_views(tasks, actor=actor, lock_batch=lock_batch), lock_batch.service_available

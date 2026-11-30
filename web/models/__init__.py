@@ -7,8 +7,10 @@
 from web.models._base import AuditMixin, UUIDPrimaryKeyMixin, _new_uuid, _utcnow
 from web.models.clarification import Clarification
 from web.models.contest import Contest
+from web.models.contest_event import ContestEvent
 from web.models.judgment_recovery import JudgmentRecoveryBatch, JudgmentRecoveryBatchItem
 from web.models.language import Language
+from web.models.output_checker_attempt import SubmissionOutputCheckerAttempt
 from web.models.problem import (
     Problem,
     ProblemCategory,
@@ -33,11 +35,15 @@ from web.models.submission import (
 )
 from web.models.users import BaseUser, Login_History, UberAdmin, User, UserMedia
 
+# Registers the submission ``before_flush`` invariants and audit hook (import for side effect).
+from web.models import submission_invariants as _submission_invariants  # noqa: E402, F401  isort: skip
+
 __all__ = [
     "AuditMixin",
     "BaseUser",
     "Clarification",
     "Contest",
+    "ContestEvent",
     "HumanSubmissionConfirmation",
     "JudgmentRecoveryBatch",
     "JudgmentRecoveryBatchItem",
@@ -57,6 +63,7 @@ __all__ = [
     "Submission",
     "SubmissionJudgment",
     "SubmissionJudgmentAudit",
+    "SubmissionOutputCheckerAttempt",
     "SubmissionTestResult",
     "Site",
     "SiteSecret",

@@ -21,7 +21,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.enumerations import ProblemValidatorType
-from tests.web.test_contest_problems_route import _build_app, _create_problem
+from tests.web.test_contest_problems_route import _build_app, _create_problem, _get_problems, _snapshot
 from web.dependencies import ContestContext
 from web.models.contest import Contest
 from web.models.problem import Problem
@@ -49,7 +49,13 @@ async def _get_detail(session: AsyncSession, contest: Contest, actor: UberAdmin,
     return response.text
 
 
-async def _create_problems(session: AsyncSession, contest: Contest, count: int) -> None:
+async def _create_problems(
+    session: AsyncSession,
+    contest: Contest,
+    count: int,
+    *,
+    validator_type: ProblemValidatorType = ProblemValidatorType.STANDARD,
+) -> None:
     """Create ``count`` problems, each inserted directly at its final ordinal.
 
     Each insert must already carry its own ordinal: the model's before-flush
@@ -64,7 +70,7 @@ async def _create_problems(session: AsyncSession, contest: Contest, count: int) 
             title="Two Sum",
             ordinal=ordinal,
             color="#2f9e41",
-            validator_type=ProblemValidatorType.STANDARD,
+            validator_type=validator_type,
         )
         session.add(problem)
         await session.flush()
@@ -80,6 +86,21 @@ def _detail_href(contest: Contest, label: str) -> str:
     the path tail.
     """
     return f'/c/{contest.login_slug}/problems/{label}"'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("validator_type", [ProblemValidatorType.STANDARD, ProblemValidatorType.OUTPUT_CHECKER])
+async def test_contest_pages_mark_output_checker_problems(
+    session: AsyncSession, running_contest: Contest, uberadmin: UberAdmin, validator_type: ProblemValidatorType
+) -> None:
+    """Only output checker problems get the banner and the list marker."""
+    await _create_problems(session, running_contest, 1, validator_type=validator_type)
+    listing = await _get_problems(uberadmin, session, running_contest, _snapshot("A"))
+    detail = await _get_detail(session, running_contest, uberadmin, "A")
+
+    uses_checker = validator_type is ProblemValidatorType.OUTPUT_CHECKER
+    assert ('aria-label="Output checker"' in listing) == uses_checker
+    assert ("This problem uses an <strong>output checker</strong>" in detail) == uses_checker
 
 
 @pytest.mark.asyncio

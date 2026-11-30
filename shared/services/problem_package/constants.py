@@ -23,8 +23,15 @@ from shared.services.sample_interactions import (
     MAX_INTERACTION_MEMBER_BYTES,
 )
 
-FORMAT_VERSION = 5
-"""The package format version this build writes.
+FORMAT_VERSION = 6
+"""The package format version this build writes for every problem it can.
+
+Every full export uses version 6, the first version that can represent
+output checkers. Earlier versions remain readable.
+
+Version 6 adds the ``checker`` strategy with its source under ``validator/``.
+It also refuses ``.out`` members in
+an ``interactive`` package, which earlier versions ignore with a warning.
 
 Version 5 adds relaxed test-case naming, deterministic numeric-first ordering,
 and four-digit minimum export padding. Versions 1–4 keep their original rules.
@@ -56,8 +63,18 @@ An import of anything older has to divide that field by the repetition count in
 effect for it; at or above this version the stored value is used as written.
 """
 
-SUPPORTED_FORMAT_VERSIONS = (LEGACY_FORMAT_VERSION, 2, 3, 4, FORMAT_VERSION)
-"""Every package format version this build accepts on import."""
+OUTPUT_CHECKER_FORMAT_VERSION = 6
+"""First version that can declare the ``checker`` strategy (issue #383).
+
+At or above it, a ``checker`` package is accepted, and an ``interactive``
+package carrying ``.out`` members is refused. Below it, ``checker`` is refused.
+"""
+
+SUPPORTED_FORMAT_VERSIONS = (LEGACY_FORMAT_VERSION, 2, 3, 4, 5, OUTPUT_CHECKER_FORMAT_VERSION)
+"""Every package format version this build accepts on import.
+
+The list retains version 5 for archives from before output-checker support.
+"""
 
 # --- Field-length caps (the larger of each historical pair, both domains) -----
 

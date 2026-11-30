@@ -28,6 +28,7 @@ from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.db_schema import contest_languages
+from shared.language_configs import default_language_seed_rows
 from shared.services.render_queue import RENDER_PENDING_KEY, RenderAttempt, finish_render, marker_key
 from shared.services.render_spool import RenderSpool, RenderTemplate
 from shared.services.valkey_service import ValkeyRuntime
@@ -45,21 +46,7 @@ pytestmark = pytest.mark.asyncio
 
 
 def _language(**overrides: object) -> Language:
-    values: dict[str, object] = {
-        "id": "gcc-c17",
-        "name": "C (GCC, C17)",
-        "icon": "c",
-        "compile_image": "noca/judge-gcc-c17:compile",
-        "run_image": "noca/judge-gcc-c17:run",
-        "compile_cmd": ["gcc", "-std=c17", "-O2", "-o", "/sandbox/solution", "/sandbox/source.c", "-lm"],
-        "run_cmd": ["/sandbox/solution"],
-        "source_filename": "source.c",
-        "artifact_path": "/sandbox/solution",
-        "artifact_is_source": False,
-        "compile_timeout_s": 30.0,
-        "version": "gcc 14.2.0",
-        "active": True,
-    }
+    values = next(row for row in default_language_seed_rows() if row["id"] == overrides.get("id", "gcc-c17"))
     values.update(overrides)
     return Language(**values)
 
@@ -144,7 +131,17 @@ async def test_rules_page_lists_neutral_language_commands(running_contest: Conte
 
     assert "### C (GCC, C17)" in markdown
     assert "Source file: `source.c`" in markdown
-    assert "\n$ gcc -std=c17 -O2 -o solution source.c -lm\n" in markdown
+    assert "\n$ gcc -std=gnu17 -O2 -D_GNU_SOURCE -o solution source.c -lm\n" in markdown
+    assert "\n$ ./solution\n" in markdown
+    assert "/sandbox" not in markdown
+
+
+async def test_rules_page_lists_gnu_cpp_command(running_contest: Contest) -> None:
+    """Print the actual GNU C++ seed command in the booklet."""
+    markdown = build_rules_spec(running_contest, [_language(id="gcc-cpp23")]).markdown
+
+    assert "### C++ (G++, C++23)" in markdown
+    assert "\n$ g++ -std=gnu++23 -O2 -o solution source.cpp\n" in markdown
     assert "\n$ ./solution\n" in markdown
     assert "/sandbox" not in markdown
 
@@ -323,7 +320,9 @@ async def test_export_page_loads_htmx_for_the_booklet_card(
     await session.flush()
     admin = await admin_on(session, running_contest, uberadmin, "booklet_page_admin")
     app, auth_service = build_contest_admin_app(
-        session, routers=(export_router, booklet_router), extra_scoped_stub_names=("view", "contest_reports_pdf")
+        session,
+        routers=(export_router, booklet_router),
+        extra_scoped_stub_names=("view", "contest_reports_pdf", "contest_events_report_pdf"),
     )
     app.state.valkey_runtime = _runtime(valkey_client)
     await session.commit()

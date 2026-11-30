@@ -61,7 +61,7 @@ async def _run(
 ) -> tuple:
     """Run one test case with a stubbed runner; return the result and the ceilings it saw."""
     runner = _fake_runner(wall_times)
-    monkeypatch.setattr("autojudge.submission_job.run_test_case", runner)
+    monkeypatch.setattr("autojudge.repetitions.run_test_case", runner)
     result = await _run_repeated_test_case(
         container_id="container",
         language=AsyncMock(),

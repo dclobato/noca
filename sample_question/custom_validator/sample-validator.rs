@@ -1,3 +1,9 @@
+//  NOCA -- Next Online Contest Administrator
+//  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+//  This program is distributed in the hope that it will be useful,
+//  but WITHOUT ANY WARRANTY; without even the implied warranty of
+//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 use std::env;
 use std::io::{self, BufRead, Write};
 use std::process::exit;
@@ -38,17 +44,15 @@ fn print_limits() {
         Ok(value) => format!("\"{}\"", value),
         Err(_) => "null".to_string(),
     };
-    let per_language_limits = env::var("PER_LANGUAGE_LIMITS").unwrap_or_else(|_| "null".to_string());
 
     eprintln!(
         "{{\"problem_time_limit\": {}, \"problem_output_limit\": {}, \"problem_memory_limit\": {}, \
-         \"problem_pid_limit\": {}, \"user_language\": {}, \"per_language_limits\": {}}}",
+         \"problem_pid_limit\": {}, \"user_language\": {}}}",
         env_number("PROBLEM_TIME_LIMIT"),
         env_number("PROBLEM_OUTPUT_LIMIT"),
         env_number("PROBLEM_MEMORY_LIMIT"),
         env_number("PROBLEM_PID_LIMIT"),
         user_language,
-        per_language_limits,
     );
     let _ = io::stderr().flush();
 }

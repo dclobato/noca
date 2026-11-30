@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -33,6 +33,11 @@ from sqlalchemy import Enum as SAEnum
 from shared.enumerations import CustomValidatorCrashReason, JudgmentStatus, Verdict
 
 from ._base import _created_at_column, _id_column, _updated_at_column, metadata
+from ._output_checker_attempt_table import (
+    build_output_checker_attempt_table,
+    internal_failure_check,
+    internal_failure_column,
+)
 
 solution_test_runs = Table(
     "solution_test_runs",
@@ -130,7 +135,12 @@ solution_test_case_results = Table(
         nullable=True,
         comment="Set only for interactive (custom-validator) rows; NULL for ordinary test-case rows.",
     ),
-    Column("verdict", SAEnum(Verdict, values_callable=lambda e: [m.value for m in e]), nullable=False),
+    Column(
+        "verdict",
+        SAEnum(Verdict, values_callable=lambda e: [m.value for m in e]),
+        nullable=True,
+        comment="Null only when internal_failure is set: the output checker failed, not the solution.",
+    ),
     Column("wall_time_ms", Integer, nullable=True),
     Column("memory_kb", Integer, nullable=True),
     Column("output_bytes", Integer, nullable=True),
@@ -187,7 +197,9 @@ solution_test_case_results = Table(
         nullable=True,
         comment="Typed reason an interactive attempt did not obtain a clean validator exit.",
     ),
+    internal_failure_column(),
     _created_at_column(),
+    internal_failure_check("solution_test_case_results"),
     CheckConstraint("ordinal >= 1", name="ck_solution_test_case_results_ordinal_positive"),
     CheckConstraint(
         "attempt_number IS NULL OR attempt_number IN (1, 2)",
@@ -224,4 +236,12 @@ solution_test_case_results = Table(
         unique=True,
         postgresql_where=text("attempt_number IS NOT NULL"),
     ),
+)
+
+solution_test_output_checker_attempts = build_output_checker_attempt_table(
+    metadata,
+    name="solution_test_output_checker_attempts",
+    owner_column="solution_test_run_id",
+    owner_table="solution_test_runs",
+    prefix="solution_test_output_checker",
 )

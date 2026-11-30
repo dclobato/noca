@@ -12,14 +12,20 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi.staticfiles import StaticFiles
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import delete, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from shared.contest_events import ContestEventKind, ContestEventReasonCategory
+from shared.db_schema import judging_fixes
 from tests.web.test_scoreboard_route import _build_app, _create_site, _snapshot
 from web.dependencies import ContestContext
 from web.models.contest import Contest
+from web.models.problem import Problem
 from web.models.users import User
 from web.routes import contest_score
+from web.services.contest_event_service import record_contest_event
 
 pytestmark = pytest.mark.asyncio
 
@@ -27,11 +33,12 @@ pytestmark = pytest.mark.asyncio
 async def test_scoreboard_crosses_freeze_preserves_site_and_receives_final_release(
     session: AsyncSession,
     running_contest: Contest,
+    contest_problem: Problem,
     team_user: User,
     another_team_user: User,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Polling replaces status and timestamp, keeps its site, then stops on final."""
+    """Polling replaces status and timestamp, keeps its site, and keeps refreshing after release."""
     play = pytest.importorskip("playwright.async_api")
     site = await _create_site(session, running_contest, "North")
     await _create_site(session, running_contest, "South")
@@ -41,9 +48,16 @@ async def test_scoreboard_crosses_freeze_preserves_site_and_receives_final_relea
     running_contest.start_time = now - timedelta(minutes=1)
     running_contest.stop_updating_scoreboard = 2
     app = _build_app(ContestContext(contest=running_contest, session=session, actor=team_user))
+    app.mount(
+        "/static/shared-css",
+        StaticFiles(directory=Path(__file__).resolve().parents[2] / "shared" / "static" / "css"),
+        name="static_shared_css",
+    )
     phase = {"name": "live"}
     requests: list[str] = []
     snapshot = _snapshot(team_user, another_team_user)
+    snapshot.problems = ["A"]
+    snapshot.balloon_colors = ["ff0000"]
 
     async def _current(*args: Any, **kwargs: Any) -> Any:
         """Give each server-rendered phase its own metadata."""
@@ -65,9 +79,12 @@ async def test_scoreboard_crosses_freeze_preserves_site_and_receives_final_relea
         AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client,
         play.async_playwright() as playwright,
     ):
-        if not Path(playwright.chromium.executable_path).is_file():
-            pytest.skip("Install Playwright Chromium to run this isolated browser regression")
-        browser = await playwright.chromium.launch(args=["--no-sandbox"])
+        try:
+            browser = await playwright.chromium.launch(args=["--no-sandbox"])
+        except play.Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Install Playwright Chromium to run this isolated browser regression")
+            raise
         page = await browser.new_page()
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
@@ -108,12 +125,55 @@ async def test_scoreboard_crosses_freeze_preserves_site_and_receives_final_relea
         await page.clock.fast_forward(61_000)
         await play.expect(region).to_contain_text("FINAL-TIMESTAMP")
         await play.expect(region).to_contain_text("Contest Final Scoreboard")
-        assert await region.get_attribute("hx-get") is None
+        await play.expect(region).to_have_attribute("hx-trigger", "every 60s")
         assert len(requests) >= 4
         assert all(f"site_id={site.id}" in url for url in requests)
         await page.clock.run_for(300)
-        final_request_count = len(requests)
-        await page.clock.fast_forward(120_000)
-        assert len(requests) == final_request_count
+        started = await record_contest_event(
+            session,
+            running_contest,
+            ContestEventKind.JUDGING_FIX_STARTED,
+            actor=None,
+            problem_id=contest_problem.id,
+            reason_category=ContestEventReasonCategory.TEST_CASES,
+            reason="Correct expected output.",
+            public={"submission_count": 1},
+            now=reference["now"],
+        )
+        assert started is not None
+        await session.execute(
+            insert(judging_fixes).values(event_id=started.id, problem_id=contest_problem.id, generation=1)
+        )
+        await page.clock.run_for(300)
+        await page.clock.fast_forward(61_000)
+        label = region.locator("th.noca-rejudging-column").get_by_text("Rejudging")
+        await play.expect(label).to_be_visible()
+        assert await label.evaluate(
+            "(node) => getComputedStyle(node).color === getComputedStyle(node.parentElement).color"
+        )
+        cell = region.locator("td.noca-rejudging-column").first
+        await play.expect(cell).to_have_css("opacity", "0.7")
+        await play.expect(region.get_by_role("heading", name="Judging updates")).to_be_visible()
+
+        reference["now"] += timedelta(minutes=1)
+        await record_contest_event(
+            session,
+            running_contest,
+            ContestEventKind.JUDGING_FIX_COMPLETED,
+            actor=None,
+            problem_id=contest_problem.id,
+            reason_category=ContestEventReasonCategory.TEST_CASES,
+            reason="Correct expected output.",
+            public=started.payload["public"],
+            caused_by=started,
+            now=reference["now"],
+        )
+        await session.execute(delete(judging_fixes).where(judging_fixes.c.event_id == started.id))
+        await page.clock.run_for(300)
+        await page.clock.fast_forward(61_000)
+        await play.expect(region.locator(".noca-rejudging-label")).to_have_count(0)
+        await play.expect(region.get_by_text("Completed", exact=True)).to_be_visible()
+        await play.expect(region.get_by_text("Started", exact=True)).to_be_visible()
         assert not errors
+        await page.unroute_all(behavior="wait")
         await browser.close()

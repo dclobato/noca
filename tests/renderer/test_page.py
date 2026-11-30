@@ -163,3 +163,22 @@ def test_problem_page_uses_one_sample_layout_per_problem() -> None:
     assert "noca-print-sample-table" in side and "noca-print-sample-stacked" not in side
     assert stacked.count("noca-print-sample-stacked") == 2
     assert "noca-print-sample-table" not in stacked
+
+
+@pytest.mark.parametrize("wide", [False, True], ids=["side-by-side", "stacked"])
+def test_an_absent_checker_reference_prints_no_output_block(wide: bool) -> None:
+    """``None`` omits the Output block in both layouts; ``""`` still prints an empty one (#13)."""
+    first_input = "w" * 60 if wide else "1\n"
+    html = build_page(
+        _problem_spec(
+            samples=[
+                {"input": first_input, "output": None, "explanation": None},
+                {"input": "2\n", "output": "", "explanation": None},
+            ]
+        )
+    )
+
+    assert ("noca-print-sample-stacked" in html) is wide
+    assert "Sample output 1" not in html
+    assert "Sample output 2" in html
+    assert "None" not in html

@@ -19,6 +19,29 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from shared.services.testcase_text_preview import TextPreview
+
+
+@dataclass(frozen=True)
+class ReferenceCellView:
+    """An output checker case's reference output, as its list row shows it.
+
+    Standard rows keep ``output_preview`` and ``output_size_bytes``; only a
+    checker row carries this, because its reference may be absent, which is
+    neither an empty file nor a zero size.
+
+    Attributes:
+        preview: The observed presence, size and bounded prefix.
+        download_url: The owner download of the private ``.ref``.
+        upload_url: The upload/replace POST URL.
+        delete_url: The removal POST URL.
+    """
+
+    preview: TextPreview
+    download_url: str
+    upload_url: str
+    delete_url: str
+
 
 @dataclass(frozen=True)
 class TestCaseRowView:
@@ -40,6 +63,9 @@ class TestCaseRowView:
         move_url: Per-row reorder POST URL.
         toggle_sample_url: Per-row sample/secret toggle POST URL.
         delete_url: Per-row deletion POST URL.
+        reference: The reference-output cell of an output-checker case, or
+            ``None`` for every other strategy, whose rows render from
+            ``output_preview`` and ``output_size_bytes`` exactly as before.
     """
 
     id: str
@@ -57,3 +83,4 @@ class TestCaseRowView:
     move_url: str
     toggle_sample_url: str
     delete_url: str
+    reference: ReferenceCellView | None = None

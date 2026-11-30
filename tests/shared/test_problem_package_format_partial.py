@@ -23,8 +23,14 @@ from pathlib import Path
 import pytest
 from jinja2 import Environment, FileSystemLoader
 
-from shared.services.problem_package.constants import FORMAT_VERSION, SUPPORTED_FORMAT_VERSIONS
+from shared.services.problem_package import read_problem_package
+from shared.services.problem_package.constants import (
+    FORMAT_VERSION,
+    SUPPORTED_FORMAT_VERSIONS,
+)
+from shared.services.problem_package.writer import build_package
 from shared.services.sample_problem_package import build_sample_problem_package
+from tests.shared._checker_package import checker_package_bytes
 from tests.shared._template_coupling import REPO_ROOT, SHARED_TEMPLATE_ROOT
 
 _PARTIAL = "_partials/problem_package_format.html"
@@ -39,8 +45,7 @@ _CURRENT_VERSION_CLAIMS: tuple[tuple[str, str], ...] = (
     ("docs/PROBLEM_PACKAGE_FORMAT.md", r"Only\s+version\s+(\d+)\s+is\s+written"),
     ("docs/PROBLEM_PACKAGE_FORMAT.md", r"version\s+(\d+)\s+cannot\s+express"),
     ("docs/ARCHITECTURE_SHARED.md", r"format\s+is\s+at\s+\*\*version\s+(\d+)\*\*"),
-    ("docs/ARCHITECTURE_SHARED.md", r"only\s+version\s+(\d+)\s+is\s+written"),
-    ("docs/ARCHITECTURE_SHARED.md", r"version\s+(\d+)\s+cannot\s+express"),
+    ("docs/ARCHITECTURE_SHARED.md", r"writer uses version (\d+) for every package"),
     ("docs/ARCHITECTURE_WEB.md", r"full\s+version-(\d+)\s+package"),
     ("docs/SHARED_SERVICES.md", r"every\s+version-(\d+)\s+key"),
     ("web/docs/ROUTES.md", r"full\s+version-(\d+)\s+package"),
@@ -57,10 +62,20 @@ def _render(domain: str) -> str:
 
 
 def _exported_keys(tmp_path: Path) -> set[str]:
-    """Return every ``problem.json`` key a full export writes."""
+    """Return every ``problem.json`` key a full export writes, output checkers included.
+
+    The sample package is standard, and the two ``checker``-only keys are written
+    for an output-checker problem alone, so a checker export is added to the set.
+    """
     archive = build_sample_problem_package(tmp_path / "sample.zip")
     with zipfile.ZipFile(archive) as package:
-        return set(json.loads(package.read("problem.json")))
+        keys = set(json.loads(package.read("problem.json")))
+    source = tmp_path / "checker-in.zip"
+    source.write_bytes(checker_package_bytes())
+    with read_problem_package(source, staging_parent=tmp_path) as staged:
+        written = build_package(staged.package, tmp_path / "checker-out.zip", profile="full")
+    with zipfile.ZipFile(written) as package:
+        return keys | set(json.loads(package.read("problem.json")))
 
 
 @pytest.mark.parametrize("domain", _DOMAINS)

@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from shared.contest_events import ContestEventKind, ContestEventReasonCategory
 from web.models import (
     Contest,
     JudgmentRecoveryBatch,
@@ -26,6 +27,7 @@ from web.models import (
     UberAdmin,
     User,
 )
+from web.services.contest_event_service import PendingContestEvent
 from web.services.judging_service.errors import (
     NoFinalVerdictError,
     RejudgeNotEligibleError,
@@ -36,7 +38,13 @@ from web.services.judging_service.failure_recovery_prepare import (
     is_batch_author,
 )
 from web.services.judging_service.failure_selection import condition_of
-from web.services.judging_service.rejudge import normalize_rejudge_reason, queue_rejudge_for_loaded_submission
+from web.services.judging_service.rejudge import (
+    lock_problems_before_submissions,
+    normalize_rejudge_reason,
+    queue_rejudge_for_loaded_submission,
+)
+from web.services.judging_service.rejudge_events import problem_snapshots
+from web.services.judging_service.rejudge_lifecycle import announce_started
 from web.services.judgment_utils import get_current_judgment
 
 SKIP_MISSING = "missing"
@@ -128,45 +136,77 @@ async def confirm_recovery_batch(
     reason = normalize_rejudge_reason(reason)
 
     items = sorted(batch.items, key=lambda item: item.submission_id)
+    # Problems before submissions, the lock order a limit save uses (#391).
+    item_problems = await session.scalars(
+        select(Submission.problem_id).where(Submission.id.in_([item.submission_id for item in items]))
+    )
+    await lock_problems_before_submissions(session, item_problems.all())
     submissions = await _lock_submissions(session, contest, [item.submission_id for item in items])
     outcome = RecoveryOutcome(batch=batch)
-    for item in items:
-        submission = submissions.get(item.submission_id)
-        current = get_current_judgment(submission) if submission is not None else None
-        if submission is None:
-            _skip(item, SKIP_MISSING)
-        elif current is None or current.id != item.origin_judgment_id:
-            _skip(item, SKIP_ALREADY_RECOVERED)
-        elif (condition := condition_of(current)) is None:
-            _skip(item, SKIP_NO_LONGER_ELIGIBLE)
-        elif condition != item.observed_condition:
-            _skip(item, SKIP_CONDITION_CHANGED)
-        else:
-            try:
-                origin, successor = await queue_rejudge_for_loaded_submission(
-                    session,
-                    submission,
-                    contest,
-                    None,
-                    actor=actor,
-                    reason=reason,
-                    source_batch_id=None,
-                    expected_origin_id=item.origin_judgment_id,
-                    recovery_batch_id=batch.id,
-                    release_review_lock=False,
-                )
-            except StaleRejudgeOriginError, RejudgeNotEligibleError, NoFinalVerdictError:
+    recovered_problems: list[Problem] = []
+    async with _recovery_event(session, contest, actor, batch.id, reason) as event:
+        for item in items:
+            submission = submissions.get(item.submission_id)
+            current = get_current_judgment(submission) if submission is not None else None
+            if submission is None:
+                _skip(item, SKIP_MISSING)
+            elif current is None or current.id != item.origin_judgment_id:
+                _skip(item, SKIP_ALREADY_RECOVERED)
+            elif (condition := condition_of(current)) is None:
                 _skip(item, SKIP_NO_LONGER_ELIGIBLE)
-                continue
-            item.result = "RECOVERED"
-            item.successor_judgment_id = successor.id
-            outcome.successors.append(successor)
-            outcome.origin_ids.append(origin.id)
+            elif condition != item.observed_condition:
+                _skip(item, SKIP_CONDITION_CHANGED)
+            else:
+                try:
+                    origin, successor = await queue_rejudge_for_loaded_submission(
+                        session,
+                        submission,
+                        contest,
+                        None,
+                        actor=actor,
+                        reason=reason,
+                        source_batch_id=None,
+                        expected_origin_id=item.origin_judgment_id,
+                        recovery_batch_id=batch.id,
+                        release_review_lock=False,
+                        event=event,
+                    )
+                except StaleRejudgeOriginError, RejudgeNotEligibleError, NoFinalVerdictError:
+                    _skip(item, SKIP_NO_LONGER_ELIGIBLE)
+                    continue
+                item.result = "RECOVERED"
+                item.successor_judgment_id = successor.id
+                outcome.successors.append(successor)
+                outcome.origin_ids.append(origin.id)
+                recovered_problems.append(submission.problem)
 
-    batch.status = "COMPLETED"
-    batch.reason = reason
-    batch.completed_at = datetime.now(UTC)
-    batch.recovered_count = len(outcome.successors)
-    batch.skipped_count = len(items) - len(outcome.successors)
-    await session.flush()
+        batch.status = "COMPLETED"
+        batch.reason = reason
+        batch.completed_at = datetime.now(UTC)
+        batch.recovered_count = len(outcome.successors)
+        batch.skipped_count = len(items) - len(outcome.successors)
+        problem_ids = sorted({problem.id for problem in recovered_problems})
+        event.finalize(
+            public={"problems": problem_snapshots(recovered_problems), "recovered_count": batch.recovered_count},
+            staff={"batch_id": batch.id, "problem_ids": problem_ids, "skipped_count": batch.skipped_count},
+            problem_id=problem_ids[0] if len(problem_ids) == 1 else None,
+        )
+        await announce_started(session, contest, event.event, recovered_problems)
+        await session.flush()
     return outcome
+
+
+def _recovery_event(
+    session: AsyncSession, contest: Contest, actor: User | UberAdmin, batch_id: str, reason: str
+) -> PendingContestEvent:
+    """The batch's pending public event, written only once an origin is actually recovered (#391)."""
+    return PendingContestEvent(
+        session,
+        contest,
+        ContestEventKind.REJUDGE_RECOVERY_BATCH,
+        actor=actor,
+        public={"problems": [], "recovered_count": 0},
+        staff={"batch_id": batch_id},
+        reason=reason,
+        reason_category=ContestEventReasonCategory.OTHER,
+    )

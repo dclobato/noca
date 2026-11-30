@@ -15,7 +15,6 @@ the iteration and its verdict is the submission's verdict.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -27,6 +26,7 @@ from typing import Literal
 
 import docker
 
+from autojudge.checker_case import PreparedOutputChecker
 from autojudge.compiler import compile_submission
 from autojudge.config import settings
 from autojudge.db import DatabaseAccess
@@ -70,31 +70,13 @@ class CustomValidatorUnavailableError(RuntimeError):
     """Raised when a configured validator has no active valid revision."""
 
 
-def _limits_payload(limits: ProblemLimits) -> dict[str, int]:
-    """Return the JSON-serializable effective limit fields for one language.
-
-    ``time_limit_ms`` is the budget for the whole test case, which is what it
-    has always been here and what installed validators enforce against. The
-    per-run limit an admin now types is reported beside it as
-    ``time_limit_per_run_ms``; the two differ only when ``repetitions`` > 1.
-    """
-    return {
-        "time_limit_ms": case_budget_ms(limits),
-        "time_limit_per_run_ms": limits.time_limit_ms,
-        "memory_limit_kb": limits.memory_limit_kb,
-        "pids_limit": limits.pids_limit,
-        "output_limit_in_bytes": min(limits.output_limit_in_bytes, settings.OUTPUT_LIMIT_BYTES),
-        "repetitions": limits.repetitions,
-    }
-
-
-def build_validator_environment(
-    *,
-    limits: ProblemLimits,
-    user_language_id: str,
-    per_language_limits: dict[str, ProblemLimits] | None = None,
-) -> dict[str, str]:
+def build_validator_environment(*, limits: ProblemLimits, user_language_id: str) -> dict[str, str]:
     """Build environment variables exposed to the trusted validator process.
+
+    The validator sees only the submitted language and that language's
+    effective limits: the seven variables below are the whole contract. Limits
+    of the contest's other languages are never exposed, so a validator cannot
+    come to depend on which unrelated languages are enabled.
 
     ``PROBLEM_TIME_LIMIT`` keeps meaning the budget for one whole test case.
     The stored limit became a per-repetition value, but validators already
@@ -103,8 +85,16 @@ def build_validator_environment(
     computed here rather than the meaning being changed underneath them. The
     per-run limit and the repetition count are exposed as their own variables
     for validators that want them.
+
+    Args:
+        limits: Effective limits of the submitted language, already resolved
+            from its per-language row or the problem-level fallback.
+        user_language_id: Registry ID of the submitted language.
+
+    Returns:
+        dict[str, str]: The seven contract variables, keyed by name.
     """
-    environment = {
+    return {
         "PROBLEM_TIME_LIMIT": str(case_budget_ms(limits)),
         "PROBLEM_TIME_LIMIT_PER_RUN": str(limits.time_limit_ms),
         "PROBLEM_REPETITIONS": str(max(1, limits.repetitions)),
@@ -113,15 +103,6 @@ def build_validator_environment(
         "PROBLEM_PID_LIMIT": str(limits.pids_limit),
         "USER_LANGUAGE": user_language_id,
     }
-    if per_language_limits is not None:
-        environment["PER_LANGUAGE_LIMITS"] = json.dumps(
-            {
-                language_id: _limits_payload(language_limits)
-                for language_id, language_limits in per_language_limits.items()
-            },
-            sort_keys=True,
-        )
-    return environment
 
 
 async def prepare_custom_validator(
@@ -133,25 +114,42 @@ async def prepare_custom_validator(
     language_registry: dict[str, LanguageConfig],
     docker_client: docker.DockerClient,
     executor: ThreadPoolExecutor,
-) -> PreparedCustomValidator | None:
+    dispatch_state: CustomValidatorDispatchState | None = None,
+) -> PreparedCustomValidator | PreparedOutputChecker | None:
     """Load and compile the active revision before contestant compilation.
 
-    Returns ``None`` when the problem is not judged by a validator at all, which
-    is what routes an ordinary submission to the token comparator. A strategy
-    this build cannot judge raises instead of returning ``None``, so it can never
-    reach the comparator by accident.
+    Returns ``None`` only for a standard problem, which is what routes an
+    ordinary submission to the token comparator. An output-checker problem
+    loads the active checker's language and source and compiles it once for the
+    job. An unavailable checker raises an error.
 
     Raises:
-        CustomValidatorUnavailableError: If the problem is interactive but has no
-            active valid revision, or its strategy is unsupported.
+        CustomValidatorUnavailableError: If the problem has no active valid
+            validator or checker.
         JudgeConfigurationError: If this worker's registry lacks the validator's
             language -- a local configuration gap, not a problem defect.
     """
-    state = await db.get_custom_validator_dispatch_state(domain, problem_id)
+    state = (
+        dispatch_state
+        if dispatch_state is not None
+        else await db.get_custom_validator_dispatch_state(domain, problem_id)
+    )
     if not isinstance(state, CustomValidatorDispatchState):
         return None
-    if state.unsupported_reason is not None:
-        raise CustomValidatorUnavailableError(state.unsupported_reason)
+    if state.is_output_checker:
+        if state.checker is None:
+            raise CustomValidatorUnavailableError("This output-checker problem has no active valid checker.")
+        try:
+            checker_language = get_language(language_registry, state.checker.language_id)
+        except KeyError as exc:
+            raise JudgeConfigurationError(OperationalFailureReason.MISSING_LANGUAGE, str(exc)) from exc
+        checker_compile = await compile_submission(
+            SubmissionSource(judgment_id, f"checker-{judgment_id}", state.checker.source_code),
+            checker_language,
+            docker_client,
+            executor,
+        )
+        return PreparedOutputChecker(checker_language, checker_compile, state.checker.source_code)
     if not state.is_interactive:
         return None
     if state.active is None:
@@ -381,9 +379,8 @@ async def run_custom_validator_submission(
     language_registry: dict[str, LanguageConfig],
     docker_client: docker.DockerClient,
     executor: ThreadPoolExecutor,
-    prepared: PreparedCustomValidator | None,
+    prepared: PreparedCustomValidator | PreparedOutputChecker | None,
     user_language_id: str,
-    per_language_limits: dict[str, ProblemLimits] | None = None,
     attempt_target: Literal["submission", "solution_test"] = "submission",
     attempt_token: str | None = None,
     on_progress: Callable[[], Awaitable[None]] | None = None,
@@ -417,7 +414,8 @@ async def run_custom_validator_submission(
             :mod:`autojudge.interactive_failure`. A validator-attributable
             failure is returned as a verdictless result instead.
     """
-    if prepared is None:
+    if not isinstance(prepared, PreparedCustomValidator):
+        # Standard and output-checker problems run the ordinary case loop.
         return None, None
     validator_language = prepared.language
     validator_compile = prepared.compile_result
@@ -435,11 +433,7 @@ async def run_custom_validator_submission(
         docker_client=docker_client,
         executor=executor,
     )
-    validator_environment = build_validator_environment(
-        limits=limits,
-        user_language_id=user_language_id,
-        per_language_limits=per_language_limits,
-    )
+    validator_environment = build_validator_environment(limits=limits, user_language_id=user_language_id)
     if dispatch_id is not None:
         await db.mark_dispatch_cases_started(dispatch_id)
     result = _crash_result(RuntimeError("No interactive attempt ran."))

@@ -196,6 +196,7 @@
     var busy = false;
     var blocked = false; // Set after an ambiguous outcome until reconciliation.
     var sequenceActive = false;
+    var generation = null, requestEpoch = 0, watching = false;
 
     function headers(withBody, idempotencyKey, controllerId) {
       var result = { Accept: "application/json", Authorization: "Bearer " + secret };
@@ -223,6 +224,7 @@
         method: opts.method || "GET",
         headers: headers(!!opts.body, opts.idempotencyKey, opts.controllerId),
       };
+      if (opts.generation) init.headers["X-Animator-Dataset-Generation"] = opts.generation;
       if (opts.body) {
         init.body = JSON.stringify(opts.body);
       }
@@ -250,23 +252,41 @@
     // only in run() would leave an invalid secret sitting in memory behind a
     // visible command panel after a failed unlock.
     function handleForbidden() {
-      secret = null;
+      secret = generation = null;
+      requestEpoch += 1;
       blocked = false;
       deps.setBusy(false);
       deps.onAuthFailure();
     }
 
-    // Load authoritative state. A 404 is not an error here: it is the honest
-    // "this credential has no ceremony yet" answer.
+    function applyProjection(projection) {
+      generation = projection && projection.dataset_generation || null;
+      deps.onState(projection);
+    }
+
+    function refreshFromWatch() {
+      if (watching || busy || blocked || sequenceActive || secret === null) return;
+      var epoch = requestEpoch;
+      watching = true;
+      return request(deps.urls.state).then(function (projection) {
+        if (secret !== null && epoch === requestEpoch && !busy && !blocked &&
+            !sequenceActive && generation !== (projection.dataset_generation || null)) {
+          applyProjection(projection);
+        }
+      }).catch(function () {}).finally(function () { watching = false; });
+    }
+
+    // A 404 means this credential has no ceremony yet.
     function loadState() {
+      requestEpoch += 1;
       return request(deps.urls.state).then(
         function (projection) {
-          deps.onState(projection);
+          applyProjection(projection);
           return projection;
         },
         function (error) {
           if (error.status === 404) {
-            deps.onState(null);
+            applyProjection(null);
             return null;
           }
           if (error.status === 403) {
@@ -316,6 +336,8 @@
       // commands and must both apply. Only a *repeat of one attempt* — which
       // this panel never issues by itself — reuses a key.
       var opts = options || {};
+      requestEpoch += 1;
+      opts.generation = generation;
       opts.idempotencyKey = makeIdempotencyKey();
       opts.controllerId = deps.ownership.controllerHeader();
       return request(url, opts).then(
@@ -325,7 +347,7 @@
           if (!sequenceActive) {
             deps.setBusy(false);
           }
-          deps.onState(projection);
+          applyProjection(projection);
           return projection;
         },
         function (error) {
@@ -378,13 +400,14 @@
         return Promise.resolve(null);
       }
       var completed = 0;
+      var startGeneration = generation;
       var lastProjection = null;
       sequenceActive = true;
       deps.setBusy(true);
       deps.onStatus(statusLabel + " 0 / " + total + "…");
 
       function runNext() {
-        if (completed === total) {
+        if (completed === total || (startGeneration !== null && generation !== startGeneration)) {
           return Promise.resolve(lastProjection);
         }
         return run(url, { method: "POST" }).then(function (projection) {
@@ -411,6 +434,8 @@
     return {
       setSecret: function (value) {
         secret = value;
+        generation = null;
+        requestEpoch += 1;
         blocked = false;
       },
       hasSecret: function () {
@@ -420,6 +445,7 @@
         return blocked;
       },
       loadState: loadState,
+      refreshFromWatch: refreshFromWatch,
       reload: function () {
         return reconcile();
       },
@@ -745,6 +771,8 @@
       }
     });
 
+    var rejudge = window.NocaControlRejudge;
+    var restartNotice = doc.getElementById("control-restart-notice");
     var client = createCommandClient({
       fetchImpl: function (url, init) {
         return window.fetch(url, init);
@@ -763,17 +791,13 @@
       },
       ownership: ownership,
       onState: function (projection) {
-        // Reset the label only when the ceremony actually *moved*, using the
-        // projector's own definition of movement. Every command and every reload
-        // lands here, but the projector closes its overlay on a changed
-        // signature — so clearing the flag unconditionally would make the button
-        // read "Show media" while a photograph is still on the projector, and
-        // the operator's next press would re-show it instead of hiding it.
+        // Close the old media state when the projector's position changes.
         var signature = cueApi.ceremonySignature(projection);
         if (lastSignature !== null && signature !== lastSignature) {
           mediaShown = false;
         }
         lastSignature = signature;
+        if (rejudge) rejudge.renderNotice(restartNotice, projection);
         lastProjection = projection;
         stateUnusable = false;
         stateLoadFailed = false;
@@ -786,6 +810,7 @@
       },
       setBusy: setBusy,
       onAuthFailure: function () {
+        if (rejudge) rejudge.renderNotice(restartNotice, null);
         lastProjection = null;
         stateUnusable = false;
         stateLoadFailed = false;
@@ -799,32 +824,6 @@
       },
     });
 
-    // The public /meta feed supplies the site ids a start-reveal body must carry,
-    // so the operator picks from server-provided values rather than typing one.
-    function loadScopes() {
-      var initialScope = root.getAttribute("data-initial-scope") || "global";
-      return window
-        .fetch(root.getAttribute("data-meta-url"), { headers: { Accept: "application/json" }, cache: "no-store" })
-        .then(function (response) {
-          return response.ok ? response.json() : null;
-        })
-        .then(function (meta) {
-          if (!meta || !meta.sites) {
-            return;
-          }
-          meta.sites.forEach(function (site) {
-            var option = doc.createElement("option");
-            option.setAttribute("value", site.site_id);
-            option.textContent = site.name;
-            els.scope.appendChild(option);
-          });
-          els.scope.value = initialScope === "global" ? "" : initialScope;
-        })
-        .catch(function () {
-          // A missing site list only limits the scope selector to "global"; the
-          // panel still works for a global ceremony.
-        });
-    }
 
     els.form.addEventListener("submit", function (event) {
       event.preventDefault();
@@ -869,9 +868,6 @@
         });
     });
 
-    // The scope a start body must declare: the projection's own site once a
-    // session exists (the selector is hidden then, and its value may be stale),
-    // otherwise the selector's preselected value.
     function currentSiteId() {
       if (lastProjection) {
         return lastProjection.site_id === null ? "" : lastProjection.site_id;
@@ -980,7 +976,10 @@
       }
     });
 
-    loadScopes();
+    if (rejudge) {
+      rejudge.loadScopes(window, root, doc, els.scope);
+      rejudge.watchState(window, doc, client);
+    }
     return client;
   }
 

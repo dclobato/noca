@@ -86,7 +86,12 @@
                                             <div class="d-flex justify-content-end p-3 pt-2">
                                                 <a href="{{ request.url_for('submission_validator_source_download', slug=contest.login_slug, submission_id=submission.id) }}"
                                                    class="btn btn-sm btn-outline-secondary">
-                                                    {{ render_icon(icon="download", classes="me-1") }}Download current validator source
+                                                    {{ render_icon(icon="download", classes="me-1") }}
+                                                    {% if submission.problem.validator_type.value == 'checker' %}
+                                                        Download current active checker source
+                                                    {% else %}
+                                                        Download current validator source
+                                                    {% endif %}
                                                 </a>
                                             </div>
                                         {% endif %}
@@ -164,6 +169,12 @@
                             {% if diagnostics %}
                                 <div class="p-3 border-bottom">{% include "_partials/judge_diagnostics_summary.html" %}</div>
                             {% endif %}
+                            {% if checker_attempts is defined %}
+                                <div class="p-3 border-bottom">
+                                    <h3 class="h6">Output checker diagnostics</h3>
+                                    {% include "_partials/checker_attempts.html" %}
+                                </div>
+                            {% endif %}
                             {% if is_interactive %}
                                 <div class="p-3">
                                     {# An accepted submission passed every test case, so there is no
@@ -196,8 +207,15 @@
                                         <tbody>
                                             {% for result in test_results or [] %}
                                                 <tr>
-                                                    <td>{{ result.test_case.ordinal if result.test_case else '?' }}</td>
-                                                    <td>{{ verdict_badge(result.verdict.value) }}</td>
+                                                    <td>{{ result.test_case_ordinal }}</td>
+                                                    <td>
+                                                        {% if result.internal_failure %}
+                                                            <span class="badge text-bg-secondary"
+                                                                  title="The output checker failed internally; no verdict was assigned.">Internal failure</span>
+                                                        {% else %}
+                                                            {{ verdict_badge(result.verdict.value) }}
+                                                        {% endif %}
+                                                    </td>
                                                     <td>{{ result.wall_time_ms if result.wall_time_ms is not none else '-' }}</td>
                                                     <td>{{ result.memory_kb if result.memory_kb is not none else '-' }}</td>
                                                     <td>

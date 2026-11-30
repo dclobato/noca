@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 
 from shared.services.problem_package import PackageError, build_package, read_problem_package
+from shared.services.problem_package.constants import FORMAT_VERSION
+from shared.services.problem_package.testcase_output_policy import TestCaseOutputPolicy
 from shared.tc_zip import parse_single_testcase_zip, parse_testcases_zip
 
 
@@ -130,11 +132,13 @@ def test_single_case_failures(members: dict[str, bytes], match: str) -> None:
 def test_interactive_ignored_outputs_cannot_change_numeric_mode_or_layout() -> None:
     """Ignored named/duplicate outputs cannot split numeric identities or mix layouts."""
     archive = _zip({"in/001.in": b"a", "named.out": b"b", "named.sol": b"c"})
-    parsed = parse_testcases_zip(archive, require_output=False)
+    parsed = parse_testcases_zip(archive, output_policy=TestCaseOutputPolicy.IGNORED)
     assert parsed.pairs == {1: (b"a", None)}
     assert "ignored_interactive_output" in {w.code for w in parsed.warnings}
     with pytest.raises(ValueError, match="both provide"):
-        parse_testcases_zip(_zip({"in/001.in": b"a", "input/1": b"b", "named.out": b"c"}), require_output=False)
+        parse_testcases_zip(
+            _zip({"in/001.in": b"a", "input/1": b"b", "named.out": b"c"}), output_policy=TestCaseOutputPolicy.IGNORED
+        )
 
 
 @pytest.mark.parametrize("parser", [parse_testcases_zip, parse_single_testcase_zip])
@@ -194,7 +198,7 @@ def test_versioned_metadata_associations_and_export_roundtrip(tmp_path: Path, ve
         exported = build_package(staged.package, tmp_path / "exported.zip", profile="full")
         with zipfile.ZipFile(exported) as archive:
             assert {"in/0001.in", "out/0001.out", "explanation/0002.txt"} <= set(archive.namelist())
-            assert json.loads(archive.read("problem.json"))["format_version"] == 5
+            assert json.loads(archive.read("problem.json"))["format_version"] == FORMAT_VERSION
         with read_problem_package(exported) as imported:
             assert [(c.is_sample, c.explanation) for c in imported.package.test_cases] == [
                 (c.is_sample, c.explanation) for c in cases

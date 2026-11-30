@@ -119,3 +119,15 @@
 .noca-records-human-decisions th:nth-child(2) { width: 20%; }
 .noca-records-human-decisions th:nth-child(3) { width: 10%; }
 .noca-records-human-decisions th:nth-child(4) { width: 60%; }
+
+/* Contest events report (#391): one landscape table. */
+.noca-records-events {
+  page: submissions;
+}
+
+.noca-records-events-table th:nth-child(1) { width: 10%; }
+.noca-records-events-table th:nth-child(2) { width: 16%; }
+.noca-records-events-table th:nth-child(3) { width: 14%; }
+.noca-records-events-table th:nth-child(4) { width: 16%; }
+.noca-records-events-table th:nth-child(5) { width: 10%; }
+.noca-records-events-table th:nth-child(6) { width: 34%; }

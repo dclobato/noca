@@ -22,8 +22,8 @@ Related references:
   isolation and the queue protocol
 - [Configuration](../CONFIG.md) —
   `NOCA_JUDGE_CUSTOM_VALIDATOR_WATCHDOG_SECONDS` and the container limits
-- [Output checker validator rationale](OUTPUT_CHECKER_VALIDATOR.md) — the
-  rationale for a separate, non-interactive custom validation strategy
+- [Output checker validator](OUTPUT_CHECKER_VALIDATOR.md) — the contract for
+  the separate, non-interactive custom validation strategy
 
 ## 1. How judging works
 
@@ -51,15 +51,22 @@ For each submission to a validator problem, the Autojudge:
 So the first case that does not pass decides the submission, exactly as a non-interactive
 problem's first failing case does.
 
+Container lifecycle and reuse follow strict isolation rules: a judgment acquires
+one contestant container and one validator container and copies each compiled
+artifact once; the pair is reused for the next case only after a clean `AC`
+exit; any crash or unclean exit discards both containers before the single
+retry; and both containers are destroyed when the judgment ends, never returned
+to the warm pool or shared across judgments.
+
 Interactive judging **never reads expected-output files** — only inputs. The rest of the
 protocol is generated live by the validator. Consequences:
 
 - Every problem needs **at least one test case**, interactive or not: the validator has
   nothing to play without one. The UIs refuse to create a problem, enable it, or accept a
   submission to it otherwise.
-- A validator problem's test cases hold **input, sample flag and explanation only** — no
-  expected output. The editors hide the expected-output field, and the packages, ZIPs and
-  downloads for such a problem carry `.in` files only.
+- A validator problem's test cases hold **input and optional explanation only** — no
+  expected output and no sample flag. The editors hide the expected-output field, and the
+  packages, ZIPs, and downloads for such a problem carry `.in` files only.
 - Every test case is **secret**. Interactive problems publish separate sample
   interactions instead of test-case inputs or expected outputs.
 - No submission `test_results` rows are produced. The per-attempt record is an
@@ -84,13 +91,25 @@ this protocol. The reference implementations later in this guide are examples,
 not runtime dependencies.
 
 The validation strategy is selected when the problem is created and is
-immutable afterward. An interactive problem cannot become a standard or checker
-problem; changing strategy requires creating a new problem from scratch. Web and
-Arena **enforce** this: the strategy is stored in `problems.validator_type` /
-`arena_problems.validator_type`, creation and import state it explicitly, and both
-the update services and a `before_flush` ORM guard refuse to change it (see
-[SHARED_SERVICES.md](../SHARED_SERVICES.md), `validator_type_guard.py`). The
-enforcement covers every supported workflow but not direct SQL.
+immutable afterward:
+
+| Strategy | Package `validator_type` | How a case is judged |
+| --- | --- | --- |
+| `STANDARD` | `standard` | NOCA compares the output with the expected output through its built-in comparator. |
+| `OUTPUT_CHECKER` | `checker` | The contestant runs normally, then the problem's checker receives the completed output and decides the verdict. |
+| `INTERACTIVE` | `interactive` | The contestant and the validator run concurrently, connected through their standard streams. |
+
+An interactive problem cannot become a standard or checker problem; changing
+strategy requires creating a new problem from scratch. Web and Arena
+**enforce** this: the strategy is stored in `problems.validator_type` /
+`arena_problems.validator_type`, creation and import state it explicitly, and
+both the update services and a `before_flush` ORM guard refuse to change it
+(see [SHARED_SERVICES.md](../SHARED_SERVICES.md), `validator_type_guard.py`).
+The enforcement covers every supported workflow but not direct SQL. Packages
+always create a new problem; no flow applies a package to an existing one (the
+rule that such a flow must refuse a different `validator_type` is tracked in
+#386 and recorded in "Imports always create a new problem" in
+[PROBLEM_PACKAGE_FORMAT.md](../PROBLEM_PACKAGE_FORMAT.md)).
 
 Removing validator source leaves the problem interactive but unable to accept
 submissions until another validator candidate becomes active — and because the
@@ -105,12 +124,13 @@ active source is compiled once for every submission or solution-test judgment,
 and that judgment-local artifact may be reused across its test cases. No
 artifact is cached across judgments or revisions.
 
-**Arena:** on the problem edit page, the *Custom interactive validator* card. Pick a language,
-upload the source, submit. New problems can also carry a validator straight from the create
-form.
-
-**Contest:** the same card on the problem edit page (`/c/{slug}/admin/problems/{id}/edit`),
-plus the equivalent fields on the new-problem form.
+**Creating and managing an interactive validator:** the Web and Arena problem
+choosers offer the **Interactive** card next to **Standard** and **Output
+checker**. A new interactive problem starts without a validator and opens on
+its validator page in the **Judgment data** editor (in Contest,
+`/c/{slug}/admin/problems/{id}/judgment/validator`; in Arena,
+`/admin/problems/{id}/judgment/validator`), where you pick a language, upload
+the UTF-8 source, and submit.
 
 In both cases the upload only stages a **candidate**. The application commits it, then queues
 a compile-validation job on the Autojudge profiling-priority queue; the page polls for the
@@ -203,24 +223,31 @@ Auto-Limit. Their limits must be configured explicitly. Candidate compilation
 still uses the profiling-priority queue; that queue placement does not make the
 problem eligible for profiling.
 
-**Problem packages:** an export of a validator problem carries `validator/validator<ext>`
-(e.g. `validator/validator.py`, named for the validator's language) plus a
-`custom_validator: {language_id, source_file}` block in `problem.json`, ships its test cases as
-`in/NNN.in` files with **no** `out/NNN.out` — there is no expected output to export — and ships
-its sample interactions as `interaction/NNN.interaction` / `interaction/NNN.explain`. Importing
-such a package stages the validator as a fresh candidate (it is compiled and validated on
-import, exactly like an upload), imports the inputs as secret cases, and imports the
-interactions. A package with **no** validator has its `interaction/` folder dropped; a validator
-package with no interactions imports fine but warns you that the problem shows no examples.
-Public exports never include validator source, but they *do* include the sample interactions —
-those are the public examples. See
+**Problem packages and backups:** an export of an interactive problem declares
+`"validator_type": "interactive"` and `custom_validator: {language_id, source_file}`
+in `problem.json`, carries `validator/validator<ext>` (for example,
+`validator/validator.py`, named for the validator's language), ships its test
+cases as `in/0001.in` files with **no** `out/` members — there is no expected
+output to export — and ships its sample interactions as
+`interaction/0001.interaction` / `interaction/0001.explain`. Importing such a
+package stages the validator as a fresh `PENDING` candidate (compiled and
+validated on import, exactly like an upload), imports the inputs as secret
+cases, and imports the interactions. Legacy version 1 packages map to
+`interactive` when they declare `custom_validator` (and to `standard`
+otherwise); versions 2 through 6 require explicit `validator_type` alignment.
+Until the release increments the shared `FORMAT_VERSION` from 5 to 6,
+interactive problems continue to export at `FORMAT_VERSION` while version 6 is
+accepted on import. A package with **no** validator has its `interaction/`
+folder dropped; a validator package with no interactions imports fine but warns
+you that the problem shows no examples. Public exports never include validator
+source, but they *do* include the sample interactions — those are the public
+examples. `scripts/build_pkg.py` builds interactive packages from a problem
+directory; see [BUILD_PKG.readme.md](../../scripts/BUILD_PKG.readme.md) and
 [problem package format](../PROBLEM_PACKAGE_FORMAT.md).
 
-The future package version that introduces output checkers also makes
-`validator_type` explicit. In that version, an interactive package must declare
-`"validator_type": "interactive"` together with its `custom_validator`, and
-package updates must not change an existing problem's strategy. The current
-package format remains unchanged until that version bump is implemented.
+Contest backups carry the active validator source, test-case inputs, sample
+interactions, and Contest submission interactive attempts; restoring drops any
+staged candidate. See [CONTEST_BACKUP_FORMAT.md](../CONTEST_BACKUP_FORMAT.md).
 
 ## 3. Test cases and sample interactions
 
@@ -242,8 +269,11 @@ rule, even while it has no active validator source:
 
 The application keeps it that way from several directions: selecting the
 interactive strategy during creation makes every case secret, the sample/secret
-toggle is refused for interactive problems, new cases are forced secret, and no
-edit path may remove the last secret case.
+toggle is refused for interactive problems, and new cases are forced secret.
+Removing the last secret case is not refused: in Arena, the edit that does it
+disables an enabled problem in the same transaction
+(`arena/services/problem_auto_disable.py`), and both modules refuse submissions
+to a problem without one.
 
 The "at least one secret case" half is a **gate**, not a write barrier. Arena's create form
 legitimately stages a validator on a brand-new *disabled* problem that has no cases yet, so an
@@ -252,16 +282,40 @@ visible or judgeable: the Arena enable gate, and the submission preflight in bot
 
 ### Test-case changes and rejudging
 
-Adding, removing, reordering, or replacing an interactive test-case input does
+In Arena, adding, removing, reordering, or replacing an interactive test-case input does
 not alter completed judgments, invalidate the active validator, disable the
 problem, or automatically requeue submissions. An administrator or problem
 owner who wants all existing submissions evaluated against the changed cases
 must explicitly request a full rejudgment for that problem. The rejudgment uses
 the active validator and test-case data available at its dispatch time.
 
+The one exception to "does not disable" is a change that leaves an enabled Arena
+problem unable to judge -- here, removing its last secret case: the problem is
+disabled in the same transaction, as the enable gate requires. A change that
+leaves it judgeable never disables it.
+
+Implementation (#14): in Arena, the judgment-data pages of a problem with
+submissions say that a rejudge is needed and offer the password-confirmed
+**Rejudge all** (`arena_admin_problem_rejudge_all`). It applies a per-problem
+cooldown, writes an audit row, supersedes the judgment of every settled
+submission, and queues a fresh one, skipping submissions still being judged
+(checked after the submission rows are locked, so a bulk request waiting on an
+individual rejudge skips the judgment queued by that rejudge). An interactive
+judgment's history is its `arena_submission_interactive_attempts` rows, which
+store the judgment-time `test_case_ordinal` and no case reference, so editing
+cases never changes them. In Contest, the chief judge, administrators and UberAdmins can correct judging
+data after the start. A confirmed correction rejudges the whole problem,
+including in-flight submissions. A replacement validator compiles as a
+candidate before it can be published with that confirmation. The shared rules,
+including how completed results keep their history, are in
+[Output checker](OUTPUT_CHECKER_VALIDATOR.md#reference-data-changes-and-rejudging).
+
 A queued judgment that has not been dispatched uses the latest published case
 set when it is dispatched. At dispatch, Autojudge loads one coherent, ordered,
-job-local copy of every test-case input. A running judgment continues to use
+job-local copy of every test-case input (`load_test_case_snapshot`, see
+[ARCHITECTURE_AUTOJUDGE.md](../ARCHITECTURE_AUTOJUDGE.md#job-local-test-case-snapshot)).
+The snapshot is read under `FOR KEY SHARE` on the problem row and refuses a
+problem whose edit journal is unresolved. A running judgment continues to use
 that copy, so a concurrent edit cannot make one judgment mix old and new test
 cases. The copy is ephemeral and is destroyed when the job ends; completed
 judgments do not retain an immutable test-case revision or complete input
@@ -270,10 +324,10 @@ snapshot.
 ### Sample interactions: the public examples
 
 What contestants see instead of sample cases are up to **five sample interactions** — worked
-transcripts of the conversation a correct program has with the validator. They are authored on the
-problem edit page in a card that sits above the test cases, one message per line, using the exact
-two-character prefixes `> ` (a line the validator sends) and `< ` (a line the contestant's program
-sends back):
+transcripts of the conversation a correct program has with the validator. They are authored
+on their own page of the problem's **Judgment data** editor, one message per line, using the
+exact two-character prefixes `> ` (a line the validator sends) and `< ` (a line the contestant's
+program sends back):
 
 ```
 > 3
@@ -518,7 +572,7 @@ is the validator's responsibility.**
   naive wall clock would punish a correct solution for the validator's own slowness.
   **If your problem needs a time or query budget, the validator must enforce it** — count
   queries, measure elapsed time yourself, and exit `2` (`TLE`) when the contestant exceeds it.
-  The example in §3 does exactly this with a query cap.
+  The example in §4 does exactly this with a query cap.
 
 ### The relay cost per round trip
 
@@ -549,7 +603,7 @@ longer messages.
 ### Limit metadata available to the validator
 
 The validator process always receives the submitted language and the effective
-problem limits as the five core environment variables below. Their presence is
+problem limits as the seven core environment variables below. Their presence is
 part of the runtime contract. These values let you adapt the protocol or enforce
 a custom time budget from inside the validator; they do not change which limits
 the judge enforces automatically. Defensive handling of missing values is only
@@ -830,7 +884,7 @@ a historical judgment.
 | Candidate compiler failure | `INVALID`; retain bounded compiler diagnostics and preserve any active revision |
 | Candidate infrastructure failure | Keep `PENDING` and retry through queue recovery; after exhaustion, mark `INVALID` with an internal-failure diagnostic |
 | Candidate compile container | Network disabled, 512 MB memory limit, 128-PID limit, registered per-language compile timeout |
-| Compiler diagnostics retained on a failed candidate | 8 192 characters |
+| Compiler diagnostics retained on a failed candidate | **8,192 characters** |
 | Profiling and Auto-Limit | Not supported; configure interactive problem limits explicitly |
 | Compiled validator retention | None; compile the active source once per judgment |
 | Test cases required | **at least 1 secret** case; an interactive problem has no public ones |
@@ -842,3 +896,15 @@ a historical judgment.
 | Validator limit env vars | `PROBLEM_TIME_LIMIT` (whole case), `PROBLEM_TIME_LIMIT_PER_RUN`, `PROBLEM_REPETITIONS`, `PROBLEM_OUTPUT_LIMIT`, `PROBLEM_MEMORY_LIMIT`, `PROBLEM_PID_LIMIT`, `USER_LANGUAGE` |
 | Transcript recording cap | 256 KiB per attempt, then flagged truncated |
 | stderr excerpt cap (per side) | 16 KiB |
+| Dispatch history `judge_mode` | `interactive` |
+
+## 10. Scope and limits
+
+These are outside the current contract:
+
+- multi-file validator bundles, validator helper libraries, and prebuilt binaries;
+- running the validator against sample interactions during candidate validation;
+- profiling and Auto-Limit for interactive problems;
+- pinning a completed judgment to an immutable validator revision or test-data version;
+- Contest edits to judging data after the start, with a mandatory full rejudge (#389);
+- applying a package to an existing problem (#386).

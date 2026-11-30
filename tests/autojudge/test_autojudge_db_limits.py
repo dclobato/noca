@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -20,12 +20,11 @@ from _autojudge_db_seeds import (
     _make_language,
     _uid,
 )
-from sqlalchemy import insert, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from autojudge.db import ProfilingObservedLimits, open_db
 from autojudge.types import JobNotDispatchable, JudgmentOwnershipLost
-from shared.db_schema import contest_languages as contest_languages_table
 from shared.db_schema import profiling_case_results
 from shared.enumerations import (
     ProfilingStatus,
@@ -53,6 +52,8 @@ async def test_get_problem_limits_base(
     assert limits.time_limit_ms == 1000  # default
     assert limits.memory_limit_kb == 262144  # default
     assert limits.pids_limit == 64  # default
+    # No per-language row: the problem-level output limit is the fallback.
+    assert limits.output_limit_in_bytes == contest_problem.output_limit_in_bytes
     assert limits.repetitions == 1
 
 
@@ -70,6 +71,7 @@ async def test_get_problem_limits_with_language_override(
         time_limit_ms=5000,
         memory_limit_kb=512000,
         pids_limit=128,
+        output_limit_in_bytes=4096,
         repetitions=7,
     )
     session.add(override)
@@ -82,59 +84,8 @@ async def test_get_problem_limits_with_language_override(
     assert limits.time_limit_ms == 5000
     assert limits.memory_limit_kb == 512000
     assert limits.pids_limit == 128
+    assert limits.output_limit_in_bytes == 4096
     assert limits.repetitions == 7
-
-
-async def test_get_problem_effective_limits_by_language(
-    engine,
-    session: AsyncSession,
-    running_contest: Contest,
-    contest_problem: Problem,
-):
-    cpp = _make_language(session, "cpp")
-    java = _make_language(session, "java")
-    await session.flush()
-    await session.execute(
-        insert(contest_languages_table),
-        [
-            {"contest_id": running_contest.id, "language_id": cpp.id},
-            {"contest_id": running_contest.id, "language_id": java.id},
-        ],
-    )
-    session.add(
-        ProblemLanguageLimit(
-            problem_id=contest_problem.id,
-            language_id=cpp.id,
-            time_limit_ms=5000,
-            memory_limit_kb=512000,
-            pids_limit=128,
-            output_limit_in_bytes=4096,
-            repetitions=7,
-        )
-    )
-    await session.flush()
-    await session.commit()
-
-    async with open_db(engine) as db:
-        limits = await db.get_problem_effective_limits_by_language(contest_problem.id)
-
-    assert list(limits) == ["cpp", "java"]
-    assert limits["cpp"].time_limit_ms == 5000
-    assert limits["cpp"].memory_limit_kb == 512000
-    assert limits["cpp"].pids_limit == 128
-    assert limits["cpp"].output_limit_in_bytes == 4096
-    assert limits["cpp"].repetitions == 7
-    assert limits["java"].time_limit_ms == contest_problem.time_limit_ms
-    assert limits["java"].memory_limit_kb == contest_problem.memory_limit_kb
-    assert limits["java"].pids_limit == contest_problem.pids_limit
-    assert limits["java"].output_limit_in_bytes == contest_problem.output_limit_in_bytes
-    assert limits["java"].repetitions == 1
-
-
-async def test_get_problem_effective_limits_by_language_missing_raises(engine, session: AsyncSession):
-    async with open_db(engine) as db:
-        with pytest.raises(LookupError, match="not found"):
-            await db.get_problem_effective_limits_by_language(_uid())
 
 
 async def test_get_problem_limits_missing_raises(engine, session: AsyncSession):

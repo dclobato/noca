@@ -15,6 +15,9 @@ can be far too large to edit in a row.
 
 from __future__ import annotations
 
+from functools import partial
+from typing import Annotated, Literal
+
 import anyio
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -24,10 +27,24 @@ from shared.enumerations import ProblemValidatorType
 from shared.http_params import PG_INT32_MAX
 from shared.services.custom_validator import status_view
 from shared.services.editor_urls import editor_url
+from shared.services.locked_testcase_reads import (
+    TestCaseNotPublic,
+    TestCaseReadUnavailable,
+    open_case_reference_file,
+    read_unavailable_error,
+)
 from shared.services.output_limit_flash import flash_output_limit_advisories
-from shared.services.problem_save_errors import PendingOpsError, unsupported_strategy_message
-from shared.services.testcase_files import read_testcase_full
-from shared.services.testcase_pending_ops import CaseContent, PendingTestCaseOps, case_content_from_single_archive
+from shared.services.pinned_file import pinned_file_response
+from shared.services.problem_package.testcase_output_policy import output_policy_for, ships_output
+from shared.services.problem_save_errors import PendingOpsError
+from shared.services.testcase_files import read_checker_case_files, read_testcase_full
+from shared.services.testcase_pending_ops import (
+    PendingTestCaseOps,
+    case_content_from_single_archive,
+    inline_edit_content,
+    sample_output_change_content,
+)
+from shared.services.testcase_reference_upload import SAMPLE_OUTPUT_UPLOAD_FIELD, read_sample_output_upload
 from shared.tc_zip import (
     MAX_INLINE_TESTCASE_BYTES,
     build_single_testcase_zip,
@@ -35,18 +52,19 @@ from shared.tc_zip import (
     parse_single_testcase_zip,
 )
 from web.config import settings
-from web.dependencies import ContestAdminContext, get_contest_admin_context
+from web.dependencies import ContestAdminContext
 from web.models.problem import ProblemTestCase
 from web.routes.contest_admin_problem_helpers import (
     _html,
-    _is_edit_allowed,
-    _read_testcase_preview_for,
     _redirect,
     build_testcase_row_views,
+    load_testcase_row_previews,
 )
 from web.routes.contest_admin_problem_judgment_urls import judgment_page_url
 from web.routes.contest_admin_problem_tc_pages import render_test_case_form
-from web.services.problem_case_actions import ProblemVanished, apply_case_action
+from web.routes.contest_judging_fix import apply_judging_case_action, editor_fix_allowed, get_judging_data_context
+from web.routes.contest_problem_access import contest_access_recheck, lock_web_problem_data
+from web.services.problem_case_actions import ProblemVanished
 from web.services.problem_service import (
     get_problem_in_contest,
 )
@@ -54,10 +72,10 @@ from web.services.problem_service import (
 router = APIRouter(prefix="/c/{slug}/admin/problems", tags=["contest_admin_problems"])
 
 
-def _inline_size_error(tc_in: str, tc_out: str) -> str | None:
+def _inline_size_error(input_bytes: bytes, output_bytes: bytes | None) -> str | None:
     """Return an error message if either inline side exceeds the gate threshold."""
     limit_kb = MAX_INLINE_TESTCASE_BYTES // 1024
-    oversized = inline_oversized_side(tc_in.encode("utf-8"), tc_out.encode("utf-8"))
+    oversized = inline_oversized_side(input_bytes, output_bytes)
     if oversized == "input":
         return f"Input exceeds the {limit_kb} KB inline-edit limit; edit this case offline via download/replace."
     if oversized == "output":
@@ -113,18 +131,13 @@ async def edit_test_case(
     problem_id: str,
     tc_id: str,
     flash: FlashDep,
-    ctx: ContestAdminContext = Depends(get_contest_admin_context),
+    ctx: ContestAdminContext = Depends(get_judging_data_context),
     tc_in: str = Form(""),
     tc_out: str = Form(""),
     explanation: str = Form(""),
     is_sample: str | None = Form(None),
 ) -> Response:
     edit_url = judgment_page_url(request, ctx.contest.login_slug, problem_id)
-    if not _is_edit_allowed(ctx.contest):
-        flash("Contest is not editable.", FlashCategory.DANGER)
-        return _redirect(edit_url)
-
-    size_error = _inline_size_error(tc_in, tc_out)
 
     problem = await get_problem_in_contest(ctx.session, ctx.contest, problem_id)
     if problem is None:
@@ -136,20 +149,23 @@ async def edit_test_case(
         flash("Test case not found.", FlashCategory.DANGER)
         return _redirect(edit_url)
 
-    unsupported = unsupported_strategy_message(problem.validator_type)
-    if unsupported is not None:
-        flash(unsupported, FlashCategory.DANGER)
-        return _redirect(edit_url)
-    interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
-    content = CaseContent(
-        input_bytes=tc_in.encode(),
-        output_bytes=None if interactive else tc_out.encode(),
-        explanation=explanation.strip() or None,
-        is_sample=not interactive and is_sample is not None,
-        states_metadata=True,
+    sample_error = None
+    if problem.validator_type is ProblemValidatorType.OUTPUT_CHECKER:
+        form = await request.form()
+        if "tc_in" not in form:
+            sample_error = "A test case requires an input."
+        elif is_sample is not None and "tc_out" not in form:
+            sample_error = "A sample test case requires output."
+    content = inline_edit_content(
+        input_text=tc_in,
+        output_text=tc_out,
+        explanation=explanation,
+        is_sample=is_sample is not None,
+        output_policy=output_policy_for(problem.validator_type),
     )
+    size_error = _inline_size_error(content.input_bytes, content.output_bytes)
     exp_error = "; ".join(content.explanation_errors)
-    if errors := [error for error in (exp_error, size_error) if error]:
+    if errors := [error for error in (exp_error, size_error, sample_error) if error]:
         return await render_test_case_form(
             request,
             problem_id,
@@ -165,7 +181,9 @@ async def edit_test_case(
         )
     ops = PendingTestCaseOps(replacements={tc_id: content})
     try:
-        advisories = await apply_case_action(ctx.session, problem, ops, testcase_dir=settings.PROBLEM_TESTCASE_DIR)
+        advisories = await apply_judging_case_action(
+            request, ctx, problem, ops, testcase_dir=settings.PROBLEM_TESTCASE_DIR
+        )
         flash_output_limit_advisories(flash, advisories)
     except ProblemVanished:
         flash("Problem not found.", FlashCategory.DANGER)
@@ -192,12 +210,9 @@ async def move_test_case_route(
     flash: FlashDep,
     direction: str | None = Query(None),
     new_ordinal: int | None = Query(None, le=PG_INT32_MAX),
-    ctx: ContestAdminContext = Depends(get_contest_admin_context),
+    ctx: ContestAdminContext = Depends(get_judging_data_context),
 ) -> HTMLResponse | RedirectResponse:
     edit_url = judgment_page_url(request, ctx.contest.login_slug, problem_id)
-    if not _is_edit_allowed(ctx.contest):
-        flash("Contest is not editable.", FlashCategory.DANGER)
-        return _redirect(edit_url)
 
     problem = await get_problem_in_contest(ctx.session, ctx.contest, problem_id)
     if problem is None:
@@ -218,17 +233,14 @@ async def move_test_case_route(
             raise HTTPException(status_code=400, detail="Provide new_ordinal or direction=up|down.")
 
     testcase_dir = settings.PROBLEM_TESTCASE_DIR
-    unsupported = unsupported_strategy_message(problem.validator_type)
-    if unsupported is not None:
-        flash(unsupported, FlashCategory.DANGER)
-        return _redirect(edit_url)
 
     # Reordering permutes files, so it goes through staging like every other
     # file-touching action. It used to permute the live directory first and commit
     # afterwards, which left permuted files against unpermuted rows on a failure.
     try:
-        await apply_case_action(
-            ctx.session,
+        await apply_judging_case_action(
+            request,
+            ctx,
             problem,
             PendingTestCaseOps(order=_reordered_ids(list(problem.test_cases), tc.id, new_ordinal)),
             testcase_dir=testcase_dir,
@@ -243,12 +255,15 @@ async def move_test_case_route(
         return _redirect(edit_url)
 
     # Reload and return the HTMX partial
+    await lock_web_problem_data(
+        ctx.session,
+        ctx.contest,
+        problem.id,
+        recheck=contest_access_recheck(ctx.session, ctx.contest, ctx.actor, require_judging_editor=True),
+    )
     templates = request.app.state.templates
     await ctx.session.refresh(problem, attribute_names=["test_cases"])
-    testcase_previews: dict[str, tuple[str, str]] = {}
-    for t in problem.test_cases:
-        preview = await anyio.to_thread.run_sync(_read_testcase_preview_for(problem.id, t.ordinal, testcase_dir))
-        testcase_previews[t.id] = preview
+    testcase_previews, checker_previews = await load_testcase_row_previews(problem, testcase_dir)
 
     return _html(
         templates.TemplateResponse(
@@ -259,8 +274,10 @@ async def move_test_case_route(
                 "contest": ctx.contest,
                 "current_user": ctx.actor,
                 "problem": problem,
-                "rows": build_testcase_row_views(request, ctx.contest, list(problem.test_cases), testcase_previews),
-                "is_edit_allowed": _is_edit_allowed(ctx.contest),
+                "rows": build_testcase_row_views(
+                    request, ctx.contest, list(problem.test_cases), testcase_previews, checker_previews
+                ),
+                "is_edit_allowed": editor_fix_allowed(ctx),
                 "validator_status": status_view(problem.custom_validator),
                 "is_interactive": problem.validator_type is ProblemValidatorType.INTERACTIVE,
             },
@@ -278,9 +295,16 @@ async def download_test_case(
     request: Request,
     problem_id: str,
     tc_id: str,
-    ctx: ContestAdminContext = Depends(get_contest_admin_context),
+    ctx: ContestAdminContext = Depends(get_judging_data_context),
+    file: Literal["output"] | None = None,
 ) -> Response:
     """Download a single test case as a ZIP (``input.txt`` / ``output.txt``)."""
+    await lock_web_problem_data(
+        ctx.session,
+        ctx.contest,
+        problem_id,
+        recheck=contest_access_recheck(ctx.session, ctx.contest, ctx.actor, require_judging_editor=True),
+    )
     problem = await get_problem_in_contest(ctx.session, ctx.contest, problem_id)
     if problem is None:
         raise HTTPException(status_code=404, detail="Problem not found")
@@ -288,14 +312,53 @@ async def download_test_case(
     if tc is None:
         raise HTTPException(status_code=404, detail="Test case not found")
 
-    tc_in, tc_out = await anyio.to_thread.run_sync(
-        read_testcase_full, problem.id, tc.ordinal, settings.PROBLEM_TESTCASE_DIR
-    )
-    interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
+    checker = problem.validator_type is ProblemValidatorType.OUTPUT_CHECKER
+    if file == "output":
+        if not checker:
+            raise HTTPException(status_code=404, detail="Not found")
+        try:
+            pinned = await open_case_reference_file(
+                ctx.session,
+                domain="contest",
+                problem_id=problem_id,
+                test_case_id=tc_id,
+                testcase_dir=settings.PROBLEM_TESTCASE_DIR,
+                recheck=contest_access_recheck(ctx.session, ctx.contest, ctx.actor, require_judging_editor=True),
+                sample_output=True,
+            )
+        except TestCaseNotPublic as exc:
+            raise HTTPException(status_code=404, detail="Not found") from exc
+        except TestCaseReadUnavailable as exc:
+            raise read_unavailable_error() from exc
+        return pinned_file_response(pinned)
+
+    if checker:
+        try:
+            input_bytes, output_bytes, reference = await anyio.to_thread.run_sync(
+                partial(
+                    read_checker_case_files,
+                    problem_id,
+                    tc.ordinal,
+                    settings.PROBLEM_TESTCASE_DIR,
+                    is_sample=tc.is_sample,
+                    has_reference=tc.reference_size_bytes is not None,
+                )
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=409, detail="A configured test-case file is missing") from exc
+    else:
+        input_text, output_text = await anyio.to_thread.run_sync(
+            read_testcase_full, problem_id, tc.ordinal, settings.PROBLEM_TESTCASE_DIR
+        )
+        input_bytes = input_text.encode("utf-8")
+        output_bytes = (
+            output_text.encode("utf-8")
+            if ships_output(output_policy_for(problem.validator_type), is_sample=tc.is_sample)
+            else None
+        )
+        reference = None
     zip_bytes = build_single_testcase_zip(
-        tc_in.encode("utf-8"),
-        None if interactive else tc_out.encode("utf-8"),
-        tc.explanation,
+        input_bytes, output_bytes, tc.explanation, checker=checker, reference_bytes=reference
     )
     return Response(
         content=zip_bytes,
@@ -310,17 +373,16 @@ async def replace_test_case(
     problem_id: str,
     tc_id: str,
     flash: FlashDep,
-    ctx: ContestAdminContext = Depends(get_contest_admin_context),
-    zip_file: UploadFile = File(...),
+    ctx: ContestAdminContext = Depends(get_judging_data_context),
+    zip_file: UploadFile | None = File(None),
+    sample_output_file: Annotated[UploadFile | None, File(alias=SAMPLE_OUTPUT_UPLOAD_FIELD)] = None,
+    make_sample: Annotated[bool, Form()] = False,
 ) -> RedirectResponse:
     """Replace a single test case from a single-case ZIP upload (shared archive ceilings apply)."""
     # Every outcome returns to the Test cases tab, success or failure: this
     # endpoint is no longer reachable from the editor, and an operator who reaches
     # it directly should still land on the list it changed -- or did not.
     tc_edit_url = _tab_url(request, ctx.contest.login_slug, problem_id, tc_id)
-    if not _is_edit_allowed(ctx.contest):
-        flash("Contest is not editable.", FlashCategory.DANGER)
-        return _redirect(tc_edit_url)
 
     problem = await get_problem_in_contest(ctx.session, ctx.contest, problem_id)
     if problem is None:
@@ -331,32 +393,38 @@ async def replace_test_case(
         flash("Test case not found.", FlashCategory.DANGER)
         return _redirect(tc_edit_url)
 
-    zip_bytes = await zip_file.read()
-    unsupported = unsupported_strategy_message(problem.validator_type)
-    if unsupported is not None:
-        flash(unsupported, FlashCategory.DANGER)
+    if (zip_file is None) == (sample_output_file is None):
+        flash("Choose one test-case ZIP or sample output file.", FlashCategory.DANGER)
         return _redirect(tc_edit_url)
-    interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
+
+    policy = output_policy_for(problem.validator_type)
     try:
-        single = parse_single_testcase_zip(zip_bytes, require_output=not interactive)
+        if sample_output_file is not None:
+            content = sample_output_change_content(
+                await read_sample_output_upload(sample_output_file), make_sample=make_sample
+            )
+            warnings = []
+        else:
+            assert zip_file is not None
+            single = parse_single_testcase_zip(await zip_file.read(), output_policy=policy)
+            content = case_content_from_single_archive(
+                single, interactive=problem.validator_type is ProblemValidatorType.INTERACTIVE
+            )
+            warnings = single.warnings
     except ValueError as exc:
         flash(str(exc), FlashCategory.DANGER)
         return _redirect(tc_edit_url)
 
     ordinal = tc.ordinal
-    # An archive with no `explanation.txt` leaves the stored text alone rather
-    # than erasing it, which is what `set_explanation` on the plan expresses.
-    ops = PendingTestCaseOps(
-        replacements={
-            tc_id: case_content_from_single_archive(
-                single,
-                interactive=interactive,
-                is_sample=tc.is_sample,
-            )
-        }
-    )
+    ops = PendingTestCaseOps(replacements={tc_id: content})
     try:
-        advisories = await apply_case_action(ctx.session, problem, ops, testcase_dir=settings.PROBLEM_TESTCASE_DIR)
+        advisories = await apply_judging_case_action(
+            request,
+            ctx,
+            problem,
+            ops,
+            testcase_dir=settings.PROBLEM_TESTCASE_DIR,
+        )
         flash_output_limit_advisories(flash, advisories)
     except ProblemVanished:
         flash("Problem not found.", FlashCategory.DANGER)
@@ -366,9 +434,12 @@ async def replace_test_case(
         # lock. A stated refusal, not a 500.
         flash(str(exc), FlashCategory.DANGER)
         return _redirect(tc_edit_url)
-    for warning in single.warnings:
+    for warning in warnings:
         flash(warning.message, FlashCategory.WARNING)
-    flash(f"Test case #{ordinal} replaced.", FlashCategory.SUCCESS)
+    if sample_output_file is not None:
+        flash(f"Sample output of test case #{ordinal} saved.", FlashCategory.SUCCESS)
+    else:
+        flash(f"Test case #{ordinal} replaced.", FlashCategory.SUCCESS)
     return _redirect(tc_edit_url)
 
 

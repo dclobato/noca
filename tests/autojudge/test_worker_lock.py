@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -201,7 +201,7 @@ class TestLockUnit:
             AsyncMock(return_value=CompileResult(success=True, exit_code=0, compile_log="", artifact_data=b"bin")),
         )
         monkeypatch.setattr(
-            "autojudge.submission_job.run_test_case",
+            "autojudge.repetitions.run_test_case",
             AsyncMock(
                 return_value=RunResult(
                     verdict=Verdict.AC, exit_code=0, wall_time_ms=10, stdout_excerpt=b"", stderr_excerpt=b""
@@ -306,10 +306,11 @@ class TestLockUnit:
         problem = seed_data["problem"]
         fake_valkey = _FakeValkey()
 
-        prob_dir = tmp_path / problem.id
-        prob_dir.mkdir()
-        (prob_dir / "001.in").write_bytes(b"1\n")
-        (prob_dir / "001.out").write_bytes(b"1\n")
+        prob_dir = tmp_path / "contest" / problem.id
+        prob_dir.mkdir(parents=True)
+        for ordinal in (1, 2):
+            (prob_dir / f"{ordinal:03d}.in").write_bytes(b"1\n")
+            (prob_dir / f"{ordinal:03d}.out").write_bytes(b"1\n")
 
         monkeypatch.setattr("autojudge.submission_job.settings.PROBLEM_TESTCASE_DIR", str(tmp_path))
 

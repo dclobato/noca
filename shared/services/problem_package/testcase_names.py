@@ -17,9 +17,10 @@ class TestCaseMemberNames(NamedTuple):
     input: str
     output: str
     explanation: str
+    reference: str
 
 
 def testcase_member_names(ordinal: int, width: int) -> TestCaseMemberNames:
     """Return names using the minimum padding required by an archive format."""
     name = f"{ordinal:0{width}d}"
-    return TestCaseMemberNames(f"in/{name}.in", f"out/{name}.out", f"explanation/{name}.txt")
+    return TestCaseMemberNames(f"in/{name}.in", f"out/{name}.out", f"explanation/{name}.txt", f"reference/{name}.ref")

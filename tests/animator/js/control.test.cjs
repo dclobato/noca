@@ -82,6 +82,27 @@ function makeHarness(plan) {
   return { client, calls, events };
 }
 
+async function testLateWatchCannotReopenLockedPanel() {
+  let finishLoad;
+  let finishWatch;
+  const h = makeHarness({
+    [URLS.state]: [
+      new Promise((resolve) => { finishLoad = resolve; }),
+      new Promise((resolve) => { finishWatch = resolve; }),
+    ],
+  });
+  h.client.setSecret("expired-token");
+  const load = h.client.loadState();
+  const watch = h.client.refreshFromWatch();
+  finishLoad(jsonResponse(403, { detail: "Invalid operator secret." }));
+  await load;
+  finishWatch(jsonResponse(200, { ...PROJECTION, dataset_generation: "previous-generation" }));
+  await watch;
+  assert.strictEqual(h.events.auth, 1);
+  assert.strictEqual(h.client.hasSecret(), false);
+  assert.deepStrictEqual(h.events.states, []);
+}
+
 // ── The secret is a header, never a URL or a body ────────────────────────────
 async function testSecretTravelsOnlyInTheHeader() {
   const h = makeHarness({
@@ -673,6 +694,7 @@ function testNoPersistentStorage() {
 
 (async function main() {
   await testSecretTravelsOnlyInTheHeader();
+  await testLateWatchCannotReopenLockedPanel();
   await testStartSendsGlobalAndSiteScopes();
   await testJumpSendsTheTeamId();
   await testScopeFreeCommandsSendNoBody();

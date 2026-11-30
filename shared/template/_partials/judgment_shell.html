@@ -62,9 +62,10 @@
         </div>
     {% endif %}
 </section>
+{# An output checker lives on the `validator` page key, with its own partial. #}
 {% set page_partials = {
     "test-cases": "_partials/judgment_testcases_page.html",
-    "validator": "_partials/judgment_validator_page.html",
+    "validator": "_partials/judgment_checker_page.html" if shell.is_checker else "_partials/judgment_validator_page.html",
     "interactions": "_partials/judgment_interactions_page.html"
 } %}
 <ul class="nav nav-tabs mb-0 noca-tab-scroll">

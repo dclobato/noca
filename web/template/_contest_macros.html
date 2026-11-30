@@ -1,3 +1,10 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
 {% macro contest_tile(contest, badge_label=None, badge_class=None, btn_class=None, show_login=True, show_languages=True, show_uberadmin_access=False, show_deactivate=False, show_export=False, show_remove=False, width=None, show_problem_set=False) %}
     <div class="{{ 'col-12 col-md-6 col-lg-4' if width is none else width }}">
         <div class="card shadow-sm h-100">
@@ -18,7 +25,7 @@
                          aria-label="Allowed languages">
                         {% for lang in contest.allowed_languages %}
                             <span class="noca-language-icon" role="listitem" title="{{ lang.name }}">
-                                <img src="{{ request.url_for('static_vendor', path='img/devicon/' ~ lang.icon.split('-')[1] ~ '-original.svg') }}"
+                                <img src="{{ request.url_for('static_vendor', path=language_icon_path(lang.icon) ) }}"
                                      class="noca-language-icon-img"
                                      alt="{{ lang.name }}">
                                 <span class="visually-hidden">{{ lang.name }}</span>

@@ -28,13 +28,15 @@ from shared.services.problem_package.constants import (
 )
 from shared.services.problem_package.errors import (
     WARN_IGNORED_INTERACTIVE_OUTPUT,
+    WARN_IGNORED_SECRET_CHECKER_OUTPUT,
     WARN_UNRECOGNIZED_MEMBER,
     PackageWarning,
 )
 from shared.services.problem_package.testcase_index import SourceKey, TestCaseMemberIndex, numeric_key
+from shared.services.problem_package.testcase_output_policy import TestCaseOutputPolicy
 from shared.services.problem_package.testcase_pairing import select_testcases
 
-TestCaseStream = Literal["input", "output", "explanation"]
+TestCaseStream = Literal["input", "output", "explanation", "reference"]
 TestCaseLayout = Literal["directory", "flat"]
 
 
@@ -55,9 +57,12 @@ class ParsedTestCases:
     pairs: dict[int, tuple[bytes, bytes | None]]
     explanations: dict[int, str] = field(default_factory=dict)
     warnings: list[PackageWarning] = field(default_factory=list)
+    references: dict[int, bytes] = field(default_factory=dict)
 
 
-def classify_testcase_member(name: str, *, format_version: int = FORMAT_VERSION) -> ClassifiedTestCaseMember | None:
+def classify_testcase_member(
+    name: str, *, format_version: int = FORMAT_VERSION, allow_reference: bool = False
+) -> ClassifiedTestCaseMember | None:
     """Classify a member under its package version without choosing a pair."""
     if format_version < 5:
         match = TESTCASE_DIR_RE.match(name)
@@ -74,6 +79,9 @@ def classify_testcase_member(name: str, *, format_version: int = FORMAT_VERSION)
         return None
 
     parts = unicodedata.normalize("NFC", name).casefold().split("/")
+    if allow_reference and len(parts) == 2 and parts[0] == "reference" and parts[1].endswith(".ref"):
+        key = parts[1].removesuffix(".ref")
+        return ClassifiedTestCaseMember(name, "reference", key, None) if key else None
     if len(parts) == 2 and parts[0] == "explanation":
         match = re.fullmatch(r"([0-9]+)\.txt", parts[1])
         if match and (identity := numeric_key(match[1])) is not None:
@@ -101,30 +109,41 @@ def index_testcase_members(
     names: Iterable[str],
     *,
     format_version: int = FORMAT_VERSION,
-    require_output: bool = True,
+    output_policy: TestCaseOutputPolicy = TestCaseOutputPolicy.REQUIRED,
 ) -> TestCaseMemberIndex:
-    """Discover candidates and reject mixed layouts and competing streams."""
+    """Discover candidates and reject mixed layouts and competing streams.
+
+    An ignored output (interactive, version 5 and later) takes no part in the
+    layout or duplicate-stream checks; older versions keep checking it. Required
+    and optional outputs are indexed alike: whether a key needs one is decided at
+    selection.
+    """
+    drop_outputs = output_policy is TestCaseOutputPolicy.IGNORED and format_version >= 5
     members: list[ClassifiedTestCaseMember] = []
     warnings: list[PackageWarning] = []
     for name in names:
-        member = classify_testcase_member(name, format_version=format_version)
+        member = classify_testcase_member(
+            name, format_version=format_version, allow_reference=output_policy is TestCaseOutputPolicy.OPTIONAL
+        )
         if member is None:
             if format_version >= 5:
                 warnings.append(PackageWarning(WARN_UNRECOGNIZED_MEMBER, f"Unrecognized member {name!r} was ignored."))
         else:
             members.append(member)
-    relevant = [
-        m for m in members if m.stream == "input" or ((require_output or format_version < 5) and m.stream == "output")
-    ]
-    numeric_only = all(numeric_key(m.key) is not None for m in relevant)
+    relevant = [m for m in members if m.stream == "input" or (not drop_outputs and m.stream == "output")]
+    numeric_only = all(numeric_key(m.key) is not None for m in relevant) and all(
+        numeric_key(m.key) is not None for m in members if m.stream == "reference"
+    )
     layouts = {m.layout for m in relevant}
     if len(layouts) > 1:
         raise ValueError("Archive mixes flat and directory test-case layouts; use one layout only.")
     inputs: dict[SourceKey, str] = {}
     outputs: dict[SourceKey, str] = {}
     explanations: dict[SourceKey, str] = {}
+    references: dict[SourceKey, str] = {}
+    data_streams = {"input": inputs, "output": outputs, "reference": references}
     for member in members:
-        if member.stream == "output" and not require_output and format_version >= 5:
+        if member.stream == "output" and drop_outputs:
             continue
         key = member.key
         if member.stream == "explanation":
@@ -132,14 +151,14 @@ def index_testcase_members(
         else:
             if numeric_only and format_version >= 5:
                 key = numeric_key(key) or key
-            _insert(inputs if member.stream == "input" else outputs, key, member)
-    if not require_output and any(m.stream == "output" for m in members):
+            _insert(data_streams[member.stream], key, member)
+    if output_policy is TestCaseOutputPolicy.IGNORED and any(m.stream == "output" for m in members):
         warnings.append(
             PackageWarning(
                 WARN_IGNORED_INTERACTIVE_OUTPUT, "Expected-output files were ignored for this interactive problem."
             )
         )
-    return TestCaseMemberIndex(inputs, outputs, explanations, warnings, format_version)
+    return TestCaseMemberIndex(inputs, outputs, explanations, warnings, format_version, references)
 
 
 def _insert[K](target: dict[K, str], key: K, member: ClassifiedTestCaseMember) -> None:
@@ -151,12 +170,16 @@ def _insert[K](target: dict[K, str], key: K, member: ClassifiedTestCaseMember) -
     target[key] = member.name
 
 
-def parse_testcases_zip(zip_bytes: bytes, *, require_output: bool = True) -> ParsedTestCases:
+def parse_testcases_zip(
+    zip_bytes: bytes,
+    *,
+    output_policy: TestCaseOutputPolicy = TestCaseOutputPolicy.REQUIRED,
+) -> ParsedTestCases:
     """Parse a bare ZIP with v5 discovery, shared safety, and associations."""
     try:
         with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
             names, warnings = validate_archive(archive)
-            parsed = parse_testcases_archive(archive, names, require_output=require_output)
+            parsed = parse_testcases_archive(archive, names, output_policy=output_policy)
             parsed.warnings[:0] = warnings
             return parsed
     except zipfile.BadZipFile as exc:
@@ -167,20 +190,37 @@ def parse_testcases_archive(
     archive: zipfile.ZipFile,
     names: Iterable[str],
     *,
-    require_output: bool = True,
+    output_policy: TestCaseOutputPolicy = TestCaseOutputPolicy.REQUIRED,
+    keep_checker_output: bool = False,
 ) -> ParsedTestCases:
-    """Read cases from an open archive whose member names already passed safety checks."""
-    index = index_testcase_members(names, require_output=require_output)
-    selection = select_testcases(index, require_output=require_output)
+    """Read cases from an open archive whose member names already passed safety checks.
+
+    Bare bulk uploads create secret checker cases. Single-case editors can
+    retain the raw output until the final sample flag is checked under lock.
+    """
+    index = index_testcase_members(names, output_policy=output_policy)
+    selection = select_testcases(index, output_policy=output_policy)
+    if output_policy is TestCaseOutputPolicy.OPTIONAL and not keep_checker_output and index.outputs:
+        selection.warnings.append(
+            PackageWarning(WARN_IGNORED_SECRET_CHECKER_OUTPUT, f"Ignored {len(index.outputs)} secret checker outputs.")
+        )
     pairs: dict[int, tuple[bytes, bytes | None]] = {}
     explanations: dict[int, str] = {}
+    references: dict[int, bytes] = {}
     for ordinal, key in enumerate(selection.keys, start=1):
         input_bytes = _read_side(archive, index.inputs[key])
-        output_bytes = _read_side(archive, index.outputs[key]) if require_output else None
+        output_bytes = None
+        if output_name := index.outputs.get(key):
+            if output_policy is TestCaseOutputPolicy.REQUIRED:
+                output_bytes = _read_side(archive, output_name)
+            elif output_policy is TestCaseOutputPolicy.OPTIONAL and keep_checker_output:
+                output_bytes = archive.read(output_name)
         pairs[ordinal] = input_bytes, output_bytes
+        if reference_name := index.references.get(key):
+            references[ordinal] = _read_side(archive, reference_name)
         if name := selection.explanations.get(key):
             explanations[ordinal] = decode_testcase_explanation(archive.read(name), ordinal)
-    return ParsedTestCases(pairs, explanations, selection.warnings)
+    return ParsedTestCases(pairs, explanations, selection.warnings, references)
 
 
 def _read_side(archive: zipfile.ZipFile, name: str) -> bytes:

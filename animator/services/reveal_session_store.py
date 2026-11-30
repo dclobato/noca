@@ -52,6 +52,18 @@ from animator.services.controller_lease_service import (
     ControllerLeaseUnavailableError,
     acquire_controller_mutation_lock,
 )
+from animator.services.reveal_store_records import (
+    ACQUIRE_SYSTEM_LOCK,
+    RevealJudgingMetadata,
+    StoredReveal,
+    matching_metadata,
+)
+from animator.services.reveal_store_records import (
+    LOAD_STATE_SCRIPT as _LOAD_STATE_SCRIPT,
+)
+from animator.services.reveal_store_records import (
+    RELEASE_LOCK_SCRIPT as _RELEASE_LOCK_SCRIPT,
+)
 from shared.reveal_schema import (
     GLOBAL_SCOPE,
     RevealCommand,
@@ -84,26 +96,6 @@ DEFAULT_LOCK_TTL_SECONDS: Final = 30
 Long enough to cover a load-mutate-save round trip, short enough that a crashed
 operator's lock frees on its own. The fenced write means an over-short lease can
 never cause data loss — only a rejected (and retryable) save."""
-
-# Read state and report presence in one round trip: {1, value} on a hit, {0} on
-# a miss. This keeps a genuine miss distinguishable from Valkey being
-# unavailable, which a bare GET (nil for both) cannot express.
-_LOAD_STATE_SCRIPT = """
-local value = redis.call('GET', KEYS[1])
-if value then
-    return {1, value}
-end
-return {0}
-"""
-
-# Ownership-safe lock release: delete only while the lock still holds our token.
-# A plain DEL could remove a lock a later writer already re-acquired.
-_RELEASE_LOCK_SCRIPT = """
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-    return redis.call('DEL', KEYS[1])
-end
-return 0
-"""
 
 
 class RevealStoreError(RuntimeError):
@@ -162,6 +154,8 @@ class RevealStoreClient(Protocol):
         token: str,
         state_json: str,
         ttl_seconds: int,
+        metadata_key: str | None = None,
+        metadata_json: str = "",
     ) -> int | None:
         """Fenced state write; ``1`` saved, ``0`` ownership lost, ``None`` unavailable."""
         ...
@@ -195,14 +189,20 @@ class MutationHandle:
     _contest_id: str
     _site_id: str | None
     _result: RevealSessionState | None = None
+    _judging: RevealJudgingMetadata | None = None
 
     async def load(self) -> RevealSessionState | None:
         """Load the current persisted state for this scope, if any."""
         return await self._store.load(self._contest_id, self._site_id)
 
-    def set_result(self, state: RevealSessionState) -> None:
+    async def load_record(self) -> StoredReveal | None:
+        """Load state and judging metadata in one round trip under the lock."""
+        return await self._store.load_record(self._contest_id, self._site_id)
+
+    def set_result(self, state: RevealSessionState, *, judging: RevealJudgingMetadata | None = None) -> None:
         """Stage ``state`` to be saved and published on block exit."""
         self._result = state
+        self._judging = judging
 
 
 class RevealSessionStore:
@@ -277,9 +277,14 @@ class RevealSessionStore:
             RevealStorePayloadError: If the stored payload is corrupt, carries an
                 incompatible version, or does not belong under this key.
         """
+        record = await self.load_record(contest_id, site_id)
+        return record.state if record else None
+
+    async def load_record(self, contest_id: str, site_id: str | None) -> StoredReveal | None:
+        """Read state and generation metadata with the same Valkey snapshot."""
         scope = self.scope_for(site_id)
         state_key = reveal_state_key(contest_id, scope)
-        result = await self._client.eval(_LOAD_STATE_SCRIPT, 1, state_key)
+        result = await self._client.eval(_LOAD_STATE_SCRIPT, 2, state_key, state_key + ":judging")
         if result is None:
             raise RevealStoreUnavailableError(f"reveal state load for {contest_id}:{scope} is unavailable")
 
@@ -289,7 +294,7 @@ class RevealSessionStore:
 
         payload_json = str(row[1])
         state = self._deserialize(payload_json, contest_id=contest_id, site_id=site_id, scope=scope)
-        return state
+        return StoredReveal(state, matching_metadata(str(row[2]), state))
 
     @asynccontextmanager
     async def mutate(
@@ -297,7 +302,7 @@ class RevealSessionStore:
         contest: ContestRecord,
         site_id: str | None,
         *,
-        controller_id: str,
+        controller_id: str | None,
         command: RevealCommand,
         now: datetime | None = None,
     ) -> AsyncIterator[MutationHandle]:
@@ -311,7 +316,7 @@ class RevealSessionStore:
         Args:
             contest: The contest being revealed (supplies id and TTL horizon).
             site_id: Site scope, or ``None`` for the global ceremony.
-            controller_id: Opaque id that must own the controller lease.
+            controller_id: Lease-owning controller id or None for internal reconciliation.
             command: The operator command driving this mutation, recorded in the
                 published nudge.
             now: Reference instant for the TTL; defaults to the current UTC time.
@@ -329,19 +334,26 @@ class RevealSessionStore:
         state_key = reveal_state_key(contest.id, scope)
         token = secrets.token_hex(16)
 
-        try:
-            await acquire_controller_mutation_lock(
-                self._client,
-                contest_id=contest.id,
-                scope=scope,
-                controller_id=controller_id,
-                lock_token=token,
-                lock_ttl_seconds=self._lock_ttl_seconds,
-            )
-        except ControllerLeaseUnavailableError as exc:
-            raise RevealStoreUnavailableError(f"reveal session {contest.id}:{scope} lock is unavailable") from exc
-        except ControllerLeaseContendedError as exc:
-            raise RevealStoreLockedError(contest.id, scope) from exc
+        if controller_id is None:
+            acquired = await self._client.eval(ACQUIRE_SYSTEM_LOCK, 1, lock_key, token, str(self._lock_ttl_seconds))
+            if acquired is None:
+                raise RevealStoreUnavailableError(f"reveal session {contest.id}:{scope} lock is unavailable")
+            if not acquired:
+                raise RevealStoreLockedError(contest.id, scope)
+        else:
+            try:
+                await acquire_controller_mutation_lock(
+                    self._client,
+                    contest_id=contest.id,
+                    scope=scope,
+                    controller_id=controller_id,
+                    lock_token=token,
+                    lock_ttl_seconds=self._lock_ttl_seconds,
+                )
+            except ControllerLeaseUnavailableError as exc:
+                raise RevealStoreUnavailableError(f"reveal session {contest.id}:{scope} lock is unavailable") from exc
+            except ControllerLeaseContendedError as exc:
+                raise RevealStoreLockedError(contest.id, scope) from exc
 
         handle = MutationHandle(_store=self, _contest_id=contest.id, _site_id=site_id)
         try:
@@ -355,6 +367,7 @@ class RevealSessionStore:
                     state_key=state_key,
                     token=token,
                     state=handle._result,
+                    judging=handle._judging,
                     command=command,
                     now=now,
                 )
@@ -371,20 +384,14 @@ class RevealSessionStore:
         state_key: str,
         token: str,
         state: RevealSessionState,
+        judging: RevealJudgingMetadata | None,
         command: RevealCommand,
         now: datetime | None,
     ) -> None:
         """Identity-check, fenced-save, then publish. Save precedes publish.
 
-        The result state is bound to the locked key *before* anything is written,
-        by comparing the **exact** requested ``site_id`` — not the normalized
-        scope. A normalized comparison would let a result whose ``site_id`` is the
-        literal ``"global"`` pass a global (``site_id=None``) mutation's check,
-        save successfully, and then be rejected by the next load, corrupting the
-        ceremony. A state for a different contest or site is refused with
-        :class:`RevealStorePayloadError` without saving or publishing. Publication
-        is best-effort: a failed or raising publish is logged and swallowed, never
-        rolling back the committed save.
+        Check the exact site identity before writing, since the reserved
+        global label and None must not be interchanged as stored values.
         """
         if state.contest_id != contest.id or state.site_id != site_id:
             raise RevealStorePayloadError(
@@ -400,6 +407,8 @@ class RevealSessionStore:
             token=token,
             state_json=state.to_payload_json(),
             ttl_seconds=ttl_seconds,
+            metadata_key=state_key + ":judging",
+            metadata_json=judging.model_dump_json() if judging else "",
         )
         if saved is None:
             raise RevealStoreUnavailableError(f"reveal state save for {contest.id}:{scope} is unavailable")
@@ -433,25 +442,8 @@ class RevealSessionStore:
     async def publish_media_cue(self, event: RevealMediaCueEvent, *, controller_id: str) -> int | None:
         """Publish a transient media cue, fenced on the caller still owning the scope.
 
-        Two things differ from the state-changed nudge in :meth:`_commit`, and
-        both follow from the same fact: a cue has no durable half.
-
-        First, **the ownership check and the publish are one atomic step**. A
-        nudge is published after a fenced save, so ownership was already proven
-        at the moment that mattered. A cue proves nothing by existing, so
-        checking ownership and then publishing in a second round trip would let
-        a lease that expired -- or a takeover that landed -- in between still
-        reach the projectors.
-
-        Second, **a failure is reported rather than swallowed**. A failed nudge
-        follows a state that is already durable, so the operator's command
-        really did succeed and only the invalidation signal was lost. Here the
-        publish *is* the whole action, so returning success would tell an
-        operator their photo is up when nothing left the process.
-
-        Reaching Valkey with **zero subscribers** remains a success: no
-        projector may be connected yet, and the server can never learn whether
-        one actually rendered the overlay.
+        A cue has no durable state. The ownership check and publication
+        are atomic, and reaching Valkey with zero subscribers is success.
 
         Args:
             event: The presentation cue to broadcast.

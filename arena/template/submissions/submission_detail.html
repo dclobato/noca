@@ -156,7 +156,15 @@
                     {% include "_partials/_submission_test_result_context.html" %}
                 {% endwith %}
                 {% if diagnostics %}
-                    <div class="arena-submission-subsection">{% include "_partials/judge_diagnostics_summary.html" %}</div>
+                    <div class="arena-submission-subsection">
+                        <details class="noca-form-disclosure arena-judgment-diagnostics">
+                            <summary>
+                                Judgment diagnostics
+                                <span class="badge text-bg-light border">{{ "interactive" if diagnostics.interactive else "standard" }} judge</span>
+                            </summary>
+                            {% include "_partials/judge_diagnostics_summary.html" %}
+                        </details>
+                    </div>
                 {% endif %}
                 {% if interactive_attempts %}
                     <div class="arena-submission-subsection">
@@ -164,6 +172,28 @@
                         {% for attempt in interactive_attempts %}
                             {% include "_partials/interactive_transcript.html" %}
                         {% endfor %}
+                    </div>
+                {% endif %}
+                {% if checker_attempts is defined or checker_feedback %}
+                    <div class="arena-submission-subsection">
+                        <h3 class="h6">{{ "Output checker diagnostics" if checker_attempts is defined else "Output checker feedback" }}</h3>
+                        {% if j_status == "DONE" and not judgment[8] and j_verdict in ("WA", "PE") and test_result and test_result.verdict == j_verdict and test_result.stdout_excerpt is not none %}
+                            <div class="mb-2">
+                                <p class="fw-semibold small mb-1">Program output · Test case #{{ test_result.test_case_ordinal }}</p>
+                                {% if test_result.stdout_excerpt %}
+                                    <pre class="arena-output-pre"><code>{{ test_result.stdout_excerpt | e }}</code></pre>
+                                {% else %}
+                                    <p class="small text-muted mb-0">No standard output was captured.</p>
+                                {% endif %}
+                            </div>
+                        {% endif %}
+                        {% if checker_attempts is defined %}
+                            {% include "_partials/checker_attempts.html" %}
+                        {% else %}
+                            {% with feedback = checker_feedback %}
+                                {% include "_partials/checker_feedback.html" %}
+                            {% endwith %}
+                        {% endif %}
                     </div>
                 {% endif %}
                 {# ── AI review section ──────────────────────────────────── #}

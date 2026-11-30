@@ -1,3 +1,9 @@
+//  NOCA -- Next Online Contest Administrator
+//  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+//  This program is distributed in the hope that it will be useful,
+//  but WITHOUT ANY WARRANTY; without even the implied warranty of
+//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,7 +52,6 @@ static void print_limits(void) {
         "problem_pid_limit",
     };
     const char *user_language = getenv("USER_LANGUAGE");
-    const char *per_language_limits = getenv("PER_LANGUAGE_LIMITS");
 
     fputc('{', stderr);
     for (int index = 0; index < 4; index++) {
@@ -54,12 +59,10 @@ static void print_limits(void) {
         fprintf(stderr, "\"%s\": %s, ", keys[index], value != NULL ? value : "null");
     }
     if (user_language != NULL) {
-        fprintf(stderr, "\"user_language\": \"%s\", ", user_language);
+        fprintf(stderr, "\"user_language\": \"%s\"}\n", user_language);
     } else {
-        fprintf(stderr, "\"user_language\": null, ");
+        fprintf(stderr, "\"user_language\": null}\n");
     }
-    fprintf(stderr, "\"per_language_limits\": %s}\n",
-            per_language_limits != NULL ? per_language_limits : "null");
     fflush(stderr);
 }
 

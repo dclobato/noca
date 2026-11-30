@@ -14,4 +14,4 @@ asserts both lists name exactly the same keys, so they cannot drift.
 
 from __future__ import annotations
 
-SUPPORTED_LANGUAGE_IDS: frozenset[str] = frozenset({"python3", "gcc-c17", "gcc-cpp23", "c-sharp", "java"})
+SUPPORTED_LANGUAGE_IDS: frozenset[str] = frozenset({"python3", "pypy3", "gcc-c17", "gcc-cpp23", "c-sharp", "java"})

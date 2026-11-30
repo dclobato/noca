@@ -1,0 +1,83 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  An output-checker case's reference output on its edit page, in both the inline
+  and the offline view. The reference is changed here on its own -- upload,
+  replace, remove -- without touching the input, the sample flag or the
+  explanation. Each action is its own form, outside the inline edit form.
+
+  Required context:
+    reference               shared.services.testcase_text_preview.TextPreview,
+                            a bounded preview observed on the file
+    reference_download_url  owner download of the whole reference
+    reference_upload_url    upload/replace POST
+    reference_delete_url    removal POST
+    is_edit_allowed         bool
+  render_icon is called without `title=` so it resolves under either module.
+#}
+{% from "_macros.html" import render_icon with context %}
+<section class="card mb-3" aria-labelledby="tc-reference-heading">
+    <div class="card-body">
+        <h2 class="h6 card-title" id="tc-reference-heading">Reference output</h2>
+        <p class="text-body-secondary small">
+            Optional opaque text the checker receives: an accepted answer, a known optimum or
+            any other data it needs. Contestants see it only for a sample case.
+        </p>
+        {% if not reference.present %}
+            <p class="fst-italic text-body-secondary mb-2">No reference output.</p>
+        {% else %}
+            <pre class="bg-light p-2 rounded small mb-1 noca-tc-reference-preview">{{ reference.text }}</pre>
+            <div class="form-text mb-2">
+                {% if reference.is_empty %}
+                    Empty (0 bytes).
+                {% else %}
+                    {{ reference.size | filesizeformat(true) }}.
+                    {% if reference.truncated %}Truncated: download for the full text.{% endif %}
+                {% endif %}
+            </div>
+        {% endif %}
+        <div class="d-flex flex-wrap gap-2 align-items-center">
+            {% if reference.present %}
+                <a href="{{ reference_download_url }}"
+                   class="btn btn-outline-secondary btn-sm">{{ render_icon(icon="download", classes="me-1") }}Download reference</a>
+            {% endif %}
+            {% if is_edit_allowed %}
+                <form method="post"
+                      action="{{ reference_upload_url }}"
+                      enctype="multipart/form-data"
+                      class="d-flex align-items-center gap-2">
+                    <input type="hidden" name="return_to" value="edit">
+                    <label class="visually-hidden" for="tc_reference_file">Reference output file</label>
+                    <input type="file"
+                           class="form-control form-control-sm"
+                           id="tc_reference_file"
+                           name="reference_file"
+                           required>
+                    <button type="submit" class="btn btn-outline-primary btn-sm text-nowrap">
+                        {{ render_icon(icon="upload_file", classes="me-1") }}
+                        {{ "Replace reference" if reference.present else "Upload reference" }}
+                    </button>
+                </form>
+                {% if reference.present %}
+                    <form method="post"
+                          action="{{ reference_delete_url }}"
+                          data-confirm="Remove this case's reference output? The case keeps its input.">
+                        <input type="hidden" name="return_to" value="edit">
+                        <button type="submit" class="btn btn-outline-danger btn-sm text-nowrap">
+                            {{ render_icon(icon="backspace", classes="me-1") }}Remove reference
+                        </button>
+                    </form>
+                {% endif %}
+            {% endif %}
+        </div>
+        {% if is_edit_allowed %}
+            <div class="form-text mt-2">
+                UTF-8 text up to 64 MiB, without NUL bytes. An empty file is a present, empty reference.
+            </div>
+        {% endif %}
+    </div>
+</section>

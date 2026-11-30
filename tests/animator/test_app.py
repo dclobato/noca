@@ -92,6 +92,10 @@ class _SpyValkeyRuntime:
         """Accept the presence heartbeat's Lua call."""
         return 1
 
+    async def scan_keys(self, pattern: str) -> list[str]:
+        """The test process starts with no persisted ceremonies."""
+        return []
+
     async def delete(self, *args: object, **kwargs: object) -> int:
         """Accept the presence marker deletion."""
         return 1

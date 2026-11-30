@@ -52,6 +52,7 @@
     // the DOM, so every live refresh re-evaluates it and the board appears by
     // itself at the start.
     function applySnapshot(snapshot) {
+      if (deps.updates) deps.updates.render(snapshot);
       if (snapshot.has_started === false) {
         deps.setHidden(deps.refs.loading, true);
         deps.setHidden(deps.refs.notStarted, false);
@@ -81,6 +82,9 @@
         snapshot.standings,
         { medalBase: deps.refs.medalBase || null },
       );
+      if (deps.judging) {
+        deps.judging.markColumns(deps.doc, deps.refs.problemHeader, deps.refs.standings, problems, snapshot.rejudging_labels);
+      }
       deps.setHidden(deps.refs.loading, true);
       // Empty placeholder is hidden when there ARE rows; board is hidden when
       // there are none.

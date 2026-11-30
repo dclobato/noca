@@ -1,0 +1,18 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{# Exact-source filter. `source_choices` comes from
+   arena.services.problem_source_filter.source_select_choices. #}
+<div>
+    <label class="form-label form-label-sm mb-1" for="source">Source</label>
+    <select class="form-select form-select-sm" id="source" name="source">
+        {% for choice in source_choices %}
+            <option value="{{ choice.value }}"
+                    {% if choice.selected %}selected{% endif %}>{{ choice.label }}</option>
+        {% endfor %}
+    </select>
+</div>

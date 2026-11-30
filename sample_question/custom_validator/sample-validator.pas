@@ -1,3 +1,9 @@
+//  NOCA -- Next Online Contest Administrator
+//  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+//  This program is distributed in the hope that it will be useful,
+//  but WITHOUT ANY WARRANTY; without even the implied warranty of
+//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 program SampleValidator;
 
 {$mode objfpc}{$H+}
@@ -48,7 +54,7 @@ end;
 
 procedure PrintLimits;
 var
-  UserLanguage, PerLanguageLimits: string;
+  UserLanguage: string;
 begin
   UserLanguage := GetEnvironmentVariable('USER_LANGUAGE');
   if UserLanguage = '' then
@@ -56,18 +62,13 @@ begin
   else
     UserLanguage := '"' + UserLanguage + '"';
 
-  PerLanguageLimits := GetEnvironmentVariable('PER_LANGUAGE_LIMITS');
-  if PerLanguageLimits = '' then
-    PerLanguageLimits := 'null';
-
   WriteLn(StdErr,
     '{' +
     '"problem_time_limit": ' + EnvNumber('PROBLEM_TIME_LIMIT') + ', ' +
     '"problem_output_limit": ' + EnvNumber('PROBLEM_OUTPUT_LIMIT') + ', ' +
     '"problem_memory_limit": ' + EnvNumber('PROBLEM_MEMORY_LIMIT') + ', ' +
     '"problem_pid_limit": ' + EnvNumber('PROBLEM_PID_LIMIT') + ', ' +
-    '"user_language": ' + UserLanguage + ', ' +
-    '"per_language_limits": ' + PerLanguageLimits +
+    '"user_language": ' + UserLanguage +
     '}');
   Flush(StdErr);
 end;

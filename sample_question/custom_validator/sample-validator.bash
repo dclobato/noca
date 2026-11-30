@@ -1,4 +1,9 @@
 #!/bin/bash
+#  NOCA -- Next Online Contest Administrator
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
 AC=0
 WA=1
@@ -41,26 +46,20 @@ env_number() {
 }
 
 print_limits() {
-    local user_language per_language_limits
+    local user_language
     if [[ -z "${USER_LANGUAGE+set}" ]]; then
         user_language='null'
     else
         user_language="\"${USER_LANGUAGE}\""
-    fi
-    if [[ -z "${PER_LANGUAGE_LIMITS+set}" ]]; then
-        per_language_limits='null'
-    else
-        per_language_limits="${PER_LANGUAGE_LIMITS}"
     fi
 
     printf '{"problem_time_limit": %s, "problem_output_limit": %s, "problem_memory_limit": %s, ' \
         "$(env_number PROBLEM_TIME_LIMIT)" \
         "$(env_number PROBLEM_OUTPUT_LIMIT)" \
         "$(env_number PROBLEM_MEMORY_LIMIT)" >&2
-    printf '"problem_pid_limit": %s, "user_language": %s, "per_language_limits": %s}\n' \
+    printf '"problem_pid_limit": %s, "user_language": %s}\n' \
         "$(env_number PROBLEM_PID_LIMIT)" \
-        "$user_language" \
-        "$per_language_limits" >&2
+        "$user_language" >&2
 }
 
 read_secret_value() {

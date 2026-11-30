@@ -166,8 +166,8 @@ async def test_public_export_leaves_no_temporary_file_behind(session: AsyncSessi
 
 # ── The on-disk cache (#204) ──────────────────────────────────────────────────
 
-_BUILD = "arena.routes.problems.admin_problem_io_service.export_problem_package"
-_BUILD_SAMPLES = "arena.routes.problems.problem_tc_export_service.build_sample_testcases_zip"
+_BUILD = "arena.routes.problem_downloads.admin_problem_io_service.export_public_problem_package_from_snapshot"
+_BUILD_SAMPLES = "arena.routes.problem_downloads.problem_tc_export_service.build_sample_testcases_zip_from_snapshot"
 
 
 def _configure_cache(monkeypatch: pytest.MonkeyPatch, cache_root: Path | None) -> None:
@@ -215,7 +215,7 @@ async def test_a_second_export_is_served_from_cache_without_rebuilding(
     problem = await _make_problem(session, user, enabled=True)
     app = _build_app(session, user)
 
-    real = arena_routes_problems.admin_problem_io_service.export_problem_package
+    real = arena_routes_problems.admin_problem_io_service.export_public_problem_package_from_snapshot
     with patch(_BUILD, side_effect=real) as build:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
             first = await client.get(f"/problems/{problem.arena_number}/export")
@@ -239,7 +239,7 @@ async def test_a_bumped_generation_invalidates_the_cached_export(
     problem = await _make_problem(session, user, enabled=True)
     app = _build_app(session, user)
 
-    real = arena_routes_problems.admin_problem_io_service.export_problem_package
+    real = arena_routes_problems.admin_problem_io_service.export_public_problem_package_from_snapshot
     with patch(_BUILD, side_effect=real) as build:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
             await client.get(f"/problems/{problem.arena_number}/export")
@@ -265,7 +265,7 @@ async def test_the_sample_zip_is_cached_under_its_own_key_and_shares_the_generat
     app = _build_app(session, user)
     cache_dir = export_cache_dir(tmp_path)
 
-    real = arena_routes_problems.problem_tc_export_service.build_sample_testcases_zip
+    real = arena_routes_problems.problem_tc_export_service.build_sample_testcases_zip_from_snapshot
     with patch(_BUILD_SAMPLES, side_effect=real) as build:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
             first = await client.get(f"/problems/{problem.arena_number}/sample-testcases.zip")

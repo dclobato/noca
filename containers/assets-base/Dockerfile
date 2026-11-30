@@ -24,6 +24,7 @@ COPY shared /app/shared
 COPY scripts/__init__.py /app/scripts/__init__.py
 COPY scripts/fetch_assets.py /app/scripts/fetch_assets.py
 COPY scripts/asset_manifest.py /app/scripts/asset_manifest.py
+COPY scripts/language_icon_assets.py /app/scripts/language_icon_assets.py
 COPY scripts/brazilian_flag_assets.py /app/scripts/brazilian_flag_assets.py
 
 RUN --mount=type=cache,target=/tmp/uv-cache \

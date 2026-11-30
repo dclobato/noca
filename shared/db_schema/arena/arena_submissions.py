@@ -11,7 +11,9 @@ Tables defined here:
   - arena_submission_ai_reviews: AI review result for a submission (1:1, sparse)
   - arena_submission_teacher_feedback: teacher feedback on a submission (1:1, sparse)
   - arena_submission_judgments: one judgment per submission (autojudge only)
-  - arena_submission_test_results: first non-AC test case per judgment (at most one row)
+  - arena_submission_test_results: the stopping (first non-AC) case per judgment; an
+    output-checker judgment also keeps a row for every executed AC case
+  - arena_submission_output_checker_attempts: checker attempts of the last executed case
   - arena_problem_solvers: first still-Accepted submission per (user, problem) pair;
     source of truth for solved problems. Reconciled against the live verdicts on every
     terminal Arena judgment, so a rejudge that withdraws an AC removes the solver row
@@ -24,6 +26,7 @@ from __future__ import annotations
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
     Column,
@@ -42,6 +45,14 @@ from sqlalchemy import Enum as SAEnum
 from shared.enumerations import CustomValidatorCrashReason, Verdict
 
 from .._base import _created_at_column, _id_column, _updated_at_column, metadata
+from .._output_checker_attempt_table import (
+    build_output_checker_attempt_table,
+    internal_failure_check,
+    internal_failure_column,
+)
+
+# Same type as ``arena_problems.artifact_generation``, whose value it records.
+_test_data_generation_type = BigInteger().with_variant(Integer, "sqlite")
 
 arena_submissions = Table(
     "arena_submissions",
@@ -246,6 +257,16 @@ arena_submission_judgments = Table(
     ),
     Column("started_at", DateTime(timezone=True), nullable=True),
     Column("finished_at", DateTime(timezone=True), nullable=True),
+    Column(
+        "test_data_generation",
+        _test_data_generation_type,
+        nullable=True,
+        comment=(
+            "arena_problems.artifact_generation of the test-case snapshot this judgment ran, "
+            "stamped at dispatch; NULL until then. Judgments older than revision 202611250001 "
+            "were backfilled with their problem's generation at the upgrade."
+        ),
+    ),
     _created_at_column(),
 )
 
@@ -263,11 +284,27 @@ arena_submission_test_results = Table(
     Column(
         "test_case_id",
         String(36),
-        ForeignKey("arena_test_cases.id", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey(
+            "arena_test_cases.id",
+            ondelete="SET NULL",
+            name="arena_submission_test_results_test_case_id_fkey",
+        ),
+        nullable=True,
         index=True,
+        comment="Nulled when the test case is deleted; the judgment's history survives.",
     ),
-    Column("verdict", String(10), nullable=False, comment="Verdict enum value for this test case."),
+    Column(
+        "test_case_ordinal",
+        Integer,
+        nullable=False,
+        comment="1-based ordinal of the case in the snapshot the judgment ran; immutable.",
+    ),
+    Column(
+        "verdict",
+        String(10),
+        nullable=True,
+        comment="Verdict enum value for this test case; null only when internal_failure is set.",
+    ),
     Column("wall_time_ms", Integer, nullable=True),
     Column("memory_kb", Integer, nullable=True),
     Column("exit_code", Integer, nullable=True),
@@ -279,12 +316,23 @@ arena_submission_test_results = Table(
     ),
     Column("stdout_excerpt", Text, nullable=True),
     Column("stderr_excerpt", Text, nullable=True),
+    internal_failure_column(),
     _created_at_column(),
-    UniqueConstraint(
-        "judgment_id",
-        name="uq_arena_submission_test_results_judgment",
-        comment="Enforces at most one result row per judgment (first non-AC case only).",
-    ),
+    # A standard judgment stores only its stopping case and an interactive one none
+    # (its history is its attempts); an output-checker judgment stores every
+    # executed case (#381). A judgment runs
+    # one snapshot, so its ordinals are unique; the case id may be NULL (#14).
+    UniqueConstraint("judgment_id", "test_case_ordinal", name="uq_arena_submission_test_results_ordinal"),
+    CheckConstraint("test_case_ordinal >= 1", name="ck_arena_submission_test_results_test_case_ordinal"),
+    internal_failure_check("arena_submission_test_results"),
+)
+
+arena_submission_output_checker_attempts = build_output_checker_attempt_table(
+    metadata,
+    name="arena_submission_output_checker_attempts",
+    owner_column="judgment_id",
+    owner_table="arena_submission_judgments",
+    prefix="arena_submission_output_checker",
 )
 
 arena_submission_interactive_attempts = Table(

@@ -22,7 +22,7 @@ class Clarification(Base):
     __table__ = clarifications_table
 
     id: Mapped[str]
-    team_id: Mapped[str]
+    team_id: Mapped[str | None]
     judge_id: Mapped[str | None]
     problem_id: Mapped[str | None]
     question: Mapped[str]
@@ -47,7 +47,7 @@ class Clarification(Base):
         back_populates="clarifications",
         foreign_keys="[Clarification.problem_id]",
     )
-    team: Mapped[User] = relationship(
+    team: Mapped[User | None] = relationship(
         back_populates="clarifications_as_team",
         foreign_keys="[Clarification.team_id]",
     )

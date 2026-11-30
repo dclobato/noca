@@ -60,8 +60,8 @@ async def acquire(
         await acquire_task(ctx.session, ctx.contest, ctx.actor, task, request.app.state.valkey_runtime)
         await ctx.session.commit()
         return RedirectResponse(url=f"/c/{slug}/tasks/?open={task_id}", status_code=303)
-    except TaskAlreadyFinishedError:
-        flash("This task has already been finished.", FlashCategory.WARNING)
+    except TaskAlreadyFinishedError as exc:
+        flash(str(exc), FlashCategory.WARNING)
     except TaskAlreadyAcquiredError:
         flash("This task was just acquired by another staff member.", FlashCategory.WARNING)
     except ContestNotRunningError:
@@ -99,11 +99,18 @@ async def finish(
     try:
         await finish_task(ctx.session, ctx.contest, ctx.actor, task, request.app.state.valkey_runtime)
         await ctx.session.commit()
-        flash("Task marked as finished.", FlashCategory.SUCCESS)
-    except TaskAlreadyFinishedError:
-        flash("This task has already been finished.", FlashCategory.WARNING)
+        flash(
+            "Balloon delivery recorded." if task.balloon_revoked else "Task marked as finished.", FlashCategory.SUCCESS
+        )
+    except TaskAlreadyFinishedError as exc:
+        flash(str(exc), FlashCategory.WARNING)
     except TaskNotAcquiredByActorError:
-        flash("You must hold the task lock to finish it.", FlashCategory.DANGER)
+        message = (
+            "Only the assigned handler can record this revoked delivery."
+            if task.balloon_revoked
+            else "You must hold the task lock to finish it."
+        )
+        flash(message, FlashCategory.DANGER)
     except TaskAcquisitionTimeoutError:
         await ctx.session.commit()
         flash(
@@ -145,9 +152,13 @@ async def release(
         await release_task(ctx.session, ctx.contest, ctx.actor, task, request.app.state.valkey_runtime)
         await ctx.session.commit()
         flash("Task lock released.", FlashCategory.INFO)
+    except TaskAlreadyFinishedError:
+        flash("This task has been withdrawn.", FlashCategory.WARNING)
     except TaskNotAcquiredByActorError:
         flash("You do not hold the lock on this task.", FlashCategory.DANGER)
     except ForbiddenTaskActionError:
         flash("You are not allowed to release this task.", FlashCategory.DANGER)
+    except ContestNotRunningError as exc:
+        flash(str(exc), FlashCategory.DANGER)
 
     return RedirectResponse(url=f"/c/{slug}/tasks/", status_code=303)

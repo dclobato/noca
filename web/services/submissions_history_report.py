@@ -149,6 +149,7 @@ async def build_submissions_history_data(session: AsyncSession, contest: Contest
             "individual",
             "limit_change_batch",
             "failure_recovery_batch",
+            "judging_fix",
             LEGACY,
         )
     }

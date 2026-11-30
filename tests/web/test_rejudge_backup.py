@@ -18,6 +18,7 @@ from shared.db_schema import submission_judgment_audit as audits
 from tests.web.test_contest_backup_service import _export, _restore, _seed_contest
 from web.models import Contest, SubmissionJudgment, SubmissionJudgmentAudit, UberAdmin
 from web.services.contest_backup_service import ContestBackupError
+from web.services.contest_backup_service import models as backup_models
 from web.services.contest_backup_service.audit_validation import REJUDGE_AUDIT_COLUMNS
 
 
@@ -46,9 +47,10 @@ def _rewrite(source: Path, target: Path, version: int, *, drop: bool = True, rev
 
 @pytest.mark.parametrize("version", [7, 8])
 async def test_legacy_archives_without_new_columns_restore(
-    session: AsyncSession, uberadmin: UberAdmin, tmp_path: Path, version: int
+    session: AsyncSession, uberadmin: UberAdmin, tmp_path: Path, version: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Old audit metadata remains unknown, without fabricating historical facts."""
+    monkeypatch.setattr(backup_models, "FORMAT_VERSION", 9)
     contest = await _seed_contest(session, uberadmin)
     await session.commit()
     old = _rewrite(await _export(session, contest, tmp_path), tmp_path / "old.zip", version)
@@ -57,8 +59,11 @@ async def test_legacy_archives_without_new_columns_restore(
     assert all(row.request_origin is None for row in (await session.scalars(select(SubmissionJudgmentAudit))).all())
 
 
-async def test_v9_requires_new_columns(session: AsyncSession, uberadmin: UberAdmin, tmp_path: Path) -> None:
+async def test_v9_requires_new_columns(
+    session: AsyncSession, uberadmin: UberAdmin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Missing columns in a current archive are malformed, not a legacy default."""
+    monkeypatch.setattr(backup_models, "FORMAT_VERSION", 9)
     contest = await _seed_contest(session, uberadmin)
     await session.commit()
     broken = _rewrite(await _export(session, contest, tmp_path), tmp_path / "broken.zip", 9)

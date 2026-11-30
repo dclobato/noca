@@ -169,6 +169,7 @@ class RevealTransition:
     state: RevealSessionState
     teams: tuple[TeamRevealView, ...]
     next_cell: NextRevealCell | None = None
+    restart_notice: str | None = None
 
 
 def _solved_cells(standings: Sequence[TeamStanding]) -> set[tuple[str, str]]:

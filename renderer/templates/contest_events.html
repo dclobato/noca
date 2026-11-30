@@ -1,0 +1,67 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta name="description"
+              content="{{ fields.title }} — unusual changes to the contest">
+        <meta name="keywords" content="contest, report, events, rejudge, override">
+        <title>{{ fields.title }}</title>
+        <link rel="stylesheet" href="/static/vendor/noca-fonts.css">
+        <link rel="stylesheet" href="/renderer/print.css">
+        <link rel="stylesheet" href="/renderer/contest-records.css">
+        <script src="/renderer/print.js" defer></script>
+    </head>
+    <body class="noca-print noca-records-events">
+        <main>
+            <header class="noca-records-header">
+                <h1>{{ fields.title }}</h1>
+                <p>
+                    {{ fields.filters }} · {{ data.rows | length }} event{{ "s" if data.rows | length != 1 else "" }} · Generated {{ generated_at }}
+                </p>
+                <p>Staff-only events are marked. Times are contest time since the start.</p>
+            </header>
+            <table class="noca-records-table noca-records-events-table">
+                <thead>
+                    <tr>
+                        {% for label in ["Time", "Event", "Problem", "By", "Category", "Details"] %}
+                            <th scope="col">{{ label }}</th>
+                        {% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in data.rows %}
+                        <tr>
+                            <td class="noca-records-time">
+                                {{ row.time }}
+                                <span class="noca-records-minutes">({{ row.minutes }} {{ 'minute' if row.minutes == 1 else 'minutes' }})</span>
+                            </td>
+                            <td>
+                                {{ row.kind_label }}
+                                {% if row.staff_only %}<span class="noca-records-status">Staff only</span>{% endif %}
+                            </td>
+                            <td>{{ row.problem or "—" }}</td>
+                            <td>{{ row.actor }}</td>
+                            <td>{{ row.category or "—" }}</td>
+                            <td>
+                                <p class="noca-records-text">{{ row.summary }}</p>
+                                {% if row.team %}<span class="noca-records-status">Team: {{ row.team }}</span>{% endif %}
+                                {% if row.reason %}<span class="noca-records-status">Reason: {{ row.reason }}</span>{% endif %}
+                            </td>
+                        </tr>
+                    {% else %}
+                        <tr>
+                            <td colspan="6">No contest events recorded.</td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </main>
+    </body>
+</html>

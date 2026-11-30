@@ -27,6 +27,7 @@ from animator.services.contest_queries import load_enabled_contest
 from animator.services.control_service import MissingSessionError
 from animator.services.feed_cache import AnimatorFeedCache
 from animator.services.reveal_session_store import RevealSessionStore
+from animator.services.reveal_store_records import StoredReveal
 from shared.reveal_schema import GLOBAL_SCOPE
 from shared.services.request_rate_limit import RATE_LIMIT_SCRIPT
 from tests.animator._fake_reveal_store import FakeRevealStoreClient
@@ -185,9 +186,9 @@ async def test_state_without_a_generation_bypasses_the_cache(
     legacy = stored.with_updates(dataset_generation=None)
 
     async def load(contest_id: str, site_id: str | None) -> object:
-        return legacy
+        return StoredReveal(legacy, None)
 
-    store = SimpleNamespace(load=load)
+    store = SimpleNamespace(load_record=load)
     for _ in range(2):
         projection = await control_service.load_projection(
             harness.session,

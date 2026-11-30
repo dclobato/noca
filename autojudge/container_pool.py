@@ -362,31 +362,35 @@ class ContainerPool:
 
     def _sync_kill_and_remove(self, container_id: str) -> None:
         """Synchronous kill+remove — runs in ThreadPoolExecutor."""
-        # Free the container's isolate box-id for reuse. Idempotent and safe even
-        # if the container lookup below fails or it was never registered.
-        box_registry.release(container_id)
         try:
-            container = self._client.containers.get(container_id)
-        except docker.errors.NotFound:
-            return
+            try:
+                container = self._client.containers.get(container_id)
+            except docker.errors.NotFound:
+                return
 
-        try:
-            container.kill(signal="SIGKILL")
-        except docker.errors.NotFound:
-            return
-        except docker.errors.APIError as exc:
-            msg = str(exc).lower()
-            if "is not running" not in msg and "container not running" not in msg:
-                logger.debug(
-                    f"Container '{container_id[:12]}' kill returned API error; will still attempt remove: {str(exc)}"
-                )
-        except Exception as exc:
-            logger.debug(f"Container '{container_id[:12]}' kill failed; will still attempt remove: {str(exc)}")
+            try:
+                container.kill(signal="SIGKILL")
+            except docker.errors.NotFound:
+                return
+            except docker.errors.APIError as exc:
+                msg = str(exc).lower()
+                if "is not running" not in msg and "container not running" not in msg:
+                    logger.debug(
+                        f"Container '{container_id[:12]}' kill returned API error; "
+                        f"will still attempt remove: {str(exc)}"
+                    )
+            except Exception as exc:
+                logger.debug(f"Container '{container_id[:12]}' kill failed; will still attempt remove: {str(exc)}")
 
-        try:
-            container.remove(force=True)
-            logger.debug(f"Container '{container_id[:12]}' killed and removed")
-        except docker.errors.NotFound:
-            pass
-        except Exception as exc:
-            logger.error(f"Failed to kill/remove container '{container_id[:12]}': {str(exc)}")
+            try:
+                container.remove(force=True)
+                logger.debug(f"Container '{container_id[:12]}' killed and removed")
+            except docker.errors.NotFound:
+                pass
+            except Exception as exc:
+                logger.error(f"Failed to kill/remove container '{container_id[:12]}': {str(exc)}")
+        finally:
+            # Free the container's isolate box-id only after kill+remove finishes so
+            # another container cannot reuse its host cgroup while processes exit.
+            # Idempotent and safe even if the container lookup failed or it was never registered.
+            box_registry.release(container_id)

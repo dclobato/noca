@@ -36,17 +36,37 @@ contest-backup-<slug>-<YYYYMMDD-HHMMSS>.zip
 ├── submissions.json       every submission row (source + hash + timings)
 ├── judgments.json         FULL judgment history (incl. SUPERSEDED/FAILED); each
 │                          entry nests test_results, confirmations, overrides,
-│                          interactive_attempts, and submission_judgment_audit
+│                          interactive_attempts, output_checker_attempts, and
+│                          submission_judgment_audit
 ├── clarifications.json    every clarification row (incl. soft-hide fields and
 │                          the requesting team's `answer_read_at` marker);
 │                          `problem_id` is null for general, contest-wide ones
 ├── tasks.json             every staff task row
+├── contest_events.json    the contest event log (#391): every contest_events row
+│                          of the contest; written from version 10, optional
+│                          below it (see "Version 10: contest event log")
+├── pending_rejudges.json  outstanding ordinary rejudge event/problem pairs (version 10+)
+├── judging_fixes.json     pending fix generations, membership via linked audit
+│                          rows, and the accepted-team baseline (version 10+)
 └── problems/<ordinal:03d>/  per-problem package payload from build_export_zip:
                              statement.md|pdf, in/NNN.in, out/NNN.out,
                              optional editorial.md, and other package members
                              (editorial, image, validator, and interactions are
                              restored from the lossless JSON rows)
 ```
+
+From version 10, each judgment row includes `test_data_generation`, the
+snapshot generation recorded by its worker. Backups without this field
+restore completed judgments using the archived problem generation. Queued
+and running judgments without a generation remain unstamped. Format 9
+exports still omit the field until the backup version is raised at release.
+
+Version 10 also carries judgment-time case ordinals, including results whose
+case has been deleted, balloon revocation state, and `judging_fixes.json` for
+pending fixes and their accepted-team baselines.
+Restore remaps each fix's start event, problem and team references. Older
+backups derive each result ordinal from its archived case. Until format 10
+is active, export refuses state that needs those fields to restore correctly.
 
 Only the **statement** and **test-case input/output files** are read back from
 the per-problem folder on import; every other value (image base64, validator
@@ -85,15 +105,37 @@ Deliberate transformations on restore:
   `ck_users_exactly_one_creator`). When password hashes are excluded, each
   `password_hash` is set to a freshly generated **unusable random** hash (never
   NULL).
-- **Custom validator:** restored as its active revision, **data only** — all
-  candidate fields are cleared and no compile job is enqueued. A restored
-  interactive problem is display-only until a validator is re-staged.
+- **Custom validator:** restore keeps the active language, source, and revision
+  state. Version 10 also restores a compiled `VALIDATED` candidate awaiting
+  publication and gives it a fresh token in the restored contest. Restore
+  clears other candidate states, enqueues no compile job, and derives the validator row's `validator_type` from the problem and refuses a
+  stated strategy that disagrees with it.
+- **`OUTPUT_CHECKER_VERSION` (10):** validator rows include a `validator_type`
+  copy. Version 10 writes this field. Earlier archives remain restorable and
+  may omit it.
+  The same threshold covers the output-checker execution records (#381, #8):
+  each judgment entry carries `output_checker_attempts` (the checker attempts of
+  its last executed case, at most two rows) and each test-result row carries
+  `internal_failure` (set, with a null verdict, when the checker failed
+  internally on that case). Presence decides below 10: a present key or column is
+  validated -- including every constraint of the attempt table and the
+  verdict/`internal_failure` pairing -- and restored, an absent one restores no
+  attempts and records no internal failure. From version 10 both are required
+  (`web/services/contest_backup_service/checker_attempt_validation.py`).
+  Solution tests and profiling runs are not part of a backup, so their attempt
+  tables are not either.
 - **`problems.output_limit_in_bytes`:** the column used to be nullable, with NULL
   meaning "no limit" — which the judge already clamped to the global ceiling
   anyway. It is now NOT NULL, and row validation rejects NULL for a non-nullable
   column, so an older backup carrying `null` would otherwise be **unrestorable**.
   A missing or null value is therefore normalized to the documented default,
   65536, before validation. Nothing else about such a backup changes.
+- **Test-case sizes:** restore writes each case's files first and records
+  `input_size_bytes` and `output_size_bytes` from what it wrote, after newline
+  normalization, instead of copying them from the row. An archive NOCA wrote
+  stores normalized bytes, so the values match; one whose payload needed
+  normalizing gets sizes that describe the files on disk. A case restored
+  without an `.out` member keeps a `NULL` output size.
 
 ## Sensitivity gates
 
@@ -106,7 +148,7 @@ offline-cracking/reuse warning.
 
 The importer applies these gates before it creates database rows or files.
 
-1. **Manifest gate:** a supported `format_version` (`9`, `8`, or `7` — see
+1. **Manifest gate:** a supported `format_version` (`10`, `9`, `8`, or `7` — see
    [Versioning](#versioning)), presence of all
    required JSON members, and every referenced per-problem folder.
 2. **Safe members:** reject path traversal, absolute names, drive letters,
@@ -115,10 +157,16 @@ The importer applies these gates before it creates database rows or files.
    total uncompressed size ceilings. Payload files are read one at a time.
 4. **Schema and graph:** reject missing or unknown columns, duplicate IDs and
    ordinals, dangling references, mismatched contest scope, and missing
-   statement or test-case files before restore starts.
+   statement or test-case files before restore starts. For a `checker`
+   problem, a sample requires `out/NNN.out`. Each case's
+   `reference/NNN.ref` member must match the presence of
+   `reference_size_bytes`.
 5. **Slug:** validate format, length, and availability.
 6. **Languages fail-closed:** require every referenced `language_id` to be
    registered on this server.
+7. **Checker file encoding:** read every checker sample output and private reference
+   under the bounded-read ceilings and refuse the archive if a file is invalid
+   UTF-8, naming the member.
 
 ## Out of scope
 
@@ -146,14 +194,62 @@ like any judgment recorded before the history existed.
 
 ## Versioning
 
-The archive is versioned by `format_version` (currently `9`, `FORMAT_VERSION` in
-`web/services/contest_backup_service/models.py`). This server restores **versions 9,
-8, and 7**; anything else is refused with a message naming the supported versions. Bump
+The archive is versioned by `format_version` (currently `10`, `FORMAT_VERSION` in
+`web/services/contest_backup_service/models.py`). This server restores **versions
+10, 9, 8, and 7**; anything else is refused with a message naming the supported versions. Bump
 it on any breaking layout change and update this document.
 
 Accepting more than the current version is normally *not* what this format does, and
 versions 8 and 9 document the compatibility rules retained for older
 archives below. Missing nullable request metadata is preserved as unknown.
+
+### Version 10: contest event log
+
+Version 10 adds the contest event log (#391). It writes
+`contest_events.json` and a `contest_event_id` column on judgment audit and
+verdict override rows. It also records judgment data generations and the
+original delivery reference for each balloon retrieval when known.
+- **Presence decides below 10.** An archive below version 10 may omit the member
+  and the column (no events, NULL links); when present they are validated and
+  restored. From version 10 on both are required, and a missing member or column
+  is refused.
+- **Validation.** Before any write, each event row must pass the live table's
+  column checks, have a unique id, belong to the manifest contest, carry a known
+  kind and reason category, carry a visibility its kind allows, and have a
+  payload that passes the kind's schema (`shared/contest_event_payloads.py`).
+  Actors are mutually exclusive; actor, team, problem, submission, task and
+  clarification references, and a recovery batch's `problem_ids`, must resolve
+  inside the archive. A cause must be an archived primary event (one level), and
+  an override superseded by a rejudge must share the rejudge's scope. An audit
+  link must point to a rejudge or override event of the same submission (or, for a
+  batch event, one of its problems); an override link must point to the
+  `VERDICT_OVERRIDE` event of the same submission. An event's problem and team
+  must agree with its submission's, and only a `model_hook` audit row may link to
+  a `VERDICT_OVERRIDE` event. Payload parts must be JSON objects, and public parts
+  hold only typed values (numbers, flags, bounded labels).
+- **Restore order.** submissions → clarifications → tasks → events → judgments,
+  so events find their clarifications and tasks, and audit and override rows
+  find their events. `contest_event_service.restore.restore_contest_events` is
+  the only inserter: it gives each event a new id, remaps every reference,
+  inserts primary events before their consequences, and keeps the actor label,
+  contest time, `created_at` and reason verbatim. It writes the **validated**
+  rows, so the payload stored is the normalized one that passed the schema, not
+  the raw archive text.
+- **Consistent export.** The exporter reads every metadata member from one
+  `REPEATABLE READ` snapshot on a separate connection, so post-contest writes
+  (rejudges, overrides) committed during an export cannot leave an event link
+  pointing at a row missing from the archive.
+- **Not portable.** As for audits, `actor_uberadmin_id` is cleared, and so is the
+  staff payload's source `batch_id`. A recovery batch's `problem_ids` are
+  remapped like any problem reference.
+
+Version 10 also preserves system-authored clarifications and outstanding
+ordinary rejudges. An authorless clarification must be a public, answered
+announcement scoped to a problem. Rejudge events reference their announcements,
+and multi-problem recovery events record the additional links in their staff
+payload. Restore remaps all references and validates that each pending pair
+has matching queued audit members and no completion. Version 9 exports reject
+this state because the released format cannot preserve it.
 
 ### Version 9: rejudge request audit
 
@@ -309,16 +405,21 @@ forward-compatibility cost, which is that an archive written by this version is 
 by an older server with a clear error rather than restored wrongly — the same bargain,
 in the same direction, that retiring the legacy branches makes.
 
-A consequence worth stating: the strategy also decides whether a
-`problems/NNN/out/NNN.out` payload member is required. Expected output is required by
-the *strategy*, not by whether a validator row happens to hold active source, and with
-the strategy always present that check reads one column instead of reproducing an
-inference.
+A `standard` case requires an `out/NNN.out` member. An interactive case
+carries only input. A checker sample requires an output, and every checker
+case can have a private `reference/NNN.ref`. The reference member is present
+when the row's `reference_size_bytes` is non-null. A present empty reference
+has size zero. Restore ignores a secret checker case's `.out` and records
+the normalized sizes of the files it writes.
+
+Released version 7–9 archives have no `reference_size_bytes` on non-checker
+cases. Restore treats that field as null for those rows. The checker case
+layout ships in version 10.
 
 ### The embedded packages are not the restore source of record
 
 Each problem folder embeds a `full` problem package, but **restore never parses
-its `problem.json`**: it reads the JSON payload rows and the `in/`/`out/` members
+its `problem.json`**: it reads the JSON payload rows and the `in/`, `out/`, and `reference/` members
 directly. The embedded package is a convenience artifact for operators who want
 to extract one problem.
 

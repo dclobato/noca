@@ -41,6 +41,10 @@ class _SpyValkeyRuntime:
         self.started = False
         self.stopped = False
 
+    async def scan_keys(self, pattern: str) -> list[str]:
+        """Expose no persisted ceremonies to the background watcher."""
+        return []
+
     async def start(self) -> None:
         self.started = True
 

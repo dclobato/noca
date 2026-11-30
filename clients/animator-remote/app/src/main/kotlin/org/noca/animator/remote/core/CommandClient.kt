@@ -127,6 +127,7 @@ internal data class Attempt(
     val url: String,
     val body: String?,
     val key: String?,
+    val generation: String? = null,
 )
 
 /**
@@ -500,7 +501,7 @@ class CommandClient(
         }
         isBusy = true
         try {
-            return dispatch(attempt)
+            return dispatch(attempt.copy(generation = projection?.datasetGeneration))
         } finally {
             isBusy = false
         }
@@ -625,7 +626,8 @@ class CommandClient(
         val requested = count.coerceAtLeast(0)
         var completed = 0
         var last: CommandOutcome = CommandOutcome.Suppressed
-        while (completed < requested) {
+        val generation = projection?.datasetGeneration
+        while (completed < requested && (generation == null || projection?.datasetGeneration == generation)) {
             val outcome = command()
             last = outcome
             if (outcome !is CommandOutcome.Confirmed) {
@@ -660,7 +662,7 @@ class CommandClient(
             withBody = body != null,
             idempotencyKey = key,
             withControllerId = true,
-        ),
+        ) + (generation?.let { mapOf("X-Animator-Dataset-Generation" to it) } ?: emptyMap()),
         body = body,
     )
 

@@ -7,6 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import render_country_flag, render_icon, render_state_flag with context %}
+{% from "_partials/output_checker_indicator.html" import output_checker_banner %}
 {% block title_suffix %}— #{{ problem.arena_number }} {{ problem.title }}{% endblock %}
 {% block nav_problems %}active{% endblock %}
 {% block extra_head %}
@@ -195,6 +196,8 @@
                         <a href="{{ request.url_for("arena_help_languages") }}#interactive">Read how interactive problems work.</a>
                     </span>
                 </div>
+            {% elif problem.validator_type.value == "checker" %}
+                {{ output_checker_banner(help_url=request.url_for("arena_help_languages") ~ "#output-checker") }}
             {% endif %}
             <h1 class="h4 mb-1">#{{ problem.arena_number }} — {{ problem.title }}</h1>
             {% if not problem.hide_author_show_source %}
@@ -256,7 +259,17 @@
             <script id="md-statement-src" type="text/plain">{{ problem.problem_statement | e }}</script>
             {# An interactive problem's public examples are conversations, not test
                cases: its cases are all secret and carry no expected output. #}
-            {% if has_custom_validator %}
+            {% if samples_unavailable %}
+                <h2 class="h4 mt-4 mb-2">Sample Test Cases</h2>
+                <div class="alert alert-warning small" role="alert">
+                    Sample test cases are temporarily unavailable while test data is being updated. Please refresh in a few seconds.
+                </div>
+                {% if problem.license %}
+                    <p class="small">
+                        <span class="fw-semibold">License:</span> {{ problem.license | e }}
+                    </p>
+                {% endif %}
+            {% elif has_custom_validator %}
                 {% if sample_interactions %}
                     <h2 class="h4 mt-4 mb-2">Sample Interactions</h2>
                     <p class="text-muted small">
@@ -283,27 +296,12 @@
                 {% endif %}
             {% elif sample_test_cases %}
                 <h2 class="h4 mt-4 mb-2">Sample Test Cases</h2>
-                {% for tc in sample_test_cases %}
-                    <div class="card shadow-sm mb-3">
-                        <div class="card-header fw-semibold small">Sample {{ loop.index }}</div>
-                        <div class="card-body">
-                            <div class="mb-3">
-                                <p class="text-muted small fw-semibold mb-1">Input</p>
-                                <pre class="p-2 rounded small mb-0 overflow-auto arena-sample-pre">{{ (tc.input_content or '') | e }}</pre>
-                            </div>
-                            <div>
-                                <p class="text-muted small fw-semibold mb-1">Output</p>
-                                <pre class="p-2 rounded small mb-0 overflow-auto arena-sample-pre">{{ (tc.output_content or '') | e }}</pre>
-                            </div>
-                            {% if tc.explanation %}
-                                <div class="text-muted small mt-2">
-                                    <div class="fw-semibold mb-1">Explanation of example #{{ loop.index }}:</div>
-                                    <div class="arena-tc-explanation noca-markdown" data-noca-markdown>{{ tc.explanation | e }}</div>
-                                </div>
-                            {% endif %}
-                        </div>
-                    </div>
-                {% endfor %}
+                {% with sample_cases=sample_test_cases,
+                    checker=problem.validator_type.value == "checker",
+                    pre_class="p-2 rounded small mb-0 overflow-auto arena-sample-pre",
+                    explanation_class="arena-tc-explanation" %}
+                    {% include "_partials/sample_test_cases.html" %}
+                {% endwith %}
                 {% if problem.license %}
                     <p class="small mb-2">
                         <span class="fw-semibold">License:</span> {{ problem.license | e }}

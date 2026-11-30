@@ -121,26 +121,18 @@ no Valkey) and then the shared per-IP connection lease (bucket `animator:sse`,
 released on disconnect. The authenticated control surface is not rate-limited.
 
 The snapshot defaults to the global scope; a validated site scope filters teams
-and submissions before scoring. Animator loads `release_scoreboard_after_end` into
-its immutable contest record: post-freeze submissions stay hidden while the
-contest runs and after an unreleased end, while an ended, released contest
-scores every final result and reports `is_frozen=false`, matching Web. Before
-release, verdicts for pre-freeze submissions can still settle during full
-silence on both public boards; later submissions remain pending. The
-final presentation keeps the existing **Ended** timer state, hides the
-connection badge, and starts neither SSE nor polling.
-
-An ended contest whose board is **still frozen** is a third state, and it does
-not stream either. Releasing a scoreboard publishes no event — the Web route
-writes `release_scoreboard_after_end`, audits it, and pre-warms the final cache —
-`timer_tick` deliberately triggers no refetch, and once the pre-end judging queue
-drains no verdict fires. An SSE connection held open there would deliver nothing
-while the release it was ostensibly waiting for never arrived, so a projector
-would keep showing frozen standings until someone reloaded the page. The board
-therefore closes the stream and re-reads `/snapshot` on the poll-fallback
-interval until the release lands, then stops and hides the badge. Because it is
-not streaming, the badge reads *Waiting for results* rather than *Live*, and is
-not treated as a degraded state, so no outage clock runs.
+and submissions before scoring. The shared projection excludes post-freeze
+submissions from scores until final release. The Animator marks an unsolved
+cell with `?` if the team submitted after the freeze. It keeps the marker
+through judging and rejudging. Verdicts for pre-freeze submissions can still
+update both public boards. An ended, released contest scores every final
+result and reports `is_frozen=false`. The
+final presentation keeps the **Ended** timer state and hides the connection
+badge. A live stream remains available after the contest ends so the board can
+show judging updates. An ended, unreleased board also polls until final release
+because that action does not send a stream event. The release poll ends when the
+snapshot stops being frozen. The normal transport remains available for
+judging updates.
 
 The **Frozen** timer state names how much of the board is withheld — `Frozen ·
 last 45 min hidden` — measured to *now* while the contest runs and to the end
@@ -167,13 +159,15 @@ shared `judge:results` and `judge:submissions` Valkey channels and fans out
 `verdict`, `submission`, `scoreboard_refresh`, and `timer_tick` events to bounded
 per-client queues; FastAPI adds a native 15 s idle-only comment heartbeat. Verdict
 events are filtered by `contest_id` (legacy events without one are dropped) and
-redacted while a contest is frozen; `submission` events (a new-submission nudge)
-are filtered by `contest_id` and suppressed entirely while frozen. Per-client queues
+redacted while a contest is frozen. The stream filters new submissions by
+`contest_id` and sends a bare `scoreboard_refresh` to frozen channels. Per-client queues
 coalesce to a single pending refresh on overflow, and the stream carries no logs —
 PostgreSQL snapshots stay authoritative, so clients refetch `/snapshot` on
 `scoreboard_refresh` and on `submission`. The `/snapshot` response carries a
-freeze-safe `pending_submissions` array that is the authoritative source for the
-pending list; `judge:submissions` and `judge:results` are **not** mutually ordered,
+freeze-safe `pending_submissions` array for the list of submissions awaiting
+judgment. Post-freeze markers appear in the cells only, with no submission
+details in the pending list or activity ticker. The two Valkey channels can
+deliver events out of order,
 so a verdict arriving before its submission signal is reconciled by the next
 snapshot.
 
@@ -197,6 +191,13 @@ described the same solve in two vocabularies would be worse than no backlog at
 all. Only the first post-start snapshot seeds; a later one would resurrect entries
 the client's 30-item window had deliberately dropped. Event timestamps on the ticker
 are rendered in `hh:mm` format to align directly with the elapsed contest clock.
+
+The live board also has a **Judging updates** ticker. Its history and problem
+labels come from the public rejudge log and pending state. Web and Animator use
+the same projection. Once the contest starts, a committed start or completion
+changes the snapshot revision for every scope. The stream sends the normal
+refresh nudge, and the next snapshot carries the durable history and active
+columns even if earlier nudges were missed.
 
 ## Reveal ceremony state
 
@@ -259,6 +260,16 @@ the rest of the old state. Without a key a command is applied exactly as sent,
 which is why the operator panel attaches a fresh one to every attempt and why an
 ambiguous outcome without one still requires reloading state instead of
 retrying.
+
+A completed rejudge invalidates the reveal dataset for every stored scope. An
+Animator worker reads the durable completion revision, acquires the scope's
+mutation lock, and rebuilds the ceremony with a new dataset generation. It
+clears the old reveal steps and receipts, then broadcasts the usual projection
+refresh. The operator sees why it restarted. A generation-matched Valkey
+sidecar holds the handled revision and restart notice, written and expired
+atomically with the state. State reads and commands check the PostgreSQL
+revision and briefly refuse stale ceremonies while the worker retries. The
+operator lease and the serialized reveal state and event formats are preserved.
 
 ## Spectator feed and team media
 

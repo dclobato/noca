@@ -102,14 +102,14 @@ async def test_get_arena_submission_for_judging_happy_path(engine, session: Asyn
     assert queued.problem_title == problem.title
     assert queued.language_id == lang.id
     assert queued.limits.time_limit_ms == 1500
-    assert queued.test_cases[0].input_data == b"1\n"
+    assert not hasattr(queued, "test_cases"), "cases are read as a snapshot after the claim"
 
 
-async def test_get_arena_submission_for_judging_normalizes_legacy_line_endings(
+async def test_arena_snapshot_normalizes_legacy_line_endings(
     engine,
     session: AsyncSession,
 ) -> None:
-    """Worker payloads should normalize legacy CRLF and lone-CR database content."""
+    """The job snapshot normalizes legacy CRLF and lone-CR file content."""
     lang = _make_language(session, lang_id=f"arena-normalize-{uuid.uuid4().hex[:6]}")
     user = _make_arena_user(session)
     await session.flush()
@@ -148,10 +148,10 @@ async def test_get_arena_submission_for_judging_normalizes_legacy_line_endings(
     await session.commit()
 
     async with open_db(engine) as db:
-        queued = await db.get_arena_submission_for_judging(judgment.id)
+        snapshot = await db.load_test_case_snapshot("arena", problem.id)
 
-    assert queued.test_cases[0].input_data == b"first\n\nsecond\nthird\n"
-    assert queued.test_cases[0].expected_output == b"YES\nMAYBE\nNO\n"
+    assert snapshot.cases[0].input_data == b"first\n\nsecond\nthird\n"
+    assert snapshot.cases[0].expected_output == b"YES\nMAYBE\nNO\n"
 
 
 async def test_arena_judgment_dispatched_clears_stale_result(engine, session: AsyncSession) -> None:
@@ -194,6 +194,7 @@ async def test_arena_judgment_dispatched_clears_stale_result(engine, session: As
         ArenaSubmissionTestResult(
             judgment_id=judgment.id,
             test_case_id=test_case.id,
+            test_case_ordinal=test_case.ordinal,
             verdict=Verdict.WA.value,
         )
     )
@@ -521,6 +522,7 @@ async def test_set_arena_judgment_dispatched_is_fenced_on_a_terminal_judgment(
         ArenaSubmissionTestResult(
             judgment_id=judgment.id,
             test_case_id=test_case.id,
+            test_case_ordinal=test_case.ordinal,
             verdict=Verdict.AC,
         )
     )
@@ -560,6 +562,7 @@ async def test_arena_validator_crash_containment_is_idempotent(engine, session: 
     await session.flush()
     session.add(
         ArenaProblemCustomValidator(
+            validator_type=problem.validator_type,
             problem_id=problem.id,
             active_language_id=language.id,
             active_source="print('validator')",
@@ -674,6 +677,7 @@ async def test_containment_never_holds_a_judgment_that_left_the_queue_meanwhile(
     await session.flush()
     session.add(
         ArenaProblemCustomValidator(
+            validator_type=problem.validator_type,
             problem_id=problem.id,
             active_language_id=language.id,
             active_source="print('validator')",

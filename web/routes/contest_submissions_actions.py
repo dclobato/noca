@@ -22,7 +22,6 @@ from web.services.judging_service import (
     JudgmentNotDoneError,
     SameVerdictError,
     can_override_verdict,
-    create_balloon_task_if_needed,
     override_verdict,
 )
 from web.services.problem_service import get_contest_languages
@@ -220,10 +219,6 @@ async def override_submission_verdict(
             flash(str(exc.detail), FlashCategory.DANGER)
             return RedirectResponse(url=review_url, status_code=303)
         raise
-
-    is_accepted = parsed_verdict == Verdict.AC or (parsed_verdict == Verdict.PE and ctx.contest.accept_pe)
-    if is_accepted:
-        await create_balloon_task_if_needed(ctx.session, override.submission_id, ctx.contest)
 
     await ctx.session.commit()
     await publish_verdict(

@@ -105,8 +105,8 @@ async def test_snapshot_is_served_from_cache_byte_identical(session: AsyncSessio
     assert first.json()["version"] == second.json()["version"]
     assert first.headers["cache-control"] == f"public, max-age={settings.SNAPSHOT_CACHE_SECONDS}"
     assert final.headers["cache-control"] == f"public, max-age={settings.SNAPSHOT_CACHE_ENDED_SECONDS}"
-    # The contest gate still runs per request (one query); the dataset load does not.
-    assert first_queries.count > second_queries.count == 1
+    # The contest gate and both revision checks run on a hit; the dataset stays cached.
+    assert first_queries.count > second_queries.count == 3
 
 
 async def test_snapshot_scopes_are_separate_entries_and_invalidation_rebuilds(
@@ -145,8 +145,8 @@ async def test_concurrent_snapshot_misses_build_once(session: AsyncSession, uber
 
     assert {response.status_code for response in responses} == {200}
     assert len({response.content for response in responses}) == 1
-    # Six gate queries plus one dataset load (teams + problems + submissions).
-    assert queries.count == 6 + 3
+    # Each request checks its gate and both rejudge revisions. The dataset builds once.
+    assert queries.count == 6 * 3 + 3
 
 
 async def test_pre_start_snapshot_entry_is_not_served_after_the_start(

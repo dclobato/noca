@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from _autojudge_db_seeds import TEST_ATTEMPT_TOKEN, _add_arena_tc, _make_arena_user, _make_language
 from sqlalchemy import func, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from arena.models.arena_notifications import ArenaNotification
 from arena.models.arena_problems import ArenaProblem
@@ -253,6 +253,7 @@ async def test_force_rejudge_revokes_the_claim_a_held_judgment_kept(engine, sess
             await db.insert_arena_test_result(
                 judgment_id=seed.judgment_id,
                 test_case_id=seed.test_case_id,
+                test_case_ordinal=1,
                 verdict=Verdict.WA,
                 wall_time_ms=1,
                 memory_kb=1,
@@ -273,3 +274,31 @@ async def test_force_rejudge_revokes_the_claim_a_held_judgment_kept(engine, sess
     assert await _prune_aged(session, seed.judgment_id) == (1, 0)
     cases = await session.scalar(select(func.count()).select_from(judge_case_attempts))
     assert cases == 0
+
+
+async def test_a_live_replacement_claim_owns_the_test_data_generation(
+    engine: AsyncEngine, session: AsyncSession
+) -> None:
+    """Redispatch clears the old attempt's provenance; only the new claim may record its own (#14)."""
+    seed = await _seed(session)
+    await _dispatch(engine, seed.judgment_id)
+    replacement = "worker-new:attempt"
+    async with open_db(engine) as db:
+        await db.record_arena_test_data_generation(seed.judgment_id, TEST_ATTEMPT_TOKEN, 5)
+        # The reaper hands the still-running judgment to another attempt.
+        await db.set_arena_judgment_dispatched(seed.judgment_id, "worker-new", replacement)
+
+    async def generation() -> int | None:
+        session.expire_all()
+        judgment = await session.get(ArenaSubmissionJudgment, seed.judgment_id)
+        assert judgment is not None and judgment.status == JudgmentStatus.DISPATCHED.value
+        return judgment.test_data_generation
+
+    assert await generation() is None, "a replacement never inherits the previous attempt's generation"
+    async with open_db(engine) as db:
+        await db.record_arena_test_data_generation(seed.judgment_id, replacement, 7)
+        with pytest.raises(JudgmentOwnershipLost):
+            await db.record_arena_test_data_generation(seed.judgment_id, TEST_ATTEMPT_TOKEN, 5)
+        with pytest.raises(JudgmentOwnershipLost):
+            await db.set_arena_judgment_judging(seed.judgment_id, TEST_ATTEMPT_TOKEN)
+    assert await generation() == 7

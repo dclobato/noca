@@ -21,7 +21,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi_flash import FlashCategory, FlashDep
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,8 +35,7 @@ from arena.routes.admin_problem_common import flash_auto_disabled, get_problem_o
 from arena.routes.admin_problem_judgment_urls import judgment_page_url
 from arena.routes.admin_problem_judgment_view import build_judgment_context
 from arena.services import admin_problem_interaction_service, admin_problem_tc_service
-from arena.services.admin_problem_case_actions import ProblemVanished, apply_case_action
-from arena.services.problem_auto_disable import disable_if_unjudgeable
+from arena.services.admin_problem_case_actions import ProblemVanished, apply_case_action, toggle_case_sample
 from shared.enumerations import ProblemValidatorType
 from shared.services.editor_urls import editor_url
 from shared.services.interaction_pending_ops import (
@@ -48,7 +47,7 @@ from shared.services.interaction_pending_ops import (
 from shared.services.output_limit_flash import flash_output_limit_advisories
 from shared.services.problem_editor_save import lock_problem_row
 from shared.services.problem_package.testcase_archive import parse_testcases_zip
-from shared.services.problem_save_errors import unsupported_strategy_message
+from shared.services.problem_package.testcase_output_policy import output_policy_for
 from shared.services.public_export_generation import bump_public_export_generation
 from shared.services.sample_interactions import MAX_SAMPLE_INTERACTIONS
 from shared.services.testcase_pending_ops import (
@@ -92,15 +91,6 @@ def _to(request: Request, problem_id: str, page: str = "test-cases", anchor: str
     """Redirect back to one judgment page, optionally at a row."""
     url = judgment_page_url(request, problem_id, page)
     return RedirectResponse(url=editor_url(url, anchor=anchor) if anchor else url, status_code=303)
-
-
-def _refuse_unsupported(problem: ArenaProblem, flash: FlashDep, request: Request) -> RedirectResponse | None:
-    """Refuse a stored strategy this build cannot judge."""
-    unsupported = unsupported_strategy_message(problem.validator_type)
-    if unsupported is None:
-        return None
-    flash(unsupported, FlashCategory.DANGER)
-    return _to(request, problem.id)
 
 
 async def _render_rejected_cases(
@@ -173,7 +163,8 @@ async def _render_rejected_interactions(
 @router.get("/problems/{problem_id}/judgment", name="arena_admin_problem_judgment")
 async def admin_problem_judgment(request: Request, problem: OwnedProblem) -> Response:
     """Open the page the author most likely wants."""
-    if problem.validator_type is ProblemValidatorType.INTERACTIVE and problem.custom_validator is None:
+    # An interactive or output-checker problem without one cannot judge anything.
+    if problem.validator_type is not ProblemValidatorType.STANDARD and problem.custom_validator is None:
         return _to(request, problem.id, "validator")
     return _to(request, problem.id)
 
@@ -207,14 +198,10 @@ async def admin_problem_judgment_cases_save(
     session: AsyncSession = Depends(get_db),
 ) -> Response:
     """Add the rows typed inline on the page."""
-    refusal = _refuse_unsupported(problem, flash, request)
-    if refusal is not None:
-        return refusal
-
     problem_id = problem.id
-    interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
+    output_policy = output_policy_for(problem.validator_type)
     form = await request.form()
-    submitted, added = parse_inline_case_submission(form, interactive=interactive)
+    submitted, added = parse_inline_case_submission(form, output_policy=output_policy)
     if any(row.error for row in submitted):
         return await _render_rejected_cases(
             request,
@@ -234,7 +221,7 @@ async def admin_problem_judgment_cases_save(
             "Nothing to add: type a test case first.",
         )
 
-    oversized = first_oversized_submitted_case(submitted, interactive=interactive)
+    oversized = first_oversized_submitted_case(submitted, output_policy=output_policy)
     if oversized is not None:
         index, side = oversized
         limit_kb = MAX_INLINE_TESTCASE_BYTES // 1024
@@ -284,25 +271,25 @@ async def admin_problem_judgment_case_upload(
     flash: FlashDep,
     session: AsyncSession = Depends(get_db),
     tc_add_zip: list[UploadFile] = File(default=[]),
+    tc_upload_samples: Annotated[bool, Form()] = False,
 ) -> Response:
     """Append one or more cases from single-case archives."""
-    refusal = _refuse_unsupported(problem, flash, request)
-    if refusal is not None:
-        return refusal
-
     interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
+    is_sample = tc_upload_samples and problem.validator_type is ProblemValidatorType.OUTPUT_CHECKER
     added: list[CaseContent] = []
     archive_warnings: list[str] = []
     for position, upload in enumerate(tc_add_zip, start=1):
         if not upload.filename:
             continue
         try:
-            single = parse_single_testcase_zip(await upload.read(), require_output=not interactive)
+            single = parse_single_testcase_zip(
+                await upload.read(), output_policy=output_policy_for(problem.validator_type)
+            )
             archive_warnings.extend(warning.message for warning in single.warnings)
         except ValueError as exc:
             flash(f"Test case ZIP #{position}: {exc}", FlashCategory.DANGER)
             return _to(request, problem.id)
-        added.append(case_content_from_single_archive(single, interactive=interactive))
+        added.append(case_content_from_single_archive(single, interactive=interactive, is_sample=is_sample))
 
     if not added:
         flash("Choose at least one ZIP to upload.", FlashCategory.WARNING)
@@ -336,13 +323,9 @@ async def admin_problem_judgment_cases_replace_all(
     tc_bulk_zip: UploadFile = File(...),
 ) -> Response:
     """Replace every test case from one archive."""
-    refusal = _refuse_unsupported(problem, flash, request)
-    if refusal is not None:
-        return refusal
-
     interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
     try:
-        parsed = parse_testcases_zip(await tc_bulk_zip.read(), require_output=not interactive)
+        parsed = parse_testcases_zip(await tc_bulk_zip.read(), output_policy=output_policy_for(problem.validator_type))
         cases = case_contents_from_bulk_archive(parsed, interactive=interactive)
         outcome = await apply_case_action(
             session,
@@ -373,40 +356,21 @@ async def admin_problem_judgment_case_toggle_sample(
     flash: FlashDep,
     session: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Flip one case between sample and secret.
-
-    No file changes, so no swap: staging a whole directory to change a boolean
-    would copy the problem's entire test data. The row lock still applies.
-    """
-    refusal = _refuse_unsupported(problem, flash, request)
-    if refusal is not None:
-        return refusal
-
-    if not await lock_problem_row(session, "arena", problem.id):
-        raise HTTPException(status_code=404, detail="Problem not found")
-    # Read the case *after* the lock, and flip the value it holds now. Deciding
-    # from a value read before the lock makes two concurrent toggles collapse into
-    # one -- both read "secret", both write "sample" -- and would flip a case
-    # another request had already deleted.
-    test_case = await admin_problem_tc_service.get_testcase(session, tc_id, problem_id=problem.id)
-    if test_case is None:
-        flash("That test case no longer exists; reload the page and try again.", FlashCategory.DANGER)
-        return _to(request, problem.id)
-
+    """Change the case's sample visibility under the normal edit lock."""
+    problem_id = problem.id
     try:
-        await admin_problem_tc_service.toggle_sample(session, test_case)
+        ordinal, is_sample, disabled_reason = await toggle_case_sample(
+            session, problem, tc_id, testcase_dir=settings.PROBLEM_TESTCASE_DIR
+        )
+    except ProblemVanished as exc:
+        raise HTTPException(status_code=404, detail="Problem not found") from exc
     except ValueError as exc:
         flash(str(exc), FlashCategory.DANGER)
-        return _to(request, problem.id, anchor=f"tc-{tc_id}")
-    kind = "sample" if test_case.is_sample else "secret"
-    ordinal = test_case.ordinal
-    await bump_public_export_generation(session, "arena", problem.id)
-    disabled_reason = await disable_if_unjudgeable(session, problem)
-    await session.commit()
-
-    flash(f"Test case #{ordinal} is now a {kind} case.", FlashCategory.SUCCESS)
-    flash_auto_disabled(flash, problem, disabled_reason)
-    return _to(request, problem.id, anchor=f"tc-{tc_id}")
+    else:
+        kind = "sample" if is_sample else "secret"
+        flash(f"Test case #{ordinal} is now a {kind} case.", FlashCategory.SUCCESS)
+        flash_auto_disabled(flash, problem, disabled_reason)
+    return _to(request, problem_id, anchor=f"tc-{tc_id}")
 
 
 @router.post(
@@ -422,10 +386,6 @@ async def admin_problem_judgment_case_replace(
     zip_file: UploadFile = File(...),
 ) -> Response:
     """Replace one case from a single-case archive, with no size cap."""
-    refusal = _refuse_unsupported(problem, flash, request)
-    if refusal is not None:
-        return refusal
-
     test_case = await admin_problem_tc_service.get_testcase(session, tc_id, problem_id=problem.id)
     if test_case is None:
         raise HTTPException(status_code=404, detail="Test case not found")
@@ -434,7 +394,9 @@ async def admin_problem_judgment_case_replace(
     ordinal = test_case.ordinal
     was_sample = test_case.is_sample
     try:
-        single = parse_single_testcase_zip(await zip_file.read(), require_output=not interactive)
+        single = parse_single_testcase_zip(
+            await zip_file.read(), output_policy=output_policy_for(problem.validator_type)
+        )
         outcome = await apply_case_action(
             session,
             problem,
@@ -473,10 +435,6 @@ async def admin_problem_judgment_case_delete(
     session: AsyncSession = Depends(get_db),
 ) -> Response:
     """Delete one case and close the ordinal gap it leaves."""
-    refusal = _refuse_unsupported(problem, flash, request)
-    if refusal is not None:
-        return refusal
-
     test_case = await admin_problem_tc_service.get_testcase(session, tc_id, problem_id=problem.id)
     if test_case is None:
         raise HTTPException(status_code=404, detail="Test case not found")
@@ -513,8 +471,8 @@ async def admin_problem_judgment_validator(
     current_user: ArenaUser = Depends(require_arena_problem_editor),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Render the validator page, for an interactive problem."""
-    if problem.validator_type is not ProblemValidatorType.INTERACTIVE:
+    """Render the validator page: the interactive validator, or the output checker."""
+    if problem.validator_type is ProblemValidatorType.STANDARD:
         return _to(request, problem.id)
     templates = request.app.state.arena_templates
     context = await build_judgment_context(

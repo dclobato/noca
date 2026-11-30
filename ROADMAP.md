@@ -39,54 +39,14 @@ badges, and the editorial subject to its release policy.
 [`web`](https://git.lobato.org:10880/dclobato/noca/issues?labels=50&state=open) ·
 [`arena`](https://git.lobato.org:10880/dclobato/noca/issues?labels=51&state=open)
 
-## Custom validators and output checkers
+## Problem package updates
 
-Interactive validators are implemented; the output-checker strategy is not, and
-it is the oldest open theme in the repository.
-
-Autojudge must persist checker attempt diagnostics separately from ordinary
-per-test-case results, stage coherent reference data per job, and stop passing
-`PER_LANGUAGE_LIMITS` so a validator only ever sees the submitted language's own
-limits. The shared package layer needs strategy-aware pairing, validation, and
-normalization so an optional checker `.out` reference file round-trips through
-ZIP uploads, problem packages, and contest backups without being interpreted.
-
-Web and Arena share the rest: letting problem owners manage and publish checker
-reference files, requiring an explicit rejudgment after a checker or interactive
-test-case change, showing checker diagnostics only to authorized audiences, and
-closing two remaining gaps in the validation-strategy immutability guarantee —
-enabling the disabled `checker` creation option once checker support lands, and
-rejecting a mismatched `validator_type` on a future package-based update-import
-path.
-
-The first concrete cases are waiting on this work: three OBI 2022 tasks imported
-into the problem repository accept more than one correct output, so the standard
-comparator would reject valid answers that differ from the official one. Each
-needs its own validator -- one checks a graph property against the input, one
-checks a generated text against counting rules, one checks a number square's
-row and column averages -- and the three stay unpublished until those validators
-exist and are shown to accept alternative correct outputs.
+The remaining validator contract applies to a future package-based update
+flow. Web and Arena must refuse a package whose validation strategy differs
+from the existing problem's strategy before writing anything. Current package
+imports create a new problem.
 
 [Open `custom-validator` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=55&state=open)
-
-## Heavy downloads, exports, and their caches
-
-Most of this theme has landed. The contestant-facing problem exports have
-generation-keyed on-disk caches; every heavy export and report on both surfaces
-now carries a per-actor budget; the contest reports aggregate is cached and the
-large exports stream from a temp file instead of being built in memory; and the
-deterministic A+B sample package is memoized on both import pages. The Valkey
-entries all of that relies on are catalogued.
-
-What remains is the anonymous post-contest problem-set archive cache and its
-review follow-ups: it re-hashes the whole cached file on every request instead
-of a cheap staleness check, its build lock serializes only within one process so
-a multi-replica deployment can still run one full build per replica, and the
-lock dictionary is never pruned. Replacing the local-disk cache with an
-S3-compatible endpoint would give a persistent, replica-shared one and could
-subsume the cross-process locking gap.
-
-[Open `web` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=50&state=open)
 
 ## Valkey payload authentication
 
@@ -102,7 +62,7 @@ would silently drop real work. It is explicit that signing buys integrity and
 authenticity but *not* replay protection, which needs PostgreSQL-anchored state
 and is recorded as follow-on work.
 
-[Open issues](https://git.lobato.org:10880/dclobato/noca/issues?state=open)
+[Find the open Valkey issue](https://git.lobato.org:10880/dclobato/noca/issues?q=Valkey+payloads&state=open)
 
 ## Stylesheet delivery
 
@@ -114,7 +74,7 @@ editing source and leaving the rendered result unchanged. The dark-theme white
 flash the chain caused is already mitigated separately; this removes the
 underlying delay for every page in both themes.
 
-[Open issues](https://git.lobato.org:10880/dclobato/noca/issues?state=open)
+[Open `docker` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=56&state=open)
 
 ## Reference implementations and limit calibration
 
@@ -134,66 +94,30 @@ validation reusing the existing non-scoring solution-test path as asynchronous
 batches whose expectations are snapshotted and never rewritten by later edits,
 and a bumped contest-backup format that preserves authored sources together
 with the mode. The umbrella still carries `idea`, but it has been split into
-six dependency-ordered children — storage, calibration, packages, validation
-batches, the limits-page action and history, and backups — which do not, and
-which are grouped under a release milestone. Those children carry no module
+dependency-ordered children for storage, calibration, packages, validation
+batches, the limits-page action and history, and backups. The children carry
+accepted contracts and are grouped under a release milestone. Those children carry no module
 label, so the milestone is the way to reach them.
 
 [Open `web` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=50&state=open) ·
 [their milestone](https://git.lobato.org:10880/dclobato/noca/issues?milestone=12&state=open)
 
-## Shared problem data and packages
+## Package authoring formats
 
-Two ideas outside the checker, token, and reference-implementation themes.
-Reaping derived objects on S3 backends without lifecycle rules, which follows
-from the portability decision that NOCA rely only on features every
-S3-compatible provider has. And an evaluation of replacing JSON with TOML
-across the project, which concludes against it: TOML has no null, and the
-package format deliberately writes every key — as `null` where a producer
-cannot store it — so a consumer never has to guess whether absence means unset
-or unsupported. The narrow additive option it leaves open is a TOML *front end*
-for authoring a problem package, with JSON staying canonical.
+The open TOML evaluation keeps JSON as the canonical interchange format.
+A TOML front end for authoring packages remains an idea.
 
 [Open `shared` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=49&state=open)
 
-## Autojudge
+## Dispatch suspension in Web contests
 
-The judge diagnostics history and progress-based reaper recovery have landed
-for both the standard and interactive judges: every case attempt renews the
-job's ownership, so a long judgment that keeps advancing is no longer requeued,
-and administrators see queue time, per-dispatch duration, discarded work, and
-per-case wall time on the submission page and the reaper requeue count on the
-submission lists.
+The accepted dispatch-control work lets the chief judge and administrators
+suspend a problem's dispatches with a justification and audit trail. New
+submissions stay queued, and already authorized attempts can finish. An
+authorized operator must revalidate the current revision and release the
+problem explicitly.
 
-Periodic pruning of that history has landed as well: a retention loop deletes a
-finished owner's whole history once its latest dispatch falls outside the
-configured window. Beyond the checker work above, APL support is the only open
-item, and it remains an idea rather than an accepted contract.
-
-[Open `autojudge` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=48&state=open) ·
-[`custom-validator`](https://git.lobato.org:10880/dclobato/noca/issues?labels=55&state=open)
-
-## Judgment failures and recovery
-
-An infrastructure failure no longer ends a Web contest judgment as a terminal
-`FAILED`. Operational failures get a bounded, persistent retry budget and then
-an explicit hold, and administrators recover `FAILED` and held judgments through
-the audited rejudge, individually or in batches, with each replacement recorded
-as a successor of the judgment it supersedes, with the scoreboard, balloons,
-human confirmation, caches, freeze, and silence keeping their rules through a
-recovery.
-
-The accepted follow-on lets the chief judge and contest administrators suspend
-and later release a problem's dispatches with a justification, while
-submissions keep arriving and stay pending; its detailed criteria are still to
-be written, and it carries no module label, so it is found by title. Beside it
-sits an idea, not a contract: whether a broken test case may be corrected during
-a contest with a mandatory rejudge, the way limits already can, or whether a
-manual verdict override stays the only remedy.
-
-[Open `web` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=50&state=open) ·
-[`autojudge`](https://git.lobato.org:10880/dclobato/noca/issues?labels=48&state=open) ·
-[`problem-editor`](https://git.lobato.org:10880/dclobato/noca/issues?labels=59&state=open)
+[Find the open dispatch issue](https://git.lobato.org:10880/dclobato/noca/issues?q=suspens%C3%A3o&state=open)
 
 ## Backup downtime
 
@@ -209,59 +133,25 @@ snapshots.
 
 [Open `shared` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=49&state=open)
 
-## Document rendering
-
-The PDF renderer is implemented, including editorial PDF downloads. Graphviz
-diagrams have joined Mermaid in the shared Markdown pipeline, in previews,
-pages, and PDFs alike, and both libraries now load only when the content holds a
-diagram. The open rendering idea is a `table-caption` directive for the shared
-Markdown pipeline.
-Cleanup of derived objects on S3 backends without lifecycle rules remains a
-separate shared-storage idea.
-
-[Open `docs-rendering` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=52&state=open) ·
-[`shared`](https://git.lobato.org:10880/dclobato/noca/issues?labels=49&state=open)
-
 ## Similarity analysis
 
-The Arena side has landed: the `similarity` worker runs Dolos over problem-set
-submissions, and Arena shows a restricted report with a per-problem heat map,
-aggregated groups, a cluster graph, and a pair screen with a line diff. The
-report is an investigative hint and never changes a verdict.
+The accepted work extends Arena's Dolos language coverage with bundled and
+additional Tree-sitter parsers. Open ideas include sharing the supported
+language list and bringing a similarity report to ended Web contests. The
+Web idea still has open decisions about team anonymity, shared templates,
+and report access.
 
-What is open is its reach. The accepted item widens the engine from the five
-languages it covers today to fifteen, seven of them already bundled with the
-pinned Dolos and three needing Tree-sitter parsers whose compatibility with
-that exact Dolos and Node is still to be proven. It carries no module label,
-so it is found by title. Two ideas, neither an accepted contract, sit beside
-it: taking the same engine to ended Web contests, with team anonymity,
-shared-template handling, and who may see it as open decisions; and deciding
-whether the supported-language list should live once in `shared` instead of
-being duplicated and guarded by a parity test.
-
-[Search open similarity issues](https://git.lobato.org:10880/dclobato/noca/issues?q=similarity&state=open) ·
+[Find open similarity issues](https://git.lobato.org:10880/dclobato/noca/issues?q=similarity&state=open) ·
 [`shared`](https://git.lobato.org:10880/dclobato/noca/issues?labels=49&state=open)
 
 ## Arena
 
-Beyond the token and API work above and the problem classification below, the
-open Arena work is small. Collection metadata and navigation, the judge-type
-filter on problem lists, and the scaled badge cycle — paged, committed one page
-at a time, with durable progress and exclusive execution — have all landed.
+The deferred batch-rejudge fix rechecks whether a submission is still in
+progress after acquiring its lock, so a batch cannot supersede a judgment
+that another request has just created. A Telegram bot for notifications
+and second-factor authentication remains an idea.
 
-A forced rejudge of a single submission no longer replaces a judgment that is
-still running. The batch rejudge of a whole problem still has the same hazard by
-another path: it decides whether a submission is in flight from a snapshot taken
-before it waits for that submission's lock, so a batch that waited can supersede
-a judgment another request has just created. That fix is deferred rather than
-scheduled.
-
-The Telegram bot remains an idea, both for pushing notifications to users and
-as a second-factor device.
-
-[Open `arena` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=51&state=open) ·
-[`problem-editor`](https://git.lobato.org:10880/dclobato/noca/issues?labels=59&state=open) ·
-[`rating`](https://git.lobato.org:10880/dclobato/noca/issues?labels=60&state=open)
+[Open `arena` issues](https://git.lobato.org:10880/dclobato/noca/issues?labels=51&state=open)
 
 ## Problem classification
 

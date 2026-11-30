@@ -8,16 +8,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from uuid import uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from shared.enumerations import JudgmentStatus, RoleEnum, TaskType
+from shared.contest_events import ContestEventKind
+from shared.enumerations import JudgmentStatus, RoleEnum
+from shared.services.balloon_reconciliation import reconcile_problem_balloons
 from shared.services.lock_service import LockClient, force_release_lock
 from shared.timing import compute_timestamp_seconds
 from web.models import (
@@ -30,19 +32,21 @@ from web.models import (
     User,
 )
 from web.models.contest import Task
-from web.services.first_solve_service import is_first_accepted_submission
+from web.services.contest_event_service import PendingContestEvent
 from web.services.judgment_utils import get_current_judgment, is_held_judgment
-from web.services.task_service import create_balloon_task
 
 from .errors import NoFinalVerdictError, RejudgeNotEligibleError, StaleRejudgeOriginError
+from .rejudge_events import individual_rejudge_event, record_superseded_override
+from .rejudge_lifecycle import announce_started
 
 
 async def lock_submission_for_rejudge(session: AsyncSession, submission_id: str, contest: Contest) -> Submission | None:
     """Lock a contest submission ``FOR UPDATE`` and reload its judgments under the lock.
 
-    Every path that supersedes a judgment (individual and batch) takes this lock
-    first, so concurrent requests for one submission run one after the other and
-    the loser re-reads the state the winner committed. The judgments are
+    Every path that supersedes a judgment (individual and batch), and every verdict
+    override (#391), takes this lock first, so concurrent requests for one submission
+    run one after the other and the loser re-reads the state the winner committed. The
+    judgments are
     reloaded with ``populate_existing`` because a collection loaded before the
     lock may already be stale.
 
@@ -52,18 +56,51 @@ async def lock_submission_for_rejudge(session: AsyncSession, submission_id: str,
         contest: Contest the submission must belong to.
 
     Returns:
-        The locked submission with ``judgments`` and ``problem`` loaded, or
+        The locked submission with ``judgments`` (and their overrides) and ``problem`` loaded, or
         ``None`` when it does not exist in this contest.
     """
+    # A submission's problem never changes, so it can be read before the lock.
+    problem_id = await session.scalar(select(Submission.problem_id).where(Submission.id == submission_id))
+    if problem_id is not None:
+        await lock_problems_before_submissions(session, [problem_id])
     result = await session.execute(
         select(Submission)
         .join(Problem, Problem.id == Submission.problem_id)
         .where(Submission.id == submission_id, Problem.contest_id == contest.id)
-        .options(selectinload(Submission.judgments), selectinload(Submission.problem))
+        .options(
+            selectinload(Submission.judgments).selectinload(SubmissionJudgment.overrides),
+            selectinload(Submission.judgments).selectinload(SubmissionJudgment.confirmations),
+            selectinload(Submission.problem),
+        )
         .with_for_update(of=Submission)
         .execution_options(populate_existing=True)
     )
     return result.scalar_one_or_none()
+
+
+async def lock_problems_before_submissions(session: AsyncSession, problem_ids: Iterable[str]) -> None:
+    """Take ``FOR KEY SHARE`` on the problems a judging action is about to touch, in id order.
+
+    Lock order (#391): the problem first, then its submissions. A limit save holds
+    its problem ``FOR UPDATE`` and then inserts batch rows that reference
+    submissions; a rejudge or override holds a submission ``FOR UPDATE`` and then
+    inserts a contest event that references the problem. Taking the problem's key
+    share before the submission makes the judging action wait for an in-flight save
+    instead of forming a lock cycle with it. ``FOR KEY SHARE`` does not block other
+    judging actions or the autojudge's snapshot readers.
+
+    Args:
+        session: Active database session.
+        problem_ids: Problems to lock.
+    """
+    ids = sorted(set(problem_ids))
+    if ids:
+        await session.execute(
+            select(Problem.id)
+            .where(Problem.id.in_(ids))
+            .order_by(Problem.id)
+            .with_for_update(read=True, key_share=True)
+        )
 
 
 async def release_review_locks(lock_client: LockClient | None, contest: Contest, judgment_ids: list[str]) -> None:
@@ -104,6 +141,8 @@ async def queue_rejudge_for_loaded_submission(
     expected_origin_id: str,
     recovery_batch_id: str | None = None,
     release_review_lock: bool = True,
+    event: PendingContestEvent | None = None,
+    judging_fix: bool = False,
 ) -> tuple[SubmissionJudgment, SubmissionJudgment]:
     """Supersede the current judgment and create a new queued judgment.
 
@@ -115,6 +154,10 @@ async def queue_rejudge_for_loaded_submission(
     A failure-recovery batch passes ``release_review_lock=False`` so no Valkey call
     happens while the batch holds database locks; it releases the locks after commit
     with :func:`release_review_locks`.
+
+    ``event`` is the action's pending contest event (#391). It is ensured only after
+    every eligibility check passes, so a refused item never creates it; the audit row
+    links to it, and a superseded override is recorded as its consequence.
 
     Raises:
         HTTPException: 404 when the submission is outside the contest or has no
@@ -131,7 +174,11 @@ async def queue_rejudge_for_loaded_submission(
         raise HTTPException(status_code=404)
     if current_judgment.id != expected_origin_id:
         raise StaleRejudgeOriginError
-    if current_judgment.status == JudgmentStatus.DONE:
+    if judging_fix:
+        # Workers update the judgment without locking its submission. Lock and
+        # refresh the authoritative origin before touching cases or its verdict.
+        await session.refresh(current_judgment, with_for_update=True)
+    elif current_judgment.status == JudgmentStatus.DONE:
         if current_judgment.final_verdict is None:
             raise NoFinalVerdictError
     elif not is_held_judgment(current_judgment) and (
@@ -139,12 +186,16 @@ async def queue_rejudge_for_loaded_submission(
     ):
         raise RejudgeNotEligibleError
 
+    primary = await event.ensure() if event is not None else None
+    if judging_fix and (primary is None or primary.kind != ContestEventKind.JUDGING_FIX_STARTED):
+        raise ValueError("A judging-data fix requires its start event.")
     if release_review_lock:
         await release_review_locks(lock_client, contest, [current_judgment.id])
 
     previous_status = current_judgment.status
     previous_verdict = current_judgment.final_verdict
     current_judgment.status = JudgmentStatus.SUPERSEDED
+    current_judgment.attempt_token = None
     now = datetime.now(UTC)
     new_judgment = SubmissionJudgment(
         submission=submission,
@@ -165,7 +216,9 @@ async def queue_rejudge_for_loaded_submission(
             source_batch_id=source_batch_id,
             recovery_batch_id=recovery_batch_id,
             request_origin=(
-                "failure_recovery_batch"
+                None
+                if judging_fix
+                else "failure_recovery_batch"
                 if recovery_batch_id
                 else "limit_change_batch"
                 if source_batch_id
@@ -180,9 +233,12 @@ async def queue_rejudge_for_loaded_submission(
             message=reason,
             created_at=now,
             timestamp_seconds=new_judgment.timestamp_seconds,
+            contest_event_id=primary.id if primary is not None else None,
         )
     )
     await session.flush()
+    if primary is not None:
+        await record_superseded_override(session, contest, submission, current_judgment, primary, actor)
     return current_judgment, new_judgment
 
 
@@ -215,62 +271,29 @@ async def rejudge_submission(
     if submission is None:
         raise HTTPException(status_code=404)
 
-    _, new_judgment = await queue_rejudge_for_loaded_submission(
-        session,
-        submission,
-        contest,
-        lock_client,
-        actor=actor,
-        reason=reason,
-        source_batch_id=None,
-        expected_origin_id=expected_judgment_id,
-    )
+    async with individual_rejudge_event(session, contest, submission, actor, reason) as event:
+        _, new_judgment = await queue_rejudge_for_loaded_submission(
+            session,
+            submission,
+            contest,
+            lock_client,
+            actor=actor,
+            reason=reason,
+            source_batch_id=None,
+            expected_origin_id=expected_judgment_id,
+            event=event,
+        )
+        await announce_started(session, contest, event.event, (submission.problem,))
     return new_judgment
 
 
-async def create_balloon_task_if_needed(
-    session: AsyncSession,
-    submission_id: str,
-    contest: Contest,
-) -> Task | None:
-    """Create a balloon task after an accepted submission if needed."""
-    result = await session.execute(select(Submission).where(Submission.id == submission_id))
-    submission = result.scalar_one_or_none()
+async def create_balloon_task_if_needed(session: AsyncSession, submission_id: str, contest: Contest) -> Task | None:
+    """Reconcile a normal human-confirmed solve and return its new delivery, if any."""
+    submission = await session.scalar(
+        select(Submission).join(Problem).where(Submission.id == submission_id, Problem.contest_id == contest.id)
+    )
     if submission is None:
         return None
-    if contest.is_scoreboard_frozen:
-        return None
-
-    existing = await session.execute(
-        select(Task).where(
-            Task.team_id == submission.team_id,
-            Task.problem_id == submission.problem_id,
-            Task.type.in_((TaskType.BALLOON, TaskType.FIRST_BALLOON)),
-        )
-    )
-    if existing.scalar_one_or_none() is not None:
-        return None
-
-    task_type = (
-        TaskType.FIRST_BALLOON if await is_first_accepted_submission(session, contest, submission) else TaskType.BALLOON
-    )
-    if task_type == TaskType.FIRST_BALLOON:
-        try:
-            async with session.begin_nested():
-                return await create_balloon_task(
-                    session,
-                    contest=contest,
-                    problem_id=submission.problem_id,
-                    team_id=submission.team_id,
-                    task_type=TaskType.FIRST_BALLOON,
-                )
-        except IntegrityError:
-            task_type = TaskType.BALLOON
-
-    return await create_balloon_task(
-        session,
-        contest=contest,
-        problem_id=submission.problem_id,
-        team_id=submission.team_id,
-        task_type=task_type,
-    )
+    created = await reconcile_problem_balloons(session, submission.problem_id, submission_id=submission.id)
+    task_id = created.get(submission.team_id)
+    return await session.get(Task, task_id) if task_id is not None else None

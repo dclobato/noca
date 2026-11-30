@@ -16,7 +16,6 @@ from tests.browser.test_explanation_editor_ui import _client
 from tests.web.test_contest_admin_problem_chooser import upcoming_contest  # noqa: F401
 from web.models.contest import Contest
 from web.models.users import UberAdmin
-from web.routes import contest_admin_problem_tc_pages
 
 
 @pytest.mark.asyncio
@@ -98,12 +97,13 @@ async def test_rejected_edit_does_not_read_stored_files(
     def no_disk(*args: object, **kwargs: object) -> None:
         pytest.fail("Rejected edits must not read stored test-case content")
 
+    import shared.services.locked_testcase_edit as locked_edit_module
+
+    monkeypatch.setattr(locked_edit_module, "read_testcase_full", no_disk)
     if module == "arena":
-        monkeypatch.setattr(admin_problem_tc, "read_testcase_full", no_disk)
         path = f"/admin/problems/{problem_id}/testcases/{case.id}/edit"
         data = {"input_content": "in", "output_content": "out"}
     else:
-        monkeypatch.setattr(contest_admin_problem_tc_pages, "_read_testcase_full_for", no_disk)
         path = path.split("/judgment")[0] + f"/test-cases/{case.id}/edit"
         data = {"tc_in": "in", "tc_out": "out"}
     try:

@@ -40,6 +40,7 @@ from arena.services.problem_search_service import (
     prepare_problem_search,
     prepare_problem_suggestion_search,
 )
+from arena.services.problem_source_filter import NO_SOURCE_FILTER, source_filter_clause
 from arena.services.text_search_primitives import query_is_trigram_searchable
 from shared.db_schema.arena import arena_problem_category_map as _cat_map_table
 from shared.db_schema.arena import arena_problem_custom_validators as _custom_validator_table
@@ -118,6 +119,7 @@ class ProblemListItem:
     editorial_release_policy: ArenaEditorialReleasePolicy
     favorites: int = 0
     source: str | None = None
+    has_output_checker: bool = False
 
 
 def _now() -> datetime:
@@ -151,6 +153,9 @@ def _validate_problem_data(
         raise ValueError(f"Title must be at most {_MAX_TITLE_LEN} characters.")
     if source and len(source) > _MAX_SOURCE_LEN:
         raise ValueError(f"Source must be at most {_MAX_SOURCE_LEN} characters.")
+    # The list filters use this value to mean "no source", so no problem may claim it.
+    if source and source.strip() == NO_SOURCE_FILTER:
+        raise ValueError(f"Source cannot be the reserved value '{NO_SOURCE_FILTER}'.")
     normalized_author = author.strip() if author else ""
     if not author_is_owner and not normalized_author:
         raise ValueError("Author is required when 'I'm problem author' is not selected.")
@@ -240,6 +245,7 @@ async def list_problems_paginated(
     owner_id: str | None = None,
     language: StatementLanguage | None = None,
     validator_type: ProblemValidatorType | None = None,
+    source: str = "",
     status: str = "",
     editorial: str | None = None,
     sort_by: str = "",
@@ -259,6 +265,8 @@ async def list_problems_paginated(
         owner_id: Restrict to a specific owner (admin-only filter). None = no filter.
         language: Restrict to problems whose statement is in this language. None = no filter.
         validator_type: Restrict to problems judged by this strategy. None = no filter.
+        source: Normalized exact-source filter; ``"__none__"`` selects problems without one.
+            "" = no filter.
         status: Restrict by lifecycle state -- ``"enabled"``, ``"disabled"`` (disabled but
             not retired), or ``"retired"``. ``""`` = no filter. Retirement implies disabled,
             so the three values partition the problem base.
@@ -290,6 +298,10 @@ async def list_problems_paginated(
 
     if validator_type is not None:
         filtered_problem_ids = filtered_problem_ids.where(ArenaProblem.validator_type == validator_type)
+
+    source_clause = source_filter_clause(source)
+    if source_clause is not None:
+        filtered_problem_ids = filtered_problem_ids.where(source_clause)
 
     if status == "enabled":
         filtered_problem_ids = filtered_problem_ids.where(ArenaProblem.enabled.is_(True))
@@ -407,6 +419,7 @@ async def list_problems_paginated(
                 categories=categories.get(row.id, []),
                 collection=collections.get(row.id),
                 has_custom_validator=row.validator_type is ProblemValidatorType.INTERACTIVE,
+                has_output_checker=row.validator_type is ProblemValidatorType.OUTPUT_CHECKER,
                 has_editorial=row.editorial is not None,
                 editorial_release_policy=row.editorial_release_policy,
                 favorites=int(row.favorite_users or 0),
@@ -563,7 +576,7 @@ async def create_problem(
         collection_id=resolved_collection_id,
         author=None if author_is_owner else author.strip() if author else None,
         author_is_owner=author_is_owner,
-        source=source.strip() if source else None,
+        source=(source.strip() or None) if source else None,
         hide_author_show_source=hide_author_show_source,
         enabled=False,
         time_limit_ms=time_limit_ms,
@@ -666,7 +679,7 @@ async def update_problem(
     problem.collection_id = resolved_collection_id
     problem.author = None if author_is_owner else author.strip() if author else None
     problem.author_is_owner = author_is_owner
-    problem.source = source.strip() if source else None
+    problem.source = (source.strip() or None) if source else None
     problem.hide_author_show_source = hide_author_show_source
     problem.time_limit_ms = time_limit_ms
     problem.memory_limit_kb = memory_limit_kb
@@ -725,7 +738,7 @@ async def toggle_enabled(session: AsyncSession, problem: ArenaProblem) -> ArenaP
             and (validator.active_source is not None or validator.candidate_source is not None)
             and validator.active_state != CustomValidatorActiveState.VALID
         ):
-            raise ValueError("Compile a valid custom validator before enabling this problem.")
+            raise ValueError("Compile a valid interactive validator before enabling this problem.")
     problem.enabled = not problem.enabled
     problem.updated_at = _now()
     return problem

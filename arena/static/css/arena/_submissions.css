@@ -340,6 +340,14 @@ body.arena-editor-resizing {
     border-top: 1px solid var(--arena-outline-variant);
 }
 
+.arena-judgment-diagnostics > .judge-diagnostics {
+    margin-top: 0.5rem;
+}
+
+.arena-judgment-diagnostics .judge-diagnostics-heading {
+    display: none;
+}
+
 .arena-submission-inline-status {
     display: flex;
     align-items: flex-start;

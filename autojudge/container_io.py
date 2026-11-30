@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -20,6 +20,8 @@ from pathlib import Path
 import docker
 import docker.errors
 from docker.models.containers import Container
+
+from autojudge.types import RecoverableIsolateError
 
 
 def _put_bytes(container: Container, data: bytes, container_path: str) -> None:
@@ -74,6 +76,27 @@ def _get_file_bytes(container: Container, container_path: str) -> bytes:
             return f.read()
     except docker.errors.NotFound as exc:
         raise FileNotFoundError(f"{container_path} not found in container") from exc
+
+
+def _get_file_bytes_strict(container: Container, container_path: str, max_bytes: int) -> bytes:
+    """
+    Like _get_file_bytes, capped at max_bytes, but never mistakes a failure for an empty file.
+
+    Used for output that an output checker will judge: a read failure there must
+    not become an empty ``contestant.out``.
+
+    Args:
+        container: Live Docker container.
+        container_path: Absolute path inside the container.
+        max_bytes: Maximum bytes to return.
+
+    Raises:
+        RecoverableIsolateError: If the file cannot be read back.
+    """
+    try:
+        return _get_file_bytes(container, container_path)[:max_bytes]
+    except Exception as exc:
+        raise RecoverableIsolateError(f"Could not read {container_path} back from the run container: {exc}") from exc
 
 
 def _get_file_bytes_safe(container: Container, container_path: str, max_bytes: int) -> bytes:

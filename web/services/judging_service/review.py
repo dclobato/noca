@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -11,12 +11,11 @@ from __future__ import annotations
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from shared.enumerations import JudgmentStatus, Verdict
 from shared.services.lock_service import LockClient, acquire_lock, force_release_lock, get_lock, release_lock
 from shared.timing import compute_timestamp_seconds
-from web.models import Contest, HumanSubmissionConfirmation, Submission, SubmissionJudgment, UberAdmin, User
+from web.models import Contest, HumanSubmissionConfirmation, SubmissionJudgment, UberAdmin, User
 from web.models._base import _utcnow
 from web.services.judgment_utils import get_active_judgment
 
@@ -29,6 +28,7 @@ from .errors import (
     ReviewNotHeldByActorError,
 )
 from .permissions import can_confirm_verdict, confirmation_is_decisive
+from .rejudge import lock_submission_for_rejudge
 
 
 async def acquire_submission_review(
@@ -124,16 +124,8 @@ async def confirm_verdict(
     if not can_confirm_verdict(judge, contest):
         raise HTTPException(status_code=403)
 
-    result = await session.execute(
-        select(Submission)
-        .where(Submission.id == submission_id)
-        .options(
-            selectinload(Submission.judgments).selectinload(SubmissionJudgment.confirmations),
-            selectinload(Submission.problem),
-        )
-    )
-    submission = result.scalar_one_or_none()
-    if submission is None or submission.problem.contest_id != contest.id:
+    submission = await lock_submission_for_rejudge(session, submission_id, contest)
+    if submission is None:
         raise HTTPException(status_code=404)
 
     active_judgment = get_active_judgment(submission)

@@ -17,8 +17,8 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
 
-from animator.services.contest_feed_service import build_snapshot, load_enabled_contest
-from shared.db_schema import submission_judgments
+from animator.services.contest_feed_service import build_snapshot, build_snapshot_response, load_enabled_contest
+from shared.db_schema import problems, submission_judgments
 from shared.enumerations import JudgmentStatus, Verdict
 from tests.web.test_contest_dashboard_solved_problems import (
     _BASE_TIME,
@@ -98,7 +98,14 @@ async def test_late_verdicts_follow_submission_cutoffs_and_public_boards_agree(
     assert record is not None
     animator = await build_snapshot(session, record)
     assert public.standings == animator.standings
-    assert next(row for row in public.standings if row.team_id == team_user.id).problems_solved == 1
+    web_row = next(row for row in public.standings if row.team_id == team_user.id)
+    assert web_row.problems_solved == 1
+    presentation = await build_snapshot_response(session, record)
+    animator_row = next(row for row in presentation.standings if row.team_id == team_user.id)
+    assert animator_row.problems_solved == web_row.problems_solved
+    for label in ("B", "C", "D"):
+        assert web_row.problems[label].is_pending is False
+        assert animator_row.problems[label].is_pending is True
     assert [(row.label, row.is_first_solve) for row in await _build_team_solved_problems(ctx, team_user.id)] == [
         ("A", True),
         ("B", True),
@@ -125,6 +132,27 @@ async def test_late_verdicts_follow_submission_cutoffs_and_public_boards_agree(
     assert await _build_submissions_without_verdict_count(ctx, team_user.id) == 0
     released, _ = await team_submission_views(session, running_contest, loaded)
     assert all(row.final_verdict == Verdict.AC for row in released.values())
+
+
+async def test_team_projection_withholds_old_generation(
+    session: AsyncSession, running_contest: Contest, team_user: User
+) -> None:
+    """A verdict for an old generation is absent from both the row and first solves."""
+    submission = (await _scenario(session, running_contest, team_user))[0]
+    await session.execute(update(problems).where(problems.c.id == submission.problem_id).values(artifact_generation=2))
+    await session.execute(
+        update(submission_judgments)
+        .where(submission_judgments.c.submission_id == submission.id)
+        .values(test_data_generation=1)
+    )
+    loaded = await list_submissions(session, running_contest, team_user)
+    refreshed = next(item for item in loaded if item.id == submission.id)
+    await session.refresh(refreshed.problem, attribute_names=["artifact_generation"])
+    for judgment in refreshed.judgments:
+        await session.refresh(judgment, attribute_names=["test_data_generation"])
+    views, first = await team_submission_views(session, running_contest, loaded)
+    assert views[submission.id].final_verdict is None
+    assert submission.id not in first
 
 
 @pytest.mark.parametrize("path", ["/", "/list"])

@@ -146,6 +146,7 @@ exposes the same keys as `SUPPORTED_LANGUAGE_IDS`.
 | NOCA `language_id` | Dolos parser |
 | --- | --- |
 | `python3` | `python` |
+| `pypy3` | `python` |
 | `gcc-c17` | `c` |
 | `gcc-cpp23` | `cpp` |
 | `c-sharp` | `c-sharp` |

@@ -23,6 +23,7 @@ from urllib3.util.retry import Retry
 
 from scripts.asset_manifest import devicon_assets, vendor_ace, vendor_fonts, vendor_libraries, webfont_assets
 from scripts.brazilian_flag_assets import download_brazilian_flags
+from scripts.language_icon_assets import prepare_pypy_icon
 from shared.language_configs import default_language_configs
 from shared.language_registry import ace_modes_for_registry, highlightjs_languages_for_registry
 
@@ -91,9 +92,10 @@ def ace_mode_assets() -> list[str]:
 def devicon_language_names() -> list[str]:
     """Return unique devicon language names derived from active language configs.
 
-    The icon field on each ``LanguageConfig`` is a devicon CSS class of the form
+    Devicon entries use an icon CSS class of the form
     ``devicon-<language>-<variant>``.  The language name is always the second
     dash-separated token, e.g. ``devicon-cplusplus-plain`` → ``cplusplus``.
+    Custom classes such as ``noca-pypy`` are downloaded separately.
 
     Returns:
         list[str]: Ordered, deduplicated devicon language names.
@@ -101,6 +103,8 @@ def devicon_language_names() -> list[str]:
     seen: set[str] = set()
     result: list[str] = []
     for lang in default_language_configs():
+        if not lang.icon.startswith("devicon-"):
+            continue
         parts = lang.icon.split("-")
         if len(parts) >= 2:
             name = parts[1]
@@ -423,6 +427,7 @@ def download_assets() -> None:
                 "flags": {},
                 "state-flags": {},
                 "devicon": {},
+                "languages": {},
             },
         },
     )
@@ -439,6 +444,10 @@ def download_assets() -> None:
     )
     for url, dest in assets:
         _download(url, dest, failures)
+
+    pypy_icon = vendor_dir / "img" / "languages" / "pypy-original.svg"
+    _download("https://pypy.org/images/pypy-logo.svg", pypy_icon, failures)
+    prepare_pypy_icon(pypy_icon, failures)
 
     _whiten_bash_cube_face(vendor_dir / "img" / "devicon" / "bash-original.svg", failures)
 

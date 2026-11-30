@@ -1,6 +1,6 @@
 /*
  * NOCA -- Next Online Contest Administrator
- * Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+ * Copyright (c) 2026 The NOCA Authors (see AUTHORS)
  * This program is distributed in the hope that it will be useful,
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -54,4 +54,28 @@
     filter:
         drop-shadow(0 0 8px rgba(255, 224, 102, 0.95))
         drop-shadow(0 0 22px rgba(255, 193, 7, 0.75));
+}
+
+.noca-balloon-retrieval {
+    display: inline-block;
+    position: relative;
+}
+
+.noca-balloon-retrieval > img {
+    display: block;
+}
+
+.noca-balloon-retrieval::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 86%;
+    min-height: 2px;
+    aspect-ratio: 16 / 1;
+    transform: translate(-50%, -50%) rotate(45deg);
+    border-radius: 999px;
+    background: var(--noca-danger);
+    outline: 1px solid white;
+    pointer-events: none;
 }

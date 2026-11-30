@@ -25,7 +25,7 @@ from fastapi import FastAPI
 from fastapi.responses import Response
 from httpx import ASGITransport, AsyncClient
 from jwtservice import JWTService, load_token_config_from_dict
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -327,11 +327,18 @@ async def test_get_renders_submission_context_before_feedback(session: AsyncSess
     )
     assert judgment_id is not None
     assert test_case_id is not None
+    # It ran the test data still published, so its diff may be shown (#14).
+    await session.execute(
+        update(arena_submission_judgments)
+        .where(arena_submission_judgments.c.id == judgment_id)
+        .values(test_data_generation=problem.artifact_generation)
+    )
     await session.execute(
         insert(arena_submission_test_results).values(
             id=str(uuid.uuid4()),
             judgment_id=judgment_id,
             test_case_id=test_case_id,
+            test_case_ordinal=1,
             verdict=Verdict.WA.value,
             stdout_excerpt="wrong answer\n",
             stderr_excerpt="stderr note\n",
@@ -365,6 +372,56 @@ async def test_get_renders_submission_context_before_feedback(session: AsyncSess
     assert "Personal API key" in resp.text
     assert "Feedback type" in resp.text
     assert f'name="feedback__{sub_id}"' in resp.text
+
+
+@pytest.mark.asyncio
+async def test_get_withholds_the_diff_of_a_judgment_on_older_test_data(session: AsyncSession) -> None:
+    """After the test cases change, the teacher sees the student's output and a note, not a stale diff (#14)."""
+    app = _build_app(session)
+    teacher = await _make_user(session, role=ArenaRole.ARENA_JUDGE, prefix="teacher")
+    student = await _make_user(session, prefix="student")
+    lang = await _make_language(session)
+    arena_class = await _make_class(session, teacher)
+    await _enroll(session, arena_class, student)
+    problem = await _make_problem(session, teacher)
+    pset = await _make_set(session, arena_class, problem=problem)
+    sub_id = await _make_submission(session, student, problem, lang, problem_set_id=pset.id)
+    judgment_id = await session.scalar(
+        select(arena_submission_judgments.c.id).where(arena_submission_judgments.c.submission_id == sub_id)
+    )
+    test_case_id = await session.scalar(
+        select(arena_test_cases.c.id).where(
+            arena_test_cases.c.problem_id == problem.id, arena_test_cases.c.ordinal == 1
+        )
+    )
+    # The judgment ran the publication before the current one.
+    await session.execute(
+        update(arena_submission_judgments)
+        .where(arena_submission_judgments.c.id == judgment_id)
+        .values(test_data_generation=problem.artifact_generation - 1)
+    )
+    await session.execute(
+        insert(arena_submission_test_results).values(
+            id=str(uuid.uuid4()),
+            judgment_id=judgment_id,
+            test_case_id=test_case_id,
+            test_case_ordinal=1,
+            verdict=Verdict.WA.value,
+            stdout_excerpt="wrong answer\n",
+        )
+    )
+    await session.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        _login(client, app, teacher)
+        resp = await client.get(
+            f"/classes/{arena_class.id}/problem-sets/{pset.id}/problems/{problem.id}/batch-feedback"
+        )
+
+    assert resp.status_code == 200
+    assert "data-test-data-changed" in resp.text
+    assert "wrong answer" in resp.text
+    assert "Expected output" not in resp.text
 
 
 @pytest.mark.asyncio

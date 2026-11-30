@@ -24,8 +24,8 @@ from typing import Any
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from fastapi_flash import FlashCategory, FlashDep
+from fastapi.responses import HTMLResponse, Response
+from fastapi_flash import FlashDep
 
 from arena.dependencies.admin import require_arena_problem_editor
 from arena.models.arena_users import ArenaUser
@@ -38,11 +38,7 @@ from arena.services import admin_problem_service
 from arena.services.problem_templates import arena_problem_templates
 from shared.enumerations import ProblemValidatorType
 from shared.services.problem_templates import guidelines_modal_context
-from shared.services.validator_choice import (
-    UnavailableValidatorChoiceError,
-    UnknownValidatorChoiceError,
-    resolve_validator_choice,
-)
+from shared.services.validator_choice import UnknownValidatorChoiceError, resolve_validator_choice
 
 router = APIRouter(prefix="/admin", tags=["arena-admin"])
 
@@ -60,6 +56,7 @@ def creation_return_query(
     status: str,
     editorial: str = "",
     judge_type: str = "",
+    source: str = "",
     next_path: str,
 ) -> str:
     """Build the query string that carries list-return state into a creation form.
@@ -79,6 +76,7 @@ def creation_return_query(
         status: Active lifecycle status filter.
         editorial: Active editorial filter.
         judge_type: Active judge-type filter.
+        source: Active exact-source filter.
         next_path: Validated same-origin return path, or an empty string.
 
     Returns:
@@ -96,6 +94,7 @@ def creation_return_query(
         "status": status,
         "editorial": editorial,
         "judge_type": judge_type,
+        "source": source,
         "next": next_path,
     }
     params.extend((key, value) for key, value in scalars.items() if value)
@@ -103,34 +102,20 @@ def creation_return_query(
     return f"?{urlencode(params)}" if params else ""
 
 
-def resolve_choice_or_redirect(
-    request: Request,
-    flash: FlashDep,
-    raw_validator_type: str,
-    return_query: str = "",
-) -> ProblemValidatorType | RedirectResponse:
+def resolve_choice_or_404(raw_validator_type: str) -> ProblemValidatorType:
     """Resolve a creation route's ``{validator_type}`` path segment.
 
     Args:
-        request: The active request, used to build the chooser URL.
-        flash: The flash dependency, used to explain a reserved strategy.
         raw_validator_type: The raw path segment.
-        return_query: List-return query string to preserve on the redirect.
 
     Returns:
-        ProblemValidatorType | RedirectResponse: The choosable strategy, or a
-        ``303`` back to the chooser when the segment names the reserved
-        ``checker`` strategy -- so typing the URL cannot bypass its disabled card.
+        ProblemValidatorType: The strategy the segment names.
 
     Raises:
         HTTPException: ``404`` when the segment names no strategy at all.
     """
     try:
         return resolve_validator_choice(raw_validator_type)
-    except UnavailableValidatorChoiceError as exc:
-        flash(str(exc), FlashCategory.WARNING)
-        chooser = str(request.url_for("arena_admin_problem_new_choose"))
-        return RedirectResponse(url=f"{chooser}{return_query}", status_code=303)
     except UnknownValidatorChoiceError as exc:
         raise HTTPException(404, "Unknown validation strategy.") from exc
 
@@ -150,6 +135,7 @@ async def admin_problem_new_choose(
     status: str = "",
     editorial: str = "",
     judge_type: str = "",
+    source: str = "",
     next: str = Query(""),
     current_user: ArenaUser = Depends(require_arena_problem_editor),
 ) -> Response:
@@ -168,6 +154,7 @@ async def admin_problem_new_choose(
         status=status,
         editorial=editorial,
         judge_type=judge_type,
+        source=source,
         next_path=safe_next,
     )
     back_url = safe_next or problem_list_url(
@@ -183,6 +170,7 @@ async def admin_problem_new_choose(
         status=status,
         editorial=editorial,
         judge_type=judge_type,
+        source=source,
     )
 
     def form_url(strategy: ProblemValidatorType) -> str:
@@ -195,6 +183,7 @@ async def admin_problem_new_choose(
         "back_url": back_url,
         "standard_url": form_url(ProblemValidatorType.STANDARD),
         "interactive_url": form_url(ProblemValidatorType.INTERACTIVE),
+        "checker_url": form_url(ProblemValidatorType.OUTPUT_CHECKER),
         "import_url": str(request.url_for("arena_admin_problem_import_form")),
         **guidelines_modal_context(arena_problem_templates()),
     }

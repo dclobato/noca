@@ -418,6 +418,7 @@ async def test_validator_containment_holds_rejudges_without_withdrawing_solves(e
     replacement.status = JudgmentStatus.QUEUED.value
     session.add(
         ArenaProblemCustomValidator(
+            validator_type=problem.validator_type,
             problem_id=problem.id,
             active_language_id=lang.id,
             active_source="int main(){}",

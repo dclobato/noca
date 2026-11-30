@@ -14,28 +14,46 @@ judgment-data test-cases page and saved there.
 
 from __future__ import annotations
 
-import anyio
-from fastapi import APIRouter, Depends, Request
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
-from shared.enumerations import ProblemValidatorType
+from shared.enumerations import ProblemValidatorType, RoleEnum
 from shared.services.editor_urls import editor_url
-from shared.services.testcase_files import read_testcase_sizes
-from shared.tc_zip import (
-    MAX_INLINE_TESTCASE_BYTES,
+from shared.services.locked_testcase_edit import load_locked_testcase_edit_data
+from shared.services.locked_testcase_reads import (
+    Recheck,
+    TestCaseNotPublic,
+    TestCaseReadUnavailable,
+    read_unavailable_error,
 )
+from shared.services.problem_package.testcase_output_policy import output_policy_for
 from web.config import settings
-from web.dependencies import ContestAdminContext, get_contest_admin_context
-from web.routes.contest_admin_problem_helpers import (
-    _html,
-    _is_edit_allowed,
-    _read_testcase_full_for,
-)
-from web.services.problem_service import (
-    get_problem_in_contest,
-)
+from web.dependencies import ContestAdminContext, ContestContext, get_contest_context
+from web.routes.contest_admin_problem_helpers import _html
+from web.routes.contest_judging_fix import editor_fix_allowed, judging_fix_form, may_edit_judging_data
+from web.routes.contest_problem_access import current_contest_role, refresh_contest_state
+from web.services.problem_service import get_problem_in_contest
 
 router = APIRouter(prefix="/c/{slug}/admin/problems", tags=["contest_admin_problems"])
+
+
+def _may_view_test_case(ctx: ContestAdminContext | ContestContext, role: RoleEnum | None) -> bool:
+    """Allow admins to view inactive contests and eligible chief judges to view active ones."""
+    return role in (RoleEnum.UBERADMIN, RoleEnum.ADMIN) or may_edit_judging_data(ctx.contest, ctx.actor, role)
+
+
+def _recheck_admin_view(ctx: ContestAdminContext) -> Recheck:
+    """Recheck the current actor's access to the test case under the lock."""
+
+    async def _recheck() -> None:
+        await refresh_contest_state(ctx.session, ctx.contest)
+        role = await current_contest_role(ctx.session, ctx.contest, ctx.actor)
+        if not _may_view_test_case(ctx, role):
+            raise HTTPException(status_code=403)
+
+    return _recheck
 
 
 @router.get("/{problem_id}/test-cases/{tc_id}/edit", response_class=HTMLResponse, name="edit_test_case_form")
@@ -43,9 +61,14 @@ async def edit_test_case_form(
     request: Request,
     problem_id: str,
     tc_id: str,
-    ctx: ContestAdminContext = Depends(get_contest_admin_context),
+    ctx: Annotated[ContestContext, Depends(get_contest_context)],
 ) -> HTMLResponse:
-    return await render_test_case_form(request, problem_id, tc_id, ctx)
+    """Render the test-case editor for an administrator or eligible chief judge."""
+    if not _may_view_test_case(ctx, ctx.actor.role):
+        raise HTTPException(status_code=403)
+    return await render_test_case_form(
+        request, problem_id, tc_id, ContestAdminContext(ctx.contest, ctx.session, ctx.actor)
+    )
 
 
 async def render_test_case_form(
@@ -61,25 +84,33 @@ async def render_test_case_form(
     templates = request.app.state.templates
     problem = await get_problem_in_contest(ctx.session, ctx.contest, problem_id)
     if problem is None:
-        raise Exception("Problem not found")
-    tc = next((t for t in problem.test_cases if t.id == tc_id), None)
-    if tc is None:
-        raise Exception("Test case not found")
+        raise HTTPException(status_code=404, detail="Problem not found")
 
-    testcase_dir = settings.PROBLEM_TESTCASE_DIR
-    interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
-    in_size: int = tc.input_size_bytes or 0
-    out_size: int = tc.output_size_bytes or 0
-    # An interactive case has no expected output, so a null output size is the
-    # normal state there rather than a pre-backfill row to read off disk.
-    if tc.input_size_bytes is None or (tc.output_size_bytes is None and not interactive):
-        in_size, out_size = await anyio.to_thread.run_sync(read_testcase_sizes, problem.id, tc.ordinal, testcase_dir)
-    offline = in_size > MAX_INLINE_TESTCASE_BYTES or out_size > MAX_INLINE_TESTCASE_BYTES
+    try:
+        locked = await load_locked_testcase_edit_data(
+            ctx.session,
+            domain="contest",
+            problem_id=problem.id,
+            tc_id=tc_id,
+            testcase_dir=settings.PROBLEM_TESTCASE_DIR,
+            load_inline_content=submitted is None,
+            recheck=_recheck_admin_view(ctx),
+        )
+    except TestCaseNotPublic as exc:
+        raise HTTPException(status_code=404, detail="Test case not found") from exc
+    except TestCaseReadUnavailable as exc:
+        raise read_unavailable_error() from exc
 
-    tc_in = ""
-    tc_out = ""
-    if submitted is None and not offline:
-        tc_in, tc_out = await anyio.to_thread.run_sync(_read_testcase_full_for(problem.id, tc.ordinal, testcase_dir))
+    reference_panel: dict[str, object] = {}
+    if locked.validator_type is ProblemValidatorType.OUTPUT_CHECKER:
+        params = {"slug": ctx.contest.login_slug, "problem_id": problem.id, "tc_id": locked.id}
+        reference_panel = {
+            "reference": locked.reference_preview,
+            "reference_download_url": str(request.url_for("problem_judgment_reference_download", **params)),
+            "reference_upload_url": str(request.url_for("problem_judgment_reference_upload", **params)),
+            "reference_delete_url": str(request.url_for("problem_judgment_reference_delete", **params)),
+        }
+
     return _html(
         templates.TemplateResponse(
             request,
@@ -88,45 +119,43 @@ async def render_test_case_form(
                 "current_user": ctx.actor,
                 "contest": ctx.contest,
                 "problem": problem,
-                "tc": tc,
-                "interactive": problem.validator_type is ProblemValidatorType.INTERACTIVE,
-                "offline": offline,
-                "input_size_bytes": in_size,
-                "output_size_bytes": out_size,
+                "tc": locked,
+                "interactive": locked.validator_type is ProblemValidatorType.INTERACTIVE,
+                "output_policy": output_policy_for(locked.validator_type).value,
+                "offline": locked.offline,
+                "input_size_bytes": locked.input_size_bytes,
+                "output_size_bytes": locked.output_size_bytes,
                 "download_url": str(
                     request.url_for(
-                        "download_test_case", slug=ctx.contest.login_slug, problem_id=problem.id, tc_id=tc.id
+                        "download_test_case", slug=ctx.contest.login_slug, problem_id=problem.id, tc_id=locked.id
                     )
                 ),
                 "replace_url": str(
                     request.url_for(
-                        "replace_test_case", slug=ctx.contest.login_slug, problem_id=problem.id, tc_id=tc.id
+                        "replace_test_case", slug=ctx.contest.login_slug, problem_id=problem.id, tc_id=locked.id
                     )
                 ),
                 "form_data": submitted
                 if submitted is not None
                 else {
-                    "tc_in": tc_in,
-                    "tc_out": tc_out,
-                    "is_sample": tc.is_sample,
-                    "explanation": tc.explanation or "",
+                    "tc_in": locked.input_content,
+                    "tc_out": locked.output_content,
+                    "is_sample": locked.is_sample,
+                    "explanation": locked.explanation or "",
                 },
                 "errors": errors or [],
-                "is_edit_allowed": _is_edit_allowed(ctx.contest),
+                "is_edit_allowed": editor_fix_allowed(ctx),
+                "judging_fix": await judging_fix_form(ctx, problem),
                 "back_url": editor_url(
                     request.url_for(
                         "problem_judgment_cases",
                         slug=ctx.contest.login_slug,
                         problem_id=problem.id,
                     ).path,
-                    anchor=f"tc-{tc.id}",
+                    anchor=f"tc-{locked.id}",
                 ),
+                **reference_panel,
             },
             status_code=422 if errors else 200,
         )
     )
-
-
-# ---------------------------------------------------------------------------
-# Add / edit / remove / move test cases
-# ---------------------------------------------------------------------------

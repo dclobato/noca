@@ -35,9 +35,12 @@ from shared.db_schema import (
 )
 from shared.services.testcase_files import delete_all_testcase_files
 from web.models.users import UberAdmin
+from web.services.contest_event_service.restore import restore_contest_events
 from web.services.problem_service.files import delete_problem_statement
 
+from .fix_state import restore_pending_fixes
 from .models import ContestBackupError, ContestImportResult, RestoreState, remap_optional
+from .rejudge_state import restore_pending_rejudges
 from .restore_history import restore_clarifications, restore_judgments, restore_submissions, restore_tasks
 from .restore_problems import restore_problems
 from .serialization import build_insert_values
@@ -69,8 +72,15 @@ async def restore_contest(
     new_slug: str,
     testcase_dir: Path,
     statement_dir: Path,
+    events: list[dict[str, Any]] | None = None,
+    pending_fixes: list[dict[str, Any]] | None = None,
+    pending_rejudges: list[dict[str, Any]] | None = None,
 ) -> ContestImportResult:
-    """Restore all validated rows in one transaction and clean files on failure."""
+    """Restore all validated rows in one transaction and clean files on failure.
+
+    ``events`` holds the validated contest events (#391); ``None`` or empty restores none.
+    """
+    events = events or []
     state = RestoreState()
     include_hashes = bool(manifest["includes"]["include_password_hashes"])
     contest_meta = manifest["contest"]
@@ -111,9 +121,29 @@ async def restore_contest(
             int(manifest["format_version"]),
         )
         await restore_submissions(session, submissions, state)
-        await restore_judgments(session, judgments, state)
+        # Events reference clarifications and tasks, and audit/override rows reference
+        # events, so the order is submissions → clarifications → tasks → events → judgments.
         await restore_clarifications(session, clarifications, state)
         await restore_tasks(session, tasks, state)
+        state.event_map = await restore_contest_events(
+            session,
+            events,
+            contest_id=new_contest_id,
+            user_map=state.user_map,
+            problem_map=state.problem_map,
+            submission_map=state.submission_map,
+            task_map=state.task_map,
+            clarification_map=state.clarification_map,
+        )
+        problem_generations = {entry["problem"]["id"]: entry["problem"]["artifact_generation"] for entry in problems}
+        await restore_judgments(
+            session,
+            judgments,
+            state,
+            generation_by_submission={row["id"]: problem_generations[row["problem_id"]] for row in submissions},
+        )
+        await restore_pending_fixes(session, pending_fixes or [], state)
+        await restore_pending_rejudges(session, pending_rejudges or [], state)
         await session.commit()
     except Exception as exc:
         await session.rollback()

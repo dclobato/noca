@@ -26,6 +26,7 @@ from animator.services.contest_feed_service import (
     load_enabled_contest,
 )
 from animator.services.contest_meta_service import build_meta_response
+from shared.db_schema import submission_judgments
 from shared.enumerations import JudgmentStatus, RoleEnum, Verdict
 from tests.animator._feed_seed import (
     START,
@@ -163,29 +164,101 @@ async def test_non_team_ac_does_not_steal_first_balloon(session: AsyncSession, u
     assert snapshot.standings[0].problems["A"].is_first_balloon is True
 
 
-async def test_freeze_hides_post_freeze_submissions(session: AsyncSession, uberadmin: UberAdmin) -> None:
-    # Freeze boundary at 240 minutes.
+async def test_frozen_attempt_stays_pending_through_judging_and_rejudging(
+    session: AsyncSession, uberadmin: UberAdmin
+) -> None:
+    """Only the cell marker changes when an unsolved problem gains a frozen attempt."""
     contest = await make_contest(session, uberadmin, stop_updating_scoreboard=240)
     language = await make_language(session)
     team = make_user(contest, uberadmin, "alpha")
+    leader = make_user(contest, uberadmin, "bravo")
     problem = make_problem(contest, 1)
-    session.add_all([team, problem])
+    untouched = make_problem(contest, 2)
+    session.add_all([team, leader, problem, untouched])
     await session.flush()
-    # A solve after the freeze boundary must be hidden from the public snapshot.
-    await add_submission(session, problem=problem, team=team, language=language, minutes=250, verdict=Verdict.AC)
+    session.add(Login_History(user_id=team.id, dta_login=START + timedelta(minutes=2)))
+    early = await add_submission(
+        session, problem=problem, team=leader, language=language, minutes=240, verdict=Verdict.AC
+    )
     await session.commit()
 
-    # Wall-clock now is past the freeze boundary → is_frozen True; the post-freeze
-    # AC is still hidden from the cells.
     async with feed_session(session.bind)() as feed:  # type: ignore[arg-type]
         record = await load_enabled_contest(feed, contest.login_slug)
         assert record is not None
-        snapshot = await build_snapshot_response(feed, record, now=START + timedelta(minutes=250))
+        frozen_at = START + timedelta(minutes=260)
+        baseline = await build_snapshot_response(feed, record, now=frozen_at)
 
-    assert snapshot.is_frozen is True
-    cell = snapshot.standings[0].problems["A"]
-    assert cell.solved is False
-    assert cell.is_pending is False
+    late = await add_submission(
+        session, problem=problem, team=team, language=language, minutes=250, verdict=None, status=JudgmentStatus.QUEUED
+    )
+    await add_submission(session, problem=problem, team=leader, language=language, minutes=255, verdict=Verdict.WA)
+    await session.commit()
+
+    async def check_frozen() -> None:
+        async with feed_session(session.bind)() as feed:  # type: ignore[arg-type]
+            snapshot = await build_snapshot_response(feed, record, now=frozen_at)
+        assert snapshot.is_frozen is True
+        assert snapshot.pending_submissions == []
+        assert snapshot.recent_events == baseline.recent_events
+        assert snapshot.standings[0] == baseline.standings[0]
+        alpha = snapshot.standings[1]
+        assert alpha.problems["A"].solved is False
+        assert alpha.problems["A"].is_first_balloon is False
+        previous = baseline.standings[1]
+        assert alpha.problems["A"] == previous.problems["A"].model_copy(update={"is_pending": True})
+        assert alpha.problems["B"] == previous.problems["B"]
+        assert alpha.model_dump(exclude={"problems"}) == previous.model_dump(exclude={"problems"})
+
+    await check_frozen()
+    late_judgment = submission_judgments.update().where(submission_judgments.c.submission_id == late.id)
+    await session.execute(late_judgment.values(status=JudgmentStatus.DONE, final_verdict=Verdict.WA))
+    await session.commit()
+    await check_frozen()
+
+    await session.execute(late_judgment.values(status=JudgmentStatus.SUPERSEDED))
+    await add_judgment(
+        session,
+        submission_id=late.id,
+        status=JudgmentStatus.QUEUED,
+        verdict=None,
+        created_at=frozen_at,
+        timestamp_seconds=260 * 60,
+    )
+    await session.commit()
+    await check_frozen()
+    await session.execute(
+        late_judgment.where(submission_judgments.c.status == JudgmentStatus.QUEUED).values(
+            status=JudgmentStatus.DONE, final_verdict=Verdict.AC
+        )
+    )
+    await session.commit()
+    await check_frozen()
+
+    await session.execute(
+        submission_judgments.update()
+        .where(submission_judgments.c.submission_id == early.id)
+        .values(final_verdict=Verdict.WA)
+    )
+    await session.commit()
+    async with feed_session(session.bind)() as feed:  # type: ignore[arg-type]
+        after_rejudge = await build_snapshot_response(feed, record, now=START + timedelta(minutes=301))
+    before_release = {row.team_name: row.problems["A"] for row in after_rejudge.standings}
+    assert before_release["alpha"].is_pending is True
+    assert before_release["bravo"].solved is False
+    assert before_release["bravo"].attempts == 1
+
+    contest.release_scoreboard_after_end = True
+    await session.commit()
+    async with feed_session(session.bind)() as feed:  # type: ignore[arg-type]
+        released = await load_enabled_contest(feed, contest.login_slug)
+        assert released is not None
+        final = await build_snapshot_response(feed, released, now=START + timedelta(minutes=301))
+    winner = final.standings[0]
+    assert final.is_frozen is False
+    assert (winner.team_name, winner.rank, winner.total_time) == ("alpha", 1, 250)
+    assert winner.problems["A"].solved is True
+    assert winner.problems["A"].is_first_balloon is True
+    assert winner.problems["A"].is_pending is False
 
 
 async def test_released_final_scoreboard_reveals_post_freeze_results(
@@ -425,8 +498,7 @@ async def test_pending_submissions_populated_ordered_and_labeled(session: AsyncS
 
 
 async def test_pending_submissions_hide_post_freeze_activity(session: AsyncSession, uberadmin: UberAdmin) -> None:
-    # Only a post-freeze unresolved submission exists: its cell is not pending, so
-    # the list is empty even though the contest is frozen.
+    """The cell shows a marker while the pending list omits its details."""
     contest = await make_contest(session, uberadmin, stop_updating_scoreboard=240)
     language = await make_language(session)
     team = make_user(contest, uberadmin, "alpha")
@@ -450,7 +522,9 @@ async def test_pending_submissions_hide_post_freeze_activity(session: AsyncSessi
         snapshot = await build_snapshot_response(feed, record, now=START + timedelta(minutes=260))
 
     assert snapshot.is_frozen is True
+    assert snapshot.standings[0].problems["A"].is_pending is True
     assert snapshot.pending_submissions == []
+    assert snapshot.recent_events == []
 
 
 async def test_pending_submissions_prefers_pre_freeze_over_post_freeze(

@@ -22,12 +22,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import anyio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from shared.enumerations import ProblemValidatorType
+from shared.services.public_sample_text import load_locked_public_samples
 from shared.services.render_problem_image import render_problem_image
 from shared.services.render_spool import RenderJobSpec, RenderTemplate
 from shared.services.scoreboard_projection import ordinal_to_label
@@ -35,7 +35,6 @@ from web.models.contest import Contest
 from web.models.language import Language
 from web.models.problem import Problem
 from web.services.problem_booklet.parts import BookletPart
-from web.services.problem_service import get_active_statement_path, read_testcase_full
 from web.services.problem_service.language_limits import effective_limits_for_language
 
 
@@ -59,14 +58,6 @@ def _limits(problem: Problem, contest: Contest, languages: list[Language]) -> li
     return rows
 
 
-async def _samples(problem: Problem, testcase_dir: Path) -> list[dict[str, Any]]:
-    samples = []
-    for case in sorted((case for case in problem.test_cases if case.is_sample), key=lambda case: case.ordinal):
-        in_text, out_text = await anyio.to_thread.run_sync(read_testcase_full, problem.id, case.ordinal, testcase_dir)
-        samples.append({"input": in_text, "output": out_text, "explanation": case.explanation})
-    return samples
-
-
 def _interactions(problem: Problem) -> list[dict[str, Any]]:
     visible = sorted(
         (interaction for interaction in problem.sample_interactions if interaction.hidden_at is None),
@@ -78,11 +69,27 @@ def _interactions(problem: Problem) -> list[dict[str, Any]]:
 
 
 async def _problem_parts(
-    problem: Problem, contest: Contest, languages: list[Language], *, statement_dir: Path, testcase_dir: Path
+    session: AsyncSession,
+    problem: Problem,
+    contest: Contest,
+    languages: list[Language],
+    *,
+    statement_dir: Path,
+    testcase_dir: Path,
 ) -> list[BookletPart]:
     label = ordinal_to_label(problem.ordinal)
-    statement = await anyio.to_thread.run_sync(get_active_statement_path, problem.id, statement_dir)
-    interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
+    locked = await load_locked_public_samples(
+        session,
+        domain="contest",
+        problem_id=problem.id,
+        testcase_dir=testcase_dir,
+        statement_dir=statement_dir,
+    )
+    interactive = locked.validator_type is ProblemValidatorType.INTERACTIVE
+    samples = [
+        {"input": in_text, "output": out_text, "explanation": explanation}
+        for _, in_text, out_text, explanation in locked.samples
+    ]
     figure, images = render_problem_image(
         problem.problem_image_base64, problem.problem_image_mime, problem.problem_image_caption
     )
@@ -95,17 +102,17 @@ async def _problem_parts(
         "statement": "none",
         "limits": _limits(problem, contest, languages),
         "interactive": interactive,
-        "samples": [] if interactive else await _samples(problem, testcase_dir),
+        "samples": [] if interactive else samples,
         "interactions": _interactions(problem) if interactive else [],
     }
     markdown = ""
     parts: list[BookletPart] = []
-    if statement is not None and statement.suffix == ".md":
+    if locked.statement_kind == "md":
         data["statement"] = "markdown"
-        markdown = await anyio.to_thread.run_sync(statement.read_text, "utf-8")
-    elif statement is not None and statement.suffix == ".pdf":
+        markdown = locked.statement_md
+    elif locked.statement_kind == "pdf" and locked.statement_pdf_path is not None:
         data["statement"] = "pdf"
-        parts.append(BookletPart(f"Problem {label} statement (PDF)", pdf_path=statement))
+        parts.append(BookletPart(f"Problem {label} statement (PDF)", pdf_path=locked.statement_pdf_path))
     spec = RenderJobSpec(RenderTemplate.PROBLEM, markdown=markdown, data=data, images=images)
     suffix = " samples" if data["statement"] == "pdf" else ""
     parts.append(BookletPart(f"Problem {label}{suffix}", spec=spec))
@@ -147,6 +154,6 @@ async def problem_parts(
     parts: list[BookletPart] = []
     for problem in result.scalars().all():
         parts += await _problem_parts(
-            problem, contest, languages, statement_dir=statement_dir, testcase_dir=testcase_dir
+            session, problem, contest, languages, statement_dir=statement_dir, testcase_dir=testcase_dir
         )
     return parts

@@ -11,6 +11,7 @@
           rel="stylesheet">
 {% endblock %}
 {% from "_macros.html" import render_icon %}
+{% from "_partials/output_checker_indicator.html" import output_checker_banner %}
 {% block title_suffix %}— Problem {{ label }}: {{ problem.title }}{% endblock %}
 {% block breadcrumb %}
     <nav aria-label="breadcrumb">
@@ -41,6 +42,10 @@
                 </div>
             </div>
             <div class="d-flex gap-2">
+                {% if can_edit_judging_data %}
+                    <a class="btn btn-outline-secondary btn-sm"
+                       href="{{ request.url_for('problem_judgment_home', slug=contest.login_slug, problem_id=problem.id) }}">Judgment data</a>
+                {% endif %}
                 <a href="{{ request.url_for('contest_problem_print', slug=contest.login_slug, problem_label=label) }}"
                    class="btn btn-outline-secondary btn-sm"
                    target="_blank"
@@ -235,7 +240,12 @@
         {% endif %}
         {# An interactive problem's public examples are conversations, not test cases:
            its cases are all secret and carry no expected output. #}
-        {% if has_custom_validator %}
+        {% if samples_unavailable %}
+            <h2 class="h5 mb-3">Sample Test Cases</h2>
+            <div class="alert alert-warning small" role="alert">
+                Sample test cases are temporarily unavailable while test data is being updated. Please refresh in a few seconds.
+            </div>
+        {% elif has_custom_validator %}
             <div class="alert alert-info d-flex align-items-start gap-2 mb-3"
                  role="alert">
                 {{ render_icon(icon="published_with_changes", classes=["flex-shrink-0", "mt-1"]) }}
@@ -260,29 +270,15 @@
                 <div class="text-muted small">No sample interactions for this problem.</div>
             {% endif %}
         {% else %}
+            {% if problem.validator_type.value == "checker" %}{{ output_checker_banner() }}{% endif %}
             <h2 class="h5 mb-3">Sample Test Cases</h2>
             {% if tc_contents %}
-                {% for ordinal, in_text, out_text, explanation in tc_contents %}
-                    <div class="card shadow-sm mb-3">
-                        <div class="card-header fw-semibold small">Sample {{ loop.index }}</div>
-                        <div class="card-body">
-                            <div class="mb-3">
-                                <div class="text-muted small fw-semibold mb-1">Input</div>
-                                <pre class="bg-light p-3 rounded small mb-0 noca-sample-pre">{{ in_text | e }}</pre>
-                            </div>
-                            <div>
-                                <div class="text-muted small fw-semibold mb-1">Output</div>
-                                <pre class="bg-light p-3 rounded small mb-0 noca-sample-pre">{{ out_text | e }}</pre>
-                            </div>
-                            {% if explanation %}
-                                <div class="text-muted small mt-2">
-                                    <div class="fw-semibold mb-1">Explanation of example #{{ loop.index }}:</div>
-                                    <div class="noca-tc-explanation noca-markdown" data-noca-markdown>{{ explanation | e }}</div>
-                                </div>
-                            {% endif %}
-                        </div>
-                    </div>
-                {% endfor %}
+                {% with sample_cases=tc_contents,
+                    checker=problem.validator_type.value == "checker",
+                    pre_class="bg-light p-3 rounded small mb-0 noca-sample-pre",
+                    explanation_class="noca-tc-explanation" %}
+                    {% include "_partials/sample_test_cases.html" %}
+                {% endwith %}
             {% else %}
                 <div class="text-muted small">No public sample test cases for this problem.</div>
             {% endif %}

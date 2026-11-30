@@ -24,6 +24,7 @@ from arena.dependencies.user_read_rate_limit import arena_user_read_rate_limit
 from arena.models.arena_users import ArenaUser
 from arena.services.live_feed_service import ArenaLiveFeedRow, build_arena_live_feed_snapshot
 from shared.enumerations import VERDICT_BADGE_CLASSES, VERDICT_LABELS
+from shared.language_icons import language_icon_path
 from shared.queue_schema import ArenaVerdictEvent
 from shared.services.sse_refresh import iter_refresh_events
 
@@ -121,7 +122,7 @@ def _serialize_live_feed_row(
         "language_icon_svg_url": str(
             request.url_for(
                 "static_vendor",
-                path=f"img/devicon/{row.language_icon.split('-')[1]}-original.svg",
+                path=language_icon_path(row.language_icon),
             )
         ),
         "verdict": row.verdict,

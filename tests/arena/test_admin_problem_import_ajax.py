@@ -15,6 +15,7 @@ success, validation failures, and the two ways the file can be missing.
 import io
 import json
 import zipfile
+from unittest.mock import AsyncMock
 
 import pytest
 from _admin_problem_app import build_admin_app, create_user, login_token
@@ -26,9 +27,11 @@ import arena.models.arena_problems  # noqa: F401
 import arena.models.arena_submissions  # noqa: F401
 import arena.models.arena_users  # noqa: F401
 from arena.error_handlers import register_error_handlers
-from arena.models.arena_problems import ArenaProblem
-from shared.enumerations import ArenaRole
+from arena.models.arena_problems import ArenaProblem, ArenaProblemCustomValidator
+from shared.enumerations import ArenaRole, ProblemValidatorType
 from shared.services.imageprocessing_service import ImageProcessingService
+from tests.shared._checker_package import checker_package_bytes
+from tests.web.test_problem_import_service import _make_language
 
 _AJAX_HEADERS = {"X-Requested-With": "XMLHttpRequest", "Accept": "application/json"}
 
@@ -216,3 +219,30 @@ async def test_empty_filename_without_ajax_redirects_with_flash(session: AsyncSe
         import_form = await client.get(response.headers["location"])
 
     assert "Please choose a ZIP file to import." in import_form.text
+
+
+@pytest.mark.asyncio
+async def test_a_checker_package_import_queues_its_candidate_compile_job(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A version-6 checker package stages a PENDING checker and enqueues it after the commit."""
+    await _make_language(session, "python3", "Python 3")
+    enqueue = AsyncMock()
+    monkeypatch.setattr("arena.routes.admin_problem_io.enqueue_custom_validator_validation_job", enqueue)
+    async with await _app_and_client(session, "ajax-checker@test.example") as client:
+        response = await client.post(
+            "/admin/problems/import",
+            files={"package": ("problem.zip", checker_package_bytes("Arena Checker"), "application/zip")},
+            headers=_AJAX_HEADERS,
+        )
+
+    assert response.status_code == 200
+    problem = (await session.execute(select(ArenaProblem).where(ArenaProblem.title == "Arena Checker"))).scalar_one()
+    assert problem.validator_type is ProblemValidatorType.OUTPUT_CHECKER
+    row = await session.scalar(
+        select(ArenaProblemCustomValidator).where(ArenaProblemCustomValidator.problem_id == problem.id)
+    )
+    assert row is not None and row.candidate_token is not None
+    enqueue.assert_awaited_once()
+    job = enqueue.await_args.args[1]
+    assert (job.domain, job.problem_id, job.candidate_token) == ("arena", problem.id, row.candidate_token)

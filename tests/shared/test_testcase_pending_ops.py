@@ -24,9 +24,11 @@ refused by the validator routes.
 
 from __future__ import annotations
 
+from shared.services.problem_package.testcase_output_policy import TestCaseOutputPolicy
 from shared.services.testcase_pending_ops import (
     first_oversized_submitted_case,
     parse_inline_added_cases,
+    parse_inline_case_submission,
     submitted_case_rows,
 )
 from shared.tc_zip import MAX_INLINE_TESTCASE_BYTES
@@ -35,7 +37,7 @@ from shared.tc_zip import MAX_INLINE_TESTCASE_BYTES
 def test_inline_rows_are_parsed_in_order() -> None:
     rows = parse_inline_added_cases(
         {"tc_in_0": "a", "tc_out_0": "A", "tc_in_1": "b", "tc_out_1": "B", "tc_is_sample_1": "true"},
-        interactive=False,
+        output_policy=TestCaseOutputPolicy.REQUIRED,
     )
 
     assert [case.input_bytes for case in rows] == [b"a", b"b"]
@@ -47,7 +49,7 @@ def test_interactive_inline_rows_carry_no_output_and_are_never_samples() -> None
     """An interactive problem's cases are input-only and secret, whatever was posted."""
     rows = parse_inline_added_cases(
         {"tc_in_0": "a", "tc_out_0": "ignored", "tc_is_sample_0": "true"},
-        interactive=True,
+        output_policy=TestCaseOutputPolicy.IGNORED,
     )
 
     assert rows[0].output_bytes is None
@@ -56,19 +58,21 @@ def test_interactive_inline_rows_carry_no_output_and_are_never_samples() -> None
 
 def test_empty_inline_rows_are_dropped() -> None:
     """An author who adds a row and leaves it blank has added nothing."""
-    assert parse_inline_added_cases({"tc_in_0": "", "tc_out_0": ""}, interactive=False) == ()
+    assert parse_inline_added_cases({"tc_in_0": "", "tc_out_0": ""}, output_policy=TestCaseOutputPolicy.REQUIRED) == ()
 
 
 def test_a_row_with_only_an_output_still_counts_as_typed() -> None:
     """It is invalid, but silently discarding what the author typed is worse."""
-    rows = parse_inline_added_cases({"tc_in_0": "", "tc_out_0": "A"}, interactive=False)
+    rows = parse_inline_added_cases({"tc_in_0": "", "tc_out_0": "A"}, output_policy=TestCaseOutputPolicy.REQUIRED)
 
     assert len(rows) == 1
     assert rows[0].input_bytes == b""
 
 
 def test_an_explanation_rides_with_its_row() -> None:
-    rows = parse_inline_added_cases({"tc_in_0": "a", "tc_out_0": "A", "tc_explanation_0": "  why  "}, interactive=False)
+    rows = parse_inline_added_cases(
+        {"tc_in_0": "a", "tc_out_0": "A", "tc_explanation_0": "  why  "}, output_policy=TestCaseOutputPolicy.REQUIRED
+    )
 
     assert rows[0].explanation == "why"
 
@@ -101,4 +105,18 @@ def test_oversized_submitted_rows_identify_the_exact_side() -> None:
         }
     )
 
-    assert first_oversized_submitted_case(rows, interactive=False) == (4, "output")
+    assert first_oversized_submitted_case(rows, output_policy=TestCaseOutputPolicy.REQUIRED) == (4, "output")
+
+
+def test_checker_secret_inline_row_with_only_output_requires_input_or_sample_flag() -> None:
+    """Keep the typed output visible for correction instead of saving an empty case."""
+    form = {"tc_in_0": "", "tc_out_0": "example"}
+    rows, _ = parse_inline_case_submission(form, output_policy=TestCaseOutputPolicy.OPTIONAL)
+    assert rows[0].error_field == "input"
+    assert rows[0].output_text == "example"
+
+    rows, cases = parse_inline_case_submission(
+        {**form, "tc_is_sample_0": "true"}, output_policy=TestCaseOutputPolicy.OPTIONAL
+    )
+    assert not rows[0].error
+    assert cases[0].input_bytes == b"" and cases[0].output_bytes == b"example"

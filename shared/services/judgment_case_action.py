@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from shared.services.problem_editor_save import open_save_swap, stage_test_cases
 from shared.services.problem_package.edit_swap import EditArtifactSwap
 from shared.services.problem_package.promotion import ImportDomain
+from shared.services.problem_package.testcase_output_policy import TestCaseOutputPolicy
 from shared.services.problem_save_errors import PendingOpsError
 from shared.services.testcase_pending_ops import PendingTestCaseOps
 from shared.services.testcase_save_plan import CurrentCase, MaterializedCase, build_desired_cases
@@ -52,7 +53,7 @@ async def stage_case_action(
     testcase_dir: Path,
     current: list[CurrentCase],
     ops: PendingTestCaseOps,
-    interactive: bool,
+    output_policy: TestCaseOutputPolicy,
 ) -> tuple[EditArtifactSwap, list[MaterializedCase]]:
     """Plan one action and build its complete test-case directory in staging.
 
@@ -70,7 +71,7 @@ async def stage_case_action(
         testcase_dir: The domain's configured test-case root.
         current: The problem's cases, read under the row lock.
         ops: The single action, expressed as a one-field operation set.
-        interactive: Whether the problem's stored strategy is interactive.
+        output_policy: The stored strategy's ``.out`` policy.
 
     Returns:
         tuple: The open swap and the staged cases. The caller applies its ORM
@@ -89,7 +90,7 @@ async def stage_case_action(
         naming them.
     """
     _require_named_cases_present(current, ops)
-    desired = build_desired_cases(current, ops, interactive=interactive)
+    desired = build_desired_cases(current, ops, interactive=output_policy is TestCaseOutputPolicy.IGNORED)
     swap = await open_save_swap(
         session,
         domain=domain,
@@ -100,7 +101,7 @@ async def stage_case_action(
         materialized = await stage_test_cases(
             swap,
             desired,
-            interactive=interactive,
+            output_policy=output_policy,
             seed=ops.bulk_cases is None,
         )
     except BaseException:

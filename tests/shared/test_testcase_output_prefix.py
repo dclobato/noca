@@ -58,6 +58,16 @@ def test_a_missing_output_reads_as_empty(tmp_path: Path) -> None:
     assert read_testcase_output_prefix(problem_id, 1, tmp_path, 10) == ("", False)
 
 
+def test_a_strict_read_tells_a_missing_output_from_an_empty_one(tmp_path: Path) -> None:
+    missing = str(uuid.uuid4())
+    save_testcase_files(missing, 1, b"in\n", None, tmp_path)
+    empty = _problem_with_case(tmp_path, b"")
+
+    with pytest.raises(FileNotFoundError):
+        read_testcase_output_prefix(missing, 1, tmp_path, 10, missing_ok=False)
+    assert read_testcase_output_prefix(empty, 1, tmp_path, 10, missing_ok=False) == ("", False)
+
+
 def test_a_non_positive_cap_is_refused(tmp_path: Path) -> None:
     problem_id = _problem_with_case(tmp_path, b"1\n")
 

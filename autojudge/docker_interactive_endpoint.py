@@ -165,6 +165,12 @@ class DockerExecEndpoint:
                 # readable, so a peer that never stops writing would otherwise
                 # starve the pumps, the output-limit counter and the watchdog.
                 await asyncio.sleep(0)
+            if decoder.buffered_bytes:
+                # End of stream inside a frame: bytes were lost in transport. The
+                # streams still end, but `reader_error` reports the break.
+                raise ConnectionError(
+                    f"attached exec stream ended inside a frame ({decoder.buffered_bytes} bytes buffered)"
+                )
         finally:
             self._close_transport()
             self._stdout.put_nowait(b"")
@@ -203,6 +209,20 @@ class DockerExecEndpoint:
                 response.close()
         with suppress(OSError):
             self._socket.close()
+
+    @property
+    def reader_error(self) -> BaseException | None:
+        """Return the transport error that ended the output streams, if one did.
+
+        The frame reader turns any error into end-of-stream and ``wait()``
+        suppresses it, so a caller that must tell a finished program from a
+        broken stream (the output checker, #381) reads it here after ``wait()``.
+        ``None`` while the reader runs, after a clean end, or after cancellation.
+        """
+        task = self._reader_task
+        if not task.done() or task.cancelled():
+            return None
+        return task.exception()
 
     async def read_stdout(self, size: int) -> bytes:
         """Read the next stdout frame, bounded to the requested size."""

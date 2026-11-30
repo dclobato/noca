@@ -40,7 +40,8 @@ class ProblemJudgeabilityFacts:
         cases_missing_expected_output: How many cases have no expected-output
             file. A present-but-empty file is valid output and is not counted.
         has_active_valid_validator: Whether an active ``VALID`` validator
-            revision exists. Only meaningful for an interactive problem.
+            revision exists. Meaningful for an interactive problem and for an
+            output checker, whose checker lives in the same revision row.
     """
 
     strategy: ProblemValidatorType
@@ -61,9 +62,14 @@ def judgeability_error(facts: ProblemJudgeabilityFacts) -> str | None:
     leaves it interactive and non-judgeable -- never silently comparable by
     tokens against cases that have no expected output.
 
-    Any other strategy -- currently the reserved output checker -- is **never**
-    judgeable. It is rejected explicitly rather than by falling through, so a new
-    strategy can never inherit the standard rules by accident.
+    An **output checker** problem is judgeable with at least one test case --
+    sample or secret, each with an optional reference output -- and an active
+    ``VALID`` checker. Removing its checker leaves it a checker problem that
+    accepts nothing until another candidate is promoted.
+
+    Any other strategy is **never** judgeable. It is rejected explicitly rather
+    than by falling through, so a new strategy can never inherit the standard
+    rules by accident.
 
     Args:
         facts: The gathered facts about the problem.
@@ -80,9 +86,16 @@ def judgeability_error(facts: ProblemJudgeabilityFacts) -> str | None:
 
     if facts.strategy is ProblemValidatorType.INTERACTIVE:
         if not facts.has_active_valid_validator:
-            return "This interactive problem has no active valid custom validator."
+            return "This interactive problem has no active validator that compiled successfully."
         if facts.secret_case_count < 1:
             return "This interactive problem has no secret test cases yet."
         return None
 
-    return "Output checker validation is not available in this build."
+    if facts.strategy is ProblemValidatorType.OUTPUT_CHECKER:
+        if not facts.has_active_valid_validator:
+            return "This output-checker problem has no active valid checker."
+        if facts.total_case_count < 1:
+            return "This problem has no test cases yet."
+        return None
+
+    return f"Validation strategy {facts.strategy.value!r} cannot be judged."

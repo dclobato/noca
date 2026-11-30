@@ -27,6 +27,7 @@ from animator.models.reveal_session import (
 )
 from shared.reveal_schema import GLOBAL_SCOPE, RevealPhase
 from shared.services.balloon_assets import MedalBand
+from shared.services.contest_rejudge_board import RejudgeUpdate
 
 
 class ProblemMeta(BaseModel):
@@ -180,6 +181,9 @@ class ScoreboardSnapshotResponse(BaseModel):
     standings: list[TeamStandingResponse]
     pending_submissions: list[PendingSubmissionResponse] = []
     recent_events: list[RecentEventResponse] = []
+    judging_revision: int = 0
+    judging_updates: list[RejudgeUpdate] = []
+    rejudging_labels: list[str] = []
 
 
 # ----------------------------------------------------------------------------
@@ -207,8 +211,8 @@ class RedactedVerdictPayload(BaseModel):
 class SubmissionPayload(BaseModel):
     """Public ``submission`` SSE payload: a low-latency new-submission nudge.
 
-    No redacted variant exists: frozen contests emit no ``submission`` event at
-    all, so nothing about post-freeze activity leaks.
+    Frozen contests send a bare ``scoreboard_refresh`` in its place. The
+    snapshot exposes only whether an unsolved cell has a frozen attempt.
     """
 
     submission_id: str
@@ -276,6 +280,8 @@ class RevealProjectionResponse(BaseModel):
     medal_cutoffs: MedalCutoffs | None
     teams: list[TeamRevealView]
     next_cell: NextRevealCell | None = None
+    dataset_generation: str | None = None
+    restart_notice: str | None = None
 
     @classmethod
     def from_projection(
@@ -283,6 +289,8 @@ class RevealProjectionResponse(BaseModel):
         state: RevealSessionState,
         teams: Sequence[TeamRevealView],
         next_cell: NextRevealCell | None = None,
+        *,
+        restart_notice: str | None = None,
     ) -> RevealProjectionResponse:
         """Build the safe projection from a state and its derived views.
 
@@ -306,6 +314,8 @@ class RevealProjectionResponse(BaseModel):
             medal_cutoffs=state.medal_cutoffs,
             teams=list(teams),
             next_cell=next_cell,
+            dataset_generation=state.dataset_generation,
+            restart_notice=restart_notice,
         )
 
 

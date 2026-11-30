@@ -4,6 +4,8 @@
   "site_id": "22222222-2222-2222-2222-222222222222",
   "site_name": "Site 1",
   "phase": "revealing",
+  "dataset_generation": "1234567890abcdef1234567890abcdef",
+  "restart_notice": "The ceremony restarted because a rejudge completed.",
   "focused_team_id": "aaaa1111-0000-0000-0000-000000000001",
   "revealed_count": 34,
   "frozen_count": 51,

@@ -131,7 +131,8 @@ browser disconnects. For each job, the worker:
    `renderer/templates/` (`document` for flowing Markdown with optional structured heading and metadata, `cover` for a title
    page, `problem` for one contest problem, `contest_report` for contest
    analytics, `contest_records` for administrative clarification and
-   submission lists, `submission_evolution` for Arena's attempt-by-attempt
+   submission lists, `contest_events` for the staff contest event log (#391,
+   A4 landscape, sharing the `contest-records.css` stylesheet), `submission_evolution` for Arena's attempt-by-attempt
    view of one student's solution, and `problem_set_report` for a teacher's
    problem set matrix, each with its own stylesheet and no Markdown). A
    template may choose its own paper through a named `@page`; `problem_set_report`
@@ -207,7 +208,10 @@ a whole page still splits. Samples print input and output side by side while
 every line fits one column (`SIDE_BY_SIDE_MAX_COLUMNS` in `renderer/page.py`,
 44 characters of the 9 pt monospace font). When any sample line of a problem
 is wider, all of that problem's samples stack input above output, so one
-problem never mixes both layouts.
+problem never mixes both layouts. Checker sample producers submit only the
+public input and sample output. An empty sample output prints an empty block.
+The renderer still accepts `null` for an omitted output in earlier manifests.
+The render digest includes the actual sample content.
 
 A producer can mark a short section of its Markdown as one unit by wrapping it
 in `<div class="noca-print-keep-together">`, with a blank line after the

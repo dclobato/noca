@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import datetime
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from shared.enumerations import TaskType
@@ -35,9 +36,11 @@ class TaskView:
     created_at: datetime.datetime
     created_timestamp_seconds: int
     acquired_by_me: bool
+    is_first_balloon: bool = False
+    balloon_revoked: bool = False
 
 
-def to_view(task: Task, *, actor_id: str | None) -> TaskView:
+def to_view(task: Task, *, actor_id: str | None, revoked_delivery_type: TaskType | None = None) -> TaskView:
     """Project one task to its role-scoped DTO.
 
     ``acquired_at`` reflects a *live* lock only, and is left ``None`` here for
@@ -46,11 +49,12 @@ def to_view(task: Task, *, actor_id: str | None) -> TaskView:
     is the persisted acquisition instant and carries no such meaning: it is set
     whenever the row was last acquired, whether or not that lock still exists.
     """
+    staff_id = task.staff_id if task.finished_at is not None or task.balloon_revoked else None
     return TaskView(
         id=task.id,
         type=task.type,
         team_id=task.team_id,
-        staff_id=task.staff_id,
+        staff_id=staff_id,
         problem_id=task.problem_id,
         finished_at=task.finished_at,
         finished_timestamp_seconds=task.finished_timestamp_seconds,
@@ -60,16 +64,20 @@ def to_view(task: Task, *, actor_id: str | None) -> TaskView:
         source_size_bytes=task.source_size_bytes,
         created_at=task.created_at,
         created_timestamp_seconds=task.created_timestamp_seconds,
-        acquired_by_me=task.staff_id is not None and task.staff_id == actor_id,
+        acquired_by_me=staff_id is not None and staff_id == actor_id,
+        is_first_balloon=TaskType.FIRST_BALLOON in (task.type, revoked_delivery_type),
+        balloon_revoked=task.balloon_revoked,
     )
 
 
-def merge_task_views(tasks: list[Task], *, actor: User | UberAdmin, lock_batch: LockBatchResult) -> list[TaskView]:
+def merge_task_views(
+    tasks: Sequence[tuple[Task, TaskType | None]], *, actor: User | UberAdmin, lock_batch: LockBatchResult
+) -> list[TaskView]:
     """Merge database task rows with lock state for UI consumption."""
     actor_id = None if isinstance(actor, UberAdmin) else actor.id
     views: list[TaskView] = []
-    for task in tasks:
-        view = to_view(task, actor_id=actor_id)
+    for task, revoked_delivery_type in tasks:
+        view = to_view(task, actor_id=actor_id, revoked_delivery_type=revoked_delivery_type)
         if task.finished_at is not None:
             views.append(view)
             continue

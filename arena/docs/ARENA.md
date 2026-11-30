@@ -359,7 +359,7 @@ The profile page is already rich and practical. It includes:
 ### Help and legal pages
 
 - `/help/rating` documents the current Arena rating formula and configured interval/factor metadata
-- `/help/languages` reads active languages from the shared `languages` table, shows stdout flush hints for custom-validator problems, and explains verdicts
+- `/help/languages` reads active languages from the shared `languages` table, explains verdicts, output-checker and interactive problem judging, and shows stdout flush hints for interactive problems
 - `/help/similarity` explains structural scores, witness selection, groups,
   the force graph of clusters, relative color, line differences, and limitations with fictional examples.
   Only teachers and administrators can access it or see its Help menu entry;
@@ -470,8 +470,9 @@ Important problem-model behavior:
 | Table | Notes |
 |---|---|
 | `arena_submissions` | one row per submission attempt |
-| `arena_submission_judgments` | autojudge-only judgment lifecycle, including durable infrastructure retry deadlines, attempt counts, and operator holds |
-| `arena_submission_test_results` | at most one row per judgment: the first non-AC test case |
+| `arena_submission_judgments` | autojudge-only judgment lifecycle, including durable infrastructure retry deadlines, attempt counts, operator holds, and `test_data_generation` (the problem's `artifact_generation` in the snapshot it ran, #14) |
+| `arena_submission_test_results` | unique per `(judgment, test_case_ordinal)`; a standard judgment stores only its stopping (first non-AC) case, an output-checker judgment stores every executed case (#381), an interactive one none (its history is its attempts), and readers show the stopping case. Each row keeps the case's snapshot ordinal and outlives its case (`test_case_id` is `ON DELETE SET NULL`, #14) |
+| `arena_submission_output_checker_attempts` | the output-checker attempts of a judgment's last executed case, at most two rows (#8) |
 | `arena_problem_solvers` | source of truth for first accepted solve per `(user, problem)` |
 | `arena_problem_tried` | latest attempt timestamp per `(user, problem)` |
 

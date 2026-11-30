@@ -23,11 +23,14 @@ from pathlib import Path
 from typing import Any
 
 import anyio
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from shared.services.locked_testcase_reads import TestCaseNotPublic, TestCaseReadUnavailable, lock_testcase_publication
 from shared.services.problem_package.merge import append_package_folder
 from shared.services.problem_package.upload import temporary_package_path
 from web.models.contest import Contest
+from web.models.problem import Problem
 from web.services.problem_service import (
     build_problem_export,
     get_contest_problems,
@@ -103,6 +106,12 @@ async def build_contest_backup(
         include_media: Include ``users_media`` rows.
     """
     ensure_contest_exportable(contest)
+    ids = (await session.scalars(select(Problem.id).where(Problem.contest_id == contest.id).order_by(Problem.id))).all()
+    try:
+        for problem_id in ids:
+            await lock_testcase_publication(session, "contest", problem_id, _settings().PROBLEM_TESTCASE_DIR)
+    except (TestCaseNotPublic, TestCaseReadUnavailable) as exc:
+        raise ContestBackupError("A problem publication changed or is unavailable. Retry the backup.") from exc
     members, problems_payload = await gather_json_members(
         session,
         contest,

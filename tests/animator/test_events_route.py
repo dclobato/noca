@@ -276,20 +276,21 @@ async def test_submission_streams_typed_payload(session: Any, uberadmin: UberAdm
     assert payload == {"submission_id": "sub-9", "team_id": "team-1", "problem_id": "prob-a"}
 
 
-async def test_submission_suppressed_when_contest_frozen(session: Any, uberadmin: UberAdmin) -> None:
+async def test_submission_refreshes_snapshot_without_detail_when_contest_frozen(
+    session: Any, uberadmin: UberAdmin
+) -> None:
     contest = await _make_contest(session, uberadmin, slug="ev-sub-frozen", frozen=True)
     stream = AnimatorEventStream(_BlockingRuntime())  # type: ignore[arg-type]
     app = _build_app(session.bind, stream)
 
     async with _ASGIStream(app, "/c/ev-sub-frozen/events") as conn:
         await _wait_for_client(stream)
-        # A frozen contest emits no submission frame at all; a following timer tick
-        # is the first frame the client sees, proving the submission was dropped.
         stream._dispatch_submission(_make_submission(contest.id))
         stream._broadcast_timer_tick()
-        frames = [_parse_event(f) for f in await conn.read_events(1)]
+        frames = [_parse_event(f) for f in await conn.read_events(2)]
 
-    assert frames[0]["event"] == "timer_tick"
+    assert [frame["event"] for frame in frames] == ["scoreboard_refresh", "timer_tick"]
+    assert json.loads(frames[0]["data"]) == {}
 
 
 async def test_timer_tick_streams_server_time(session: Any, uberadmin: UberAdmin) -> None:

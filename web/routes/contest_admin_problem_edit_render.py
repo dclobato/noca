@@ -75,14 +75,17 @@ def editor_notices(contest: Contest, *, has_problem: bool) -> tuple[EditorNotice
     """
     notices: list[EditorNotice] = []
     if not _is_edit_allowed(contest):
-        if contest.is_running:
-            reason = (
-                "Contest is running — only the Limits tab may be updated. Problem content and test cases stay locked."
-            )
-        elif contest.is_past:
+        if contest.is_past:
             reason = "Contest has ended — this problem cannot be edited."
         elif not contest.active:
             reason = "Contest is inactive — this problem cannot be edited."
+        elif contest.is_running and has_problem:
+            reason = (
+                "While the contest is running, this page saves changes only on the Limits tab. "
+                "Use Judgment data to correct test cases or other judging data."
+            )
+        elif contest.is_running:
+            reason = "You cannot add problems while the contest is running."
         else:
             reason = "Problem editing is not allowed at this time."
         notices.append(EditorNotice(text=reason, variant="alert-warning", icon="lock"))

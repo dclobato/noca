@@ -31,23 +31,18 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
 
 from shared.services.problem_save_errors import PendingOpsError
-from shared.services.testcase_files import write_testcase_files_into
+from shared.services.testcase_materialization import (
+    MaterializedCase as MaterializedCase,
+)
+from shared.services.testcase_materialization import (
+    MissingCarriedCase as MissingCarriedCase,
+)
+from shared.services.testcase_materialization import (
+    materialize as materialize,
+)
 from shared.services.testcase_pending_ops import CaseContent, PendingTestCaseOps
-
-#: Prefix of the temporary names used while permuting the staged directory.
-_TEMP_PREFIX = ".noca-plan-"
-
-
-class MissingCarriedCase(PendingOpsError):
-    """A case the action carries unchanged has no input file on disk.
-
-    Raised rather than papered over: the alternative is committing an empty test
-    case in place of one whose storage is damaged, during an action that was about
-    a different case entirely.
-    """
 
 
 class CaseOrigin(StrEnum):
@@ -101,22 +96,6 @@ class DesiredCase:
     is_sample: bool
     explanation: str | None = None
     set_explanation: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class MaterializedCase:
-    """One desired case after its content reached the staging directory.
-
-    Attributes:
-        plan: The decision this came from.
-        input_size_bytes: Normalized on-disk size of the input.
-        output_size_bytes: Normalized on-disk size of the expected output, or
-            ``None`` for a case that has none.
-    """
-
-    plan: DesiredCase
-    input_size_bytes: int
-    output_size_bytes: int | None
 
 
 def build_desired_cases(
@@ -194,6 +173,8 @@ def build_desired_cases(
         # what the row holds.
         if replacement.states_metadata:
             is_sample = replacement.is_sample and not interactive
+        if replacement.sample_override is not None:
+            is_sample = replacement.sample_override and not interactive
         desired.append(
             DesiredCase(
                 origin=CaseOrigin.REPLACED,
@@ -247,113 +228,3 @@ def _in_desired_order(current: Sequence[CurrentCase], order: tuple[str, ...] | N
     claimed = {case.id for case in ordered}
     ordered.extend(case for case in by_ordinal if case.id not in claimed)
     return ordered
-
-
-def materialize(
-    desired: Sequence[DesiredCase],
-    staged_dir: Path,
-    *,
-    interactive: bool = False,
-) -> list[MaterializedCase]:
-    """Write the desired list into an already-seeded staging directory.
-
-    ``staged_dir`` starts as a copy of the problem's current files (that is what
-    :meth:`~shared.services.problem_package.edit_swap.EditArtifactSwap.stage_test_cases`
-    hands back), so this only has to permute, overwrite and prune it. Every
-    carried file is first moved aside under a temporary name, because a Save that
-    reorders cases would otherwise overwrite a file it still needs.
-
-    Args:
-        desired: The final list, in final order.
-        staged_dir: The staging directory to bring into that shape.
-        interactive: Whether the problem's stored strategy is interactive, in
-            which case a carried case's expected-output file is dropped -- an
-            interactive case has no expected output, and a stale ``.out`` left
-            over from before the strategy was stored would be a lie on disk.
-
-    Returns:
-        list[MaterializedCase]: One entry per desired case, with the on-disk
-        sizes the database rows must record.
-    """
-    staged_dir.mkdir(parents=True, exist_ok=True)
-    _park_existing(staged_dir)
-
-    materialized: list[MaterializedCase] = []
-    for case in desired:
-        if case.origin is CaseOrigin.CARRIED and case.source_ordinal is not None:
-            sizes = _restore_parked(staged_dir, case.source_ordinal, case.ordinal, drop_output=interactive)
-        else:
-            assert case.content is not None
-            sizes = write_testcase_files_into(
-                staged_dir,
-                case.ordinal,
-                case.content.input_bytes,
-                case.content.output_bytes,
-            )
-        materialized.append(MaterializedCase(plan=case, input_size_bytes=sizes[0], output_size_bytes=sizes[1]))
-
-    _drop_parked(staged_dir)
-    return materialized
-
-
-def _park_existing(staged_dir: Path) -> None:
-    """Move every seeded case file aside, keyed by its current ordinal."""
-    for path in sorted(staged_dir.iterdir()):
-        if not path.is_file() or path.suffix not in {".in", ".out"} or path.name.startswith(_TEMP_PREFIX):
-            continue
-        path.rename(staged_dir / f"{_TEMP_PREFIX}{path.name}")
-
-
-def _restore_parked(
-    staged_dir: Path,
-    source_ordinal: int,
-    ordinal: int,
-    *,
-    drop_output: bool,
-) -> tuple[int, int | None]:
-    """Move one parked case back under its final ordinal.
-
-    Returns:
-        tuple[int, int | None]: The on-disk sizes of the restored files.
-
-    Raises:
-        MissingCarriedCase: If the case's input file is not there. It used to
-            materialize as an empty case, which turns storage corruption into a
-            committed zero-byte test case -- silently, while the author was
-            editing some *other* case. Failing the action leaves the problem
-            exactly as it was; replacing that specific case is still the way out,
-            because a replacement brings its own content and carries nothing.
-    """
-    input_size = 0
-    output_size: int | None = None
-    for ext in ("in", "out"):
-        parked = staged_dir / f"{_TEMP_PREFIX}{source_ordinal:03d}.{ext}"
-        final = staged_dir / f"{ordinal:03d}.{ext}"
-        if not parked.exists():
-            continue
-        if ext == "out" and drop_output:
-            parked.unlink()
-            continue
-        parked.rename(final)
-        if ext == "in":
-            input_size = final.stat().st_size
-        else:
-            output_size = final.stat().st_size
-    if not (staged_dir / f"{ordinal:03d}.in").exists():
-        raise MissingCarriedCase(
-            f"Test case #{source_ordinal} has no input file on disk. "
-            "Replace that case from a ZIP to restore it; other cases are unchanged."
-        )
-    if not drop_output and not (staged_dir / f"{ordinal:03d}.out").exists():
-        raise MissingCarriedCase(
-            f"Test case #{source_ordinal} has no expected-output file on disk. "
-            "Replace that case from a ZIP to restore it; other cases are unchanged."
-        )
-    return input_size, output_size
-
-
-def _drop_parked(staged_dir: Path) -> None:
-    """Delete every parked file no desired case claimed."""
-    for path in list(staged_dir.iterdir()):
-        if path.is_file() and path.name.startswith(_TEMP_PREFIX):
-            path.unlink(missing_ok=True)

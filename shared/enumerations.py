@@ -134,8 +134,10 @@ class ProblemValidatorType(StrEnum):
     decision reads it -- never the presence of custom-validator source, which
     only answers whether an interactive problem currently holds a revision.
 
-    ``OUTPUT_CHECKER`` is reserved for forward compatibility: the value is
-    storable and round-trips, but it is never judgeable in this build.
+    ``OUTPUT_CHECKER`` problems store a checker and pass
+    the judgeability gate once that checker is active and ``VALID``; the
+    autojudge loads the configuration at dispatch but does not run checkers in
+    this build, so such a judgment fails rather than being compared by tokens.
     """
 
     STANDARD = "standard"
@@ -180,6 +182,7 @@ class CustomValidatorCandidateState(StrEnum):
 
     PENDING = "PENDING"
     INVALID = "INVALID"
+    VALIDATED = "VALIDATED"
 
 
 class CustomValidatorCrashReason(StrEnum):
@@ -189,6 +192,26 @@ class CustomValidatorCrashReason(StrEnum):
     STARTUP = "STARTUP"
     COMMUNICATION = "COMMUNICATION"
     WATCHDOG = "WATCHDOG"
+
+
+class OutputCheckerFailureReason(StrEnum):
+    """Why an output-checker attempt produced no clean verdict.
+
+    ``STAGING`` happens before the checker starts. ``CONTRACT_EXIT`` (exit code 3)
+    and ``UNDOCUMENTED_EXIT`` are clean exits that carry no verdict and are never
+    retried. ``SIGNAL``, ``WATCHDOG`` and ``STARTUP`` are the checker's own
+    crashes. ``COMMUNICATION`` and ``OPERATIONAL`` belong to the worker and never
+    count against the checker.
+    """
+
+    STAGING = "staging"
+    CONTRACT_EXIT = "contract_exit"
+    UNDOCUMENTED_EXIT = "undocumented_exit"
+    SIGNAL = "signal"
+    WATCHDOG = "watchdog"
+    STARTUP = "startup"
+    COMMUNICATION = "communication"
+    OPERATIONAL = "operational"
 
 
 class DispatchState(StrEnum):
@@ -329,6 +352,7 @@ class TaskType(StrEnum):
 
     BALLOON = "BALLOON"  # task to prepare and deliver a balloon for a judged submission
     FIRST_BALLOON = "FIRST_BALLOON"  # task to deliver the first-solve balloon for a problem
+    REVOKE_BALLOON = "REVOKE_BALLOON"  # staff task to retrieve a previously assigned balloon
     PRINT = "PRINT"  # task to prepare and deliver a printout for a team
     SOS = "SOS"  # task requesting local assistance for a team in distress (e.g. computer failure, medical emergency)
 

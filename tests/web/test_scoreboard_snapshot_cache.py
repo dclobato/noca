@@ -91,6 +91,6 @@ async def test_released_final_cache_updates_after_a_correction(
     second = await service.get_or_compute_final(stopped_contest, session, valkey_client)
     assert (first.generated_at, second.generated_at) == ("before", "corrected")
     assert second.is_frozen is False
-    keys = [key async for key in valkey_client.scan_iter(match=f"scoreboard:v2:{stopped_contest.id}:final:*")]
+    keys = [key async for key in valkey_client.scan_iter(match=f"scoreboard:v3:{stopped_contest.id}:final:*")]
     ttls = [await valkey_client.ttl(key) for key in keys]
     assert ttls and all(0 < ttl <= 5 for ttl in ttls)

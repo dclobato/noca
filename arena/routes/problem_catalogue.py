@@ -24,6 +24,11 @@ from arena.services import (
 )
 from arena.services.pagination_service import parse_page
 from arena.services.problem_catalogue_query import safe_sort as _safe_sort
+from arena.services.problem_source_filter import (
+    list_source_options,
+    normalize_source_filter,
+    source_select_choices,
+)
 from arena.services.statement_language_service import safe_statement_language
 from shared.enumerations import (
     StatementLanguage,
@@ -44,6 +49,7 @@ async def arena_problem_list(
     collection: str = "",
     language: str = "",
     judge_type: str = "",
+    source: str = "",
     # Deliberately unbounded here rather than a bounded PageNumber: this public
     # list has always been forgiving about the page (?page=0 shows page one), and
     # parse_page below now caps the value while clamp_page in the service bounds
@@ -72,6 +78,9 @@ async def arena_problem_list(
         judge_type: Judge-type (validator strategy) filter; an unknown value means
             "all judge types". Not named ``validator_type``, which the admin
             creation route already uses as a path parameter.
+        source: Exact stored-source filter; ``__none__`` lists problems without one.
+            Unlike the search, it never matches partially. An unknown value is still
+            applied, so a stale link shows an empty list rather than everything.
         page: 1-based page number.
         current_user: Authenticated ``ArenaUser`` or ``None`` for guests.
         session: Async database session.
@@ -80,6 +89,7 @@ async def arena_problem_list(
     effective_page = parse_page(page)
     effective_language = safe_statement_language(language)
     effective_judge_type = safe_validator_type(judge_type)
+    effective_source = normalize_source_filter(source)
 
     # Resolve the scope once, here: the header needs the row anyway, and an
     # unknown slug must 404 rather than render an empty page under no name.
@@ -89,7 +99,7 @@ async def arena_problem_list(
         raise HTTPException(status_code=404, detail="Collection not found")
 
     if scoped_collection is not None and path_slug is None:
-        supported = {"search", "category_slugs", "language", "judge_type", "sort_by", "page"}
+        supported = {"search", "category_slugs", "language", "judge_type", "source", "sort_by", "page"}
         pairs = [(key, value) for key, value in request.query_params.multi_items() if key in supported]
         target = str(request.url_for("arena_collection_problem_list", slug=scoped_collection.slug))
         return RedirectResponse(target + ("?" + urlencode(pairs) if pairs else ""), status_code=302)
@@ -103,10 +113,18 @@ async def arena_problem_list(
         collection_id=scoped_collection.id if scoped_collection else None,
         language=effective_language,
         validator_type=effective_judge_type,
+        source=effective_source,
         sort_by=effective_sort,
         user_id=current_user.id if current_user else None,
     )
     all_categories = await problem_browse_service.get_all_categories(session)
+    # Options follow visibility (enabled, and the collection on its page), never the
+    # other active filters, so the select stays stable while the list narrows.
+    source_options = await list_source_options(
+        session,
+        enabled_only=True,
+        collection_id=scoped_collection.id if scoped_collection else None,
+    )
 
     # Build the query-string fragment that detail links carry back to the list,
     # so the "Back to list" button can reconstruct the exact filtered/sorted state.
@@ -117,6 +135,8 @@ async def arena_problem_list(
         back_params["back_language"] = effective_language.value
     if effective_judge_type is not None:
         back_params["back_judge_type"] = effective_judge_type.value
+    if effective_source:
+        back_params["back_source"] = effective_source
     back_params_qs = urlencode(back_params)
     if category_slugs:
         back_params_qs += "&" + urlencode({"back_category_slugs": category_slugs}, doseq=True)
@@ -140,6 +160,8 @@ async def arena_problem_list(
                 "statement_languages": list(StatementLanguage),
                 "judge_type": effective_judge_type.value if effective_judge_type else "",
                 "judge_type_options": judge_type_filter_options(),
+                "source": effective_source,
+                "source_choices": source_select_choices(source_options, effective_source),
                 "page": effective_page,
                 "back_params_qs": back_params_qs,
             },

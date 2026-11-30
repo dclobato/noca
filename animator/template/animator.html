@@ -6,6 +6,20 @@
   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 #}
 {% extends "_base.html" %}
+{% macro ticker_toggle(label, list_id) %}
+    <button type="button"
+            class="animator-events-toggle"
+            data-ticker-label="{{ label }}"
+            data-paused="true"
+            aria-label="Play {{ label }} ticker"
+            aria-controls="{{ list_id }}"
+            disabled>
+        <span class="material-symbols-outlined animator-events-pause-icon"
+              aria-hidden="true">pause</span>
+        <span class="material-symbols-outlined animator-events-play-icon"
+              aria-hidden="true">play_arrow</span>
+    </button>
+{% endmacro %}
 {% block title_suffix %}— Scoreboard{% endblock %}
 {% block main_class %}animator-root animator-scoreboard-root{% endblock %}
 {% block content %}
@@ -96,6 +110,7 @@
                     aria-relevant="additions">
                 </ol>
             </div>
+            {{ ticker_toggle('Activity', 'animator-events-list') }}
         </section>
         <div class="animator-board-scroll" hidden>
             <table id="animator-scoreboard" class="animator-scoreboard">
@@ -115,6 +130,22 @@
                 </tbody>
             </table>
         </div>
+        <section id="animator-judging-updates"
+                 class="animator-events"
+                 aria-labelledby="animator-judging-updates-heading"
+                 hidden>
+            <h2 id="animator-judging-updates-heading" class="animator-events-heading">Judging updates</h2>
+            <div class="animator-events-viewport"
+                 tabindex="0"
+                 aria-label="Contest rejudges">
+                <ol id="animator-judging-updates-list"
+                    class="animator-events-list"
+                    aria-live="polite"
+                    aria-relevant="additions">
+                </ol>
+            </div>
+            {{ ticker_toggle('Judging updates', 'animator-judging-updates-list') }}
+        </section>
     </div>
     {% with team_modal_audio_enabled=false %}
         {% include "_partials/_team_media_modal.html" %}

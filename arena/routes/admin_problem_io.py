@@ -171,8 +171,8 @@ async def admin_problem_import_submit(
     # reads the imported problem's stored strategy, not the package's validator.
     if result.is_interactive and result.imported_interaction_count == 0:
         flash(
-            "This package has a custom validator but no sample interactions, so the problem "
-            "shows no examples. Add them on the edit page below.",
+            "This interactive problem has no sample interactions, so it shows no examples. "
+            "Add them on the edit page below.",
             FlashCategory.WARNING,
         )
     edit_url = str(request.url_for("arena_admin_problem_edit", problem_id=problem.id))

@@ -32,6 +32,7 @@ from shared.db_schema import submission_judgments as submission_judgments_table
 from shared.db_schema import submissions as submissions_table
 from shared.db_schema import users as users_table
 from shared.enumerations import JudgmentStatus, Verdict
+from shared.services.judgment_provenance import current_judgment_generation
 from web.models.contest import Contest
 
 
@@ -107,6 +108,9 @@ async def list_contest_report_submissions(
             and_(
                 submission_judgments_table.c.submission_id == submissions_table.c.id,
                 submission_judgments_table.c.status.notin_([JudgmentStatus.SUPERSEDED, JudgmentStatus.FAILED]),
+                current_judgment_generation(
+                    submission_judgments_table.c.test_data_generation, problems_table.c.artifact_generation
+                ),
             ),
         )
         .where(problems_table.c.contest_id == contest.id)

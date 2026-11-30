@@ -590,7 +590,35 @@ comparison can never reach past the stored excerpt. **Accepted trade-off:** a
 determined student can still reveal a secret case's expected output a few lines per
 wrong submission, up to the excerpt window and no further. The read happens only for
 `WA` and `PE`; every other verdict has no answer to contrast and skips the file
-entirely.
+entirely. The expected side must also be the one the judgment saw (#14): the diff is
+built only while the judgment's `test_data_generation` equals the problem's
+`artifact_generation`, read under `FOR KEY SHARE` on the problem row (waiting out an
+editor Save, for at most a few seconds) and behind the edit-journal fence, and only
+while the case still exists at the judged ordinal and its `.out` can be read. A page
+takes that lock once per problem, however many results it renders (teacher batch
+feedback shares one `ExpectedOutputGuard`). After a later edit, or for a judgment that records no snapshot, the page says
+the test cases may have changed and that a rejudgment would compare against the
+current ones; when the
+check cannot be made during the request (lock timeout, unresolved publication,
+unreadable file) it says the expected output could not be loaded. Either way it
+still shows the student's output.
+
+An output checker's public samples show like a standard problem's: full
+text, stacked, in the shared `_partials/sample_test_cases.html`, with the ZIP of
+the public cases as a ZIP. The sample output is public. The private reference
+is preserved in administrative archives. The owner's reference and sample
+output downloads take `FOR KEY SHARE` on
+the problem row and the journal fence before it opens the file
+(`shared/services/locked_testcase_reads.py`), so a concurrent reorder cannot
+make it serve another case's file. Every reference route decides its access
+again from fresh rows once it holds the lock -- ownership and strategy, and the
+actor's account as it is now (active and clearing the per-request gates, with
+its current role and `can_edit`) -- so an account transfer, a demotion or a
+deactivation committed while it waited wins. Public problem detail pages,
+Arena PDFs, public package and sample-ZIP archives (and their cache), and
+owner edit forms likewise read under the problem lock and edit-journal fence
+via `locked_problem_connection` (#393), with `FOR SHARE` for archive snapshots
+and `PinnedFileResponse` for cache hits and misses.
 
 ## Notification destinations
 
@@ -1291,7 +1319,10 @@ No contextual submission, favorite, editorial, or print routes are introduced.
 
 Catalogue list and adjacency use the same predicates and deterministic ordering
 through `problem_catalogue_query`; the admin problem list reuses its
-`sort_terms` for the subset of sort keys it offers. `problem_adjacency_service` uses two bounded
+`sort_terms` for the subset of sort keys it offers. The exact-source filter
+(`problem_source_filter`) is one of those shared predicates, applied by
+`apply_scope_filters` and by the admin list, and its select options come from one
+grouped query scoped to what the screen may show. `problem_adjacency_service` uses two bounded
 number-index lookups for numeric sorts without search, and one aggregate search
 statement for numeric sorts with search. Nonnumeric sorts union filtered IDs
 with the anchor before windowing, with only the needed display joins. Rating,

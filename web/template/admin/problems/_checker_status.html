@@ -1,0 +1,17 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  Contest-side wrapper for the shared output-checker status, rendered by the
+  HTMX poll. It exists to bind the Contest polling route; the status itself is
+  shared so the two modules cannot describe the same revisions differently.
+#}
+{% with status_poll_url = request.url_for('problem_output_checker_status', slug=contest.login_slug, problem_id=problem.id) %}
+    {% include "_partials/checker_status.html" %}
+{% endwith %}
+{% if checker_status and checker_status.candidate_state and checker_status.candidate_state.value == 'VALIDATED' %}
+    <p class="form-text">Compilation succeeded. Reload this page to publish the validated revision.</p>
+{% endif %}

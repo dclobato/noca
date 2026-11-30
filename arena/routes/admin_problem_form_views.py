@@ -24,7 +24,6 @@ from arena.models.arena_problems import ArenaProblem, ArenaSampleInteraction
 from arena.models.arena_users import ArenaUser
 from arena.routes.admin_problem_judgment_urls import with_query
 from arena.services import admin_collection_service, admin_problem_lifecycle_service, admin_problem_service
-from arena.services.admin_problem_tc_service import TestCaseView
 from arena.services.problem_templates import arena_problem_templates
 from shared.enumerations import (
     ArenaEditorialReleasePolicy,
@@ -58,7 +57,6 @@ from shared.services.sample_interactions import (
     transcript_preview,
 )
 from shared.services.security_headers import allow_external_images
-from shared.services.testcase_view import TestCaseRowView
 
 ALLOWED_PER_PAGE = [10, 25, 50, 100, 500]
 DEFAULT_PER_PAGE = 25
@@ -72,67 +70,6 @@ def html_response(response: Any) -> HTMLResponse:
 def is_admin(user: ArenaUser) -> bool:
     """Return whether the user holds the ARENA_ADMIN role."""
     return user.role == ArenaRole.ARENA_ADMIN
-
-
-def build_testcase_row_views(
-    request: Request,
-    problem_id: str,
-    views: list[TestCaseView],
-) -> list[TestCaseRowView]:
-    """Adapt Arena ``TestCaseView`` items into shared list-partial view models.
-
-    URLs are pre-built with the Arena route names so the shared template never
-    resolves module-specific ``url_for`` names. The current request's query
-    string -- the problem list's page, filters, and sort -- rides along on every
-    row action so a save or delete that redirects back to this page does not
-    lose it either.
-    """
-    query = request.url.query
-    rows: list[TestCaseRowView] = []
-    for tc in views:
-        rows.append(
-            TestCaseRowView(
-                id=tc.id,
-                ordinal=tc.ordinal,
-                is_sample=tc.is_sample,
-                has_explanation=tc.has_explanation,
-                input_preview=tc.input_preview,
-                output_preview=tc.output_preview,
-                input_size_bytes=tc.input_size_bytes,
-                output_size_bytes=tc.output_size_bytes,
-                is_large=tc.is_large,
-                edit_url=with_query(
-                    str(request.url_for("arena_admin_problem_tc_edit", problem_id=problem_id, tc_id=tc.id)), query
-                ),
-                download_url=str(
-                    request.url_for("arena_admin_problem_tc_download", problem_id=problem_id, tc_id=tc.id)
-                ),
-                replace_url=with_query(
-                    str(
-                        request.url_for("arena_admin_problem_judgment_case_replace", problem_id=problem_id, tc_id=tc.id)
-                    ),
-                    query,
-                ),
-                move_url=with_query(
-                    str(request.url_for("arena_admin_problem_tc_move", problem_id=problem_id, tc_id=tc.id)), query
-                ),
-                toggle_sample_url=with_query(
-                    str(
-                        request.url_for(
-                            "arena_admin_problem_judgment_case_toggle_sample", problem_id=problem_id, tc_id=tc.id
-                        )
-                    ),
-                    query,
-                ),
-                delete_url=with_query(
-                    str(
-                        request.url_for("arena_admin_problem_judgment_case_delete", problem_id=problem_id, tc_id=tc.id)
-                    ),
-                    query,
-                ),
-            )
-        )
-    return rows
 
 
 def build_interaction_row_views(
@@ -257,6 +194,7 @@ def problem_list_url(
     status: str = "",
     editorial: str = "",
     judge_type: str = "",
+    source: str = "",
     anchor: str | None = None,
 ) -> str:
     """Build a problem list URL preserving non-default filter/sort state."""
@@ -281,6 +219,8 @@ def problem_list_url(
         params["editorial"] = editorial
     if judge_type:
         params["judge_type"] = judge_type
+    if source:
+        params["source"] = source
     qs_parts = urlencode(params)
     category_qs = urlencode({"category_slugs": category_slugs or []}, doseq=True)
     query_parts = [part for part in (qs_parts, category_qs) if part]
@@ -305,6 +245,7 @@ def problem_edit_url(
     status: str = "",
     editorial: str = "",
     judge_type: str = "",
+    source: str = "",
     next_url: str = "",
 ) -> str:
     """Build a problem editor edit URL preserving active tab, next URL, and list-return state."""
@@ -331,6 +272,8 @@ def problem_edit_url(
         params["editorial"] = editorial
     if judge_type:
         params["judge_type"] = judge_type
+    if source:
+        params["source"] = source
     if next_url:
         params["next"] = next_url
     qs_parts = urlencode(params)
@@ -482,6 +425,7 @@ def return_state(
     status: str = "",
     editorial: str = "",
     judge_type: str = "",
+    source: str = "",
 ) -> dict[str, Any]:
     """Build the hidden return-state dict that preserves list filters across the form."""
     return {
@@ -496,6 +440,7 @@ def return_state(
         "status": status,
         "editorial": editorial,
         "judge_type": judge_type,
+        "source": source,
     }
 
 

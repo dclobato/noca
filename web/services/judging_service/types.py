@@ -53,7 +53,7 @@ class JudgingHistoryEntry(BaseModel):
     related_judgment_id: UUID | None = None
     source_batch_id: UUID | None = None
     recovery_batch_id: UUID | None = None
-    request_origin: Literal["individual", "limit_change_batch", "failure_recovery_batch"] | None = None
+    request_origin: Literal["individual", "limit_change_batch", "failure_recovery_batch", "judging_fix"] | None = None
     legacy: bool = False
     batch_creator_display: str | None = None
     worker_name: str | None = None

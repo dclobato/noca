@@ -309,4 +309,4 @@ def default_stub_for_language_id(language_id: str) -> str:
     Returns:
         str: Per-language starter code, or an empty string when none is defined.
     """
-    return _DEFAULT_STUBS.get(language_id, "")
+    return _DEFAULT_STUBS.get("python3" if language_id == "pypy3" else language_id, "")

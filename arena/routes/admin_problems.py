@@ -46,7 +46,7 @@ from arena.routes.admin_problem_form_views import (
     selected_cats_data,
 )
 from arena.routes.admin_problem_judgment_urls import judgment_page_url
-from arena.routes.admin_problem_new import creation_return_query, resolve_choice_or_redirect
+from arena.routes.admin_problem_new import resolve_choice_or_404
 from arena.routes.auth_throttle import (
     PASSWORD_VERIFY_ACTION,
     check_verification_throttle,
@@ -62,6 +62,11 @@ from arena.services import (
 )
 from arena.services.pagination_service import parse_page
 from arena.services.problem_catalogue_query import safe_sort
+from arena.services.problem_source_filter import (
+    list_source_options,
+    normalize_source_filter,
+    source_select_choices,
+)
 from arena.services.problem_templates import arena_problem_templates
 from arena.services.statement_language_service import (
     safe_statement_language,
@@ -105,6 +110,7 @@ async def admin_problem_list(
     enabled: str = "",
     editorial: str = "",
     judge_type: str = "",
+    source: str = "",
     current_user: ArenaUser = Depends(require_arena_problem_editor),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -117,6 +123,7 @@ async def admin_problem_list(
     effective_status = parse_status_filter(status or enabled)
     effective_editorial = parse_editorial_filter(editorial)
     effective_judge_type = safe_validator_type(judge_type)
+    effective_source = normalize_source_filter(source)
 
     # Unknown slug means "no such scope"; the admin list simply shows nothing
     # filtered rather than 404ing, because it is reached from a filter form.
@@ -132,6 +139,7 @@ async def admin_problem_list(
         owner_id=owner_id if (is_adm and owner_id) else None,
         language=effective_language,
         validator_type=effective_judge_type,
+        source=effective_source,
         status=effective_status,
         editorial=effective_editorial or None,
         sort_by=effective_sort,
@@ -141,6 +149,11 @@ async def admin_problem_list(
     owners = await admin_problem_service.list_owners(session) if is_adm else []
     all_categories = await admin_problem_service.search_categories(session, query="", limit=200)
     all_collections = await admin_collection_service.list_collections(session)
+    # Options follow the caller's visibility only (every problem for an admin, their
+    # own for an editor), not the other active filters, so the select stays stable.
+    source_options = await list_source_options(
+        session, enabled_only=False, owner_id=None if is_adm else current_user.id
+    )
     templates = request.app.state.arena_templates
     return html_response(
         templates.TemplateResponse(
@@ -158,6 +171,8 @@ async def admin_problem_list(
                 "statement_languages": list(StatementLanguage),
                 "judge_type": effective_judge_type.value if effective_judge_type else "",
                 "judge_type_options": judge_type_filter_options(),
+                "source": effective_source,
+                "source_choices": source_select_choices(source_options, effective_source),
                 "selected_status": effective_status,
                 "selected_editorial": effective_editorial,
                 "editorial_release_policies": list(ArenaEditorialReleasePolicy),
@@ -177,7 +192,6 @@ async def admin_problem_list(
 @router.get("/problems/new/{validator_type}", response_class=HTMLResponse, name="arena_admin_problem_new")
 async def admin_problem_new(
     request: Request,
-    flash: FlashDep,
     validator_type: str,
     page: str = "1",
     per_page: str = "25",
@@ -190,6 +204,7 @@ async def admin_problem_new(
     status: str = "",
     editorial: str = "",
     judge_type: str = "",
+    source: str = "",
     next: str = Query(""),
     tab: str = Query(""),
     current_user: ArenaUser = Depends(require_arena_problem_editor),
@@ -200,27 +215,10 @@ async def admin_problem_new(
     ``validator_type`` is taken as ``str`` and resolved in the handler on purpose:
     annotated as the enum, FastAPI answers ``422`` before the handler runs, which
     ``shared.error_handlers`` renders as a neutral JSON body -- wrong for an HTML
-    admin page, and it would make an unknown strategy indistinguishable from the
-    reserved one.
+    admin page.
     """
+    strategy = resolve_choice_or_404(validator_type)
     safe_next = safe_next_path(next)
-    return_query = creation_return_query(
-        page=page,
-        per_page=per_page,
-        search=search,
-        sort_by=sort_by,
-        owner_id=owner_id,
-        category_slugs=category_slugs,
-        collection=collection,
-        language=language,
-        status=status,
-        editorial=editorial,
-        judge_type=judge_type,
-        next_path=safe_next,
-    )
-    strategy = resolve_choice_or_redirect(request, flash, validator_type, return_query)
-    if isinstance(strategy, RedirectResponse):
-        return strategy
     back_url = safe_next or problem_list_url(
         request,
         page=page,
@@ -234,6 +232,7 @@ async def admin_problem_new(
         status=status,
         editorial=editorial,
         judge_type=judge_type,
+        source=source,
     )
     return render_problem_form(
         request,
@@ -271,6 +270,7 @@ async def admin_problem_new(
             status=status,
             editorial=editorial,
             judge_type=judge_type,
+            source=source,
         ),
         current_user=current_user,
         next_url=safe_next,
@@ -298,6 +298,7 @@ async def admin_problem_edit(
     status: str = "",
     editorial: str = "",
     judge_type: str = "",
+    source: str = "",
     next: str = Query(""),
     tab: str = Query(""),
     current_user: ArenaUser = Depends(require_arena_problem_editor),
@@ -336,6 +337,7 @@ async def admin_problem_edit(
         status=status,
         editorial=editorial,
         judge_type=judge_type,
+        source=source,
         anchor=problem.id,
     )
     return render_problem_form(
@@ -379,6 +381,7 @@ async def admin_problem_edit(
             status=status,
             editorial=editorial,
             judge_type=judge_type,
+            source=source,
         ),
         problem_owner=problem_owner,
         deletion_blockers=deletion_blockers,
@@ -403,6 +406,7 @@ async def admin_problem_toggle_enabled(
     status: str = Query(""),
     editorial: str = Query(""),
     judge_type: str = Query(""),
+    source: str = Query(""),
     current_user: ArenaUser = Depends(require_arena_problem_editor),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -433,6 +437,7 @@ async def admin_problem_toggle_enabled(
             status=status,
             editorial=editorial,
             judge_type=judge_type,
+            source=source,
             anchor=problem.id,
         ),
         status_code=303,
@@ -511,6 +516,7 @@ async def admin_problem_delete(
     status: str = Form(""),
     editorial: str = Form(""),
     judge_type: str = Form(""),
+    source: str = Form(""),
     current_user: ArenaUser = Depends(require_arena_problem_editor),
     session: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -594,6 +600,7 @@ async def admin_problem_delete(
             status=status,
             editorial=editorial,
             judge_type=judge_type,
+            source=source,
         ),
         status_code=303,
     )

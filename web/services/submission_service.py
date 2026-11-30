@@ -13,12 +13,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import anyio
-from sqlalchemy import Select, select
+from sqlalchemy import Select, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from shared.enumerations import JudgmentStatus, RoleEnum, Verdict
+from shared.services.judgment_provenance import current_judgment_generation
 from shared.services.problem_judgeability import judgeability_error
 from shared.timing import compute_timestamp_seconds, display_minutes_from_seconds
 from web.models._base import _new_uuid
@@ -253,17 +254,20 @@ def _apply_submission_filters(stmt: Select[tuple[Submission]], filters: Submissi
         .scalar_subquery()
     )
     stmt = stmt.join(SubmissionJudgment, SubmissionJudgment.id == latest_judgment_id)
+    current = current_judgment_generation(SubmissionJudgment.test_data_generation, Problem.artifact_generation)
     if filters.autojudge_verdict is not None:
-        stmt = stmt.where(SubmissionJudgment.autojudge_verdict == filters.autojudge_verdict)
+        stmt = stmt.where(current, SubmissionJudgment.autojudge_verdict == filters.autojudge_verdict)
     if filters.final_verdict is not None:
-        stmt = stmt.where(SubmissionJudgment.final_verdict == filters.final_verdict)
+        stmt = stmt.where(current, SubmissionJudgment.final_verdict == filters.final_verdict)
     if filters.final_pending:
-        stmt = stmt.where(SubmissionJudgment.final_verdict.is_(None))
+        stmt = stmt.where(or_(SubmissionJudgment.final_verdict.is_(None), ~current))
     if filters.judgment_state == "not_done":
-        stmt = stmt.where(SubmissionJudgment.status != JudgmentStatus.DONE)
+        stmt = stmt.where(or_(SubmissionJudgment.status != JudgmentStatus.DONE, ~current))
     elif filters.judgment_state == "pending_human":
         # The same rule that makes a judgment eligible for human review (`judging_service.review`).
-        stmt = stmt.where(SubmissionJudgment.status == JudgmentStatus.DONE, SubmissionJudgment.final_verdict.is_(None))
+        stmt = stmt.where(
+            current, SubmissionJudgment.status == JudgmentStatus.DONE, SubmissionJudgment.final_verdict.is_(None)
+        )
     return stmt
 
 
@@ -380,6 +384,13 @@ async def create_submission(
     # cases; a standard one needs cases that all carry an expected output. A
     # problem that lost its validator is refused here rather than judged by the
     # token comparator against cases that have no expected output.
+    locked_problem_id = await session.scalar(
+        select(Problem.id)
+        .where(Problem.id == problem_id, Problem.contest_id == contest.id)
+        .with_for_update(read=True, key_share=True)
+    )
+    if locked_problem_id is None:
+        raise ValueError("Problem not found.")
     facts = await load_contest_problem_judgeability_facts(session, problem_id)
     reason = judgeability_error(facts)
     if reason is not None:

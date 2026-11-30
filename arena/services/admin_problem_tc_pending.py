@@ -44,11 +44,20 @@ async def load_current_cases(session: AsyncSession, problem_id: str) -> list[Cur
 
     Returns:
         list[CurrentCase]: The planner's view of the rows, in ordinal order.
+
+    Call it after taking the problem-row lock. It selects plain columns, not
+    entities, on purpose: the request may already hold ``ArenaTestCase``
+    instances loaded before the lock (the problem's eager load, the edited case),
+    and an entity query would hand those back with the ordinals they had then. A
+    reorder committed in between would make the planner park and restore the
+    wrong files.
     """
     result = await session.execute(
-        select(ArenaTestCase).where(ArenaTestCase.problem_id == problem_id).order_by(ArenaTestCase.ordinal)
+        select(ArenaTestCase.id, ArenaTestCase.ordinal, ArenaTestCase.is_sample)
+        .where(ArenaTestCase.problem_id == problem_id)
+        .order_by(ArenaTestCase.ordinal)
     )
-    return [CurrentCase(id=row.id, ordinal=row.ordinal, is_sample=row.is_sample) for row in result.scalars().all()]
+    return [CurrentCase(id=row.id, ordinal=row.ordinal, is_sample=row.is_sample) for row in result]
 
 
 async def apply_materialized_cases(
@@ -68,7 +77,10 @@ async def apply_materialized_cases(
         problem: The problem being saved.
         materialized: The staged cases, in final order.
     """
-    result = await session.execute(select(ArenaTestCase).where(ArenaTestCase.problem_id == problem.id))
+    # ``populate_existing``: instances loaded before the lock must not keep stale values.
+    result = await session.execute(
+        select(ArenaTestCase).where(ArenaTestCase.problem_id == problem.id).execution_options(populate_existing=True)
+    )
     existing = {row.id: row for row in result.scalars().all()}
     kept = {case.plan.source_id for case in materialized if case.plan.source_id is not None}
 
@@ -98,6 +110,7 @@ async def apply_materialized_cases(
             row.explanation = case.plan.explanation
         row.input_size_bytes = case.input_size_bytes
         row.output_size_bytes = case.output_size_bytes
+        row.reference_size_bytes = case.reference_size_bytes
         row.updated_at = now
     await session.flush()
 
@@ -112,6 +125,7 @@ async def apply_materialized_cases(
                 is_sample=case.plan.is_sample,
                 input_size_bytes=case.input_size_bytes,
                 output_size_bytes=case.output_size_bytes,
+                reference_size_bytes=case.reference_size_bytes,
                 explanation=case.plan.explanation,
                 created_at=now,
                 updated_at=now,

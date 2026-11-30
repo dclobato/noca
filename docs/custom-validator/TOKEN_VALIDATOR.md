@@ -21,8 +21,8 @@ Related references:
   files, normalization, samples, and package limits.
 - [Interactive validator guide](INTERACTIVE_VALIDATOR.md) covers problems in
   which a validator and contestant communicate while both are running.
-- [Output checker validator rationale](OUTPUT_CHECKER_VALIDATOR.md) covers the
-  planned strategy for accepting multiple semantically correct outputs.
+- [Output checker validator](OUTPUT_CHECKER_VALIDATOR.md) covers the strategy
+  for accepting multiple semantically correct outputs.
 
 ## 1. How judging works
 
@@ -60,12 +60,33 @@ the expected-output bytes.
 
 ## 2. Configuring a problem
 
+Every problem stores one of three immutable validation strategies, chosen when
+the problem is created and never changed afterward:
+
+| Strategy | Package `validator_type` | How a case is judged |
+| --- | --- | --- |
+| `STANDARD` | `standard` | NOCA compares the output with the expected output through its built-in comparator. |
+| `OUTPUT_CHECKER` | `checker` | The contestant runs normally, then the problem's checker receives the completed output and decides the verdict. |
+| `INTERACTIVE` | `interactive` | The contestant and the validator run concurrently, connected through their standard streams. |
+
+The Web and Arena problem choosers offer the **Standard** card next to **Output
+checker** and **Interactive**. Web and Arena enforce strategy immutability in
+`problems.validator_type` / `arena_problems.validator_type`: creation and import
+state the strategy explicitly, and both the update services and a `before_flush`
+ORM guard refuse every attempt to change it (see
+[SHARED_SERVICES.md](../SHARED_SERVICES.md), `validator_type_guard.py`).
+Switching strategies requires creating a new problem. Packages always create a
+new problem; no flow applies a package to an existing one (the rule that such a
+flow must refuse a different `validator_type` is tracked in #386 and recorded in
+"Imports always create a new problem" in
+[PROBLEM_PACKAGE_FORMAT.md](../PROBLEM_PACKAGE_FORMAT.md)).
+
 The token validator has no source file, language, compile step, runtime, or
-validator-specific setting. A problem uses this path when its stored validation
-strategy is `standard` — not merely because it happens to hold no validator
-source. A problem stored as `interactive` whose source was removed is *not*
-judged by the token comparator; it is refused as non-judgeable until an active
-valid revision exists.
+validator-specific setting. A problem uses this path only when its stored
+validation strategy is `standard` — never merely because it holds no validator
+source. A problem stored as `interactive` or `checker` whose source was removed
+is *not* judged by the token comparator; it is refused as non-judgeable until an
+active `VALID` revision exists.
 
 Each test case must contain both of these files:
 
@@ -79,42 +100,99 @@ judge data: submission preflight blocks it, or a queued judgment that reaches
 the worker fails internally. It is not treated as an empty answer or as
 contestant `WA`.
 
+Standard problems require at least one test case before they can be enabled in
+Arena or accept submissions in either domain. Removing the last test case of an
+enabled Arena problem disables the problem in the same transaction
+(`arena/services/problem_auto_disable.py`).
+
 Standard problems may mark test cases as sample or secret. A sample case shows
 its input and expected output to contestants. A secret case remains available
 only to authorized staff and Autojudge. An optional explanation can document
 why a sample has its expected output.
 
-## 3. Test-case storage and normalization
+## 3. Test-case storage, packaging, and rejudging
 
 NOCA treats test-case input and expected output as UTF-8 text at every authoring
 and import boundary. It stores each standard case as a numbered pair under the
 configured test-case root.
 
-The on-disk pair has this form:
+| Data | Problem package member | Stored case file | Judging role |
+| --- | --- | --- | --- |
+| Input | `in/0001.in` | `001.in` | Written to contestant stdin |
+| Expected output | `out/0001.out` | `001.out` | Compared with contestant stdout by `compare_output()` |
 
-```text
-NNN.in
-NNN.out
-```
-
-The number is the zero-padded, one-based ordinal. Autojudge loads cases in
-ordinal order and refuses a set with no input files or an input without its
-matching output.
+On disk, the number is the zero-padded, one-based ordinal (`001.in`, `001.out`).
+Autojudge loads cases in ordinal order and refuses a set with no input files or
+an input without its matching output.
 
 When NOCA saves or imports a test case, it converts CRLF and lone CR line
 endings to LF. Autojudge repeats this normalization while loading legacy files.
 Empty content and empty lines are preserved; NOCA does not trim test-case
 content at the storage boundary.
 
-A full problem package carries every standard case as matched `in/NNN.in` and
-`out/NNN.out` members. A public package carries only sample pairs. Package
-imports also accept `.sol` and `.ans` as output suffixes and remap source ordinals into a
-contiguous sequence. See the [test-case package contract](../PROBLEM_PACKAGE_FORMAT.md#test-cases)
-for archive limits and complete pairing rules.
+### Package representation and backups
 
-Editing, adding, removing, or reordering test cases does not change completed
-judgments automatically. Rejudge existing submissions when they must use the
-new case set or expected output.
+A full standard problem package declares `"validator_type": "standard"` and
+`"custom_validator": null` in `problem.json`, contains no `validator/` members,
+and carries every case as matched `in/0001.in` and `out/0001.out` members. A
+public package carries only sample pairs. Package imports also accept `.sol`
+and `.ans` as output suffixes and remap source ordinals into a contiguous
+sequence. Legacy version 1 packages map to `standard` when they declare no
+`custom_validator` (and to `interactive` otherwise); versions 2 through 6
+require explicit `validator_type` alignment. `scripts/build_pkg.py` builds
+standard packages from a problem directory; see
+[BUILD_PKG.readme.md](../../scripts/BUILD_PKG.readme.md) and the
+[test-case package contract](../PROBLEM_PACKAGE_FORMAT.md#test-cases).
+
+Contest backups carry all standard test cases, expected outputs, and Contest
+submission test results. See
+[CONTEST_BACKUP_FORMAT.md](../CONTEST_BACKUP_FORMAT.md).
+
+### Test-case changes and rejudging
+
+Editing, adding, removing, or reordering test cases does not alter completed
+judgments, disable the problem (except removing the last test case of an enabled
+Arena problem via `arena/services/problem_auto_disable.py`), or automatically
+requeue submissions. An administrator or problem owner who wants existing
+submissions evaluated against the updated cases must request a full rejudge.
+
+At dispatch, Autojudge loads one coherent, ordered, job-local copy of every
+input and expected output (`load_test_case_snapshot`, see
+[ARCHITECTURE_AUTOJUDGE.md](../ARCHITECTURE_AUTOJUDGE.md#job-local-test-case-snapshot)).
+A queued job that has not been dispatched uses the latest published cases; a
+running job keeps its copy so a concurrent edit never mixes old and new files.
+The snapshot is read under `FOR KEY SHARE` on the problem row, refuses a problem
+whose edit journal is unresolved, and is destroyed when the job ends. NOCA keeps
+no historical test-case revisions.
+
+In Arena:
+
+- **Rejudge prompt and action.** On a problem with submissions, the judgment
+  data pages say that a rejudge is needed and offer **Rejudge all**
+  (`arena_admin_problem_rejudge_all`). It requires current-password
+  confirmation, applies a per-problem cooldown, and writes an audit row. It
+  supersedes the judgment of every settled submission and queues a fresh one,
+  skipping submissions still being judged (checked after the submission rows are
+  locked, so a bulk request waiting on an individual rejudge skips the judgment
+  queued by that rejudge).
+- **Completed results keep their history.** `arena_submission_test_results`
+  stores `test_case_ordinal` (the case's ordinal in the snapshot the judgment
+  ran) and sets `test_case_id` to `ON DELETE SET NULL`. Deleting, replacing, or
+  reordering cases neither removes nor relabels completed results, and a case
+  deleted while a job runs still records its row with a `NULL` case ID and
+  counts as secret.
+- **Expected-output diffs only from unchanged data.** Each judgment records
+  `test_data_generation`, the problem's `artifact_generation` in its snapshot.
+  A `WA` or `PE` expected-output diff is built only while that generation still
+  equals the problem's current generation and the case still exists at the
+  judged ordinal; otherwise the page shows only the contestant's output with a
+  note.
+- **Judgments from before revision `202611250001`** were backfilled with their
+  case's ordinal and their problem's generation at the upgrade.
+
+In Contest, judgment-data edits are accepted only before the contest starts.
+Fixing judging data at any time, with a mandatory full rejudge, is tracked in
+#389.
 
 ## 4. The comparison algorithm
 
@@ -199,9 +277,15 @@ case-sensitive and byte-for-byte. Therefore:
 
 The default validator has no floating-point tolerance. A problem that expects
 a numeric value must define the exact accepted textual token in each expected
-output. The planned output-checker strategy exists for problems that need
-numeric tolerances, case-insensitive matching, unordered answers, or multiple
-semantically valid constructions.
+output. The [output-checker strategy](OUTPUT_CHECKER_VALIDATOR.md) exists for
+problems that need numeric tolerances, case-insensitive matching, unordered
+answers, or multiple semantically valid constructions.
+
+### Reference solutions
+
+`sample_question/token_validator/` contains a complete standard problem (`in/`
+and `out/` cases plus `main.<ext>` solutions across supported languages) for
+end-to-end testing of the default token comparator.
 
 ### Examples
 
@@ -250,6 +334,23 @@ truncated prefix.
 Likewise, `TLE`, `MLE`, and `RE` are execution results. Output that happens to
 match before one of those failures does not override the failure.
 
+### Verdict precedence
+
+Within one test case, compilation and execution limits are evaluated before
+output comparison runs:
+
+| Situation | Comparator runs? | Verdict / outcome |
+| --- | --- | --- |
+| Contestant fails to compile | No | `CE` |
+| Shared time budget exceeded on any repetition | No | `TLE` |
+| Contestant exceeds cgroup memory limit | No | `MLE` |
+| Contestant stdout reaches effective output ceiling | No | `OLE` |
+| Contestant crashes, exits non-zero, or is killed by a signal | No | `RE` |
+| Normal exit `0`, exact or normalized byte match | Yes | `AC` |
+| Normal exit `0`, identical token sequence, different non-tolerated whitespace | Yes | `PE` |
+| Normal exit `0`, token sequences differ | Yes | `WA` |
+| Missing test case, snapshot error, or unrecovered worker/container failure | No | Internal failure (retry/hold or `FAILED`), never a contestant verdict |
+
 ## 6. Repetitions and related workflows
 
 A standard problem can configure multiple repetitions for a language. The
@@ -285,24 +386,37 @@ goals:
   publishing calculated limits.
 - Rejudging and recovered jobs use the same comparison rules as a new judgment.
 
-## 7. Limits and isolation
+## 7. Limits, isolation, and container lifecycle
 
 The token validator does not execute as a separate process, so it has no
 validator-specific time, memory, process, or output limit. It is a pure
 in-worker comparison over already bounded byte strings.
 
-The contestant still runs under all normal judge limits:
+### Enforced limits on the contestant
 
-- CPU time and wall-clock timeout;
-- cgroup memory;
-- process and thread count;
-- standard-output bytes;
-- the outer Docker safety limits.
+| Limit | Enforced by | Effect |
+| --- | --- | --- |
+| Problem **time limit** (shared across repetitions) | `isolate` `--time` / `--wall-time` | Remaining budget exhausted → `TLE` |
+| Problem **memory limit** | `isolate` `--cg-mem` | Contestant OOM-kill → `MLE` |
+| Problem **PIDs limit** | `isolate` `--processes` | Fork bomb / excess processes killed → `RE` |
+| Problem **output limit** (`min(output_limit_in_bytes, NOCA_JUDGE_OUTPUT_LIMIT_BYTES)`) | Runner stdout byte cap (default problem limit 64 KiB, global ceiling 64 MB) | Truncated read aborted → `OLE` |
+| Network | Docker `network_mode` (`none` in production) | No network access |
+| Container memory / PIDs backstop | Docker `mem_limit` / `pids_limit` (`NOCA_JUDGE_CONTAINER_MEM_LIMIT_MB` default 512 MB, `NOCA_JUDGE_CONTAINER_PID_LIMIT` default 256 PIDs) | Hard ceiling above problem limits |
 
-Each run is network-disabled and executes through `isolate`. Autojudge resets
-the sandbox artifacts before each repetition. The same judgment-local compiled
-artifact can be reused across cases, but a test case must not depend on files or
-process state created by a previous case.
+### Container lifecycle and reuse
+
+Each run is network-disabled and executes through `isolate`:
+
+- A judgment acquires one run container for the contestant and copies the
+  judgment-local compiled artifact into it once.
+- Autojudge resets the sandbox artifacts before each repetition, so a test case
+  cannot depend on files or process state created by an earlier repetition or
+  case.
+- The container is reused across cases while execution proceeds normally.
+- If a recoverable `isolate` runtime error occurs, Autojudge destroys the
+  container, acquires a fresh one, and retries the current case once.
+- The container is destroyed when the judgment ends and never returns to the
+  warm pool or serves another judgment.
 
 Standard error is bounded and may be retained for diagnostics, but it never
 participates in token comparison. Writing the correct answer to standard error
@@ -312,56 +426,100 @@ expected tokens.
 ## 8. Failure handling and retries
 
 NOCA separates contestant outcomes from judge-side failures. A missing case,
-missing expected-output file, filesystem/database mismatch, or failure to
-acquire a run container is an internal judgment failure, not contestant `WA`,
-`RE`, or `CE`.
+missing expected-output file, unresolved edit journal, filesystem/database
+mismatch, or failure to acquire a run container is an internal judgment failure,
+not contestant `WA`, `RE`, or `CE`.
 
 When Autojudge recognizes a recoverable `isolate` runtime failure, it destroys
 the affected container, acquires another one, and retries the current test case
 once. The retry reruns every configured repetition for that case. A repeated or
-non-recoverable infrastructure failure marks the judgment `FAILED` and leaves
-detailed information in operator diagnostics.
+unrecoverable worker or infrastructure failure follows the domain's operational
+failure path: Web Contest and Arena judgments go through bounded retry and
+operator hold without a contestant verdict, while solution tests and profiling
+runs are marked `FAILED`, with detailed diagnostics left in operator logs.
 
 Queue reconciliation and stale-job recovery may dispatch the judgment again.
-Attempt-token fences prevent an older worker attempt from overwriting results
-owned by a replacement attempt. Retrying infrastructure work never changes the
-comparison policy.
+Attempt-token fences (`FOR UPDATE` claim checks) prevent an older worker attempt
+from overwriting results owned by a replacement attempt. Retrying infrastructure
+work never changes the comparison policy.
 
-## 9. Diagnostics
+## 9. Persistence, diagnostics, and visibility
 
-The judge stores enough bounded data to explain normal execution failures
-without treating diagnostic excerpts as the authoritative output used for
-comparison. The comparator reads the complete output up to the effective
-output ceiling; the UI receives only configured excerpts.
+The judge stores enough bounded data to explain execution and comparison
+outcomes without treating diagnostic excerpts as the authoritative output used
+for comparison. The comparator reads the complete output up to the effective
+output ceiling; persisted excerpts are capped separately.
 
-Depending on the workflow, diagnostics can include:
+### Stored records and excerpt caps
 
-- compiler output for `CE`;
-- the test-case verdict and ordinal;
-- wall time, memory, output size, process usage, exit code, and exit signal;
-- bounded contestant standard-output and standard-error excerpts;
-- for a standard solution test, bounded input, expected-output, and contestant
-  output snapshots for every case.
+- **Contest submissions (`submission_test_results`):** stores one row per
+  executed test case up to and including the stopping case (verdict, ordinal,
+  wall time, memory, output bytes, peak PIDs, exit code, exit signal, and
+  bounded stdout/stderr excerpts).
+- **Arena submissions (`arena_submission_test_results`):** stores a row only
+  for the stopping non-`AC` case (an accepted standard Arena submission stores
+  no per-case result rows), along with `test_case_ordinal` and `test_case_id`
+  (`ON DELETE SET NULL`).
+- **Solution tests (`solution_test_case_results`):** stores one row for every
+  test case, including bounded input, expected-output, and contestant-output
+  snapshots capped at **10 KiB** per field.
 
-The standard solution-test snapshots are capped at 10 KiB per input,
-expected-output, and contestant-output field. General submission stdout and
-stderr excerpts use the configured Autojudge excerpt limits. These excerpts
-may be shorter than the data that the comparator evaluated.
+For submission results, contestant stdout excerpts are capped at
+`NOCA_JUDGE_STDOUT_EXCERPT_BYTES` (default **8 KiB**) and stderr excerpts at
+`NOCA_JUDGE_STDERR_EXCERPT_BYTES` (default **4 KiB**). Before storing any
+excerpt in a PostgreSQL text column, NOCA applies the byte cap, decodes as
+UTF-8 with replacement (`U+FFFD`), and removes NUL characters (`U+0000`).
 
-## 10. Contract at a glance
+### Diagnostics history
 
-The default behavior can be summarized without reference to a validator source
-or protocol.
+Alongside per-case results, NOCA records per-dispatch and per-case execution
+timing in the shared [judge diagnostics history](../JUDGE_DIAGNOSTICS.md).
+Standard dispatches carry `judge_mode = 'standard'`. On the Web Contest
+submission review page, Uberadmins, contest admins, and judges see the
+diagnostics history; on the Arena submission detail page, only Arena admins see
+it.
 
-- Strategy name: `TOKEN_VALIDATOR`, also called `STANDARD`.
-- Validator source: none.
-- Test-case data: one input and one mandatory expected output per case.
-- Comparison data: raw, bounded contestant stdout and expected-output bytes.
-- Accepted tolerance: line-ending differences, trailing whitespace on lines,
-  and trailing blank lines.
-- Presentation error: identical ordered tokens with another whitespace
-  difference.
-- Wrong answer: different token value, count, case, spelling, or order.
-- Numeric behavior: no parsing and no tolerance.
-- Submission traversal: ordinal order, stopping at the first non-`AC` case.
-- Problem domains: Contest and Arena.
+### Diagnostic visibility
+
+- **Contest:** Uberadmins, contest admins, and judges see compiler output,
+  per-case results, excerpts, and diagnostics history on the submission review
+  page. Contest teams do not have access to per-case excerpts or diffs.
+- **Arena:** the submitter, Arena admins, an authorized teacher viewing a
+  submission in its class-report context, and a similarity reviewer see the
+  verdict, measurements, and bounded excerpts of the stopping case. For `WA`
+  and `PE`, an expected-output diff is shown only when the judgment's
+  `test_data_generation` still matches the problem's current generation and the
+  case still exists at the judged ordinal.
+
+## 10. Limits and constants at a glance
+
+| Thing | Value |
+| --- | --- |
+| Validation strategy | `STANDARD` (`validator_type = "standard"`, `custom_validator = null`) |
+| Validator source | None (built-in `compare_output()` in worker) |
+| Test cases required | At least **1** case, each with `.in` and mandatory `.out` (empty `.out` allowed) |
+| Comparison input | Raw, bounded contestant stdout and expected-output bytes |
+| Accepted tolerance | Line-ending differences (`LF`/`CRLF`/`CR`), trailing ASCII whitespace per line, trailing blank lines |
+| Presentation error (`PE`) | Identical ordered ASCII-whitespace-delimited tokens with non-tolerated whitespace differences |
+| Wrong answer (`WA`) | Different token value, count, case, spelling, or order (no numeric tolerance) |
+| Contestant output ceiling | `min(output_limit_in_bytes, NOCA_JUDGE_OUTPUT_LIMIT_BYTES)` (default problem limit **64 KiB**, global ceiling **64 MB**) |
+| Container backstops | Network disabled, `NOCA_JUDGE_CONTAINER_MEM_LIMIT_MB` (default **512 MB**), `NOCA_JUDGE_CONTAINER_PID_LIMIT` (default **256 PIDs**) |
+| Submission stdout / stderr excerpt caps | `NOCA_JUDGE_STDOUT_EXCERPT_BYTES` (default **8 KiB**) / `NOCA_JUDGE_STDERR_EXCERPT_BYTES` (default **4 KiB**) |
+| Solution-test snapshot cap | **10 KiB** per input, expected-output, and contestant-output field |
+| Arena per-case result rows | Stored only for the stopping non-`AC` case |
+| Dispatch history `judge_mode` | `standard` |
+
+## 11. Scope and limits
+
+These are outside the built-in token comparator:
+
+- floating-point tolerance, case-insensitive comparison, unordered answers, or
+  multiple valid constructions (use the
+  [output-checker strategy](OUTPUT_CHECKER_VALIDATOR.md));
+- concurrent two-way protocols (use the
+  [interactive strategy](INTERACTIVE_VALIDATOR.md));
+- configuring strict byte-only mode (`ignore_trailing_whitespace=False`) from
+  the UI or package metadata. Whether a presentation error counts as accepted
+  is a contest setting (`accept_pe`), not a problem setting;
+- pinning a completed judgment to an immutable test-data revision;
+- applying a package to an existing problem (#386).

@@ -4,6 +4,11 @@ This document follows a contest submission from the Web request through
 autojudge execution and, when configured, human confirmation. PostgreSQL is the
 authoritative store; Valkey coordinates queue work and sends live-update nudges.
 
+The selected language identifies the interpreter as well as the source syntax.
+`python3` selects CPython, and `pypy3` selects PyPy. Both syntax-check the source
+before transferring the original `.py` file to their own run image; the
+remaining submission, solution-test, and profiling lifecycle is shared.
+
 ## Automated judging phase
 
 Every contest submission follows this phase. A completed autojudge-only
@@ -29,7 +34,7 @@ Web route + submission service
     │  5. Validate judge inputs, from the problem's stored strategy:
     │     - standard: >=1 case, every case has an expected-output file
     │     - interactive: active VALID revision and >=1 secret input-only case
-    │     - output checker (reserved): never judgeable in this build
+    │     - output checker: active VALID checker revision and >=1 test case
     │  6. INSERT submissions row
     │  7. INSERT submission_judgments row (status = QUEUED)
     │  8. INSERT model-hook and WEB submission-created audit rows
@@ -54,11 +59,13 @@ Judge worker
     │  1. Read job_kind and acquire an attempt-token Valkey lock with SET NX EX
     │  2. Load the authoritative submission payload from PostgreSQL
     │  3. UPDATE status = DISPATCHED and stamp worker_id + attempt_token
-    │  4. Load effective limits and any active custom validator
-    │  5. Compile in a short-lived compile container
+    │  4. Read the job-local test-case snapshot: rows and files as one version,
+    │     under FOR KEY SHARE on the problem row, skipping a problem whose edit
+    │     journal is unresolved; later edits never reach this job
+    │  5. Load effective limits and any active custom validator
+    │  6. Compile in a short-lived compile container
     │     - contestant compile failure produces CE
-    │  6. UPDATE status = JUDGING
-    │  7. Load test-case bytes from the shared filesystem and IDs from PostgreSQL
+    │  7. UPDATE status = JUDGING
     │  8. Acquire a warm or on-demand run container for the language
     │  9. For each test case, including configured repetitions:
     │     (the stored limit is the time for one run; the case's budget is that
@@ -80,7 +87,7 @@ Judge worker
     │      - autojudge_verdict = worker result
     │      - final_verdict = worker result only for autojudge-only contests
     │      - final_verdict = NULL when human review is required
-    │  12. For an accepted autojudge-only result, create the balloon task
+    │  12. For an accepted autojudge-only result, reconcile the problem’s balloon tasks
     │  13. For an autojudge-only result, PUBLISH final VerdictEvent
     │      on judge:results
     │  14. Invalidate the contest scoreboard cache
@@ -93,6 +100,11 @@ If contest.autojudge_only = true
     ▼
 Submission is fully resolved
 ```
+
+The public Animator consumes the submission event to refresh its snapshot.
+During the freeze it sends a bare refresh signal. The snapshot marks
+unsolved cells with post-freeze submissions as `?` while the scoring
+projection keeps their results hidden until final release.
 
 The PostgreSQL commit and Valkey enqueue form an intentional dual write. The
 startup and periodic reconciler rebuild missing queue state for non-terminal
@@ -143,8 +155,10 @@ whose budget (`NOCA_JUDGE_REAPER_MAX_REQUEUE_COUNT` retries after the first
 attempt) is spent. A failure the attempt itself catches waits
 `NOCA_JUDGE_REAPER_STALE_THRESHOLD_MINUTES` from the failure; an abandoned
 attempt the reaper requeues is eligible at once, since the stale threshold
-already elapsed. Only two causes still end as `FAILED`: a problem without a usable
-custom validator and a validator that fails to compile. Everything else (missing
+already elapsed. Only three causes still end as `FAILED`: a problem without a
+usable custom validator or output checker, an active validator or checker that
+fails to compile, and an output checker that reports a contract failure (exit
+`3` or an undocumented clean code). Everything else (missing
 language, pool, Docker, a test-file or database mismatch, a validator that
 exits uncleanly twice) is operational. A claim beyond the budget is refused without
 revoking a healthy last attempt. Exhaustion, in either the failing attempt or the
@@ -291,7 +305,7 @@ Human review and confirmation flow
     │     autojudge_verdict
     │  9. Model hooks derive final_verdict and append audit rows
     │  10. When final_verdict becomes available, Web:
-    │      - creates an accepted-result balloon task when required
+    │      - reconciles the problem’s balloon tasks for an accepted result
     │      - commits the authoritative result
     │      - publishes a final VerdictEvent on judge:results
     │      - invalidates the contest scoreboard cache
@@ -300,6 +314,28 @@ Submission is fully resolved
 ```
 
 ## Rejudge requests and audit
+
+A Web judge attempt records the generation of its test-case snapshot before
+compilation. Redispatch clears that value and the new attempt records its own.
+For completed judgments that predate this field, the migration uses the
+problem generation at upgrade because the original snapshot is unavailable.
+
+A confirmed judging-data fix after contest start supersedes every current
+judgment for the problem, including attempts in flight and manual overrides.
+Replacement audit rows share the fix start event. The original submission
+timestamp continues to decide freeze visibility. Completion waits for the
+current judgment of each affected submission to settle, including any
+replacement created by a later recovery or fix.
+
+Once pending work settles, judging-data fixes, individual rejudges, limit-change
+batches and failure-recovery batches use the same balloon reconciliation as
+ordinary judging. A verdict override reconciles in its transaction unless
+a pending judging-data fix must settle first. Under the problem lock, the
+reconciler compares current final solves with live deliveries. It can move the
+first-solve star even when the previous first solver still has an accepted
+submission. Staff collect previously handled balloons by their recorded type.
+During the freeze, the star follows eligible pre-freeze submissions. Verdict
+changes that take effect after the contest ends leave the balloon queue alone.
 
 Failed and held Web judgments are surfaced to the chief judge and contest
 admins by a standing warning on the contest dashboard (`FAILED` and held counts,
@@ -333,6 +369,18 @@ message and its batch ID instead of requiring an individual justification. Its
 requester is the authenticated actor who queues the batch, independently of the
 actor who originally changed the limits.
 
+Arena offers a full-problem **Rejudge all** to the problem's owner (with
+`can_edit`) and to admins, from the definition page and from every judgment-data
+page of a problem with submissions -- the explicit step that applies changed test
+cases or a changed validator to completed judgments, which no edit does by itself
+(#14). It requires the current password, observes a per-problem cooldown and
+writes an audit row; under `FOR UPDATE` on the problem's submission rows it
+supersedes the judgment of every settled submission and queues a fresh one,
+skipping submissions whose judgment is still queued, running or held. The
+in-flight check is a second statement taken with the locks held, so a request
+that waited on an individual rejudge skips the judgment queued by that rejudge.
+Contest's equivalent is #389.
+
 ### Failure-recovery batches
 
 From the failure list the operator selects ticked rows or all filtered results
@@ -354,7 +402,7 @@ locks, enqueue the successors on the normal queue and invalidate the caches; if
 publishing fails the successors stay `QUEUED` in the database and the reconciliation
 re-enqueues them. A registered recovery means the new judgment exists and is queued,
 not that a verdict was produced. Unconfirmed previews older than seven days are
-deleted when a batch is next prepared or cancelled; completed batches are kept.
+deleted when a batch is next prepared or canceled; completed batches are kept.
 
 The history shows the requester, reason, origin, previous/new judgment IDs,
 optional batch reference and creator, date, and contest time. The hook-created
@@ -370,6 +418,32 @@ requesters. `request_origin` is stored separately from the nullable batch FK so
 the origin survives deletion of the batch. This is database atomicity; it does
 not make the PostgreSQL commit and Valkey operations a distributed transaction.
 
+### Contest events of rejudges and overrides
+
+Every Web rejudge request and every verdict override is also recorded in the
+contest event log (#391), in the same transaction:
+
+- an individual rejudge or recovery writes one public `REJUDGE` event; a
+  limit-change batch request writes one `REJUDGE_LIMIT_BATCH`, and a
+  failure-recovery confirmation one `REJUDGE_RECOVERY_BATCH`, each only when at
+  least one judgment is actually queued. The event is created only after the
+  origin passes its checks under the submission lock, so a refused or skipped
+  item never creates one;
+- when the superseded judgment had a verdict override, a staff
+  `OVERRIDE_SUPERSEDED` consequence names the rejudge's event as its cause;
+- a verdict override takes the same submission lock and writes a staff
+  `VERDICT_OVERRIDE` event, so it cannot land on a judgment a concurrent rejudge
+  just superseded.
+
+The `REJUDGE_REQUESTED` audit row and the `verdict_overrides` row carry the
+event's id in `contest_event_id`. The `model_hook` audit rows the action causes --
+the origin's transition to `SUPERSEDED`, the successor's creation, and the
+final-verdict change an override induces -- are linked too: the event service
+puts the event id on the session (`web/models/submission_invariants.py`,
+`CONTEST_EVENT_SESSION_KEY`) until the action's last flush, and the hook stamps
+it. Every other transition, including all autojudge writes, stays unlinked.
+`request_origin` keeps its three values; the event kind carries the cause.
+
 ## Custom-validator branch
 
 Whether this branch applies is decided by the problem's **stored validation
@@ -384,8 +458,21 @@ comparator against test cases that carry no expected output.
 from the problem row and returns it explicitly. A **standard** problem never
 takes this branch whatever the validator table holds; an **interactive** problem
 takes it and fails closed as non-judgeable without an active `VALID` revision;
-the reserved **output checker** fails as unsupported and never falls back to the
-comparator.
+an **output checker** problem loads its active checker's language and source
+in one read (`autojudge/db/_validator_dispatch.py`). The source implements the
+problem's validation rules. `prepare_custom_validator` refuses a checker
+problem without an active checker. Web
+submissions and solution tests end `FAILED`, Arena judgments take the
+"temporarily unavailable" path -- and otherwise compiles the active checker once
+for the job; it never falls back to the comparator. How the checker then judges
+each case is [Output-checker judging](#output-checker-judging) below.
+
+A checker candidate is validated by the same candidate job as an interactive
+validator (compile only; it never runs the checker or reads a test case). On
+success the token-fenced promotion moves the language and source together;
+a compiler rejection marks only the candidate `INVALID` and keeps the active
+revision; an infrastructure failure leaves it `PENDING` for the reaper, whose
+exhaustion marks it `INVALID` with the "source was not found invalid" message.
 
 Incomplete drafts are allowed to exist and be saved -- a problem may have no
 cases and no validator source -- and are refused at these gates instead:
@@ -479,6 +566,76 @@ containment; a Contest has no containment, so a validator that exits uncleanly
 twice also ends in the retry and hold. Diagnostics are available only through the existing
 authorized submission-detail/review pages.
 
+### Output-checker judging
+
+The dispatch snapshot reads each input and optional private checker reference.
+The public sample output stays outside the checker workspace.
+
+An output-checker problem (#381) runs the ordinary case loop of its workflow --
+Contest, Arena, solution test, profiling/Auto-Limit; rejudges and reaper-recovered
+jobs are ordinary dispatches -- with the comparator replaced, never preceded or
+followed, by the checker (`autojudge/checker_case.py`, `autojudge/checker_runner.py`).
+
+1. The contestant compiles (`CE` stops) and every configured repetition runs under
+   the shared budget, as for a standard problem, but with no expected output
+   (`expected_output=None`): a clean run is never compared. `TLE`, `MLE`, `OLE` or
+   `RE` in any repetition is the case's verdict and the checker never starts.
+2. After a clean case, the checker runs **once**, on the **last repetition's**
+   complete stdout. That output is read back strictly: a failed read is a
+   recoverable sandbox failure retried by the case loop, never an empty
+   `contestant.out`.
+3. Each attempt resets the isolate box and the previous run's files, recreates
+   `/data` (`testcase.in`, `contestant.out`, `reference.out` only when the case has
+   one, bytes unchanged), and runs the checker under isolate with the
+   interactive validator's limit and language metadata, the watchdog
+   `NOCA_JUDGE_CUSTOM_VALIDATOR_WATCHDOG_SECONDS`, and no contestant limits. Its
+   stdout and stderr are drained to the end; the first 256 KiB / 16 KiB are kept.
+4. Exit `0`/`1`/`2` is `AC`/`WA`/`PE`. Exit `3` or any other clean code is a
+   contract failure: no retry, and the job is `FAILED` (Contest judgment, Arena
+   judgment, solution test or profiling run) without touching the checker or the
+   problem. Any other attempt without a clean exit is retried once in a fresh
+   checker container with the same captured output; a clean retry decides the case.
+5. A case still without a clean exit is operational when either attempt was the
+   worker's fault (a broken stream or missing isolate metadata, an exception, a
+   `SIGKILL` from outside isolate) or could not stage its inputs
+   (`checker_staging`): the bounded retry and hold for Web and Arena judgments,
+   `FAILED` for solution tests and profiling, never containment. Two crashes by
+   the checker itself (a signal other than `SIGKILL`, the watchdog, or no exit
+   status) follow the interactive validator in each domain: a Contest judgment
+   takes the retry and hold (`validator_abnormal_exit`) without containment; an
+   Arena checker revision becomes `RUNTIME_FAILED`, the problem is disabled and
+   its judgments are held (`validator_failure`), with the containment fenced on
+   the failing language and source.
+
+`AC` advances; the first `WA`, `PE` or contestant failure stops a Contest, Arena
+or profiling job. A solution test runs every case and aggregates, as it does for
+a standard problem. Profiling publishes limits only when every case is checker
+`AC`; the checker's own measurements never feed them.
+
+One checker container serves the job: acquired on the first checker attempt with
+the compiled checker copied in once, reused for the next case only after a clean
+`AC`, destroyed after anything else, before a retry, and at the end. It never
+returns to the pool.
+
+Every executed case keeps its normal result row -- the contestant's measurements
+and bounded excerpts. When the checker failed internally the row has no verdict
+and `internal_failure` set. An Arena standard judgment still stores only its
+stopping case and an interactive one none (its history is its attempts); an
+Arena checker judgment stores every executed case, and readers show the stopping
+one. Arena rows carry the case's snapshot ordinal and outlive their case, so a
+case deleted while the job runs still gets its row, with a `NULL` case id, and a
+later edit never rewrites a completed judgment's history. The judgment itself
+records the snapshot's `artifact_generation` (`test_data_generation`) as soon as
+the job loads the snapshot (dispatch clears any earlier attempt's value); Arena
+shows the expected-output diff of a standard WA/PE only while the problem still
+has that generation and the case still exists at the judged ordinal (#14). Each checker attempt is a separate row in the
+owner's `*_output_checker_attempts` table: exit code and signal, wall time,
+memory, stdout byte count, bounded stdout/stderr, `stdout_truncated`, and a clean
+verdict or a typed failure reason. Only the last executed case's attempts are
+kept, at most two. The staged files and the complete contestant output are
+destroyed with the checker container, and the submission review/detail pages
+surface the retained diagnostics according to the viewer's role (#15).
+
 ## Key architectural decisions
 
 These decisions preserve immutable submissions, recoverable queue work, and
@@ -553,3 +710,15 @@ the report generation after commit; rollback does not invalidate it. Web
 commits cover human decisions and current identity metadata. No retry creates
 a new judgment: retries add dispatches, while audited rejudges create successor
 judgments. This report does not change verdict or queue ownership semantics.
+
+
+## Rejudge completion and public history
+
+A rejudge action links the queued members through the judgment audit and records
+a problem-scoped team announcement with its start event. The Web reconciler
+follows supersession to each member's current judgment. A failure is terminal,
+and a finished judgment with a final verdict settles if its data generation is
+current under the applicable rule. Pending, held, and unconfirmed machine
+results keep the problem marked as rejudging. The completion, unread team
+announcement, and removal of the pending state share a transaction. Animator
+uses the committed completion to invalidate and restart reveal datasets.

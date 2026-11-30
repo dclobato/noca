@@ -1,5 +1,11 @@
 <?php
 
+//  NOCA -- Next Online Contest Administrator
+//  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+//  This program is distributed in the hope that it will be useful,
+//  but WITHOUT ANY WARRANTY; without even the implied warranty of
+//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 // Sample interactive validator for the "guess the secret number" problem.
 //
 // Reads three secret values from stdin (max_value, max_tries, secret), reports the
@@ -46,7 +52,6 @@ function envNumber(string $name): string
 function printLimits(): void
 {
     $userLanguage = getenv("USER_LANGUAGE");
-    $perLanguageLimits = getenv("PER_LANGUAGE_LIMITS");
 
     fwrite(
         STDERR,
@@ -55,8 +60,7 @@ function printLimits(): void
             . '"problem_output_limit": ' . envNumber("PROBLEM_OUTPUT_LIMIT") . ", "
             . '"problem_memory_limit": ' . envNumber("PROBLEM_MEMORY_LIMIT") . ", "
             . '"problem_pid_limit": ' . envNumber("PROBLEM_PID_LIMIT") . ", "
-            . '"user_language": ' . ($userLanguage !== false ? '"' . $userLanguage . '"' : "null") . ", "
-            . '"per_language_limits": ' . ($perLanguageLimits !== false ? $perLanguageLimits : "null")
+            . '"user_language": ' . ($userLanguage !== false ? '"' . $userLanguage . '"' : "null")
             . "}\n"
     );
 }

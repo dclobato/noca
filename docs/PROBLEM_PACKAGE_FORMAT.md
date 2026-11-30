@@ -7,11 +7,13 @@ on the other. Every format decision (integer coercion, null semantics, string le
 image resolution, archive safety, export field sets) is made there exactly once; a domain
 importer only decides what its own schema can store.
 
-This document is the canonical reference for **format version 5**, and for reading
-the version 1, 2, 3, and 4 packages this build still accepts. The UI on the import pages is
+This document is the canonical reference for **format version 6** and for
+reading packages in versions 1 through 5. The UI on the import pages is
 rendered from `shared/template/_partials/problem_package_format.html`, the downloadable sample ZIP
-is built by `shared/services/sample_problem_package.py`, and
-`scripts/validate_problem_package.py` checks a package offline with the same reader.
+is built by `shared/services/sample_problem_package.py`,
+`scripts/validate_problem_package.py` checks a package offline with the same reader, and
+`scripts/build_pkg.py` builds one from a problem directory (see
+[BUILD_PKG.readme.md](../scripts/BUILD_PKG.readme.md)).
 
 Related references:
 
@@ -19,6 +21,8 @@ Related references:
   expected-output and comparison behavior
 - [Interactive validator guide](custom-validator/INTERACTIVE_VALIDATOR.md) —
   interactive-problem lifecycle and verdict protocol
+- [Output checker](custom-validator/OUTPUT_CHECKER_VALIDATOR.md) — the `checker`
+  strategy's contract, comparison rules, and reference outputs
 - [SHARED_SERVICES.md](SHARED_SERVICES.md) — the `problem_package` subsystem, staging, and the import journal
 - [../shared/services/problem_package/](../shared/services/problem_package/) — reader, writer, staging, journal
 - [../shared/services/sample_problem_package.py](../shared/services/sample_problem_package.py) — the reference "A + B" package
@@ -27,12 +31,13 @@ Related references:
 
 ## Package profiles
 
-A package is written in one of two profiles, and they are **not** interchangeable.
+The writer uses a profile selected by the export route.
 
 | Profile | Contains | Importable |
 | --- | --- | --- |
-| `full` | `problem.json` with every version-5 key, statement, optional editorial, image, **all** test cases with explanations, sample interactions, validator source | **Yes** |
-| `public` | statement, image, **public** test cases with their explanations, sample interactions | **No** |
+| `full` | `problem.json` with every version-6 key, statement, optional editorial, image, **all** test cases with explanations, optional private checker references (`reference/`), sample interactions, validator or checker source | **Yes** |
+| `public` | Statement, image, **public** test cases with their explanations, sample interactions | **No** |
+| `released` | Post-contest materials with checker reference members and digests excluded | May be incomplete |
 
 The `public` profile is a **contestant-facing statement bundle**. It deliberately carries no
 `problem.json`, editorial, secret test case, limits, notes, or validator source, so it cannot be
@@ -46,18 +51,36 @@ from the admin export routes.
 ## Format version
 
 ```json
-{ "format_version": 5 }
+{ "format_version": 6 }
 ```
 
-Every package written by this build carries `format_version: 5`. On import:
+Every package with metadata written by this build carries `format_version: 6`.
+See [Exporting](#exporting) for the full profile. On import:
 
 - an **absent** key means version 1, the format that predates the key;
-- explicit `1`, `2`, `3`, `4`, and `5` are all accepted;
+- explicit `1`, `2`, `3`, `4`, `5`, and `6` are all accepted;
 - **any other value** fails *before* any other metadata is interpreted, with a message naming the
   supported versions.
 
 Checking the version first is deliberate: interpreting half of a package's metadata under
 assumptions the package never agreed to is worse than refusing it.
+
+### What version 6 changes
+
+Version 6 adds the **`checker`** strategy (output checker): a program of the problem runs after
+the contestant and decides whether the output is a valid answer.
+
+- `"validator_type": "checker"` requires a `custom_validator` that names a
+  single source file under `validator/`. That source defines the checker rules.
+- Each `checker` case has an input. A declared sample requires an output.
+  Any case can have a private `reference/<case>.ref` independently.
+- An `interactive` package that carries `.out` members is **refused**. Versions 1–5, and bare
+  test-case ZIP uploads, keep ignoring them with `ignored_interactive_output`. The rule keys on
+  the package's own `format_version`, so it does not reach ZIP uploads.
+
+Below version 6, packages cannot declare `"checker"`. Rebuild checker
+packages created during development using the split layout before publishing
+them. Their secret `.out` files are ignored and cannot supply a reference.
 
 ### What version 5 changes
 
@@ -115,7 +138,7 @@ looked standard, and a standard problem carrying a stale validator row looked in
 | --- | --- |
 | `"standard"` | The built-in token comparator judges the submission against a fixed expected output. |
 | `"interactive"` | A custom validator runs concurrently with the submission and decides the verdict. |
-| `"checker"` | **Reserved.** Accepted by the vocabulary, but rejected on import — this build cannot judge output-checker problems. |
+| `"checker"` | An output checker runs after the submission and decides the verdict. **Version 6 and later only**; refused in versions 2–5. |
 
 ### Reading version 1
 
@@ -132,32 +155,49 @@ The version the package declares is what decides how it is read.
 ### Version 2 consistency rules
 
 Starting with version 2, packages state the strategy *and* carry the validator
-declaration, so the two can disagree. These rules also apply to versions 3, 4, and 5.
+declaration, so the two can disagree. These rules also apply to versions 3, 4, 5, and 6.
 A package where they disagree is refused before anything is persisted:
 
 | Rule | Checked by |
 | --- | --- |
 | `"standard"` requires `"custom_validator": null` | `problem.json` alone (the metadata parser) |
 | `"interactive"` requires a non-null `custom_validator` | `problem.json` alone (the metadata parser) |
+| `"checker"` requires version 6, and a non-null `custom_validator` | `problem.json` alone (the metadata parser) |
+| Version 6: `"interactive"` ships no `.out` members | the archive scan (preflight) |
 | `"standard"` must ship no `validator/` members | the archive index (the reader) |
 | `validator/` members require a `custom_validator` declaration | the archive index (the reader) |
 
 The split is deliberate: only the reader holds the extracted archive index, so member-level rules
 cannot live in metadata parsing.
 
-`checker_semantics` is **not** part of version 2. It belongs to the output-checker strategy and
-lands with it.
+### Imports always create a new problem
+
+Both the Contest and the Arena import create a **new** problem from the package; neither applies a
+package to an existing problem. Test-case ZIP uploads on an existing problem are bare archives
+whose `problem.json`, if any, is never read. A package's `validator_type` therefore never meets an
+existing problem's strategy, and there is no strategy-mismatch check to run.
+
+A problem's strategy is immutable once stored (#22). Any future flow that applies a package to an
+existing problem must refuse a `validator_type` that differs from the stored one before writing
+anything, the same way the editors refuse a changed strategy (#16).
 
 ### Exporting
 
-Only version 5 is written. A `full` export refuses two problems it cannot represent:
+Only version 6 is written for all three validation strategies. A `full` export
+requires validator source for interactive and output-checker problems.
 
-- an **interactive problem with no validator source** — version 5 cannot express it, and writing it
+- an **interactive problem with no validator source** — version 6 cannot express it, and writing it
   anyway would produce an archive this build's own reader rejects. Upload a validator source and
   export again;
-- a **`checker` problem**, which this build cannot represent at all.
+- an **output-checker problem with no checker source**, for the same
+  reason. Upload a checker and export again.
 
-`public` bundles are unaffected: they carry no `problem.json`, so they carry no strategy metadata.
+An output-checker export ships the language and source of the active
+revision, or the staged candidate when no active revision exists.
+
+`public` bundles omit `problem.json` and checker references. The post-contest
+`released` profile retains released materials and omits all checker references
+and their digests.
 
 ### Additive editorial metadata
 
@@ -179,7 +219,7 @@ editorial to release.
 ## Directory layout
 
 The package is rooted at the archive root — there is **no enclosing top-level directory**. Files
-live at the root or in one of the reserved subfolders `in/`, `out/`, `explanation/`,
+live at the root or in one of the reserved subfolders `in/`, `out/`, `reference/`, `explanation/`,
 `validator/`, `interaction/`.
 
 ### Layout produced by Arena exports
@@ -190,7 +230,7 @@ live at the root or in one of the reserved subfolders `in/`, `out/`, `explanatio
 ├── statement.md         ← required
 ├── editorial.md         (optional — full packages only)
 ├── image.<ext>          (optional — gif, png, jpg, jpeg or webp)
-├── validator/           (optional — interactive problems)
+├── validator/           (optional — interactive and output-checker problems)
 │   └── validator.py     ← e.g. validator.py, validator.cpp
 ├── interaction/         (optional — interactive problems only)
 │   ├── 001.interaction
@@ -203,6 +243,9 @@ live at the root or in one of the reserved subfolders `in/`, `out/`, `explanatio
 ├── out/
 │   ├── 0001.out
 │   ├── 0002.out
+│   └── ...
+├── reference/           (optional — output-checker problems only, full packages)
+│   ├── 0001.ref
 │   └── ...
 └── explanation/         (optional)
     ├── 0001.txt
@@ -217,7 +260,7 @@ live at the root or in one of the reserved subfolders `in/`, `out/`, `explanatio
 ├── statement.md or statement.pdf   ← one required
 ├── editorial.md                    (optional — full packages only)
 ├── image.<ext>                     (optional — gif, png, jpg, jpeg or webp)
-├── validator/                      (optional — interactive problems)
+├── validator/                      (optional — interactive and output-checker problems)
 │   └── validator.py                ← e.g. validator.py, validator.cpp
 ├── interaction/                    (optional — interactive problems only)
 │   ├── 001.interaction
@@ -230,6 +273,9 @@ live at the root or in one of the reserved subfolders `in/`, `out/`, `explanatio
 ├── out/
 │   ├── 0001.out
 │   ├── 0002.out
+│   └── ...
+├── reference/                      (optional — output-checker problems only, full packages)
+│   ├── 0001.ref
 │   └── ...
 └── explanation/                    (optional)
     ├── 0001.txt
@@ -274,7 +320,7 @@ members are ignored, so a newer producer's extra files do not make a package unr
 | Limit | Value |
 | --- | --- |
 | Compressed upload | 256 MiB |
-| Archive members | 10 000 |
+| Archive members | 10,000 |
 | Single member (uncompressed) | 64 MiB |
 | Total uncompressed | 512 MiB |
 | `statement.pdf` | 32 MiB |
@@ -304,13 +350,13 @@ any ratio a decompression bomb would.
 ## `problem.json` fields
 
 `problem.json` is a single JSON object at the package root. A `full` export writes **every**
-version-5 key, including keys the exporting domain cannot store — as `null`, `false`, or `{}`
+version-6 key, including keys the exporting domain cannot store — as `null`, `false`, or `{}`
 rather than omitted, so a consumer never has to guess whether absence means "unset" or
 "unsupported by the producer".
 
 ```json
 {
-  "format_version": 5,
+  "format_version": 6,
   "validator_type": "standard",
   "title": "A + B",
   "author": "John Doe",
@@ -358,13 +404,13 @@ rather than omitted, so a consumer never has to guess whether absence means "uns
 
 | Field | Type | Required | Default when absent | Description |
 | --- | --- | --- | --- | --- |
-| `format_version` | integer | no | `1` | Must be `1`, `2`, `3`, `4`, or `5` when present. New exports write `5`. |
-| `validator_type` | `"standard"`\|`"interactive"` | **yes on v2–v4** | derived on v1 | The validation strategy. Required in versions 2, 3, and 4; derived from `custom_validator` presence in version 1, where the key is ignored if present. `"checker"` parses but is rejected as unsupported. |
+| `format_version` | integer | no | `1` | Must be `1`, `2`, `3`, `4`, `5`, or `6` when present. New exports write `5`, and `6` for an output-checker problem. |
+| `validator_type` | `"standard"`\|`"interactive"`\|`"checker"` | **yes on v2–v6** | derived on v1 | The validation strategy. Required from version 2; derived from `custom_validator` presence in version 1, where the key is ignored if present. `"checker"` needs version 6. |
 | `title` | string | **yes** | — | Non-empty after trim. Max **256** characters. |
 | `author` | string \| null | no | `null` | Free-text authorship, max **256**. On Arena, absent means the importing user is recorded as both owner and author. |
 | `notes` | string \| null | no | `null` | Internal management note, max **512**. |
 | `editorial` | object \| null | no | `null` | Declares the optional `editorial.md` solution guide, its independent SHA-256 digest, and the nested `release_policy` saying when it becomes visible to participants. |
-| `source` | string \| null | no | `null` | Origin of the problem, max **256**. Stored by Arena only; always parsed and always exported. |
+| `source` | string \| null | no | `null` | Origin of the problem, max **256**. Stored by Arena only; always parsed and always exported. Arena refuses to import `"__none__"`, which its list filters reserve for "no source"; the format itself does not reject it. |
 | `license` | string \| null | no | `null` | License shown on the public problem page, max **256**. Arena only. |
 | `color` | `#rrggbb` \| null | no | `null` | Balloon color. Stored by Contest only; always parsed and always exported. When absent, a Contest import picks an unused `BALLOON_COLORS` entry. |
 | `hide_author_show_source` | boolean | no | `false` | Show `source` instead of the author name. Arena only. |
@@ -380,7 +426,7 @@ rather than omitted, so a consumer never has to guess whether absence means "uns
 | `image` | filename string \| null | no | auto-detect | When set, the named member must exist. |
 | `image_caption` | string \| null | no | `null` | Max **512** characters. |
 | `language_limits` | object | no | `{}` | Per-language overrides. Stored by Contest only. |
-| `custom_validator` | object \| null | no | `null` | Declares an interactive validator. |
+| `custom_validator` | object \| null | no | `null` | Declares the interactive validator or output checker source. |
 | `sha256` | object | no | `{}` | Integrity manifest. **Mandatory on new full exports**, optional on import. |
 
 Field widths are unified across both domains, so a value that survives on one side survives on
@@ -485,7 +531,7 @@ install.
 
 The author's expected difficulty, stored by Arena in `arena_problems.expected_difficulty`
 and used as the mean of the rating's solve-rate prior, so a freshly imported problem starts
-where its author expects rather than at the flat centre of the scale. The Arena editor
+where its author expects rather than at the flat center of the scale. The Arena editor
 offers five worded anchors (Introductory 15, Easy 30, Standard 50, Challenging 70, Hard 85),
 but the format accepts any integer in `[1, 100]` — a package hand-written with `42` imports
 and rates fine, and simply shows no anchor word.
@@ -575,7 +621,24 @@ does not depend on ZIP member order, aliases, or output extensions.
 Assign contiguous local ordinals from 1 after resolving source metadata.
 Unmatched and misplaced files produce warnings; an archive with no usable
 cases fails. Interactive problems retain inputs only and warn about ignored
-outputs. Ignored outputs do not alter input pairing or order.
+outputs (a version-6 interactive package with outputs is refused instead).
+Ignored outputs do not alter input pairing or order.
+
+The strategy decides what an unmatched `.out` means:
+
+| Strategy | Input without `.out` | `.out` without input |
+| --- | --- | --- |
+| `standard` | Warning (`unmatched_testcase`); the case is dropped | Warning (`unmatched_testcase`); the file is dropped |
+| `interactive` | Kept; interactive cases have no `.out` | Ignored with `ignored_interactive_output` in v1–v5; refused in v6 |
+| `checker` | Error for a sample. Kept for a secret case. | Error naming the orphan files. |
+
+Checker archives pair `reference/<case>.ref` with the input by case key. Each
+reference is optional and private, including when its case is a sample.
+An orphan output or reference is an error. A present empty reference stays
+a zero-byte file. A secret case's output is discarded. A package or bulk
+upload reports discarded secret outputs. Bare bulk uploads create secret
+cases. Single-case uploads check the output against the operation's final
+sample flag.
 
 Versions 1–4 retain numeric source ordering, leading-zero equivalence, the
 source ordinal range 1..1000, and hard errors for unmatched sides. Bare
@@ -590,11 +653,13 @@ fail. Warnings appear through the existing HTML flash-message flow.
 
 ### Content rules
 
-- Every kept input and output must be valid **UTF-8**. Binary test cases are rejected in **both**
+- Every kept input, output, and reference must be valid **UTF-8**. Binary test cases are rejected in **both**
   domains — the previous Contest path accepted them only because nothing on that side checked.
 - CRLF and lone CR are normalized to LF **after** hashing, so the integrity manifest describes
   what the package shipped rather than a derived form.
-- Empty content and empty lines are preserved.
+- Empty content and empty lines are preserved. No other transformation is applied: whitespace,
+  Unicode normalization form, a byte-order mark, and the presence or absence of a final newline
+  stay exactly as shipped.
 - No per-file size cap beyond the archive ceilings. The 10 KiB `MAX_INLINE_TESTCASE_BYTES` is a
   textarea-editing gate only.
 
@@ -603,9 +668,11 @@ fail. Warnings appear through the existing HTML flash-message flow.
 ```
 <NOCA_PROBLEM_TESTCASE_DIR>/<contest|arena>/<problem_id>/NNN.in
 <NOCA_PROBLEM_TESTCASE_DIR>/<contest|arena>/<problem_id>/NNN.out
+<NOCA_PROBLEM_TESTCASE_DIR>/<contest|arena>/<problem_id>/NNN.ref
 ```
 
 `NNN` is `ordinal:03d`; persisted files keep three-digit minimum padding.
+Problem-package exports use a four-digit minimum.
 Files are staged next to their final location and promoted with a
 same-filesystem rename before the transaction commits; see
 [SHARED_SERVICES.md](SHARED_SERVICES.md) for the journal that makes a crash between those two
@@ -726,11 +793,48 @@ Rules:
   refuses.
 - Each case's input is fed to the validator's stdin before the conversation starts, so it
   parametrizes one round rather than declaring an expected answer. Output files present in the
-  archive are ignored with a warning.
+  archive are ignored with a warning in versions 1–5 and refused in version 6.
 - Every case is secret; `sample_testcases` must be empty.
 - The validator is staged as a `PENDING` candidate and a compile job is enqueued **after** the
   transaction commits. The problem accepts no submissions until it is promoted.
 - `full` exports carry the validator source; `public` bundles never do.
+- Only the declared source is read. Any other `validator/` member is ignored with an
+  `ignored_validator_member` warning, so an author learns at import rather than when the
+  candidate fails to compile.
+
+## Output-checker problems (`validator/`, version 6)
+
+An output checker runs **after** the contestant's program and decides whether its output is a
+valid answer, which suits problems with several correct answers. See
+[Output checker](custom-validator/OUTPUT_CHECKER_VALIDATOR.md) for the contract.
+
+```
+validator/
+└── validator.py     ← UTF-8 checker source
+in/
+├── 0001.in
+├── 0002.in
+└── 0003.in
+out/
+└── 0001.out          ← required if case 1 is a sample
+reference/
+├── 0001.ref          ← optional private reference for the sample
+└── 0003.ref          ← optional private reference for a secret case
+```
+
+- `custom_validator` declares the source exactly as for an interactive validator, with the same
+  rules: a single `validator/<name>` member, UTF-8, at most 256 KiB, an active language at the
+  target, and `ignored_validator_member` for any other `validator/` file.
+- Samples require both input and sample output. NOCA ignores any secret
+  `.out` with a matching input. The checker receives only the optional
+  `.ref`, staged as `/data/reference.out`.
+- A reference uses strict UTF-8 and normalizes CRLF and lone CR to LF.
+  An empty file is a present reference.
+- The checker source is staged as a `PENDING` candidate, and a compile job is
+  enqueued after the transaction commits. The problem accepts no submissions until it compiles.
+- `full` exports include the checker source and each present reference.
+  Contestant-facing bundles and released contest packages omit references.
+  Administrative case ZIPs use the same input, output, and reference directories.
 
 ## `interaction/` folder
 
@@ -800,15 +904,16 @@ as a flash on the import page.
 Warnings: `macos_metadata`, `orphan_explanation`, `ignored_interactive_output`,
 `interactions_dropped`, `unknown_categories`, `unknown_collection`, `disallowed_language_limits`,
 `integrity_manifest_missing`, `undeclared_editorial`,
-`validator_extension_mismatch`, `statement_language_unstated`, `output_limit_mismatch`.
+`validator_extension_mismatch`, `ignored_validator_member`, `statement_language_unstated`,
+`output_limit_mismatch`.
 
 `output_limit_mismatch` is added by the target importer after it knows the accepted language
 overrides and its configured global judge ceiling. It does not reject the package: the imported
 problem is saved, and the operator receives the same advisory used after authoring changes.
 
 Errors: `validator/` members with no `custom_validator` metadata; non-empty `sample_testcases` on
-an interactive problem; a referenced file that is missing; any invalid recognized field; every
-archive-safety violation above.
+an interactive problem; `.out` members in a version-6 interactive package; a `checker` package
+below version 6, a missing checker source, a referenced file that is missing; any invalid recognized field; every archive-safety violation above.
 
 ## Cross-domain preservation
 
@@ -826,6 +931,7 @@ invalid value is an error.
 | `sample_testcases` | yes | yes | — | — |
 | `image`, `image_caption` | yes | yes | — | — |
 | statement, explanations, interactions, validator | yes | yes | — | — |
+| Checker sample output and private reference | yes | yes | — | — |
 | `color` | **yes** | no | **`color`** | — (Contest picks one) |
 | `language_limits` | **yes** | no | **`language_limits`** | — |
 | `editorial` (text and `editorial.md`) | yes | yes | — | — |
@@ -833,6 +939,7 @@ invalid value is an error.
 | `source`, `hide_author_show_source` | no | **yes** | — | **both** |
 | `license` | no | **yes** | — | **`license`** |
 | `statement_language` | no | **yes** | — | **`statement_language`** |
+| `expected_difficulty` | no | **yes** | — | **`expected_difficulty`** |
 | PDF statement | **yes** | no | **the whole import fails** — Arena requires Markdown | — |
 
 Anything not in the "lost" columns survives a round trip in either direction.
@@ -861,20 +968,36 @@ actionable error. It cannot check anything that depends on the target install �
 categories exist, whether the validator's language is enabled, whether the contest allows the
 languages named in `language_limits`. Those are decided at import.
 
+## Building a package from a directory
+
+```bash
+uv run python scripts/build_pkg.py -o packages path/to/problem
+```
+
+Writes a version-6 `full` package from a directory with `statement.md` and
+`tests/NN.in`/`NN.out`, plus optional metadata files. A `checker.cpp` or `checker.py` makes it
+an output-checker package, with sample outputs only and each `tests/NN.ref` as a private
+reference. An `interactor.cpp` or `interactor.py` makes it an interactive package, with
+input-only cases and sample interactions from `interaction/NN.txt`. Every package is read back
+with the same reader before the script succeeds. The `arena` and
+`webapp` images include it. The layout and options are in
+[BUILD_PKG.readme.md](../scripts/BUILD_PKG.readme.md).
+
 ## Constants at a glance
 
 | Constant | Value | Defined in |
 | --- | --- | --- |
-| `FORMAT_VERSION` | 5 | `shared/services/problem_package/constants.py` |
+| `FORMAT_VERSION` | 6 | `shared/services/problem_package/constants.py` |
+| `OUTPUT_CHECKER_FORMAT_VERSION` | 6 | `shared/services/problem_package/constants.py` |
 | `MAX_UPLOAD_BYTES` | 256 MiB | `shared/services/problem_package/constants.py` |
-| `MAX_ARCHIVE_MEMBERS` | 10 000 | `shared/services/problem_package/constants.py` |
+| `MAX_ARCHIVE_MEMBERS` | 10,000 | `shared/services/problem_package/constants.py` |
 | `MAX_MEMBER_UNCOMPRESSED_BYTES` | 64 MiB | `shared/services/problem_package/constants.py` |
 | `MAX_TOTAL_UNCOMPRESSED_BYTES` | 512 MiB | `shared/services/problem_package/constants.py` |
 | `MAX_PDF_BYTES` | 32 MiB | `shared/services/problem_package/constants.py` |
 | `MAX_TITLE_CHARS` / `MAX_AUTHOR_CHARS` | 256 | `shared/services/problem_package/constants.py` |
 | `MAX_NOTES_CHARS` / `MAX_IMAGE_CAPTION_CHARS` | 512 | `shared/services/problem_package/constants.py` |
 | `MAX_SOURCE_CHARS` / `MAX_LICENSE_CHARS` | 256 | `shared/services/problem_package/constants.py` |
-| `DEFAULT_OUTPUT_LIMIT_BYTES` | 65 536 | `shared/services/problem_package/constants.py` |
+| `DEFAULT_OUTPUT_LIMIT_BYTES` | 65,536 | `shared/services/problem_package/constants.py` |
 | `MAX_TEST_CASES` / `MAX_TEST_CASE_ORDINAL` | 1000 | `shared/services/problem_package/constants.py` |
 | `MAX_INLINE_TESTCASE_BYTES` | 10 KiB | `shared/tc_zip.py` (textarea gate only) |
 | `MAX_PROBLEM_IMAGE_BYTES` | 2 MiB | `shared/services/problem_image.py` |
@@ -901,7 +1024,7 @@ noca-sample-problem-a-plus-b.zip
 
 ```json
 {
-  "format_version": 5,
+  "format_version": 6,
   "validator_type": "standard",
   "title": "A + B",
   "author": "John Doe",
@@ -963,7 +1086,7 @@ my-contest-problem.zip
 
 ```json
 {
-  "format_version": 5,
+  "format_version": 6,
   "validator_type": "standard",
   "title": "Geometry Maze",
   "author": "Jane Doe",
@@ -1002,7 +1125,7 @@ number-guessing.zip
 
 ```json
 {
-  "format_version": 5,
+  "format_version": 6,
   "validator_type": "interactive",
   "title": "Number Guessing",
   "author": "Jane Doe",
@@ -1048,6 +1171,50 @@ sys.exit(2)                          # out of queries -> TLE
 validator once per case, in order, feeding it that case's line before the contestant says
 anything. The submission is Accepted only if every round ends with exit `0`.
 
+### Output-checker problem
+
+```
+any-divisor.zip
+├── problem.json
+├── statement.md
+├── validator/validator.py
+├── in/0001.in
+├── out/0001.out     ← public sample output
+└── in/0002.in
+```
+
+```json
+{
+  "format_version": 6,
+  "validator_type": "checker",
+  "title": "Any Divisor",
+  "time_limit_ms": 1000,
+  "sample_testcases": [1],
+  "custom_validator": {"language_id": "python3", "source_file": "validator/validator.py"},
+  "sha256": {"statement.md": "…", "in/0001.in": "…", "out/0001.out": "…", "in/0002.in": "…", "validator/validator.py": "…"}
+}
+```
+
+The problem asks for any divisor of `n` other than 1 and `n`. `validator/validator.py` reads the
+files the judge stages in `/data` and answers with the exit code of the
+[checker verdict protocol](custom-validator/OUTPUT_CHECKER_VALIDATOR.md#checker-verdict-protocol)
+(`0` accepted, `1` wrong answer, `2` presentation error, `3` checker failure):
+
+```python
+import sys
+from pathlib import Path
+
+n = int(Path("/data/testcase.in").read_text())
+tokens = Path("/data/contestant.out").read_text().split()
+if len(tokens) != 1 or not tokens[0].lstrip("-").isdigit():
+    sys.exit(2)
+divisor = int(tokens[0])
+sys.exit(0 if 1 < divisor < n and n % divisor == 0 else 1)
+```
+
+`in/0001.in` is `12`, so `2`, `3`, `4`, and `6` are all accepted. The
+problem page shows `2` from `out/0001.out`. This checker needs no reference.
+
 ### Flat-layout package
 
 ```
@@ -1063,6 +1230,7 @@ flat-problem.zip
 This parses identically to the directory-layout version. Adding an `in/0003.in` to it would be
 refused as a mixed layout.
 
+## Export cache sidecars
 
 Public problem and sample ZIP cache sidecars record the package format version
 alongside the digest and problem generation. Whole problem-set cache sidecars

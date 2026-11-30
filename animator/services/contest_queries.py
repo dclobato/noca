@@ -37,6 +37,7 @@ from shared.db_schema import (
     users,
 )
 from shared.enumerations import JudgmentStatus, RoleEnum, Verdict
+from shared.services.judgment_provenance import current_judgment_generation
 
 
 def _optional_int(value: int | None) -> int | None:
@@ -218,6 +219,9 @@ async def load_submission_rows(
                 and_(
                     submission_judgments.c.submission_id == submissions.c.id,
                     submission_judgments.c.status != JudgmentStatus.SUPERSEDED,
+                    current_judgment_generation(
+                        submission_judgments.c.test_data_generation, problems.c.artifact_generation
+                    ),
                 ),
             )
             .where(

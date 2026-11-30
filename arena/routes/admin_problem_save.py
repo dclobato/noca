@@ -40,7 +40,7 @@ from arena.routes.admin_problem_form_views import (
     selected_cats_data,
 )
 from arena.routes.admin_problem_judgment_urls import judgment_page_url
-from arena.routes.admin_problem_new import resolve_choice_or_redirect
+from arena.routes.admin_problem_new import resolve_choice_or_404
 from arena.services import admin_collection_service, admin_problem_service
 from arena.services.problem_output_limit_advisory import assess_problem_output_limits
 from arena.services.problem_templates import unedited_template_field_errors
@@ -151,6 +151,8 @@ async def admin_problem_create(
     return_status: str = Form(""),
     return_editorial: str = Form(""),
     return_judge_type: str = Form(""),
+    # The list filter, not the problem's own `source` field above.
+    return_source: str = Form(""),
     image: UploadFile = File(None),
     image_caption: str = Form(""),
     notes: str = Form(""),
@@ -169,10 +171,7 @@ async def admin_problem_create(
     any ``validator_type`` a crafted POST body carries is never read, so form
     tampering cannot select or change one.
     """
-    strategy = resolve_choice_or_redirect(request, flash, validator_type)
-    if isinstance(strategy, RedirectResponse):
-        return strategy
-    interactive = strategy is ProblemValidatorType.INTERACTIVE
+    strategy = resolve_choice_or_404(validator_type)
     safe_next = safe_next_path(next_url)
     back_url = safe_next or problem_list_url(
         request,
@@ -187,6 +186,7 @@ async def admin_problem_create(
         status=return_status,
         editorial=return_editorial,
         judge_type=return_judge_type,
+        source=return_source,
     )
     state = return_state(
         page=return_page,
@@ -200,6 +200,7 @@ async def admin_problem_create(
         status=return_status,
         editorial=return_editorial,
         judge_type=return_judge_type,
+        source=return_source,
     )
     form = form_fields(
         title=title,
@@ -370,15 +371,17 @@ async def admin_problem_create(
     flash(f"Problem #{problem.arena_number} created (disabled).", FlashCategory.SUCCESS)
     if safe_next:
         return RedirectResponse(url=safe_next, status_code=303)
-    # An interactive problem cannot be judged at all until a validator compiles, so
-    # creation lands on that page; everything else starts at its test cases. The
-    # form posts to a bare URL, so the list-return state rides in the body and must
-    # be rebuilt into the query the judgment pages carry forward.
+    # A problem judged by a validator program -- interactive or output checker --
+    # cannot be judged at all until that program compiles, so creation lands on its
+    # page; a standard problem starts at its test cases. The form posts to a bare
+    # URL, so the list-return state rides in the body and must be rebuilt into the
+    # query the judgment pages carry forward.
     # ``back_url`` is the list URL here (a ``next`` returned above) and keeps only
     # non-default state, so a plain create still lands on a clean URL.
     list_query = urlsplit(back_url).query
+    judgment_page = "test-cases" if strategy is ProblemValidatorType.STANDARD else "validator"
     return RedirectResponse(
-        url=judgment_page_url(request, problem.id, "validator" if interactive else "test-cases", query=list_query),
+        url=judgment_page_url(request, problem.id, judgment_page, query=list_query),
         status_code=303,
     )
 
@@ -413,6 +416,8 @@ async def admin_problem_update(
     return_status: str = Form(""),
     return_editorial: str = Form(""),
     return_judge_type: str = Form(""),
+    # The list filter, not the problem's own `source` field above.
+    return_source: str = Form(""),
     next_url: str = Form(""),
     clear_image: bool = Form(False),
     image: UploadFile = File(None),
@@ -454,6 +459,7 @@ async def admin_problem_update(
         status=return_status,
         editorial=return_editorial,
         judge_type=return_judge_type,
+        source=return_source,
         anchor=problem.id,
     )
     state = return_state(
@@ -468,6 +474,7 @@ async def admin_problem_update(
         status=return_status,
         editorial=return_editorial,
         judge_type=return_judge_type,
+        source=return_source,
     )
     form = form_fields(
         title=title,
@@ -690,6 +697,7 @@ async def admin_problem_update(
             status=return_status,
             editorial=return_editorial,
             judge_type=return_judge_type,
+            source=return_source,
             next_url=safe_next,
         )
         flash(f"Problem #{problem.arena_number} saved.", FlashCategory.SUCCESS)

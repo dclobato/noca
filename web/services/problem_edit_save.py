@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.services.testcase_save_plan import CurrentCase, MaterializedCase
@@ -29,19 +29,28 @@ from web.models.problem import Problem, ProblemTestCase
 from web.services.problem_service.ordering import load_problem_test_cases
 
 
-def current_cases(test_cases: Sequence[ProblemTestCase]) -> list[CurrentCase]:
+async def load_current_cases(session: AsyncSession, problem_id: str) -> list[CurrentCase]:
     """Describe a problem's current test cases for the planner.
 
+    Call it after taking the problem-row lock. It selects plain columns, not
+    entities, on purpose: the request may already hold ``ProblemTestCase``
+    instances loaded before the lock, and an entity query would hand those back
+    with the ordinals they had then. A reorder committed in between would make
+    the planner park and restore the wrong files.
+
     Args:
-        test_cases: The problem's rows, in any order.
+        session: The action's session, holding the problem-row lock.
+        problem_id: The problem being changed.
 
     Returns:
-        list[CurrentCase]: The planner's view of them.
+        list[CurrentCase]: The planner's view of the rows, in ordinal order.
     """
-    return [
-        CurrentCase(id=test_case.id, ordinal=test_case.ordinal, is_sample=test_case.is_sample)
-        for test_case in sorted(test_cases, key=lambda item: item.ordinal)
-    ]
+    result = await session.execute(
+        select(ProblemTestCase.id, ProblemTestCase.ordinal, ProblemTestCase.is_sample)
+        .where(ProblemTestCase.problem_id == problem_id)
+        .order_by(ProblemTestCase.ordinal)
+    )
+    return [CurrentCase(id=row.id, ordinal=row.ordinal, is_sample=row.is_sample) for row in result]
 
 
 async def apply_materialized_cases(
@@ -63,7 +72,7 @@ async def apply_materialized_cases(
         problem: The problem being saved.
         materialized: The staged cases, in final order.
     """
-    existing = {test_case.id: test_case for test_case in await load_problem_test_cases(session, problem.id)}
+    existing = {test_case.id: test_case for test_case in await load_problem_test_cases(session, problem.id, fresh=True)}
     kept: dict[str, MaterializedCase] = {
         case.plan.source_id: case for case in materialized if case.plan.source_id is not None
     }
@@ -99,6 +108,7 @@ async def apply_materialized_cases(
                 explanation=case.plan.explanation,
                 input_size_bytes=case.input_size_bytes,
                 output_size_bytes=case.output_size_bytes,
+                reference_size_bytes=case.reference_size_bytes,
             )
             test_case.problem = problem
             session.add(test_case)
@@ -110,4 +120,5 @@ async def apply_materialized_cases(
             test_case.explanation = case.plan.explanation
         test_case.input_size_bytes = case.input_size_bytes
         test_case.output_size_bytes = case.output_size_bytes
+        test_case.reference_size_bytes = case.reference_size_bytes
     await session.flush()

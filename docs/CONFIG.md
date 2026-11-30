@@ -1777,7 +1777,11 @@ so a template is the one place these cannot be read from. See
 
 ### Language Seed
 
-The web and arena container entrypoints run `scripts/bootstrap_languages.py` on startup only when explicitly enabled. The script is idempotent — it inserts missing languages and skips ones that already exist.
+The web and arena container entrypoints run `scripts/bootstrap_languages.py`
+on startup only when explicitly enabled. The script inserts missing languages,
+updates all seeded fields of existing languages (overwriting customizations),
+and deactivates obsolete entries. Repeated runs synchronize the same seed
+values.
 
 | Variable | Default | Description |
 |----------|---------|-------------|

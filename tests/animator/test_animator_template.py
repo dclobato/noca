@@ -137,6 +137,9 @@ async def test_page_enabled_renders_dom_hooks(session: AsyncSession, uberadmin: 
     assert 'aria-label="Connection disruption duration: 00:00"' in html
     assert html.index('id="animator-pending"') < html.index('id="animator-events"')
     assert html.index('id="animator-events"') < html.index('id="animator-scoreboard"')
+    assert html.index('id="animator-scoreboard"') < html.index('id="animator-judging-updates"')
+    assert 'aria-controls="animator-events-list"' in html
+    assert 'aria-controls="animator-judging-updates-list"' in html
 
 
 @pytest.mark.asyncio
@@ -365,13 +368,13 @@ def _board_css() -> str:
     return (_STATIC_DIR / "css" / "animator-scoreboard.css").read_text(encoding="utf-8")
 
 
-def test_static_css_reduced_motion_and_overflow() -> None:
+def test_static_css_ticker_controls_and_overflow() -> None:
     css = _shell_css()
     board = _board_css()
     events_css = (_STATIC_DIR / "css" / "animator-events.css").read_text(encoding="utf-8")
     assert "prefers-reduced-motion" in css
-    assert "prefers-reduced-motion" in events_css
-    assert "animation-play-state: paused" in events_css
+    assert ".animator-events-toggle:focus-visible" in events_css
+    assert "animation-play-state: paused" not in events_css
     # The bounded board scrolls in both directions, giving the sticky header a
     # vertical scroll container instead of scrolling the whole page.
     assert ".animator-board-scroll" in board
@@ -478,30 +481,14 @@ def _rule_body(css: str, selector: str) -> str:
     return css[start:end].strip()
 
 
-def test_an_ended_contest_watches_for_its_release_instead_of_streaming() -> None:
-    """Do not hold a live stream open for a contest that has nothing to stream.
-
-    Releasing a scoreboard publishes no event -- ``release_scoreboard`` writes a
-    flag, audits it and pre-warms a cache -- ``timer_tick`` deliberately triggers
-    no refetch, and once the pre-end judging queue drains no verdict fires
-    either. An SSE connection left open on an ended, still-frozen board would sit
-    there delivering nothing under a badge reading "Live", and the release would
-    never arrive: a projector would keep showing frozen standings until somebody
-    reloaded it.
-    """
+def test_an_ended_contest_streams_judging_updates_and_polls_for_release() -> None:
+    """Keep the rejudge stream active while polling separately for a frozen board's release."""
     js_dir = _STATIC_DIR / "js"
     app_js = (js_dir / "animator.js").read_text(encoding="utf-8")
-    status_js = (js_dir / "animator-connection-status.js").read_text(encoding="utf-8")
 
-    # Three end states, not two: released final, ended-but-frozen, and streaming.
-    assert "watchForRelease" in app_js
-    assert "cancelReleaseWatch" in app_js
-    # The ended branch must not start the live transport.
-    ended_branch = app_js[
-        app_js.index("} else if (ended) {") : app_js.index("} else {", app_js.index("} else if (ended) {"))
-    ]
-    assert "watchForRelease" in ended_branch
-    assert "startLive" not in ended_branch
+    live = app_js.index("startLive(refs, appliers.external")
+    release = app_js.index("if (ended && !finalReleased)", live)
+    assert "watchForRelease(" in app_js[release : app_js.index("if (awaitingStart)", release)]
 
     # A reload or retry must not leave a previous watch polling forever.
     # Matched on the prefix, not the full parameter list: this assertion is about
@@ -510,12 +497,5 @@ def test_an_ended_contest_watches_for_its_release_instead_of_streaming() -> None
     load_body = app_js[app_js.index("function load(refs, timer, board, appliers, onSubmission, connectionStatus") :]
     assert "cancelReleaseWatch();" in load_body[: load_body.index("Promise.all")]
 
-    # The badge says what is actually happening, and "waiting" is not degraded:
-    # nothing is wrong, so it must not start the outage clock.
-    assert '"Waiting for results"' in status_js
-    degraded = status_js[
-        status_js.index("var DEGRADED_STATUSES = {") : status_js.index(
-            "};", status_js.index("var DEGRADED_STATUSES = {")
-        )
-    ]
-    assert "waiting" not in degraded
+    poll = app_js[app_js.index("function watchForRelease") : app_js.index("// Absence watch")]
+    assert '.setStatus("waiting")' not in poll

@@ -297,12 +297,12 @@ async def test_snapshot_query_count_is_bounded(session: AsyncSession, uberadmin:
         with _QueryCounter(engine) as large_counter:
             await client.get("/c/snap-large/snapshot")
 
-    # contest (dependency) + teams + problems + submissions/judgments = 4, independent of data size.
-    assert small_counter.count == large_counter.count == 4
+    # Contest, teams, problems, judgments, and two rejudge revision reads.
+    assert small_counter.count == large_counter.count == 6
 
 
 async def test_site_snapshot_query_count_is_bounded(session: AsyncSession, uberadmin: UberAdmin) -> None:
-    """A site snapshot costs the global four plus exactly the scope resolution.
+    """A site snapshot costs the global six plus exactly the scope resolution.
 
     Scope resolution loads the contest's sites (team counts + sites = 2). The
     selected site's medal cutoffs are carried on the resolved scope from there,
@@ -324,4 +324,4 @@ async def test_site_snapshot_query_count_is_bounded(session: AsyncSession, ubera
         with _QueryCounter(engine) as large_counter:
             await client.get(f"/c/site-snap-large/snapshot?scope={large_site.id}")
 
-    assert small_counter.count == large_counter.count == 6
+    assert small_counter.count == large_counter.count == 8

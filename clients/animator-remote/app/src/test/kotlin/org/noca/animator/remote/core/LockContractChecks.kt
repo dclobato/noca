@@ -439,6 +439,28 @@ internal fun retryReusesTheOriginalKey() = runBlocking {
     assertTrue(!client.isBlocked, "a confirmed replay proves the state we now hold")
 }
 
+internal fun retryKeepsTheOriginalDatasetGeneration() = runBlocking {
+    val transport = FakeTransport()
+    val originalProjection = projectionJson()
+    val originalGeneration = "1234567890abcdef1234567890abcdef"
+    val newGeneration = "abcdef1234567890abcdef1234567890"
+    val generationHeader = "X-Animator-Dataset-Generation"
+    transport.responder = { HttpResponse(200, originalProjection) }
+    val client = unlockedClient(transport)
+    client.loadState()
+
+    transport.responder = { HttpResponse(503, """{"detail":"locked"}""") }
+    assertIs<CommandOutcome.Ambiguous>(client.step())
+    assertEquals(originalGeneration, transport.last().headers[generationHeader])
+
+    transport.responder = { HttpResponse(200, originalProjection.replace(originalGeneration, newGeneration)) }
+    client.refreshFromNudge()
+    assertEquals(newGeneration, client.projection?.datasetGeneration)
+    transport.responder = { HttpResponse(409, """{"detail":"The ceremony restarted."}""") }
+    assertIs<CommandOutcome.StatedRefusal>(client.retryLastAttempt())
+    assertEquals(originalGeneration, transport.last().headers[generationHeader])
+}
+
 internal fun retryRefusedKeepsTheLock() = runBlocking {
     val transport = FakeTransport()
     transport.responder = { HttpResponse(503, """{"detail":"locked"}""") }
@@ -551,6 +573,24 @@ internal fun sequenceStopsOnAmbiguityWithoutConsumingSteps() = runBlocking {
     assertIs<CommandOutcome.Ambiguous>(outcome.last)
     assertTrue(client.isBlocked)
     assertEquals(3, transport.sent.size, "an ambiguous result must not consume an extra step")
+}
+
+internal fun sequenceStopsAtDatasetGenerationChange() = runBlocking {
+    val transport = FakeTransport()
+    val originalProjection = projectionJson()
+    val originalGeneration = "1234567890abcdef1234567890abcdef"
+    val newGeneration = "abcdef1234567890abcdef1234567890"
+    transport.responder = { HttpResponse(200, originalProjection) }
+    val client = unlockedClient(transport)
+    client.loadState()
+    transport.sent.clear()
+
+    transport.responder = { HttpResponse(200, originalProjection.replace(originalGeneration, newGeneration)) }
+    val outcome = client.stepMany(10)
+    assertEquals(1, outcome.completed)
+    assertEquals(1, transport.sent.size)
+    assertEquals(originalGeneration, transport.last().headers["X-Animator-Dataset-Generation"])
+    assertEquals(newGeneration, client.projection?.datasetGeneration)
 }
 
 internal fun zeroLengthSequenceSendsNothing() = runBlocking {

@@ -16,10 +16,15 @@ Related references:
   backup/restore ZIP format (version 6, the only version restored) and fidelity notes
 - [Interactive validator guide](custom-validator/INTERACTIVE_VALIDATOR.md) for
   authoring, exit codes, and applicable limits
-- [Output checker validator rationale](custom-validator/OUTPUT_CHECKER_VALIDATOR.md)
-  for the planned non-interactive output-checker strategy
+- [Output checker validator](custom-validator/OUTPUT_CHECKER_VALIDATOR.md)
+  for the non-interactive output-checker strategy: the validator source and language are stored and validated. The autojudge runs the
+  active checker after the contestant in every judging workflow, keeping its
+  bounded attempt diagnostics (#381, #8)
 - [FASTAPI_FLASH.md](FASTAPI_FLASH.md) for the flash-message pattern used in the web and arena modules
 - [web/docs/ROUTES.md](../web/docs/ROUTES.md) and [web/docs/SERVICES.md](../web/docs/SERVICES.md) for web-layer responsibilities
+- [Checker test-case data](custom-validator/OUTPUT_CHECKER_VALIDATOR.md#reference-output-contract)
+  defines the public sample output and optional private reference shared by
+  Web, Arena, and Autojudge.
 - [SHARED_SERVICES.md](SHARED_SERVICES.md) for cross-module shared services (email, network, image, Valkey, locks)
 - [VALKEY_CACHING.md](VALKEY_CACHING.md) for the Valkey entries written to avoid expensive recomputation
 
@@ -86,7 +91,9 @@ reading the shared schema directly through SQLAlchemy Core; the landing page
 owns only public navigation into an environment and has no data-plane access.
 
 Both public scoreboards (Web and animator) use the shared submission-time freeze
-rule. Earlier submissions can still receive verdicts during full silence.
+rule for visible results. Earlier submissions can still receive verdicts during
+full silence. On the Animator, an unsolved cell with a post-freeze submission
+shows `?` until final release.
 Private team Submissions and dashboard results use the later `stop_answers_after`
 submission deadline. An ended contest's final release reveals all results.
 Web caches include phase, scoring policy, and the shared result generation;
@@ -95,6 +102,18 @@ cache loss does not change visibility.
 Between them there is one important shared module:
 
 - `shared/`: cross-module source of truth for database schema, enums, queue payloads, language registry helpers, logging, and shared services
+
+The shared language registry includes independent CPython (`python3`) and PyPy
+(`pypy3`) runtimes. Web and Arena select them through the same persisted language
+rows the judge consumes. Their editor modes are both Python; their images,
+versions, and per-language limits remain separate. Language SVG URLs are resolved
+by `shared/language_icons.py`, including PyPy's custom locally served artwork.
+
+Web and Animator read the same public rejudge history from PostgreSQL. Web
+records the event and team announcement in the action's transaction. Animator
+uses the committed log to refresh its scoreboard and rebuild stored reveal
+ceremonies after a rejudge finishes. The shared readers apply the same event
+visibility on both surfaces.
 
 ## 2. Main architectural boundary
 
@@ -356,11 +375,45 @@ only the shared schema plus its own focused worker-side data access layer.
 Table-level decisions are documented with the module that owns the tables and
 the reasoning behind them:
 
-- The cross-domain problem model (stored validation strategy, the two
+- The cross-domain problem model (stored validation strategy, the
+  validator-row strategy copy, the two
   generation counters, editorials, test-case storage, packages, and the
   import and edit durability rules), the platform announcement board,
   `security_events`, and the HTTP hardening every server installs are in
   [ARCHITECTURE_SHARED.md](ARCHITECTURE_SHARED.md).
+- Test-case publication crosses the Web/Arena-to-autojudge boundary. Web and
+  Arena publish a problem's test cases under `FOR UPDATE` on its row, with a
+  journaled whole-directory swap. The autojudge reads one snapshot per dispatch
+  under `FOR KEY SHARE` on the same row, and skips a problem whose edit journal
+  is unresolved. A running job keeps its in-memory copy whatever is published
+  afterwards. Web and Arena preserve the snapshot ordinal on their judgment
+  results when a case is deleted and its foreign key becomes null. After a Web
+  contest starts, an edit to judging data supersedes all current judgments for
+  the problem. Web commits the new artifact generation and the replacement jobs
+  together. Autojudge records that generation against the owning attempt.
+  Web and Animator use current-generation verdicts when reading contest results.
+  An edit journal the judge cannot read stops judging of the problem it names, or
+  of every problem of its domain when it names none, and a journal directory it
+  cannot list stops the whole domain, until an operator repairs or removes the
+  cause. See
+  [ARCHITECTURE_AUTOJUDGE.md](ARCHITECTURE_AUTOJUDGE.md#job-local-test-case-snapshot).
+  The download routes added for output-checker references (#13) -- public
+  sample input/output and the owner reference download, in both modules --
+  read the same way: `FOR KEY SHARE` on the row, access decided again from
+  fresh rows, the journal fence, then the open
+  (`shared/services/locked_testcase_reads.py`); the reference upload and
+  removal likewise recheck their guard once they hold the row lock. Public
+  HTML sample pages, standalone print views, multi-problem booklets, Arena
+  PDFs, public problem/sample archives (and their cache), and owner edit forms
+  also read under the problem lock and edit-journal fence (#393) via a
+  single-connection Core savepoint (`locked_problem_connection`) rolled back
+  on exit so the row lock releases immediately without expiring caller ORM
+  objects; archive snapshots take `FOR SHARE` so non-key metadata updates
+  cannot split the recorded generation from the exported content, and the
+  export cache verifies snapshot provenance and pins the served inode
+  (`shared/services/locked_archive_snapshot.py`,
+  `shared/services/problem_export_cache.py`, `shared/services/pinned_file.py`).
+  Web also fences test data reads in contest backups.
 - Contest-side tables and workflows (`users_media`, `contest_languages`,
   clarification read state, problem-set release, contest backups, permanent
   contest removal, and the non-scoring solution-test tables) are in

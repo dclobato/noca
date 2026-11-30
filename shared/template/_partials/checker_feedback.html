@@ -1,0 +1,27 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  An output checker's own feedback for one attempt (#15): stdout as
+  "Validation result", stderr as "Validation errors".
+  Expects `feedback`: a CheckerAttemptView (shared/services/checker_attempt_view.py).
+  The truncation notice comes from `stdout_truncated`; stderr records no
+  truncation, so nothing is claimed about it. Empty streams render nothing.
+#}
+{% if feedback.stdout_excerpt %}
+    <div class="small fw-semibold mt-2">Validation result</div>
+    <pre class="small border rounded p-2 mb-0"><code>{{ feedback.stdout_excerpt }}</code></pre>
+{% endif %}
+{% if feedback.stdout_truncated %}
+    <p class="small text-muted mt-1 mb-0">Only the first 256 KiB of the validation result was kept.</p>
+{% endif %}
+{% if feedback.stderr_excerpt %}
+    <div class="small fw-semibold mt-2">Validation errors</div>
+    <pre class="small border rounded p-2 mb-0"><code>{{ feedback.stderr_excerpt }}</code></pre>
+{% endif %}
+{% if not feedback.stdout_excerpt and not feedback.stderr_excerpt %}
+    <p class="small text-muted mt-2 mb-0">The output checker printed nothing.</p>
+{% endif %}

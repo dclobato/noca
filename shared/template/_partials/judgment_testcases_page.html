@@ -48,7 +48,7 @@
                   id="tc-add-row-btn"
                   data-tc-form-id="tc-add-form"
                   data-tc-next-index="{{ pending_next_index }}"
-                  data-tc-interactive="{{ 'true' if shell.is_interactive else 'false' }}">
+                  data-tc-output-policy="{{ shell.output_policy }}">
             {{ render_icon(icon="add", classes="me-1") }}Add test case
           </button>
           <button type="submit" class="btn btn-primary btn-sm" id="tc-add-save">
@@ -86,12 +86,26 @@
             {{ render_icon(icon="upload", classes="me-1") }}Add cases
           </button>
         </div>
+        {% if shell.is_checker %}
+          <div class="form-check mt-2">
+            <input class="form-check-input"
+                   type="checkbox"
+                   name="tc_upload_samples"
+                   id="tc-upload-samples"
+                   value="true">
+            <label class="form-check-label" for="tc-upload-samples">Add as samples</label>
+          </div>
+        {% endif %}
         <div class="form-text">
-          Each ZIP holds <code>input.txt</code>
-          {% if not shell.is_interactive %}and <code>output.txt</code>{% endif %}
-          (optionally <code>explanation.txt</code>). Added cases are secret; use the row
-          actions to make one a sample. A supported import layout with exactly one
-          usable case is also accepted.
+          {% if shell.is_checker %}
+            Each ZIP needs one input. To add samples, include the corresponding output.
+            Use <code>reference/0001.ref</code> for an optional private reference.
+          {% else %}
+            Each ZIP holds <code>input.txt</code>
+            {% if not shell.is_interactive %}and <code>output.txt</code>{% endif %}
+            (optionally <code>explanation.txt</code>). A supported import layout with
+            exactly one usable case is also accepted.
+          {% endif %}
           {% include "_partials/testcase_zip_limits.html" %}
         </div>
       </form>
@@ -124,6 +138,10 @@
           {% if shell.is_interactive %}
             An interactive problem's cases carry <strong>input only</strong>: the input
             parametrizes the validator, which decides the verdict.
+          {% elif shell.is_checker %}
+            Checker samples require an input and a sample output. Each case may also have a
+            private reference under <code>reference/</code>. Bulk replacement creates secret cases
+            and ignores sample outputs.
           {% endif %}
         </div>
       </form>

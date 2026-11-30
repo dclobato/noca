@@ -164,9 +164,10 @@ async def test_help_rating_renders_for_guest(session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
-async def test_help_languages_renders_stdout_flush_hints(session: AsyncSession) -> None:
+@pytest.mark.parametrize("language_id", ["python3", "pypy3"])
+async def test_help_languages_renders_stdout_flush_hints(session: AsyncSession, language_id: str) -> None:
     """The languages help page renders per-language stdout flush guidance."""
-    python_row = next(row for row in default_language_seed_rows() if row["id"] == "python3")
+    python_row = next(row for row in default_language_seed_rows() if row["id"] == language_id)
     await session.execute(languages.insert().values(python_row))
     await session.commit()
 
@@ -179,8 +180,13 @@ async def test_help_languages_renders_stdout_flush_hints(session: AsyncSession) 
     assert '<pre class="arena-help-cmd">print(..., flush=True)</pre>' in body
     assert '<pre class="arena-help-cmd">sys.stdout.flush()</pre>' in body
     assert "`print(..., flush=True)`" not in body
+    if language_id == "pypy3":
+        assert "/static/vendor/img/languages/pypy-original.svg" in body
+        assert "Python 3.12 (PyPy 8.0.1)" in body
     # The interactive warning points at the roster on the same page, not at a tab.
     assert 'href="#languages"' in body
+    assert 'id="output-checker"' in body
+    assert 'href="#output-checker"' in body
     assert 'id="interactive"' in body
     assert "nav-tabs" not in body
     assert "/static/js/help-languages-tabs.js" not in body

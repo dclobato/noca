@@ -45,7 +45,7 @@ from web.services.problem_service.files import save_md_statement
 
 # Only the download tests are async; the two structural checks at the end are not.
 
-_BUILD = "web.routes.contest_problems.build_problem_export"
+_BUILD = "web.routes.contest_problems.build_public_problem_export_from_snapshot"
 
 
 def _client(app: FastAPI, *, ip: str = "203.0.113.10") -> AsyncClient:
@@ -409,7 +409,8 @@ def test_the_two_budgets_do_not_share_a_bucket() -> None:
     assert PROBLEM_EXPORT_BUCKET != USER_READ_BUCKET
 
 
-def _fake_build(problem: Problem, _testcase_dir: Path, _statement_dir: Path, destination: Path, **_: object) -> Path:
+def _fake_build(snapshot: object, destination: Path, **_: object) -> Path:
     """Stand in for the real package builder, which needs a full problem tree."""
-    destination.write_bytes(f"package:{problem.id}".encode())
+    problem_id = getattr(snapshot, "problem_id", "problem")
+    destination.write_bytes(f"package:{problem_id}".encode())
     return destination

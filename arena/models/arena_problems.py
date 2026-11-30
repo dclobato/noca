@@ -134,9 +134,12 @@ class ArenaProblem(ArenaBase):
         back_populates="problems",
         lazy="select",
     )
+    # Two foreign-key paths lead to the validator row -- the plain ``problem_id``
+    # and the composite strategy fence -- so the join names the plain one.
     custom_validator: Mapped[ArenaProblemCustomValidator | None] = relationship(
         "ArenaProblemCustomValidator",
         back_populates="problem",
+        foreign_keys=lambda: [arena_problem_custom_validators_table.c.problem_id],
         cascade="all, delete-orphan",
         uselist=False,
     )
@@ -186,6 +189,7 @@ class ArenaTestCase(ArenaBase):
     is_sample: Mapped[bool]
     input_size_bytes: Mapped[int | None]
     output_size_bytes: Mapped[int | None]
+    reference_size_bytes: Mapped[int | None]
     explanation: Mapped[str | None]
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]
@@ -202,6 +206,7 @@ class ArenaProblemCustomValidator(ArenaBase):
     __table__ = arena_problem_custom_validators_table
 
     problem_id: Mapped[str]
+    validator_type: Mapped[ProblemValidatorType]
     active_language_id: Mapped[str | None]
     active_source: Mapped[str | None]
     active_state: Mapped[CustomValidatorActiveState | None]
@@ -215,7 +220,11 @@ class ArenaProblemCustomValidator(ArenaBase):
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]
 
-    problem: Mapped[ArenaProblem] = relationship("ArenaProblem", back_populates="custom_validator")
+    problem: Mapped[ArenaProblem] = relationship(
+        "ArenaProblem",
+        back_populates="custom_validator",
+        foreign_keys=lambda: [arena_problem_custom_validators_table.c.problem_id],
+    )
 
 
 class ArenaRatingProblem(ArenaBase):

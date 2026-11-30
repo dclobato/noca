@@ -1,10 +1,15 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""Domain-neutral lifecycle helpers for interactive custom validators."""
+"""Domain-neutral lifecycle helpers for custom validators and output checkers.
+
+Both code-bearing strategies share one row shape and one lifecycle: a staged
+candidate is compiled, then promoted over the active revision. Checker status
+lives in :mod:`shared.services.output_checker`.
+"""
 
 from __future__ import annotations
 
@@ -77,13 +82,13 @@ def parse_packaged_validator(
     language_id = metadata.get("language_id")
     source_file = metadata.get("source_file")
     if not isinstance(language_id, str) or not language_id.strip():
-        raise ValidatorUploadError("problem.json: custom validator language_id is required.")
+        raise ValidatorUploadError("problem.json: 'custom_validator.language_id' is required.")
     if not _is_safe_validator_member(source_file):
         raise ValidatorUploadError(
-            "problem.json: custom validator source_file must be a safe file inside 'validator/'."
+            "problem.json: 'custom_validator.source_file' must be a safe file inside 'validator/'."
         )
     if source_file not in archive_names:
-        raise ValidatorUploadError("Custom validator source file is missing from the package.")
+        raise ValidatorUploadError("Validator source file is missing from the package.")
     if not callable(read_file):
         raise TypeError("read_file must be callable")
     return PackagedValidator(language_id.strip(), parse_validator_source(read_file(source_file)))
@@ -164,9 +169,14 @@ def stage_candidate(record: ValidatorRecord, *, language_id: str, source: str) -
     return token
 
 
-def promote_candidate(record: ValidatorRecord, *, token: str) -> bool:
+def promote_candidate(
+    record: ValidatorRecord,
+    *,
+    token: str,
+    expected_state: CustomValidatorCandidateState = CustomValidatorCandidateState.PENDING,
+) -> bool:
     """Atomically represent promotion when ``token`` still names the candidate."""
-    if record.candidate_token != token or record.candidate_state != CustomValidatorCandidateState.PENDING:
+    if record.candidate_token != token or record.candidate_state != expected_state:
         return False
     record.active_language_id = record.candidate_language_id
     record.active_source = record.candidate_source

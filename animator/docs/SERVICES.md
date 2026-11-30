@@ -1184,7 +1184,7 @@ Provides:
   shared `ScoreboardSnapshot`
 - `snapshot_to_response(snapshot, pending_submissions=None, *, teams,
   wa_penalty, cutoffs=None, has_started, recent_events=None,
-  absent=frozenset())` — the Animator response mapper,
+  absent=frozenset(), frozen_attempts=frozenset())` — the Animator response mapper,
   including team site names and accumulated per-cell attempt penalties
 - `build_pending_submissions(standings, submission_records, judgments, teams,
   problem_records, freeze_at_seconds)` — the authoritative, freeze-safe pending list
@@ -1206,8 +1206,10 @@ Behavior notes:
   and team count are not part of the secret.
 - **Freeze visibility.** The snapshot uses
   `viewer_sees_frozen=contest.is_frozen_at(now)` and
-  `freeze_at_seconds = stop_updating_scoreboard * 60`. Reaching the cutoff hides
-  later submissions while the contest runs and after an unreleased end. Once
+  `freeze_at_seconds = stop_updating_scoreboard * 60`. After the cutoff, later
+  submissions are excluded from scoring and first solves. The Animator
+  response marks unsolved cells with a post-freeze submission as pending,
+  regardless of its judgment status. Once
   the contest has ended and `release_scoreboard_after_end` is true,
   `is_frozen_at(now)` becomes false, every final result is scored, and the
   response reports `is_frozen=false`, matching Web's released scoreboard.
@@ -1236,12 +1238,10 @@ Behavior notes:
   board's own absence watch (`animator.js`) re-reads `/snapshot` on a timer
   while any marker is showing.
 - **Pending list authority.** `build_pending_submissions` emits one entry per
-  scoreboard cell whose `is_pending` is True (so it agrees with the `?` cells).
-  It reuses shared `bucket_visible_pending_submissions` so the list and
-  `compute_icpc` cannot drift on unresolved-judgment or freeze filtering. The newest
-  candidate supplies `submission_id`/`created_at`, and the list is sorted
-  newest-first. Once frozen, pre-freeze unresolved submissions remain visible while
-  post-freeze submissions stay hidden.
+  unsolved cell with an unresolved submission at or before the cutoff. It
+  reuses `bucket_visible_pending_submissions` and takes `submission_id` and
+  `created_at` from the newest eligible submission. The list is sorted
+  newest-first. The post-freeze cell markers do not add entries to the list.
 - **Bounded query count** (independent of team/problem/submission/site counts):
   - `/meta`: contest (dependency) + problems + site team-counts + sites = 4
   - `/snapshot`: contest (dependency) + teams + problems + submissions/judgments = 4
@@ -1389,16 +1389,12 @@ Behavior notes:
   unredacted public updates as its final snapshot.
 - **Second subscriber for submissions.** A parallel background task consumes
   `runtime.iter_submission_events()` (over `judge:submissions`) with the same
-  bounded backoff and dispatches through `_dispatch_submission`: for each channel
-  matching `event.contest_id`, a `submission` (`SubmissionPayload`) is enqueued —
-  **unless** the channel's contest `is_frozen_at(now)`, in which case it is
-  suppressed entirely (no redacted variant), so post-freeze activity never
-  leaks. An ended, released contest is not frozen and receives the event.
-  No paired `scoreboard_refresh` is enqueued; the client's `submission` handler
-  triggers the authoritative refetch, and queue overflow already coalesces a
-  dropped `submission` into the single pending-refresh flag. `start()` launches all
-  three tasks (verdict subscriber, submission subscriber, timer); `stop()` cancels
-  and awaits all three.
+  bounded backoff and dispatches through `_dispatch_submission`. Each matching
+  frozen channel gets a bare `scoreboard_refresh` to update the cell markers.
+  An unfrozen channel gets a `submission` event that already triggers a refetch,
+  including once the final scoreboard is released. Queue overflow coalesces
+  pending updates into a single refresh. `start()` launches the verdict
+  subscriber, submission subscriber, and timer. `stop()` cancels and awaits them.
 - **Legacy events** (`contest_id is None`) are dropped and logged, never
   broadcast — current publishers always populate `contest_id`.
 - **Bounded, coalescing overflow.** Each `_ClientChannel` has a bounded queue
@@ -1856,3 +1852,18 @@ panel states plus pending/released into the status badge and detail line.
   erase the warning without making the operator acknowledge the unknown command
   outcome. A batch stops at the ambiguous item. This prevents a failed `step`
   from being replayed into a double reveal in front of an audience.
+
+## Rejudge scoreboard and ceremony updates
+
+`rejudge_snapshot.py` keys scoped scoreboard builds by a durable rejudge
+revision and validates it around the build. It asks the shared projection to
+omit a rejudge start once its linked completions settle the last pending
+problem. `rejudge_watch.py` polls revisions in one query for the connected
+contests and sends normal refresh nudges.
+
+`rejudge_reveal.py` discovers persisted scopes and rebuilds stale ceremonies.
+It takes the ordinary reveal mutation lock and a database lock that fences
+completion commits until the scope is saved. The state and its generation
+metadata from `reveal_store_records.py` share one fenced write and expiry.
+The operator keeps the controller lease. The worker only rebuilds existing
+ceremonies and retries after contention or store unavailability.

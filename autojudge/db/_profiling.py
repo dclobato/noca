@@ -218,6 +218,10 @@ class _ProfilingMixin(_DatabaseBase):
             attempt_token: Claim stamped by this attempt's dispatch, when it got
                 as far as dispatching.
         """
+        # A prior statement may have left the transaction aborted (a deadlock, for
+        # one); roll back so the UPDATE below runs in a clean one and the run
+        # reaches a terminal state instead of waiting for the reaper.
+        await self._conn.rollback()
         now = _utcnow()
         claim_filter = (
             or_(

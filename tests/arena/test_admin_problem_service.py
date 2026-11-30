@@ -411,6 +411,7 @@ async def test_problem_list_item_marks_custom_validator_problems(session: AsyncS
     )
     session.add(
         ArenaProblemCustomValidator(
+            validator_type=ProblemValidatorType.INTERACTIVE,
             problem_id=validator_problem.id,
             active_language_id=language.id,
             active_source="print('validator')\n",
@@ -420,6 +421,7 @@ async def test_problem_list_item_marks_custom_validator_problems(session: AsyncS
     )
     session.add(
         ArenaProblemCustomValidator(
+            validator_type=ProblemValidatorType.INTERACTIVE,
             problem_id=candidate_problem.id,
             candidate_language_id=language.id,
             candidate_source="print('candidate')\n",

@@ -13,7 +13,9 @@ no-RAM rule imports follow.
 Two profiles exist. ``full`` is an importable package carrying **every**
 current-version key, including keys the exporting domain cannot store — written as
 ``null`` / ``false`` / ``{}`` rather than omitted, so a round trip through the
-other domain is describable. ``public`` is a contestant-facing statement bundle
+other domain is describable. The two ``checker``-only keys are the deliberate
+exception: the format forbids them on any other strategy, so they are written
+for an output-checker problem alone. ``public`` is a contestant-facing statement bundle
 and deliberately **not** importable: no ``problem.json``, no secret cases, no
 limits, no notes, no validator source — and therefore no strategy metadata —
 or editorial, which remains editor-only.
@@ -32,18 +34,18 @@ from shared.profiling_limits import ceil_div
 from shared.services.custom_validator import packaged_validator_member
 from shared.services.problem_package.constants import (
     EDITORIAL_MD_MEMBER,
-    FORMAT_VERSION,
     PER_RUN_TIME_LIMIT_VERSION,
     PROBLEM_JSON_MEMBER,
     STATEMENT_MD_MEMBER,
     STATEMENT_PDF_MEMBER,
 )
 from shared.services.problem_package.errors import PackageError
+from shared.services.problem_package.metadata_strategy import written_format_version
 from shared.services.problem_package.model import PackageLanguageLimit, ProblemPackage
 from shared.services.problem_package.testcase_names import testcase_member_names
 from shared.services.sample_interactions import build_interaction_files
 
-PackageProfile = Literal["full", "public"]
+PackageProfile = Literal["full", "public", "released"]
 
 _COPY_CHUNK_BYTES = 1024 * 1024
 
@@ -62,7 +64,8 @@ def build_package(
         package: The problem projected onto the package contract.
         destination: Path to write the archive to.
         profile: ``"full"`` for an importable package, ``"public"`` for the
-            contestant-facing statement bundle.
+            contestant-facing statement bundle. ``"released"`` keeps the
+            post-contest problem materials but omits checker reference data.
         testcase_width: Minimum archive member padding; backups pass 3.
         require_importable: Whether a ``full`` package must satisfy the current
             rules that make it re-importable. Only the contest backup exporter
@@ -85,7 +88,7 @@ def build_package(
         _write_image(archive, package, digests)
         _write_test_cases(archive, package, digests, profile=profile, width=testcase_width)
         _write_interactions(archive, package, digests)
-        if profile == "full":
+        if profile != "public":
             editorial_digest = _write_editorial(archive, package)
             _write_validator(archive, package, digests)
             archive.writestr(
@@ -98,17 +101,19 @@ def build_package(
 def _check_importable(package: ProblemPackage) -> None:
     """Refuse a full export the current format cannot express as importable.
 
-    The current format requires an ``interactive`` problem to declare a validator source,
-    so an incomplete interactive draft has no valid representation: writing one
-    anyway would produce an archive this build's own reader rejects. ``checker``
-    has no representation at all in this build.
+    The current format requires an ``interactive`` or ``checker`` problem to
+    declare a validator source, so an incomplete draft has no valid representation: writing
+    one anyway would produce an archive this build's own reader rejects.
 
     Raises:
         PackageError: If the package cannot be written as an importable current package.
     """
     strategy = package.metadata.validator_type
-    if strategy is ProblemValidatorType.OUTPUT_CHECKER:
-        raise PackageError("Output checker validation is not available in this build.")
+    if strategy is ProblemValidatorType.OUTPUT_CHECKER and package.validator is None:
+        raise PackageError(
+            "Cannot export: this output-checker problem has no checker source, so it "
+            "cannot be written as an importable package. Upload a checker and export again."
+        )
     if strategy is ProblemValidatorType.INTERACTIVE and package.validator is None:
         raise PackageError(
             "Cannot export: this interactive problem has no validator source, so it cannot be "
@@ -178,15 +183,20 @@ def _write_test_cases(
             digests,
             what=f"test case {case.ordinal} input",
         )
-        # An interactive problem's cases have no expected output at all, so the
-        # package ships inputs only rather than a misleading empty .out.
-        if case.output_path is not None:
+        checker = package.metadata.validator_type is ProblemValidatorType.OUTPUT_CHECKER
+        if checker and case.is_sample and case.output_path is None:
+            raise PackageError(f"Cannot export: sample test case {case.ordinal} has no output.")
+        if case.output_path is not None and (not checker or case.is_sample):
             _write_file(
                 archive,
                 names.output,
                 case.output_path,
                 digests,
                 what=f"test case {case.ordinal} output",
+            )
+        if profile == "full" and checker and case.reference_path is not None:
+            _write_file(
+                archive, names.reference, case.reference_path, digests, what=f"test case {case.ordinal} reference"
             )
         if case.explanation:
             _write_bytes(archive, names.explanation, case.explanation.encode("utf-8"), digests)
@@ -221,12 +231,11 @@ def _problem_json(
     value rather than omitting the key, so a consumer never has to guess whether
     absence means "unset" or "unsupported by the producer".
 
-    ``checker_semantics`` is deliberately absent: it belongs to the output-checker
-    strategy, which this build reserves but does not implement.
+    The export uses the lowest version that can express its strategy.
     """
     metadata = package.metadata
-    return {
-        "format_version": FORMAT_VERSION,
+    document: dict[str, Any] = {
+        "format_version": written_format_version(metadata.validator_type),
         "validator_type": metadata.validator_type.value,
         # The release policy is nested here because it only means anything when
         # an editorial exists. A domain with no such column writes it as null,
@@ -286,6 +295,7 @@ def _problem_json(
         # problem.json. Editorial integrity lives in its additive nested object.
         "sha256": dict(sorted(digests.items())),
     }
+    return document
 
 
 def _current_time_limit_ms(

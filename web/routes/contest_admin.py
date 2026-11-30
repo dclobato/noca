@@ -23,7 +23,13 @@ from web.routes.contest_admin_helpers import (
     _end_contest_now,
     _html,
 )
-from web.services.contest_service import ensure_contest_has_sites
+from web.services.contest_service.lifecycle_actions import (
+    release_final_scoreboard,
+    set_problem_set_release,
+)
+from web.services.contest_service.lifecycle_actions import start_contest_now as start_contest_now_service
+from web.services.contest_service.lifecycle_events import record_ended_early, settings_snapshot
+from web.services.contest_service.locking import lock_contest_for_update
 from web.services.judging_service import (
     ChiefJudgeRemovalBlockedError,
     remove_chief_judge,
@@ -120,12 +126,15 @@ async def start_contest_now(
         if not confirmation.ok:
             flash("Password confirmation is incorrect.", FlashCategory.DANGER)
             return RedirectResponse(url=f"/c/{ctx.contest.login_slug}", status_code=303)
+        # The password check commits its own security events, so the row lock (taken
+        # inside start_contest_now, #391) comes after it.
         try:
-            await ensure_contest_has_sites(ctx.session, ctx.contest)
+            started = await start_contest_now_service(ctx.session, ctx.contest, ctx.actor)
         except ValueError as exc:
             flash(str(exc), FlashCategory.DANGER)
         else:
-            ctx.contest.start_time = datetime.now(UTC)
+            if not started:
+                return RedirectResponse(url=f"/c/{ctx.contest.login_slug}", status_code=303)
             await record_admin_action(
                 ctx.session,
                 request,
@@ -160,7 +169,12 @@ async def end_contest_now(
         if not confirmation.ok:
             flash("Password confirmation is incorrect.", FlashCategory.DANGER)
             return RedirectResponse(url=f"/c/{ctx.contest.login_slug}", status_code=303)
+        await lock_contest_for_update(ctx.session, ctx.contest)
+        if not ctx.contest.is_running:
+            return RedirectResponse(url=f"/c/{ctx.contest.login_slug}", status_code=303)
+        before = settings_snapshot(ctx.contest)
         _end_contest_now(ctx.contest, now=datetime.now(UTC))
+        await record_ended_early(ctx.session, ctx.contest, ctx.actor, before)
         await record_admin_action(
             ctx.session,
             request,
@@ -232,15 +246,16 @@ async def release_scoreboard(
     """
     redirect_url = f"/c/{ctx.contest.login_slug}/admin/"
 
-    if not ctx.contest.is_past:
+    # Decided on the locked row: a concurrent second release sees the committed flag (#391).
+    outcome = await release_final_scoreboard(ctx.session, ctx.contest, ctx.actor)
+    if outcome == "not_ended":
         flash("Contest has not ended yet.", FlashCategory.DANGER)
         return RedirectResponse(url=redirect_url, status_code=303)
 
-    if ctx.contest.release_scoreboard_after_end:
+    if outcome == "unchanged":
         flash("Final scoreboard is already released.", FlashCategory.WARNING)
         return RedirectResponse(url=redirect_url, status_code=303)
 
-    ctx.contest.release_scoreboard_after_end = True
     await record_admin_action(
         ctx.session,
         request,
@@ -295,21 +310,22 @@ async def release_problem_set(
 
     should_release = release == "yes"
 
-    if should_release and not ctx.contest.is_past:
+    # Decided on the locked row, which also serializes with the metadata form (#391).
+    outcome = await set_problem_set_release(ctx.session, ctx.contest, ctx.actor, release=should_release)
+    if outcome == "not_ended":
         flash(
             "Contest has not ended yet. Arm the release from Edit metadata to publish automatically at the end.",
             FlashCategory.DANGER,
         )
         return RedirectResponse(url=redirect_url, status_code=303)
 
-    if ctx.contest.release_problem_set_after_end == should_release:
+    if outcome == "unchanged":
         flash(
             "Problem set is already released." if should_release else "Problem set is already withheld.",
             FlashCategory.WARNING,
         )
         return RedirectResponse(url=redirect_url, status_code=303)
 
-    ctx.contest.release_problem_set_after_end = should_release
     await record_admin_action(
         ctx.session,
         request,

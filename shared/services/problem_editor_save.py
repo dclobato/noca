@@ -48,7 +48,9 @@ from shared.services.durable_fs import fsync_directory
 from shared.services.problem_package.edit_swap import EditArtifactSwap, bump_artifact_generation
 from shared.services.problem_package.journal import journal_root_for
 from shared.services.problem_package.promotion import ImportDomain
+from shared.services.problem_package.testcase_output_policy import TestCaseOutputPolicy
 from shared.services.public_export_generation import bump_public_export_generation
+from shared.services.testcase_reference_upload import require_testcase_text
 from shared.services.testcase_save_plan import DesiredCase, MaterializedCase, materialize
 
 
@@ -106,7 +108,7 @@ async def stage_test_cases(
     swap: EditArtifactSwap,
     desired: list[DesiredCase],
     *,
-    interactive: bool,
+    output_policy: TestCaseOutputPolicy,
     seed: bool = True,
 ) -> list[MaterializedCase]:
     """Build the Save's complete test-case directory in staging.
@@ -119,17 +121,27 @@ async def stage_test_cases(
         swap: The Save's swap.
         desired: The final case list from
             :func:`shared.services.testcase_save_plan.build_desired_cases`.
-        interactive: Whether the problem's stored strategy is interactive.
+        output_policy: The stored strategy's ``.out`` policy.
         seed: Whether staging starts from the problem's current files. A
             replace-all archive claims none of them, so it seeds nothing.
 
     Returns:
         list[MaterializedCase]: The staged cases and their on-disk sizes.
+
+    Raises:
+        PendingOpsError: If a checker reference output the action brings is not
+            UTF-8 text or holds a NUL byte. Checked here, in the staging worker
+            before anything is staged -- decoding up to 64 MiB per reference is
+            kept off the event loop -- because every editor path that writes a
+            reference reaches this function: the single upload, add from
+            single-case ZIPs, replace one case from a ZIP, and replace all.
     """
 
     def _run() -> list[MaterializedCase]:
+        if output_policy is TestCaseOutputPolicy.OPTIONAL:
+            _reject_binary_references(desired)
         staged = swap.stage_test_cases(seed=seed)
-        result = materialize(desired, staged, interactive=interactive)
+        result = materialize(desired, staged, output_policy=output_policy)
         # One flush for the whole directory, after every case is written: the
         # promotion that follows renames this directory into place, and a
         # directory entry the kernel had not written out yet would leave the
@@ -138,6 +150,25 @@ async def stage_test_cases(
         return result
 
     return await anyio.to_thread.run_sync(_run)
+
+
+def _reject_binary_references(desired: list[DesiredCase]) -> None:
+    """Apply the editor's text rule to every reference output the action stages.
+
+    Carried cases bring no new bytes and are not re-checked: what is already
+    stored was accepted under the rules of its time.
+
+    Args:
+        desired: The final case list.
+
+    Raises:
+        PendingOpsError: For the first reference that is not plain UTF-8 text.
+    """
+    for case in desired:
+        content = case.content
+        if content is None or content.reference_bytes is None:
+            continue
+        require_testcase_text(content.reference_bytes, f"The reference output of test case #{case.ordinal}")
 
 
 async def abandon_swap(session: AsyncSession, swap: EditArtifactSwap) -> None:

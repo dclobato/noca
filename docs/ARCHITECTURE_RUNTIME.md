@@ -179,19 +179,39 @@ The autojudge module is a separate async worker process that owns:
 
 **Submission job (`submission_job.py`):**
 - Full submission judgment pipeline: `process_submission_job`
-- Test case loading (`_load_test_cases`) and repeated execution (`_run_repeated_test_case`)
-- `_load_test_cases` normalizes content to Unix line endings (LF only) at read time, covering files already on disk with CRLF endings from Windows-originated uploads
+- The job-local test-case snapshot (`load_job_snapshot`)
+
+**Repetitions (`repetitions.py`):**
+- `_run_repeated_test_case` runs one case across its repetitions under the shared budget for
+  every loop; with `expected_output=None` (output checker) it keeps only the last repetition's
+  complete stdout
+
+**Output checker (`checker_case.py`, `checker_runner.py`, `checker_verdict.py`,
+`checker_wiring.py`, `profiling_steps.py`, `db/_output_checker_attempts.py`):**
+- Runs the active checker once per clean case on the last repetition's output, with one retry in a
+  fresh checker container, failure ownership per #368, one reused checker container per job, and
+  bounded stdout/stderr capture; attempts are persisted with last-case retention
+- See [DATA_FLOW_FROM_SUBMISSION_TO_VERDICT.md](DATA_FLOW_FROM_SUBMISSION_TO_VERDICT.md#output-checker-judging)
+
+**Test-case snapshot (`testcase_snapshot.py`, `db/_problem.py`; the fence is `shared/services/problem_package/publication_fence.py`):**
+- `load_test_case_snapshot` reads a problem's rows and files as one version, once per
+  dispatch and before compilation, under `FOR KEY SHARE` on the problem row and the
+  edit-journal fence; every job kind judges from that in-memory copy
+- The fence blocks a problem while an edit journal for it is unfinished or unreadable;
+  a journal directory that cannot be listed blocks every problem of its domain
+- Input and required expected output are normalized to Unix line endings (LF only) at
+  read time, covering files already on disk with CRLF endings from Windows-originated
+  uploads; an optional checker reference is kept byte for byte
+- `checker_staging.py` builds an output checker's `/data` file set from a snapshot case
 
 **Arena submission job (`arena_submission_job.py`):**
 - Arena-specific adapter for `JobKind.ARENA_SUBMISSION`
 - Uses the same compile/run/container pipeline as contest submissions
-- Loads test case identity and order from PostgreSQL, then reads input and
-  expected-output bytes from `<testcase-root>/arena/<problem_id>/`
-- Stores only the first non-AC case result
+- Reads the same job-local snapshot, from the Arena tables and
+  `<testcase-root>/arena/<problem_id>/`, right after its claim
+- Stores only the first non-AC case result; an output-checker judgment stores every executed case
 - Writes final verdicts directly to Arena tables and publishes a best-effort
   `ArenaVerdictEvent` on `arena:results`
-- Normalizes test case files to Unix line endings (LF only) at read time,
-  covering files written with CRLF endings
 
 **Profiling job (`profiling_job.py`):**
 - Auto-Limit profiling pipeline: `process_profiling_job`
@@ -229,6 +249,8 @@ The autojudge module is a separate async worker process that owns:
 
 **Container I/O (`container_io.py`):**
 - Docker tar stream helpers: `_put_bytes`, `_get_file_bytes_safe`, `_get_file_text_safe`, `_get_file_size_safe`
+- `_get_file_bytes_strict` reads output an output checker will judge, raising the recoverable
+  `RecoverableIsolateError` instead of returning an empty file
 
 **Container pool (`pool.py`, `container_pool.py`):**
 - `ContainerPool` (`container_pool.py`): Docker container lifecycle, fixed-size pool with byte-range allocation, port conflict detection
@@ -633,7 +655,7 @@ Typical Arena flow:
 2. Autojudge loads Arena source, limits, and test case metadata from PostgreSQL,
    reads test case bytes from the shared Arena test case directory, and uses the
    same language containers as web submissions.
-3. Autojudge writes the final Arena verdict directly to `arena_submission_judgments` and records only the first non-AC row in `arena_submission_test_results`.
+3. Autojudge writes the final Arena verdict directly to `arena_submission_judgments` and records the first non-AC row in `arena_submission_test_results` (an output-checker judgment records every executed case; an interactive one records its attempts instead), keyed by the case's snapshot ordinal.
 4. Autojudge publishes a best-effort final `ArenaVerdictEvent` on
    `arena:results`. Owner-scoped SSE treats the event as a freshness nudge and
    fetches the authoritative `status.json`; fallback polling bounds staleness.

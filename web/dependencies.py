@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from shared.enumerations import ALL_CONTEST_ROLES, RoleEnum
 from web.database import get_db
 from web.models import Contest, UberAdmin, User
-from web.services.actor_service import get_actor_from_token
+from web.services.actor_service import get_actor_from_token, load_enabled_uberadmin
 from web.services.contest_presence import mark_contest_presence
 from web.services.contest_service import ensure_contest_admin_or_uberadmin, get_contest_by_slug
 from web.services.htmx_redirect_service import build_auth_redirect_exception
@@ -60,6 +60,13 @@ async def enforce_web_default_auth(request: Request, session: AsyncSession = Dep
         return
     result = get_validated_auth_token(request)
     if result is not None:
+        if result.aud == RoleEnum.UBERADMIN.value:
+            # Logout can clear a disabled account's cookie and record its audit identity.
+            if request.method == "POST" and path == "/logout":
+                return
+            if await load_enabled_uberadmin(request, session, result.sub) is None:
+                raise build_auth_redirect_exception(request, "/contests")
+
         # Before the mark, never after: a session the policy rejects must not be
         # handed a rotated cookie on its way out of the request that rejected it.
         await enforce_session_policy(request, session)
@@ -138,12 +145,8 @@ async def get_avatar_viewer(
         raise await build_session_auth_redirect_exception(request, session, "/login")
 
     if result.aud == RoleEnum.UBERADMIN.value:
-        uberadmin = (
-            await session.execute(select(UberAdmin).where(UberAdmin.username == result.sub))
-        ).scalar_one_or_none()
-        if not uberadmin:
-            raise await build_session_auth_redirect_exception(request, session, "/login")
-        if not uberadmin.is_enabled:
+        uberadmin = await load_enabled_uberadmin(request, session, result.sub)
+        if uberadmin is None:
             raise await build_session_auth_redirect_exception(request, session, "/login")
         mark_auth_refresh_eligible(request)
         return uberadmin, True
@@ -245,10 +248,8 @@ async def get_uberadmin(
     if result is None or result.aud != RoleEnum.UBERADMIN.value:
         raise await build_session_auth_redirect_exception(request, session, "/contests")
 
-    uberadmin = (await session.execute(select(UberAdmin).where(UberAdmin.username == result.sub))).scalar_one_or_none()
-    if not uberadmin:
-        raise await build_session_auth_redirect_exception(request, session, "/contests")
-    if not uberadmin.is_enabled:
+    uberadmin = await load_enabled_uberadmin(request, session, result.sub)
+    if uberadmin is None:
         raise await build_session_auth_redirect_exception(request, session, "/contests")
 
     mark_auth_refresh_eligible(request)

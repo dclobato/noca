@@ -32,6 +32,7 @@ from animator.services.controller_lease_service import (
 )
 from animator.services.projector_presence import _ATTEND_SCRIPT, _COUNT_SCRIPT, _LEAVE_SCRIPT
 from animator.services.reveal_session_store import _LOAD_STATE_SCRIPT, _RELEASE_LOCK_SCRIPT
+from animator.services.reveal_store_records import ACQUIRE_SYSTEM_LOCK
 from shared.reveal_schema import RevelationEvent
 from shared.services.sse_connection_limit import ACQUIRE_SCRIPT, RELEASE_SCRIPT, RENEW_SCRIPT
 from tests.shared._auth_fake_valkey import AUTH_SCRIPTS, AuthFakeValkey
@@ -160,7 +161,13 @@ class FakeRevealStoreClient:
             return None
         if script == _LOAD_STATE_SCRIPT:
             value = self.strings.get(args[0])
-            return [_LOAD_HIT, value] if value is not None else [0]
+            return [_LOAD_HIT, value, self.strings.get(args[1], "")] if value is not None else [0]
+        if script == ACQUIRE_SYSTEM_LOCK:
+            key, token, _ttl = args
+            if key in self.locks:
+                return 0
+            self.locks[key] = token
+            return 1
         if script == _RELEASE_LOCK_SCRIPT:
             # A crash during release leaves the lock held until its lease
             # expires — exactly what a killed process does.
@@ -240,7 +247,15 @@ class FakeRevealStoreClient:
         return removed
 
     async def fenced_save_reveal_state(
-        self, *, lock_key: str, state_key: str, token: str, state_json: str, ttl_seconds: int
+        self,
+        *,
+        lock_key: str,
+        state_key: str,
+        token: str,
+        state_json: str,
+        ttl_seconds: int,
+        metadata_key: str | None = None,
+        metadata_json: str = "",
     ) -> int | None:
         """Write state only while the lock still holds this writer's token."""
         await self._round_trip()
@@ -251,6 +266,11 @@ class FakeRevealStoreClient:
         if self.locks.get(lock_key) != token:
             return 0
         self.strings[state_key] = state_json
+        if metadata_key:
+            if metadata_json:
+                self.strings[metadata_key] = metadata_json
+            else:
+                self.strings.pop(metadata_key, None)
         self.trace.append("save")
         self._crash_after("save")
         return 1

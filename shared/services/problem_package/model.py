@@ -139,6 +139,8 @@ class PackageTestCase:
 
     ``output_path`` is ``None`` for an interactive problem's case, which carries
     input only: the input parametrizes the validator, which decides the verdict.
+    Checker samples have an output path. Checker references use the separate
+    ``reference_path``, where a present empty file still has a path.
     """
 
     ordinal: int
@@ -146,6 +148,7 @@ class PackageTestCase:
     input_path: Path
     output_path: Path | None
     explanation: str | None
+    reference_path: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)

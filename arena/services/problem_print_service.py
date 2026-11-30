@@ -12,7 +12,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import anyio
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_problems import ArenaProblem
@@ -20,10 +19,11 @@ from arena.services.admin_problem_interaction_service import list_interactions
 from arena.services.problem_browse_service import AuthorInfo
 from arena.version import APP_VERSION
 from shared.enumerations import ProblemValidatorType
+from shared.services.locked_testcase_reads import Recheck, TestCaseReadUnavailable
+from shared.services.public_sample_text import load_locked_public_samples
 from shared.services.render_pdf import RenderPdfError, ensure_render_pdf
 from shared.services.render_problem_image import render_problem_image
 from shared.services.render_spool import RenderJobSpec, RenderSpool, RenderTemplate
-from shared.services.testcase_files import read_testcase_full
 from shared.services.valkey_service import ValkeyRuntime
 
 
@@ -48,6 +48,7 @@ async def build_problem_print_spec(
     *,
     brand_name: str,
     testcase_dir: Path,
+    recheck: Recheck | None = None,
 ) -> RenderJobSpec:
     """Snapshot printable content without private test cases or hidden authors.
 
@@ -76,7 +77,20 @@ async def build_problem_print_spec(
     if problem.categories:
         metadata.append({"label": "Categories", "value": ", ".join(sorted(c.name for c in problem.categories))})
 
-    interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
+    try:
+        locked = await load_locked_public_samples(
+            session,
+            domain="arena",
+            problem_id=problem.id,
+            testcase_dir=testcase_dir,
+            recheck=recheck,
+        )
+    except TestCaseReadUnavailable as exc:
+        raise ProblemPrintError(
+            "The problem's test data is temporarily unavailable. Try again in a few seconds."
+        ) from exc
+
+    interactive = locked.validator_type is ProblemValidatorType.INTERACTIVE
     samples = []
     interactions = []
     if interactive:
@@ -85,11 +99,10 @@ async def build_problem_print_spec(
             for item in await list_interactions(session, problem.id)
         ]
     else:
-        for case in sorted((case for case in problem.test_cases if case.is_sample), key=lambda case: case.ordinal):
-            input_text, output_text = await anyio.to_thread.run_sync(
-                read_testcase_full, problem.id, case.ordinal, testcase_dir
-            )
-            samples.append({"input": input_text, "output": output_text, "explanation": case.explanation})
+        samples = [
+            {"input": input_text, "output": output_text, "explanation": explanation}
+            for _, input_text, output_text, explanation in locked.samples
+        ]
 
     title = f"Problem #{problem.arena_number}: {problem.title}"
     data: dict[str, Any] = {

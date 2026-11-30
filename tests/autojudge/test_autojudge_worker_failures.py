@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -80,7 +80,7 @@ async def test_retries_once_after_recoverable_isolate_error(
     fake_pool.release = AsyncMock()
 
     monkeypatch.setattr("autojudge.submission_job.compile_submission", _fake_compile)
-    monkeypatch.setattr("autojudge.submission_job.run_test_case", _fake_run)
+    monkeypatch.setattr("autojudge.repetitions.run_test_case", _fake_run)
 
     from autojudge.db import QueuedSubmission
     from autojudge.worker import _process_job
@@ -200,6 +200,7 @@ async def test_missing_testcase_file_is_an_operational_retry(
     session: AsyncSession,
     seed_data,
     monkeypatch,
+    tmp_path,
 ):
     """Test case files missing on disk are a worker/asset problem: retried later, never FAILED."""
     j = seed_data["judgment"]
@@ -210,10 +211,8 @@ async def test_missing_testcase_file_is_an_operational_retry(
         return CompileResult(success=True, exit_code=0, compile_log="", artifact_data=b"bin")
 
     monkeypatch.setattr("autojudge.submission_job.compile_submission", _fake_compile)
-    monkeypatch.setattr(
-        "autojudge.submission_job._load_test_cases",
-        lambda pid: (_ for _ in ()).throw(FileNotFoundError(f"No dir for {pid}")),
-    )
+    # An empty root: the rows exist, their files do not.
+    monkeypatch.setattr("autojudge.submission_job.settings.PROBLEM_TESTCASE_DIR", str(tmp_path))
 
     from autojudge.worker import _dispatch_job
     from shared.queue_schema import JobKind
@@ -235,7 +234,8 @@ async def test_missing_testcase_file_is_an_operational_retry(
 
     async with async_sessionmaker(engine, expire_on_commit=False)() as vs:
         j_reloaded = await vs.get(SubmissionJudgment, j_id)
-        assert j_reloaded.status == JudgmentStatus.JUDGING
+        # The snapshot is read right after the claim, before compilation.
+        assert j_reloaded.status == JudgmentStatus.DISPATCHED
         assert j_reloaded.error_message is None
         assert j_reloaded.last_operational_reason == "asset_unavailable"
         assert j_reloaded.operational_attempt_count == 1

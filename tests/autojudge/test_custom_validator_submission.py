@@ -4,7 +4,6 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-import json
 import signal
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -15,6 +14,7 @@ import pytest
 
 from autojudge import custom_validator_submission as service
 from autojudge.box_registry import registry as box_registry
+from autojudge.checker_case import PreparedOutputChecker
 from autojudge.custom_validator_submission import CustomValidatorUnavailableError, PreparedCustomValidator
 from autojudge.interactive_runner import InteractiveAttemptResult
 from autojudge.interactive_transcript import InteractiveTranscript
@@ -24,6 +24,7 @@ from autojudge.pool import PoolExhaustedError, PoolShutdownError
 from autojudge.sandbox import build_validator_isolate_command
 from autojudge.types import (
     ActiveCustomValidator,
+    ActiveOutputChecker,
     CompileResult,
     CustomValidatorDispatchState,
     ProblemLimits,
@@ -67,7 +68,6 @@ async def _run(
     test_cases: list[tuple[int, bytes]] | None = None,
     domain: str = "contest",
     user_language_id: str = "python3",
-    per_language_limits: dict[str, ProblemLimits] | None = None,
     attempt_target: str = "submission",
     on_progress: Callable[[], Awaitable[None]] | None = None,
     judgment_id: str = "judgment",
@@ -90,7 +90,6 @@ async def _run(
         executor=Mock(),
         prepared=_prepared(),
         user_language_id=user_language_id,
-        per_language_limits=per_language_limits,
         attempt_target=attempt_target,  # type: ignore[arg-type]
         dispatch_id=dispatch_id,
         on_progress=on_progress,
@@ -151,46 +150,45 @@ def test_validator_environment_is_forwarded_through_isolate() -> None:
     command = build_validator_isolate_command(
         container,
         default_language_registry()["python3"],
-        {"USER_LANGUAGE": "cpp", "PER_LANGUAGE_LIMITS": '{"cpp": {"time_limit_ms": 2000}}'},
+        # A value with spaces, quotes, and braces must survive as one argument.
+        {"USER_LANGUAGE": 'c++ "23" {gnu}', "PROBLEM_TIME_LIMIT": "2000"},
     )
 
-    assert "--env=USER_LANGUAGE=cpp" in command
-    assert '--env=PER_LANGUAGE_LIMITS={"cpp": {"time_limit_ms": 2000}}' in command
+    assert '--env=USER_LANGUAGE=c++ "23" {gnu}' in command
+    assert "--env=PROBLEM_TIME_LIMIT=2000" in command
     # Every variable must precede the "--" that ends isolate's own options.
     assert all(command.index(option) < command.index("--") for option in command if option.startswith("--env="))
 
 
-def test_build_validator_environment_includes_web_per_language_limits() -> None:
+#: The whole validator-environment contract; nothing else may be injected.
+CONTRACT_VARIABLES = {
+    "PROBLEM_TIME_LIMIT",
+    "PROBLEM_TIME_LIMIT_PER_RUN",
+    "PROBLEM_REPETITIONS",
+    "PROBLEM_OUTPUT_LIMIT",
+    "PROBLEM_MEMORY_LIMIT",
+    "PROBLEM_PID_LIMIT",
+    "USER_LANGUAGE",
+}
+
+
+def test_build_validator_environment_holds_only_the_submitted_language_contract() -> None:
+    """The validator sees the seven contract variables and no other language's limits."""
     environment = service.build_validator_environment(
-        limits=ProblemLimits(1000, 65536, 16, 1024),
+        limits=ProblemLimits(2000, 131072, 32, 4096, repetitions=3),
         user_language_id="cpp",
-        per_language_limits={
-            "cpp": ProblemLimits(2000, 131072, 32, 4096, repetitions=3),
-            # Above the global ceiling: it must be clamped, not passed through.
-            "python3": ProblemLimits(3000, 262144, 64, service.settings.OUTPUT_LIMIT_BYTES * 2),
-        },
     )
 
-    assert environment["USER_LANGUAGE"] == "cpp"
-    assert json.loads(environment["PER_LANGUAGE_LIMITS"]) == {
-        "cpp": {
-            # The whole case's budget, as this key has always reported: the
-            # stored 2000 ms per-run limit across three repetitions.
-            "time_limit_ms": 6000,
-            "time_limit_per_run_ms": 2000,
-            "memory_limit_kb": 131072,
-            "pids_limit": 32,
-            "output_limit_in_bytes": 4096,
-            "repetitions": 3,
-        },
-        "python3": {
-            "time_limit_ms": 3000,
-            "time_limit_per_run_ms": 3000,
-            "memory_limit_kb": 262144,
-            "pids_limit": 64,
-            "output_limit_in_bytes": service.settings.OUTPUT_LIMIT_BYTES,
-            "repetitions": 1,
-        },
+    assert set(environment) == CONTRACT_VARIABLES
+    assert environment == {
+        # The whole case's budget: the 2000 ms per-run limit across three repetitions.
+        "PROBLEM_TIME_LIMIT": "6000",
+        "PROBLEM_TIME_LIMIT_PER_RUN": "2000",
+        "PROBLEM_REPETITIONS": "3",
+        "PROBLEM_OUTPUT_LIMIT": "4096",
+        "PROBLEM_MEMORY_LIMIT": "131072",
+        "PROBLEM_PID_LIMIT": "32",
+        "USER_LANGUAGE": "cpp",
     }
 
 
@@ -527,25 +525,15 @@ async def test_validator_environment_is_passed_to_each_interactive_attempt(monke
     pool = AsyncMock()
     pool.acquire.side_effect = ["c1", "v1"]
 
-    result, _ = await _run(
-        pool=pool,
-        db=AsyncMock(),
-        user_language_id="cpp",
-        per_language_limits={"cpp": ProblemLimits(2500, 131072, 32, 2048)},
-    )
+    result, _ = await _run(pool=pool, db=AsyncMock(), user_language_id="cpp")
 
     assert result is not None and result.classification.verdict == Verdict.AC
     environment = run.await_args.kwargs["validator_environment"]
+    # Exactly the submitted language's contract, built from the limits _run passes.
+    assert set(environment) == CONTRACT_VARIABLES
     assert environment["USER_LANGUAGE"] == "cpp"
     assert environment["PROBLEM_TIME_LIMIT"] == "1000"
-    assert json.loads(environment["PER_LANGUAGE_LIMITS"])["cpp"] == {
-        "time_limit_ms": 2500,
-        "time_limit_per_run_ms": 2500,
-        "memory_limit_kb": 131072,
-        "pids_limit": 32,
-        "output_limit_in_bytes": 2048,
-        "repetitions": 1,
-    }
+    assert environment["PROBLEM_OUTPUT_LIMIT"] == "1024"
 
 
 @pytest.mark.asyncio
@@ -667,16 +655,14 @@ async def test_prepare_returns_none_for_a_standard_problem_carrying_a_stale_vali
 
 
 @pytest.mark.asyncio
-async def test_prepare_refuses_an_unsupported_strategy_instead_of_falling_back() -> None:
-    """A reserved output-checker problem fails; it never reaches the comparator."""
+async def test_prepare_never_sends_an_output_checker_problem_to_the_comparator() -> None:
+    """An output-checker problem without a usable checker fails instead of reaching the comparator."""
     db = AsyncMock()
     db.get_custom_validator_dispatch_state.return_value = CustomValidatorDispatchState(
-        ProblemValidatorType.OUTPUT_CHECKER,
-        None,
-        unsupported_reason="Output checker validation is not available in this build.",
+        ProblemValidatorType.OUTPUT_CHECKER, None
     )
 
-    with pytest.raises(CustomValidatorUnavailableError, match="not available in this build"):
+    with pytest.raises(CustomValidatorUnavailableError, match="no active valid checker"):
         await service.prepare_custom_validator(
             domain="contest",
             judgment_id="judgment",
@@ -686,3 +672,52 @@ async def test_prepare_refuses_an_unsupported_strategy_instead_of_falling_back()
             docker_client=Mock(),
             executor=Mock(),
         )
+
+
+@pytest.mark.asyncio
+async def test_prepare_compiles_the_active_checker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A valid active checker is compiled once for the job."""
+    db = AsyncMock()
+    db.get_custom_validator_dispatch_state.return_value = CustomValidatorDispatchState(
+        ProblemValidatorType.OUTPUT_CHECKER, None, checker=ActiveOutputChecker("python3", "print('chk')")
+    )
+    compile_submission = AsyncMock(return_value=CompileResult(True, 0, "", b"artifact"))
+    monkeypatch.setattr(service, "compile_submission", compile_submission)
+
+    prepared = await service.prepare_custom_validator(
+        domain="arena",
+        judgment_id="judgment",
+        problem_id="problem",
+        db=db,
+        language_registry=default_language_registry(),
+        docker_client=Mock(),
+        executor=Mock(),
+    )
+
+    assert isinstance(prepared, PreparedOutputChecker)
+    assert prepared.language.id == "python3"
+    assert prepared.source_code == "print('chk')"
+    assert prepared.compiled
+    compile_submission.assert_awaited_once()
+    assert compile_submission.await_args.args[0].source_code == "print('chk')"
+
+
+@pytest.mark.asyncio
+async def test_a_checker_language_missing_on_this_worker_is_a_configuration_error() -> None:
+    """The checker's language absent from the local registry is the worker's gap, not the problem's."""
+    db = AsyncMock()
+    db.get_custom_validator_dispatch_state.return_value = CustomValidatorDispatchState(
+        ProblemValidatorType.OUTPUT_CHECKER, None, checker=ActiveOutputChecker("cobol-85", "x")
+    )
+
+    with pytest.raises(JudgeConfigurationError) as raised:
+        await service.prepare_custom_validator(
+            domain="contest",
+            judgment_id="judgment",
+            problem_id="problem",
+            db=db,
+            language_registry=default_language_registry(),
+            docker_client=Mock(),
+            executor=Mock(),
+        )
+    assert raised.value.reason is OperationalFailureReason.MISSING_LANGUAGE

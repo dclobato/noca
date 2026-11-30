@@ -216,3 +216,10 @@ def test_form_timing_timeline_does_not_render_now_marker() -> None:
 
     assert 'data-timeline-static="true"' not in markup
     assert 'id="timeline-now-marker"' not in markup
+
+
+def test_rejudge_rule_is_visible_in_the_dashboard_and_form() -> None:
+    """Participants and organizers see the same rule about changing verdicts."""
+    phrase = "Judging data can be fixed at any time. A rejudge can change any verdict, including Accepted."
+    assert phrase in _render_dashboard(build_contest_rules_summary(_contest()))
+    assert phrase in _env().get_template("_partials/contest_form_rules.html").render(form_data={})

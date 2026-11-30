@@ -11,7 +11,7 @@
     <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>{{ brand_name }} - Problem {{ problem_label }} validator source</title>
+        <title>{{ brand_name }} - Problem {{ problem_label }} {{ source_title | default("validator source") }}</title>
         <link rel="icon" type="image/x-icon" href="/favicon.ico">
         {# Set the theme before stylesheets load so there is no light flash. #}
         <script>
@@ -46,7 +46,7 @@
                     <div class="vr d-none d-sm-block"></div>
                     <div class="lh-sm">
                         <div class="fw-semibold">Problem {{ problem_label }}: {{ problem.title }}</div>
-                        <div class="text-body-secondary small">Custom validator source code</div>
+                        <div class="text-body-secondary small">{{ source_heading | default("Interactive validator source code") }}</div>
                     </div>
                     <button type="button"
                             class="btn btn-outline-secondary btn-sm ms-auto d-inline-flex align-items-center gap-1"

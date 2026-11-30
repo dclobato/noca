@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -108,6 +108,7 @@ async def test_demoting_the_chief_judge_promotes_the_only_remaining_judge(
         session,
         running_contest,
         chief,
+        actor=uberadmin,
         fullname=chief.fullname,
         role=RoleEnum.STAFF,
         site_id=site_id,
@@ -132,6 +133,7 @@ async def test_demoting_the_chief_judge_is_blocked_when_two_judges_remain(
             session,
             running_contest,
             chief,
+            actor=uberadmin,
             fullname=chief.fullname,
             role=RoleEnum.STAFF,
             site_id=site_id,
@@ -156,6 +158,7 @@ async def test_demoting_the_last_judge_clears_the_chief_judge(
         session,
         running_contest,
         chief,
+        actor=uberadmin,
         fullname=chief.fullname,
         role=RoleEnum.STAFF,
         site_id=site_id,

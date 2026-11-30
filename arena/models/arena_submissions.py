@@ -13,7 +13,10 @@ shared.db_schema.arena.arena_submissions:
   - ArenaSubmissionAIReview: AI review result for a submission (1:1, sparse).
   - ArenaSubmissionTeacherFeedback: teacher feedback on a submission (1:1, sparse).
   - ArenaSubmissionJudgment: autojudge-only judgment for a submission.
-  - ArenaSubmissionTestResult: first non-AC test case per judgment (at most one row).
+  - ArenaSubmissionTestResult: the stopping (first non-AC) case per judgment; an
+    output-checker judgment also keeps a row for every executed AC case. Rows keep
+    their judgment-time ordinal and survive the deletion of their case.
+  - ArenaSubmissionOutputCheckerAttempt: checker attempts of the last executed case.
   - ArenaUserSolvedProblem: first AC per (user, problem) pair; source of truth for solved problems.
   - ArenaUserTriedProblem: problems a user has attempted; updated on each new submission.
 """
@@ -33,6 +36,9 @@ from shared.db_schema.arena import (
     arena_submission_interactive_attempts as arena_submission_interactive_attempts_table,
 )
 from shared.db_schema.arena import arena_submission_judgments as arena_submission_judgments_table
+from shared.db_schema.arena import (
+    arena_submission_output_checker_attempts as arena_submission_output_checker_attempts_table,
+)
 from shared.db_schema.arena import (
     arena_submission_teacher_feedback as arena_submission_teacher_feedback_table,
 )
@@ -229,9 +235,12 @@ class ArenaSubmissionJudgment(ArenaBase):
         hold_reason: Machine-readable reason for the operator-recoverable hold.
         started_at: Timestamp when the worker began processing.
         finished_at: Timestamp when the worker finished.
+        test_data_generation: The problem's ``artifact_generation`` in the test-case
+            snapshot this judgment ran, stamped at dispatch; ``None`` before that.
         created_at: Record creation timestamp.
         submission: Back-reference to the owning ArenaSubmission.
-        test_result: Optional first non-AC test result (uselist=False, cascade).
+        test_results: Per-case results (cascade): the stopping case, plus every
+            executed AC case of an output-checker judgment.
     """
 
     __table__ = arena_submission_judgments_table
@@ -254,6 +263,7 @@ class ArenaSubmissionJudgment(ArenaBase):
     hold_reason: Mapped[str | None]
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
+    test_data_generation: Mapped[int | None]
     created_at: Mapped[datetime]
 
     submission: Mapped[ArenaSubmission] = relationship(
@@ -261,12 +271,17 @@ class ArenaSubmissionJudgment(ArenaBase):
         back_populates="judgments",
         foreign_keys=[arena_submission_judgments_table.c.submission_id],
     )
-    test_result: Mapped[ArenaSubmissionTestResult | None] = relationship(
+    test_results: Mapped[list[ArenaSubmissionTestResult]] = relationship(
         "ArenaSubmissionTestResult",
         back_populates="judgment",
         cascade="all, delete-orphan",
-        uselist=False,
         foreign_keys=[arena_submission_test_results_table.c.judgment_id],
+    )
+    output_checker_attempts: Mapped[list[ArenaSubmissionOutputCheckerAttempt]] = relationship(
+        "ArenaSubmissionOutputCheckerAttempt",
+        back_populates="judgment",
+        cascade="all, delete-orphan",
+        order_by="ArenaSubmissionOutputCheckerAttempt.attempt_number",
     )
     interactive_attempts: Mapped[list[ArenaSubmissionInteractiveAttempt]] = relationship(
         "ArenaSubmissionInteractiveAttempt",
@@ -277,49 +292,60 @@ class ArenaSubmissionJudgment(ArenaBase):
 
 
 class ArenaSubmissionTestResult(ArenaBase):
-    """First non-AC test case result for an arena judgment.
+    """One test case result of an arena judgment.
 
-    Maps onto the ``arena_submission_test_results`` Core table. At most one
-    row exists per judgment (enforced by a UNIQUE constraint on judgment_id).
-    The verdict handler writes this row for the first test case that is not AC,
-    giving the user actionable feedback without revealing all secret cases.
+    Maps onto the ``arena_submission_test_results`` Core table, unique per
+    (judgment, test-case ordinal). Standard judgments store only the first case
+    that is not AC, giving the user actionable feedback without revealing all
+    secret cases; an output-checker judgment also stores every executed AC case,
+    as its contract requires; interactive judgments keep their history in
+    ``arena_submission_interactive_attempts`` instead. Readers show the stopping
+    case. The row outlives its test case: deleting the case nulls
+    ``test_case_id`` and keeps the judgment-time ``test_case_ordinal``.
 
     Attributes:
         id: UUID string primary key.
-        judgment_id: FK to arena_submission_judgments (CASCADE, UNIQUE).
-        test_case_id: FK to arena_test_cases (RESTRICT).
-        verdict: Verdict string for this test case.
+        judgment_id: FK to arena_submission_judgments (CASCADE).
+        test_case_id: FK to arena_test_cases (SET NULL); ``None`` once the case
+            is deleted.
+        test_case_ordinal: 1-based ordinal of the case in the snapshot the
+            judgment ran; never re-derived from the current cases.
+        verdict: Verdict string for this test case; ``None`` only when
+            ``internal_failure`` is set.
         wall_time_ms: Wall-clock execution time in milliseconds.
         memory_kb: Peak memory usage in kilobytes.
         exit_code: Process exit code.
         exit_signal: Fatal signal number when the process was signal-killed.
         stdout_excerpt: Truncated standard output.
         stderr_excerpt: Truncated standard error.
+        internal_failure: The output checker failed internally on this case.
         created_at: Record creation timestamp.
         judgment: Back-reference to the owning ArenaSubmissionJudgment.
-        test_case: Back-reference to the ArenaTestCase that was run.
+        test_case: The ArenaTestCase that was run, while it still exists.
     """
 
     __table__ = arena_submission_test_results_table
 
     id: Mapped[str]
     judgment_id: Mapped[str]
-    test_case_id: Mapped[str]
-    verdict: Mapped[str]
+    test_case_id: Mapped[str | None]
+    test_case_ordinal: Mapped[int]
+    verdict: Mapped[str | None]
     wall_time_ms: Mapped[int | None]
     memory_kb: Mapped[int | None]
     exit_code: Mapped[int | None]
     exit_signal: Mapped[int | None]
     stdout_excerpt: Mapped[str | None]
     stderr_excerpt: Mapped[str | None]
+    internal_failure: Mapped[bool]
     created_at: Mapped[datetime]
 
     judgment: Mapped[ArenaSubmissionJudgment] = relationship(
         "ArenaSubmissionJudgment",
-        back_populates="test_result",
+        back_populates="test_results",
         foreign_keys=[arena_submission_test_results_table.c.judgment_id],
     )
-    test_case: Mapped[ArenaTestCase] = relationship(
+    test_case: Mapped[ArenaTestCase | None] = relationship(
         "ArenaTestCase",
         foreign_keys=[arena_submission_test_results_table.c.test_case_id],
     )
@@ -352,6 +378,34 @@ class ArenaSubmissionInteractiveAttempt(ArenaBase):
         "ArenaSubmissionJudgment",
         back_populates="interactive_attempts",
         foreign_keys=[arena_submission_interactive_attempts_table.c.judgment_id],
+    )
+
+
+class ArenaSubmissionOutputCheckerAttempt(ArenaBase):
+    """Bounded diagnostics of one Arena output-checker process attempt (#8)."""
+
+    __table__ = arena_submission_output_checker_attempts_table
+
+    id: Mapped[str]
+    judgment_id: Mapped[str]
+    test_case_ordinal: Mapped[int]
+    attempt_number: Mapped[int]
+    exit_code: Mapped[int | None]
+    exit_signal: Mapped[int | None]
+    wall_time_ms: Mapped[int | None]
+    memory_kb: Mapped[int | None]
+    stdout_bytes: Mapped[int | None]
+    stdout_excerpt: Mapped[str]
+    stdout_truncated: Mapped[bool]
+    stderr_excerpt: Mapped[str]
+    checker_verdict: Mapped[str | None]
+    failure_reason: Mapped[str | None]
+    created_at: Mapped[datetime]
+
+    judgment: Mapped[ArenaSubmissionJudgment] = relationship(
+        "ArenaSubmissionJudgment",
+        back_populates="output_checker_attempts",
+        foreign_keys=[arena_submission_output_checker_attempts_table.c.judgment_id],
     )
 
 

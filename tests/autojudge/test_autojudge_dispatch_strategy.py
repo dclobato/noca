@@ -59,6 +59,7 @@ async def test_a_standard_problem_with_a_stale_validator_row_dispatches_as_stand
     problem = await _problem(session, running_contest, ProblemValidatorType.STANDARD, ordinal=1)
     await session.execute(
         problem_custom_validators.insert().values(
+            validator_type=problem.validator_type,
             problem_id=problem.id,
             active_language_id="python3",
             active_source="print('stale')",
@@ -74,7 +75,7 @@ async def test_a_standard_problem_with_a_stale_validator_row_dispatches_as_stand
     assert state.strategy is ProblemValidatorType.STANDARD
     assert state.is_interactive is False
     assert state.active is None
-    assert state.unsupported_reason is None
+    assert state.checker is None
 
 
 @pytest.mark.asyncio
@@ -104,6 +105,7 @@ async def test_a_pending_candidate_is_not_an_active_revision(
     problem = await _problem(session, running_contest, ProblemValidatorType.INTERACTIVE, ordinal=1)
     await session.execute(
         problem_custom_validators.insert().values(
+            validator_type=problem.validator_type,
             problem_id=problem.id,
             candidate_language_id="python3",
             candidate_source="print('candidate')",
@@ -128,6 +130,7 @@ async def test_an_interactive_problem_with_a_valid_revision_dispatches_it(
     problem = await _problem(session, running_contest, ProblemValidatorType.INTERACTIVE, ordinal=1)
     await session.execute(
         problem_custom_validators.insert().values(
+            validator_type=problem.validator_type,
             problem_id=problem.id,
             active_language_id="python3",
             active_source="print('validator')",
@@ -145,11 +148,48 @@ async def test_an_interactive_problem_with_a_valid_revision_dispatches_it(
     assert state.active.source_code == "print('validator')"
 
 
+async def _checker_row(session: AsyncSession, problem: Problem, **values: object) -> None:
+    """Insert a checker problem's validator row with the given revision fields."""
+    await session.execute(
+        problem_custom_validators.insert().values(
+            validator_type=ProblemValidatorType.OUTPUT_CHECKER, problem_id=problem.id, **values
+        )
+    )
+    await session.commit()
+
+
+_ACTIVE_CHECKER = {
+    "active_language_id": "python3",
+    "active_source": "print('checker')",
+    "active_state": CustomValidatorActiveState.VALID,
+    "active_validated_at": datetime(2026, 11, 19, tzinfo=UTC),
+}
+
+
 @pytest.mark.asyncio
-async def test_a_stored_checker_strategy_is_unsupported_and_never_standard(
+async def test_a_checker_problem_loads_its_active_language_and_source(
     engine, session: AsyncSession, running_contest: Contest
 ) -> None:
-    """The reserved value fails as unsupported rather than falling back."""
+    """Read the active checker's language and source from the same revision."""
+    problem = await _problem(session, running_contest, ProblemValidatorType.OUTPUT_CHECKER, ordinal=1)
+    await _checker_row(session, problem, **_ACTIVE_CHECKER)
+
+    async with open_db(engine) as db:
+        state = await db.get_custom_validator_dispatch_state("contest", problem.id)
+
+    assert state.is_output_checker is True
+    assert state.is_interactive is False
+    assert state.active is None
+    assert state.checker is not None
+    assert state.checker.language_id == "python3"
+    assert state.checker.source_code == "print('checker')"
+
+
+@pytest.mark.asyncio
+async def test_a_checker_problem_without_a_checker_has_nothing_to_judge_with(
+    engine, session: AsyncSession, running_contest: Contest
+) -> None:
+    """No row: the strategy still says checker, never standard."""
     problem = await _problem(session, running_contest, ProblemValidatorType.OUTPUT_CHECKER, ordinal=1)
     await session.commit()
 
@@ -157,6 +197,24 @@ async def test_a_stored_checker_strategy_is_unsupported_and_never_standard(
         state = await db.get_custom_validator_dispatch_state("contest", problem.id)
 
     assert state.strategy is ProblemValidatorType.OUTPUT_CHECKER
-    assert state.is_interactive is False
-    assert state.unsupported_reason is not None
-    assert "not available in this build" in state.unsupported_reason
+    assert state.checker is None
+
+
+@pytest.mark.asyncio
+async def test_a_pending_checker_candidate_is_not_an_active_checker(
+    engine, session: AsyncSession, running_contest: Contest
+) -> None:
+    problem = await _problem(session, running_contest, ProblemValidatorType.OUTPUT_CHECKER, ordinal=1)
+    await _checker_row(
+        session,
+        problem,
+        candidate_language_id="python3",
+        candidate_source="print('candidate')",
+        candidate_token=str(uuid.uuid4()),
+        candidate_state=CustomValidatorCandidateState.PENDING,
+    )
+
+    async with open_db(engine) as db:
+        state = await db.get_custom_validator_dispatch_state("contest", problem.id)
+
+    assert state.checker is None

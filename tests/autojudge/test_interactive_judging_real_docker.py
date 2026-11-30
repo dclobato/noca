@@ -13,17 +13,14 @@ first case that does not end AC stops the iteration.
 
 from __future__ import annotations
 
-import os
 import time
-from collections.abc import AsyncGenerator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import docker
 import docker.errors
 import pytest
-import pytest_asyncio
 
 from autojudge.compiler import compile_submission
 from autojudge.config import settings
@@ -31,7 +28,7 @@ from autojudge.custom_validator_submission import PreparedCustomValidator, run_c
 from autojudge.pool import PoolManager
 from autojudge.types import ProblemLimits, SubmissionSource
 from shared.enumerations import Verdict
-from shared.language_registry import LanguageConfig, default_language_registry
+from shared.language_registry import LanguageConfig
 
 pytestmark = pytest.mark.real_docker
 
@@ -191,80 +188,22 @@ sys.exit(2)
 """
 
 
-@pytest.fixture
-def docker_client() -> docker.DockerClient:
-    """Return a Docker client connected to the configured daemon."""
-    if os.environ.get("NOCA_RUN_REAL_DOCKER_TESTS") != "1":
-        pytest.skip("Set NOCA_RUN_REAL_DOCKER_TESTS=1 to run real Docker integration tests")
-
-    client = docker.DockerClient(base_url=settings.DOCKER_BASE_URL, timeout=30)
-    try:
-        client.ping()
-    except docker.errors.DockerException as exc:
-        client.close()
-        pytest.skip(f"Docker daemon is not available: {exc}")
-    try:
-        yield client
-    finally:
-        client.close()
-
-
-@pytest.fixture
-def python3(docker_client: docker.DockerClient) -> LanguageConfig:
-    """The python3 language, pointed at whichever judge images exist locally.
-
-    The shipped registry defaults are only defaults — a deployment stores its own
-    image refs in the `languages` table — so resolve them against the local image
-    store instead of hard-coding one publisher's prefix.
-    """
-    language = default_language_registry()["python3"]
-
-    def _resolve(default_ref: str) -> str:
-        repository, _, tag = default_ref.rpartition(":")
-        suffix = repository.rpartition("/")[2]
-        for candidate in (default_ref, *(f"{image.tags[0]}" for image in docker_client.images.list() if image.tags)):
-            repo, _, candidate_tag = candidate.rpartition(":")
-            if candidate_tag == tag and repo.rpartition("/")[2].endswith(suffix):
-                try:
-                    docker_client.images.get(candidate)
-                except docker.errors.ImageNotFound:
-                    continue
-                return candidate
-        pytest.skip(f"No local judge image matching '{default_ref}'; build the judge images first")
-
-    return replace(
-        language,
-        compile_image=_resolve(language.compile_image),
-        run_image=_resolve(language.run_image),
-    )
-
-
-@pytest_asyncio.fixture
-async def pool(python3: LanguageConfig) -> AsyncGenerator[PoolManager]:
-    """A live pool serving python3 run containers."""
-    manager = PoolManager({python3.id: python3}, language_ids=[python3.id])
-    try:
-        yield manager
-    finally:
-        await manager.shutdown()
-
-
 async def _judge(
     *,
     contestant_source: str,
     test_cases: list[tuple[int, bytes]],
-    pool: PoolManager,
-    python3: LanguageConfig,
-    docker_client: docker.DockerClient,
+    runtime_pool: PoolManager,
+    python_runtime: LanguageConfig,
+    runtime_docker_client: docker.DockerClient,
     executor: ThreadPoolExecutor,
     validator_source: str = VALIDATOR_SOURCE,
 ) -> tuple[Verdict | None, list[dict[str, object]]]:
     """Run one interactive judgment and return its verdict and persisted attempts."""
     validator_compile = await compile_submission(
-        SubmissionSource("j", "validator", validator_source), python3, docker_client, executor
+        SubmissionSource("j", "validator", validator_source), python_runtime, runtime_docker_client, executor
     )
     contestant_compile = await compile_submission(
-        SubmissionSource("j", "contestant", contestant_source), python3, docker_client, executor
+        SubmissionSource("j", "contestant", contestant_source), python_runtime, runtime_docker_client, executor
     )
     assert validator_compile.success and contestant_compile.artifact_data is not None
 
@@ -273,17 +212,17 @@ async def _judge(
         domain="arena",
         judgment_id="judgment",
         problem_id="problem",
-        contestant_language=python3,
+        contestant_language=python_runtime,
         contestant_artifact=contestant_compile.artifact_data,
         limits=ProblemLimits(time_limit_ms=2000, memory_limit_kb=262144, pids_limit=64, output_limit_in_bytes=65536),
         test_cases=test_cases,
         db=db,
-        pool_manager=pool,
-        language_registry={python3.id: python3},
-        docker_client=docker_client,
+        pool_manager=runtime_pool,
+        language_registry={python_runtime.id: python_runtime},
+        docker_client=runtime_docker_client,
         executor=executor,
-        prepared=PreparedCustomValidator(python3, validator_compile),
-        user_language_id=python3.id,
+        prepared=PreparedCustomValidator(python_runtime, validator_compile),
+        user_language_id=python_runtime.id,
     )
     assert result is not None
     attempts = [call.kwargs for call in db.insert_interactive_attempt.await_args_list]
@@ -292,16 +231,16 @@ async def _judge(
 
 @pytest.mark.asyncio
 async def test_every_case_passing_accepts_the_submission(
-    pool: PoolManager, python3: LanguageConfig, docker_client: docker.DockerClient
+    runtime_pool: PoolManager, python_runtime: LanguageConfig, runtime_docker_client: docker.DockerClient
 ) -> None:
     """A correct solution plays every round, so all cases run and the verdict is AC."""
     with ThreadPoolExecutor(max_workers=4) as executor:
         verdict, attempts = await _judge(
             contestant_source=GOOD_CONTESTANT,
             test_cases=[(1, b"42 50\n"), (2, b"7 50\n"), (3, b"999 50\n")],
-            pool=pool,
-            python3=python3,
-            docker_client=docker_client,
+            runtime_pool=runtime_pool,
+            python_runtime=python_runtime,
+            runtime_docker_client=runtime_docker_client,
             executor=executor,
         )
 
@@ -312,16 +251,16 @@ async def test_every_case_passing_accepts_the_submission(
 
 @pytest.mark.asyncio
 async def test_iteration_stops_at_the_first_failing_case(
-    pool: PoolManager, python3: LanguageConfig, docker_client: docker.DockerClient
+    runtime_pool: PoolManager, python_runtime: LanguageConfig, runtime_docker_client: docker.DockerClient
 ) -> None:
     """The lazy solution wins the easy round, then burns its budget on the hard one."""
     with ThreadPoolExecutor(max_workers=4) as executor:
         verdict, attempts = await _judge(
             contestant_source=LAZY_CONTESTANT,
             test_cases=[(1, b"3 50\n"), (2, b"900 50\n"), (3, b"5 50\n")],
-            pool=pool,
-            python3=python3,
-            docker_client=docker_client,
+            runtime_pool=runtime_pool,
+            python_runtime=python_runtime,
+            runtime_docker_client=runtime_docker_client,
             executor=executor,
         )
 
@@ -333,7 +272,7 @@ async def test_iteration_stops_at_the_first_failing_case(
 
 @pytest.mark.asyncio
 async def test_a_contestant_exiting_on_its_final_answer_is_accepted(
-    pool: PoolManager, python3: LanguageConfig, docker_client: docker.DockerClient
+    runtime_pool: PoolManager, python_runtime: LanguageConfig, runtime_docker_client: docker.DockerClient
 ) -> None:
     """A contestant that exits first, cleanly, still gets the validator's verdict.
 
@@ -345,9 +284,9 @@ async def test_a_contestant_exiting_on_its_final_answer_is_accepted(
         verdict, attempts = await _judge(
             contestant_source=EAGER_CONTESTANT,
             test_cases=[(1, b"42 50\n"), (2, b"999 50\n")],
-            pool=pool,
-            python3=python3,
-            docker_client=docker_client,
+            runtime_pool=runtime_pool,
+            python_runtime=python_runtime,
+            runtime_docker_client=runtime_docker_client,
             executor=executor,
             validator_source=SLOW_EXIT_VALIDATOR,
         )
@@ -358,16 +297,16 @@ async def test_a_contestant_exiting_on_its_final_answer_is_accepted(
 
 @pytest.mark.asyncio
 async def test_a_contestant_crashing_mid_conversation_is_a_runtime_error(
-    pool: PoolManager, python3: LanguageConfig, docker_client: docker.DockerClient
+    runtime_pool: PoolManager, python_runtime: LanguageConfig, runtime_docker_client: docker.DockerClient
 ) -> None:
     """A real crash still outranks the validator's own exit code."""
     with ThreadPoolExecutor(max_workers=4) as executor:
         verdict, attempts = await _judge(
             contestant_source=CRASHING_CONTESTANT,
             test_cases=[(1, b"42 50\n")],
-            pool=pool,
-            python3=python3,
-            docker_client=docker_client,
+            runtime_pool=runtime_pool,
+            python_runtime=python_runtime,
+            runtime_docker_client=runtime_docker_client,
             executor=executor,
         )
 
@@ -378,36 +317,36 @@ async def test_a_contestant_crashing_mid_conversation_is_a_runtime_error(
 
 @pytest.mark.asyncio
 async def test_the_validator_process_receives_its_environment(
-    pool: PoolManager, python3: LanguageConfig, docker_client: docker.DockerClient
+    runtime_pool: PoolManager, python_runtime: LanguageConfig, runtime_docker_client: docker.DockerClient
 ) -> None:
     """The limit variables must survive isolate, which clears the child's environment."""
     with ThreadPoolExecutor(max_workers=4) as executor:
         verdict, attempts = await _judge(
             contestant_source=GOOD_CONTESTANT,
             test_cases=[(1, b"42 50\n")],
-            pool=pool,
-            python3=python3,
-            docker_client=docker_client,
+            runtime_pool=runtime_pool,
+            python_runtime=python_runtime,
+            runtime_docker_client=runtime_docker_client,
             executor=executor,
             validator_source=ENV_VALIDATOR,
         )
 
     assert verdict == Verdict.AC
-    assert attempts[-1]["result"].validator_stderr_excerpt.strip() == b"python3 2000"
+    assert attempts[-1]["result"].validator_stderr_excerpt.strip() == f"{python_runtime.id} 2000".encode()
 
 
 @pytest.mark.asyncio
 async def test_the_transcript_holds_the_conversation_but_not_the_case_input(
-    pool: PoolManager, python3: LanguageConfig, docker_client: docker.DockerClient
+    runtime_pool: PoolManager, python_runtime: LanguageConfig, runtime_docker_client: docker.DockerClient
 ) -> None:
     """The relayed conversation is recorded; the case's own input is not."""
     with ThreadPoolExecutor(max_workers=4) as executor:
         verdict, attempts = await _judge(
             contestant_source=GOOD_CONTESTANT,
             test_cases=[(1, b"42 50\n")],
-            pool=pool,
-            python3=python3,
-            docker_client=docker_client,
+            runtime_pool=runtime_pool,
+            python_runtime=python_runtime,
+            runtime_docker_client=runtime_docker_client,
             executor=executor,
         )
 
@@ -425,7 +364,7 @@ async def test_the_transcript_holds_the_conversation_but_not_the_case_input(
 
 @pytest.mark.asyncio
 async def test_a_contestant_outliving_the_validator_is_terminated(
-    pool: PoolManager, python3: LanguageConfig, docker_client: docker.DockerClient
+    runtime_pool: PoolManager, python_runtime: LanguageConfig, runtime_docker_client: docker.DockerClient
 ) -> None:
     """The validator's exit settles each case; a sleeping contestant must not hold it to the watchdog.
 
@@ -437,9 +376,9 @@ async def test_a_contestant_outliving_the_validator_is_terminated(
         verdict, attempts = await _judge(
             contestant_source=LINGERING_CONTESTANT,
             test_cases=[(1, b"42 50\n"), (2, b"999 50\n")],
-            pool=pool,
-            python3=python3,
-            docker_client=docker_client,
+            runtime_pool=runtime_pool,
+            python_runtime=python_runtime,
+            runtime_docker_client=runtime_docker_client,
             executor=executor,
         )
 
@@ -451,7 +390,7 @@ async def test_a_contestant_outliving_the_validator_is_terminated(
 
 @pytest.mark.asyncio
 async def test_a_flooding_contestant_is_stopped_at_the_output_limit(
-    pool: PoolManager, python3: LanguageConfig, docker_client: docker.DockerClient
+    runtime_pool: PoolManager, python_runtime: LanguageConfig, runtime_docker_client: docker.DockerClient
 ) -> None:
     """A stream that never stops arriving must not starve the bridge's output-limit counter."""
     started = time.monotonic()
@@ -459,9 +398,9 @@ async def test_a_flooding_contestant_is_stopped_at_the_output_limit(
         verdict, attempts = await _judge(
             contestant_source=FLOODING_CONTESTANT,
             test_cases=[(1, b"42 50\n")],
-            pool=pool,
-            python3=python3,
-            docker_client=docker_client,
+            runtime_pool=runtime_pool,
+            python_runtime=python_runtime,
+            runtime_docker_client=runtime_docker_client,
             executor=executor,
         )
 
@@ -472,7 +411,10 @@ async def test_a_flooding_contestant_is_stopped_at_the_output_limit(
 
 @pytest.mark.asyncio
 async def test_a_contestant_that_stops_replying_reaches_the_watchdog_as_tle(
-    pool: PoolManager, python3: LanguageConfig, docker_client: docker.DockerClient, monkeypatch: pytest.MonkeyPatch
+    runtime_pool: PoolManager,
+    python_runtime: LanguageConfig,
+    runtime_docker_client: docker.DockerClient,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The validator spoke last, so the stall is the contestant's: TLE, not a retried failure."""
     monkeypatch.setattr(settings, "CUSTOM_VALIDATOR_WATCHDOG_SECONDS", 3)
@@ -481,12 +423,33 @@ async def test_a_contestant_that_stops_replying_reaches_the_watchdog_as_tle(
         verdict, attempts = await _judge(
             contestant_source=STALLING_CONTESTANT,
             test_cases=[(1, b"42 50\n")],
-            pool=pool,
-            python3=python3,
-            docker_client=docker_client,
+            runtime_pool=runtime_pool,
+            python_runtime=python_runtime,
+            runtime_docker_client=runtime_docker_client,
             executor=executor,
         )
 
     assert verdict == Verdict.TLE
     assert [attempt["result"].watchdog_stalled_side for attempt in attempts] == ["contestant"]
     assert time.monotonic() - started < 60
+
+
+async def test_shipped_interactive_samples_on_python_runtimes(
+    runtime_pool: PoolManager, python_runtime: LanguageConfig, runtime_docker_client: docker.DockerClient
+) -> None:
+    """Compile and judge the sample validator and solution on all twenty cases."""
+    sample = Path(__file__).parents[2] / "sample_question" / "custom_validator"
+    inputs = sorted((sample / "in").glob("*.in"))
+    assert len(inputs) == 20
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        verdict, attempts = await _judge(
+            contestant_source=(sample / "main.py").read_text(),
+            validator_source=(sample / "sample-validator.py").read_text(),
+            test_cases=[(int(path.stem), path.read_bytes()) for path in inputs],
+            runtime_pool=runtime_pool,
+            python_runtime=python_runtime,
+            runtime_docker_client=runtime_docker_client,
+            executor=executor,
+        )
+    assert verdict == Verdict.AC
+    assert len(attempts) == 20

@@ -52,7 +52,7 @@
                                                 </div>
                                                 {% if entry.kind == 'rejudge' %}
                                                     <div class="text-muted">
-                                                        {{ 'Limit-change batch' if entry.request_origin == 'limit_change_batch' else 'Failure-recovery batch' if entry.request_origin == 'failure_recovery_batch' else 'Individual' if entry.request_origin == 'individual' else 'Origin unavailable (legacy record)' }}
+                                                        {{ 'Limit-change batch' if entry.request_origin == 'limit_change_batch' else 'Failure-recovery batch' if entry.request_origin == 'failure_recovery_batch' else 'Judging-data fix' if entry.request_origin == 'judging_fix' else 'Individual' if entry.request_origin == 'individual' else 'Origin unavailable (legacy record)' }}
                                                     </div>
                                                     <div class="text-break">
                                                         Previous Judgment #: <code>{{ entry.related_judgment_id or 'unavailable' }}</code>

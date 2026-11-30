@@ -52,22 +52,22 @@ from web.routes.contest_admin_problem_helpers import (
 from web.routes.contest_admin_problem_judgment_urls import judgment_page_url
 from web.routes.contest_admin_problem_limits_helpers import _validate_language_limit_inputs
 from web.routes.contest_admin_problem_view import contest_editor_tabs
+from web.routes.contest_judging_fix import JudgingEdit
 from web.services.category_service import get_or_create_categories, replace_problem_categories
+from web.services.contest_service.locking import lock_contest_for_update
 from web.services.problem_output_limit_advisory import assess_problem_output_limits
 from web.services.problem_service import (
-    changed_effective_limits,
-    create_problem_limit_change_batch,
     get_contest_languages,
     get_language_limits_map,
     get_md_statement_path,
     get_problem_definition_in_contest,
     get_statement_path,
-    problem_fallback_limits,
     submitted_language_limits,
     upsert_language_limits,
     validate_editorial_content,
     validate_md_content,
 )
+from web.services.problem_service.limit_changes import apply_limits_tab_change
 from web.services.problem_templates import unedited_template_field_errors
 
 logger = logging.getLogger(__name__)
@@ -168,6 +168,7 @@ async def edit_problem_submit(
     # cases: two Saves that both snapshot the live directory would each stage a
     # complete replacement, and the loser would quietly reinstate what the winner
     # replaced.
+    await lock_contest_for_update(ctx.session, ctx.contest)
     if not await lock_problem_row(ctx.session, "contest", problem.id):
         raise Exception("Problem not found")
 
@@ -183,7 +184,6 @@ async def edit_problem_submit(
             flash=flash,
             form=form,
             languages=languages,
-            existing_limits=existing_limits,
             errors=language_limit_errors,
         )
 
@@ -354,7 +354,7 @@ async def edit_problem_submit(
         flash(f"Could not save the problem: {exc}", FlashCategory.DANGER)
         return _redirect(str(request.url_for("edit_problem_form", slug=slug, problem_id=problem_id)))
 
-    await commit_with_edit_swap(ctx.session, swap)
+    await commit_with_edit_swap(ctx.session, swap, before_commit=JudgingEdit(request, ctx, problem).check_boundary)
     flash_output_limit_advisories(flash, output_limit_advisories)
     await invalidate_contest_report_cache(getattr(request.app.state, "valkey_runtime", None), str(ctx.contest.id))
     confirm_form_draft(request, problem_definition_draft_key("web", contest_id=slug, problem_id=problem.id))
@@ -459,7 +459,6 @@ async def _save_limits_only(
     flash: FlashDep,
     form: Mapping[str, Any],
     languages: list[Language],
-    existing_limits: dict[str, Any],
     errors: list[str],
 ) -> HTMLResponse | RedirectResponse:
     """Save the Limits tab alone, which a running contest still permits.
@@ -473,18 +472,8 @@ async def _save_limits_only(
         context = await build_editor_context(request, ctx, problem, active_tab=TAB_LIMITS, errors=errors)
         return _editor_html(templates.TemplateResponse(request, "admin/problems/edit.html", context, status_code=422))
 
-    before_fallback = problem_fallback_limits(problem)
-    lang_limits = submitted_language_limits(languages, form, existing_limits)
-    changed_limits = changed_effective_limits(
-        problem,
-        languages,
-        before_overrides=existing_limits,
-        after_overrides=lang_limits,
-        before_fallback=before_fallback,
-        after_fallback=before_fallback,
-    )
-    await upsert_language_limits(ctx.session, problem, lang_limits)
-    batch = await create_problem_limit_change_batch(ctx.session, ctx.contest, problem, ctx.actor, changed_limits)
+    # Saves, creates the rejudge batch and records the contest event in one step (#391).
+    batch = await apply_limits_tab_change(ctx.session, ctx.contest, problem, ctx.actor, languages=languages, form=form)
     output_limit_advisories = await assess_problem_output_limits(ctx.session, problem)
     await ctx.session.commit()
     flash_output_limit_advisories(flash, output_limit_advisories)

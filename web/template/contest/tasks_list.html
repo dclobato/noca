@@ -11,12 +11,15 @@
     {% set finisher = finisher_map.get(t.staff_id, {}) if finished and t.staff_id else {} %}
     {% set finished_minute = contest_minutes(t.finished_timestamp_seconds) if finished and t.finished_timestamp_seconds is not none else '' %}
     {% set finished_at = t.finished_at.strftime('%Y-%m-%d %H:%M:%S UTC') if finished and t.finished_at else '' %}
+    {% set read_only = finished or (t.balloon_revoked and not finish_url) %}
     <button type="button"
-            class="btn {{ 'btn-outline-secondary' if finished else 'btn-primary' }} btn-sm"
+            class="btn {{ 'btn-outline-secondary' if read_only else 'btn-primary' }} btn-sm"
             data-bs-toggle="modal"
             data-bs-target="#taskDetailModal"
             data-task-id="{{ t.id }}"
             data-task-type="{{ t.type }}"
+            data-first-balloon="{{ 'true' if t.is_first_balloon else 'false' }}"
+            {% if t.balloon_revoked %}data-balloon-revoked="true"{% endif %}
             {% if finished %}data-task-finished="true"{% endif %}
             data-finished-by-username="{{ finisher.get('username', '') | e }}"
             data-finished-by-fullname="{{ finisher.get('fullname', '') | e }}"
@@ -31,8 +34,8 @@
             data-source-url="{{ request.url_for('contest_tasks_source', slug=contest.login_slug, task_id=t.id) }}"
             data-printout-url="{{ request.url_for('contest_tasks_printout', slug=contest.login_slug, task_id=t.id) }}"
             {% if not finished %}data-finish-url="{{ finish_url }}" data-release-url="{{ release_url }}"{% endif %}
-            title="{{ 'View task details' if finished else 'Open task' }}">
-        {{ render_icon(icon='visibility' if finished else 'folder_open', classes="me-1") }}{{ 'View' if finished else 'Open' }}
+            title="{{ 'View task details' if read_only else 'Open task' }}">
+        {{ render_icon(icon='visibility' if read_only else 'folder_open', classes="me-1") }}{{ 'View' if read_only else 'Open' }}
     </button>
 {% endmacro %}
 <div id="tasks-list-wrapper"
@@ -76,13 +79,17 @@
                                             {{ render_icon(icon="dangerous", filled=True, classes="text-danger") }}
                                         {% else %}
                                             {% set balloon_color = problem_color_map.get(t.problem_id, '#888888') if t.problem_id else '#888888' %}
-                                            {% set is_first_balloon = t.type == TaskType.FIRST_BALLOON.value %}
-                                            <img src="/assets/{{ 'star' if is_first_balloon else 'balloon' }}/{{ balloon_color[1:] }}"
-                                                 width="24"
-                                                 height="36"
-                                                 class="{{ 'noca-first-balloon' if is_first_balloon else '' }}"
-                                                 alt="{{ 'star balloon' if is_first_balloon else 'balloon' }}"
-                                                 title="{{ 'First balloon' if is_first_balloon else 'Balloon' }}">
+                                            {% set is_retrieval = t.type == TaskType.REVOKE_BALLOON.value %}
+                                            {% set balloon_label = 'star balloon' if t.is_first_balloon else 'regular balloon' %}
+                                            <span {% if is_retrieval %}class="noca-balloon-retrieval"{% endif %}>
+                                                <img src="/assets/{{ 'star' if t.is_first_balloon else 'balloon' }}/{{ balloon_color[1:] }}"
+                                                     width="24"
+                                                     height="36"
+                                                     class="{{ 'noca-first-balloon' if t.is_first_balloon else '' }}"
+                                                     alt="{{ 'Retrieve ' ~ balloon_label if is_retrieval else balloon_label }}"
+                                                     {% if not is_retrieval %}title="{{ 'First balloon' if t.is_first_balloon else 'Balloon' }}"{% endif %}>
+                                            </span>
+                                            {% if is_retrieval %}<span class="small d-block">Retrieve {{ balloon_label }}</span>{% endif %}
                                         {% endif %}
                                     </td>
                                     {# Team column (staff/admin only) #}
@@ -97,7 +104,11 @@
                                     {% endif %}
                                     {# Status badge #}
                                     <td class="text-center">
-                                        {% if t.finished_at is not none %}
+                                        {% if t.balloon_revoked %}
+                                            <span class="badge bg-warning text-dark">
+                                                {{ 'Delivered · revoked' if t.finished_at is not none and not t.auto_concluded else 'Revoked' }}
+                                            </span>
+                                        {% elif t.finished_at is not none %}
                                             <span class="badge bg-success">Finished</span>
                                         {% elif t.staff_id is not none %}
                                             <span class="badge bg-info text-dark">Processing</span>
@@ -127,6 +138,14 @@
                                             {% if t.finished_at is not none %}
                                                 {# Finished: show read-only detail modal #}
                                                 {{ task_modal_button(t, finished=True) }}
+                                            {% elif t.balloon_revoked %}
+                                                {% if can_handle_tasks and t.acquired_by_me %}
+                                                    {{ task_modal_button(t, finish_url=request.url_for('contest_tasks_finish', slug=contest.login_slug, task_id=t.id) ) }}
+                                                {% else %}
+                                                    {{ task_modal_button(t) }}
+                                                {% endif %}
+                                            {% elif not contest.is_running %}
+                                                <span class="text-muted small">Contest ended</span>
                                             {% elif can_handle_tasks and not lock_service_available %}
                                                 {{ task_modal_button(t, finish_url=request.url_for('contest_tasks_finish', slug=contest.login_slug, task_id=t.id) ) }}
                                             {% elif can_handle_tasks and t.acquired_by_me %}

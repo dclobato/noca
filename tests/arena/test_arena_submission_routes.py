@@ -50,6 +50,7 @@ from arena.routes.submissions import router as arena_submissions_router
 from arena.services.token_service import ArenaTokenAction
 from shared.db_schema.arena import (
     arena_ai_batch_jobs,
+    arena_problems,
     arena_submission_ai_reviews,
     arena_submission_interactive_attempts,
     arena_submission_judgments,
@@ -341,6 +342,10 @@ async def _make_submission_with_judgment(
             status=status,
             final_verdict=verdict,
             autojudge_verdict=verdict,
+            # It ran the test data still published, so its diff may be shown (#14).
+            test_data_generation=select(arena_problems.c.artifact_generation)
+            .where(arena_problems.c.id == problem.id)
+            .scalar_subquery(),
         )
     )
     await session.commit()
@@ -425,6 +430,7 @@ async def test_wrong_answer_on_a_secret_case_shows_a_bounded_diff_not_the_answer
             id=str(uuid.uuid4()),
             judgment_id=judgment_id,
             test_case_id=test_case_id,
+            test_case_ordinal=1,
             verdict=Verdict.WA.value,
             stdout_excerpt="answer-line-1\nwrong-line-2\nanswer-line-3\n",
             stderr_excerpt=None,

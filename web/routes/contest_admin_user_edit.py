@@ -152,15 +152,20 @@ async def edit_user_submit(
             ctx.contest,
             edit_user_obj,
             fullname=validate_fullname(cleaned_fullname),
-            role=edit_user_obj.role,
+            actor=ctx.actor,
+            # The form cannot change the role: keep the locked row's, so a concurrent
+            # role change is never written back from this request's stale copy (#391).
+            role=None,
             password=raw_password,
             email=normalized_email,
             site_id=submitted_site_id,
             location=submitted_location,
             # Only teams carry the control, so only for a team does an absent
             # checkbox mean "permissive"; for anyone else it means the form
-            # never asked, and the stored flag is left where it is.
-            allow_concurrent_login=(not restrict_session) if edit_user_obj.role is RoleEnum.TEAM else None,
+            # never asked, and the stored flag is left where it is. The team check
+            # runs on the locked row.
+            allow_concurrent_login=not restrict_session,
+            session_policy_for_teams_only=True,
         )
     except HTTPException as exc:
         flash(str(exc.detail), FlashCategory.WARNING)

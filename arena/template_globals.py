@@ -40,6 +40,7 @@ from arena.services.user_timezone_service import (
     timezone_name_for_user,
 )
 from shared.enumerations import VERDICT_BADGE_CLASSES, VERDICT_LABELS
+from shared.language_icons import language_icon_path
 from shared.services.arena_rating import format_next_rating_update
 from shared.services.form_draft import draft_owner_token, pop_confirmed_form_drafts
 from shared.services.problem_image import (
@@ -235,6 +236,7 @@ def register_arena_template_globals(templates: Jinja2Templates, *, app_version: 
         app_version: Version string rendered in the footer and asset cache keys.
     """
     globals_ = templates.env.globals
+    globals_["language_icon_path"] = language_icon_path
     globals_["MAX_INLINE_TESTCASE_BYTES"] = MAX_INLINE_TESTCASE_BYTES
     globals_["app_version"] = app_version
     globals_["brand_name"] = settings.BRAND_NAME

@@ -99,7 +99,13 @@
       var currentCard = document.querySelector('[data-submission-result-card]');
       var refreshedCard = renderedPage.querySelector('[data-submission-result-card]');
       if (currentCard && refreshedCard) {
+        var currentDiagnostics = currentCard.querySelector('.arena-judgment-diagnostics');
+        var refreshedDiagnostics = refreshedCard.querySelector('.arena-judgment-diagnostics');
+        if (currentDiagnostics && refreshedDiagnostics) {
+          refreshedDiagnostics.open = currentDiagnostics.open;
+        }
         currentCard.replaceWith(refreshedCard);
+        if (refreshedDiagnostics && window.htmx) window.htmx.process(refreshedDiagnostics);
       }
     } catch (error) {
       console.error('Submission result card refresh failed', error);

@@ -29,6 +29,8 @@ from functools import partial
 
 import docker
 
+from autojudge.checker_case import PreparedOutputChecker
+from autojudge.checker_wiring import build_checker_judge, case_verdict, check_repeated_case, checked_case_attempt
 from autojudge.compiler import compile_submission
 from autojudge.custom_validator_submission import (
     PreparedCustomValidator,
@@ -39,8 +41,9 @@ from autojudge.db import DatabaseAccess
 from autojudge.languages import LanguageConfig
 from autojudge.metrics import SOLUTION_TEST_DURATION_SECONDS, SOLUTION_TEST_VERDICTS_TOTAL
 from autojudge.pool import PoolExhaustedError, PoolManager, PoolShutdownError
+from autojudge.repetitions import _run_repeated_test_case
 from autojudge.standard_case_attempts import CaseContainer, run_standard_case
-from autojudge.submission_job import _load_test_case_inputs, _load_test_cases, _run_repeated_test_case
+from autojudge.testcase_snapshot import TestCaseDataError, TestCaseSnapshot
 from autojudge.types import ProblemLimits, QueuedSolutionTestRun, QueueEntry, SubmissionSource
 from autojudge.verdict import CaseResult, aggregate_verdict, worst_resource_usage
 from shared.enumerations import Verdict
@@ -63,6 +66,7 @@ def _bounded_case_detail(value: bytes) -> bytes:
 async def _run_interactive(
     *,
     solution_test_run: QueuedSolutionTestRun,
+    snapshot: TestCaseSnapshot,
     db: DatabaseAccess,
     prepared: PreparedCustomValidator,
     language: LanguageConfig,
@@ -84,13 +88,6 @@ async def _run_interactive(
     ``run_custom_validator_submission``'s contract, not a choice made here.
     """
     run_id = solution_test_run.solution_test_run_id
-    try:
-        per_language_limits = await db.get_problem_effective_limits_by_language(solution_test_run.problem_id)
-        interactive_inputs = _load_test_case_inputs(solution_test_run.problem_id)
-    except (FileNotFoundError, LookupError, ValueError) as exc:
-        await db.set_solution_test_failed(run_id, str(exc), compile_log=compile_log, attempt_token=attempt_token)
-        return
-
     started = time.monotonic()
     try:
         interactive_result, _ = await run_custom_validator_submission(
@@ -100,7 +97,7 @@ async def _run_interactive(
             contestant_language=language,
             contestant_artifact=artifact_data,
             limits=limits,
-            test_cases=interactive_inputs,
+            test_cases=snapshot.inputs,
             db=db,
             pool_manager=pool_manager,
             language_registry=language_registry,
@@ -108,7 +105,6 @@ async def _run_interactive(
             executor=executor,
             prepared=prepared,
             user_language_id=solution_test_run.language_id,
-            per_language_limits=per_language_limits,
             attempt_target="solution_test",
             attempt_token=attempt_token,
             on_progress=on_progress,
@@ -194,6 +190,13 @@ async def process_solution_test_job(
         queue_entry=queue_entry or QueueEntry(),
         attempt_target="solution_test",
     )
+    # Taken once, right after the claim and before compilation: an edit published
+    # while this run compiles or executes cannot change the cases it runs.
+    try:
+        snapshot = await db.load_test_case_snapshot("contest", solution_test_run.problem_id)
+    except TestCaseDataError as exc:
+        await db.set_solution_test_failed(run_id, str(exc), attempt_token=attempt_token)
+        return
 
     try:
         language = get_language(language_registry, solution_test_run.language_id)
@@ -211,6 +214,7 @@ async def process_solution_test_job(
             language_registry=language_registry,
             docker_client=docker_client,
             executor=executor,
+            dispatch_state=snapshot.validator,
         )
     except Exception as exc:
         await db.set_solution_test_failed(run_id, f"Custom validator unavailable: {exc}", attempt_token=attempt_token)
@@ -245,9 +249,10 @@ async def process_solution_test_job(
     await db.set_solution_test_running(run_id, attempt_token)
     compile_log = compile_result.compile_log or None
 
-    if prepared_validator is not None:
+    if prepared_validator is not None and not isinstance(prepared_validator, PreparedOutputChecker):
         await _run_interactive(
             solution_test_run=solution_test_run,
+            snapshot=snapshot,
             db=db,
             prepared=prepared_validator,
             language=language,
@@ -264,22 +269,6 @@ async def process_solution_test_job(
         )
         return
 
-    try:
-        test_cases = _load_test_cases(solution_test_run.problem_id)
-    except (FileNotFoundError, ValueError) as exc:
-        await db.set_solution_test_failed(run_id, str(exc), compile_log=compile_log, attempt_token=attempt_token)
-        return
-
-    test_case_ids = await db.get_test_case_id_map(solution_test_run.problem_id)
-    if len(test_case_ids) < len(test_cases):
-        await db.set_solution_test_failed(
-            run_id,
-            f"Filesystem/DB mismatch: {len(test_cases)} test files on disk but only "
-            f"{len(test_case_ids)} test_case rows in DB for problem '{solution_test_run.problem_id}'.",
-            compile_log=compile_log,
-        )
-        return
-
     case_container = CaseContainer(pool_manager, solution_test_run.language_id)
     try:
         case_container.container_id = await pool_manager.acquire(solution_test_run.language_id)
@@ -287,14 +276,31 @@ async def process_solution_test_job(
         await db.set_solution_test_failed(run_id, str(exc), compile_log=compile_log, attempt_token=attempt_token)
         return
 
+    checker_judge = build_checker_judge(
+        prepared_validator,
+        limits=limits,
+        user_language_id=solution_test_run.language_id,
+        pool_manager=pool_manager,
+        db=db,
+        target="solution_test",
+        owner_id=run_id,
+        attempt_token=attempt_token,
+        on_progress=on_progress,
+        docker_client=docker_client,
+        executor=executor,
+    )
     started = time.monotonic()
     try:
         case_results: list[CaseResult] = []
         await db.mark_dispatch_cases_started(dispatch_id)
 
-        for ordinal, (input_data, expected_output) in enumerate(test_cases, start=1):
+        for test_case in snapshot.cases:
+            input_data = test_case.input_data
+            # An output checker replaces the comparator: never compare a checker
+            # case. Its optional reference is what the run excerpt shows instead.
+            expected_output = None if checker_judge is not None else test_case.expected_output
             outcome = await run_standard_case(
-                ordinal=ordinal,
+                ordinal=test_case.ordinal,
                 container=case_container,
                 run_repetitions=partial(
                     _run_repeated_test_case,
@@ -323,27 +329,37 @@ async def process_solution_test_job(
                 },
             )
             repeated_result = outcome.result
+            checked = await check_repeated_case(checker_judge, test_case, repeated_result)
+            verdict = case_verdict(repeated_result, checked)
+            shown_output = expected_output if expected_output is not None else test_case.reference_output or b""
 
             await db.insert_solution_test_case_result(
                 solution_test_run_id=run_id,
-                test_case_id=test_case_ids.get(ordinal),
-                ordinal=ordinal,
-                verdict=repeated_result.verdict,
+                test_case_id=test_case.test_case_id,
+                ordinal=test_case.ordinal,
+                verdict=verdict,
                 wall_time_ms=repeated_result.total_wall_time_ms,
                 memory_kb=repeated_result.peak_memory_kb,
                 output_bytes=repeated_result.peak_output_bytes,
                 exit_code=repeated_result.exit_code,
                 exit_signal=repeated_result.exit_signal,
                 input_excerpt=_bounded_case_detail(input_data),
-                expected_output_excerpt=_bounded_case_detail(expected_output),
+                expected_output_excerpt=_bounded_case_detail(shown_output),
                 stdout_excerpt=_bounded_case_detail(repeated_result.stdout_excerpt),
                 stderr_excerpt=repeated_result.stderr_excerpt,
                 attempt_token=attempt_token,
-                case_attempt=outcome.attempt,
+                case_attempt=checked_case_attempt(outcome.attempt, checked),
+                internal_failure=verdict is None,
             )
+            if verdict is None:
+                # Only an output checker's internal failure leaves a run without a
+                # verdict; a solution test then fails as a whole, never contained.
+                message = checked.failure_message if checked is not None else "The case produced no verdict."
+                await db.set_solution_test_failed(run_id, message, compile_log=compile_log, attempt_token=attempt_token)
+                return
             case_results.append(
                 CaseResult(
-                    verdict=repeated_result.verdict,
+                    verdict=verdict,
                     wall_time_ms=repeated_result.total_wall_time_ms,
                     memory_kb=repeated_result.peak_memory_kb,
                     output_bytes=repeated_result.peak_output_bytes,
@@ -378,3 +394,5 @@ async def process_solution_test_job(
         if case_container.container_id is not None:
             with suppress(Exception):
                 await pool_manager.release(case_container.container_id)
+        if checker_judge is not None:
+            await checker_judge.close()

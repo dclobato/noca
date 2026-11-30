@@ -88,6 +88,7 @@ class PublicProblemListItem:
         solved: Distinct non-owner solvers at the last rating cycle, or
             ``None`` when the cached count is zero or no rating row exists.
         has_custom_validator: Whether the problem's stored strategy is interactive.
+        has_output_checker: Whether the problem's stored strategy is an output checker.
         favorites: Number of users who have favorited this problem.
         source: Where the problem comes from (contest, book, ...), or ``None``.
     """
@@ -105,3 +106,4 @@ class PublicProblemListItem:
     has_custom_validator: bool = False
     favorites: int = 0
     source: str | None = None
+    has_output_checker: bool = False

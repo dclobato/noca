@@ -36,6 +36,7 @@ from .arena import (
     arena_submission_ai_reviews,
     arena_submission_interactive_attempts,
     arena_submission_judgments,
+    arena_submission_output_checker_attempts,
     arena_submission_teacher_feedback,
     arena_submission_test_results,
     arena_submissions,
@@ -56,7 +57,9 @@ from .arena import (
 )
 from .clarification import clarification_reads, clarifications
 from .contest import contest_languages, contests, site_secrets, sites, tasks
+from .contest_event import contest_events
 from .judge_diagnostics import judge_case_attempts, judge_dispatches
+from .judging_fix import judging_fix_accepted_teams, judging_fixes, pending_rejudges
 from .judgment_recovery import judgment_recovery_batch_items, judgment_recovery_batches
 from .language import languages
 from .problem import (
@@ -67,6 +70,7 @@ from .problem import (
     problem_sample_interactions,
     problems,
     profiling_case_results,
+    profiling_output_checker_attempts,
     profiling_runs,
     test_cases,
 )
@@ -76,12 +80,13 @@ from .problem_limits import (
     problem_limit_change_batches,
 )
 from .security_events import security_events
-from .solution_test import solution_test_case_results, solution_test_runs
+from .solution_test import solution_test_case_results, solution_test_output_checker_attempts, solution_test_runs
 from .submission import (
     human_submission_confirmations,
     submission_interactive_attempts,
     submission_judgment_audit,
     submission_judgments,
+    submission_output_checker_attempts,
     submission_test_results,
     submissions,
     verdict_overrides,
@@ -109,6 +114,7 @@ __all__ = [
     "arena_submission_ai_reviews",
     "arena_submission_judgments",
     "arena_submission_interactive_attempts",
+    "arena_submission_output_checker_attempts",
     "arena_submission_teacher_feedback",
     "arena_submission_test_results",
     "arena_sample_interactions",
@@ -131,11 +137,15 @@ __all__ = [
     "arena_announcement_acknowledgments",
     "clarification_reads",
     "clarifications",
+    "contest_events",
     "contest_languages",
     "contests",
     "human_submission_confirmations",
     "judge_case_attempts",
     "judge_dispatches",
+    "judging_fix_accepted_teams",
+    "judging_fixes",
+    "pending_rejudges",
     "languages",
     "login_history",
     "problem_categories",
@@ -149,16 +159,19 @@ __all__ = [
     "problem_limit_change_batches",
     "problem_sample_interactions",
     "profiling_case_results",
+    "profiling_output_checker_attempts",
     "profiling_runs",
     "security_events",
     "problems",
     "site_secrets",
     "sites",
     "solution_test_case_results",
+    "solution_test_output_checker_attempts",
     "solution_test_runs",
     "submission_judgment_audit",
     "submission_judgments",
     "submission_interactive_attempts",
+    "submission_output_checker_attempts",
     "submission_test_results",
     "submissions",
     "tasks",

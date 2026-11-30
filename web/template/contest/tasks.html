@@ -1,12 +1,17 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
 {% extends "_base.html" %}
 {% from "_macros.html" import render_icon %}
 {% block title_suffix %}— Tasks{% endblock %}
 {% block extra_head %}
-    {% if not contest.is_past %}
+    {% if not access_blocked and contest.is_running %}
         <script src="{{ request.url_for('static_vendor', path='htmx.min.js') }}"
                 defer></script>
-    {% endif %}
-    {% if not access_blocked and contest.is_running and not contest.is_past %}
         <script src="{{ request.url_for('static_js', path='refresh-timer.js') }}?v={{ app_version }}"
                 defer></script>
     {% endif %}

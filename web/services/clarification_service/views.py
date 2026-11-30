@@ -23,7 +23,7 @@ class ClarificationView:
 
     id: str
     problem_id: str | None
-    team_id: str
+    team_id: str | None
     question: str
     answer: str | None
     is_contest_public: bool

@@ -32,6 +32,7 @@ from renderer.worker import _with_footer
 from shared.enumerations import ArenaRole, ProblemValidatorType
 from shared.services.render_queue import RenderAttempt, dequeue_render, finish_render
 from shared.services.render_spool import RenderJobSpec, RenderSpool, RenderTemplate
+from shared.services.testcase_files import save_testcase_files, save_testcase_reference
 from shared.services.valkey_service import WorkerClass, publish_worker_presence
 from tests.arena.test_arena_problem_detail_routes import (
     _build_problem_detail_app,
@@ -75,15 +76,30 @@ def _problem(**overrides: Any) -> SimpleNamespace:
 
 async def _spec(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **overrides: Any) -> RenderJobSpec:
     """Build real render content while checking which filesystem samples are read."""
+    from shared.services.public_sample_text import LockedPublicSamples
 
-    def read(problem_id: str, ordinal: int, directory: Path) -> tuple[str, str]:
-        assert (problem_id, ordinal, directory) == ("problem", 1, tmp_path)
-        return "1 2\n", "3\n"
+    problem = _problem(**overrides)
 
-    monkeypatch.setattr(service, "read_testcase_full", read)
+    async def fake_locked(
+        _session: Any,
+        *,
+        domain: str,
+        problem_id: str,
+        testcase_dir: Path,
+        **_kwargs: Any,
+    ) -> LockedPublicSamples:
+        assert (domain, problem_id, testcase_dir) == ("arena", "problem", tmp_path)
+        if problem.validator_type is ProblemValidatorType.INTERACTIVE:
+            return LockedPublicSamples(validator_type=problem.validator_type, samples=[])
+        return LockedPublicSamples(
+            validator_type=problem.validator_type,
+            samples=[(1, "1 2\n", "3\n", "Because $1+2=3$.")],
+        )
+
+    monkeypatch.setattr(service, "load_locked_public_samples", fake_locked)
     return await service.build_problem_print_spec(
         AsyncMock(),
-        _problem(**overrides),
+        problem,
         AuthorInfo("Ada <L>", "University", None, None),
         brand_name="NOCA Arena",
         testcase_dir=tmp_path,
@@ -111,6 +127,46 @@ async def test_pdf_content_preserves_header_metadata_and_public_samples(
     assert "Sum &lt;two&gt;" in html and "Ada &lt;L&gt;" in html
     assert "noca-print-sample-table" in html
     assert "<th>Language</th>" not in html
+
+
+async def test_a_checker_print_excludes_private_references(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Real files, no stub: present, absent and empty references through the print producer (#13)."""
+    from shared.services.public_sample_text import LockedPublicSamples, load_sample_texts
+
+    for ordinal, reference in ((1, b"3\n"), (2, None), (3, b"")):
+        save_testcase_files("problem", ordinal, f"in {ordinal}\n".encode(), f"public {ordinal}\n".encode(), tmp_path)
+        if reference is not None:
+            save_testcase_reference("problem", ordinal, reference, tmp_path)
+    save_testcase_files("problem", 4, b"secret in\n", None, tmp_path)
+    save_testcase_reference("problem", 4, b"zz-secret-ref\n", tmp_path)
+    cases = [SimpleNamespace(is_sample=ordinal != 4, ordinal=ordinal, explanation=None) for ordinal in (4, 3, 2, 1)]
+
+    async def fake_locked(
+        _session: Any, *, domain: str, problem_id: str, testcase_dir: Path, **_kwargs: Any
+    ) -> LockedPublicSamples:
+        sample_pairs = [(c.ordinal, c.explanation) for c in sorted(cases, key=lambda item: item.ordinal) if c.is_sample]
+        return LockedPublicSamples(
+            validator_type=ProblemValidatorType.OUTPUT_CHECKER,
+            samples=await load_sample_texts(problem_id, sample_pairs, testcase_dir, checker=True),
+        )
+
+    monkeypatch.setattr(service, "load_locked_public_samples", fake_locked)
+    spec = await service.build_problem_print_spec(
+        AsyncMock(),
+        _problem(validator_type=ProblemValidatorType.OUTPUT_CHECKER, test_cases=cases),
+        AuthorInfo("Ada", None, None, None),
+        brand_name="NOCA Arena",
+        testcase_dir=tmp_path,
+    )
+    assert [(sample["input"], sample["output"]) for sample in spec.data["samples"]] == [
+        ("in 1\n", "public 1\n"),
+        ("in 2\n", "public 2\n"),
+        ("in 3\n", "public 3\n"),
+    ]
+    html = build_page(spec)
+    assert "Sample output 1" in html and "Sample output 3" in html
+    assert "Sample output 2" in html
+    assert "zz-secret-ref" not in html
 
 
 async def test_source_only_problem_omits_author_and_affiliation(

@@ -23,18 +23,14 @@ from web.services.judging_service import queue_limit_change_batch_rejudges
 from web.services.password_confirm_throttle import confirm_password, render_lockout
 from web.services.problem_output_limit_advisory import assess_problem_output_limits
 from web.services.problem_service import (
-    apply_fallback_limits,
-    changed_effective_limits,
-    create_problem_limit_change_batch,
     create_profiling_run,
     enqueue_profiling_job,
     get_active_profiling_run_for_problem,
     get_contest_languages,
-    get_language_limits_map,
     get_problem_in_contest,
     get_problem_limit_change_batch,
-    problem_fallback_limits,
 )
+from web.services.problem_service.limit_changes import apply_fallback_limit_change
 from web.services.valkey_service import enqueue_job
 
 router = APIRouter(prefix="/c/{slug}/admin/problems", tags=["contest_admin_problems"])
@@ -147,27 +143,13 @@ async def apply_problem_fallback_limits_route(
         return _redirect(redirect_url)
 
     languages = await get_contest_languages(ctx.session, ctx.contest)
-    existing_limits = await get_language_limits_map(ctx.session, problem)
-    before_fallback = problem_fallback_limits(problem)
-    updated = await apply_fallback_limits(ctx.session, problem)
-    if not updated:
+    # Applies, creates the rejudge batch and records the contest event in one step (#391).
+    change = await apply_fallback_limit_change(ctx.session, ctx.contest, problem, ctx.actor, languages=languages)
+    if not change.applied:
         flash("No per-language limits exist for this problem.", FlashCategory.DANGER)
         return _redirect(redirect_url)
 
-    batch = await create_problem_limit_change_batch(
-        ctx.session,
-        ctx.contest,
-        problem,
-        ctx.actor,
-        changed_effective_limits(
-            problem,
-            languages,
-            before_overrides=existing_limits,
-            after_overrides=existing_limits,
-            before_fallback=before_fallback,
-            after_fallback=problem_fallback_limits(problem),
-        ),
-    )
+    batch = change.batch
     output_limit_advisories = await assess_problem_output_limits(ctx.session, problem)
     await ctx.session.commit()
     flash_output_limit_advisories(flash, output_limit_advisories)

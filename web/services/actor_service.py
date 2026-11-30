@@ -19,6 +19,35 @@ from web.services.session_service import (
 )
 
 
+async def load_enabled_uberadmin(
+    request: Request,
+    session: AsyncSession,
+    username: str | None,
+) -> UberAdmin | None:
+    """Load an enabled UberAdmin once for the request's database session.
+
+    Args:
+        request: Incoming request that caches the authenticated account.
+        session: Database session that owns the returned account.
+        username: Subject of the validated token.
+
+    Returns:
+        The enabled account, or None if the subject is absent or ineligible.
+    """
+    if username is None:
+        return None
+    cached: tuple[AsyncSession, UberAdmin] | None = getattr(request.state, "enabled_uberadmin", None)
+    if cached is not None and cached[0] is session and cached[1].username == username:
+        return cached[1]
+
+    uberadmin = await session.scalar(
+        select(UberAdmin).where(UberAdmin.username == username, UberAdmin.is_enabled.is_(True))
+    )
+    if uberadmin is not None:
+        request.state.enabled_uberadmin = (session, uberadmin)
+    return uberadmin
+
+
 async def get_actor_from_token(
     request: Request,
     contest: Contest,
@@ -36,10 +65,10 @@ async def get_actor_from_token(
 
     Raises:
         HTTPException: With status code `302` redirecting to `/contests` when the auth cookie
-            is missing, invalid, refers to another contest, or the actor cannot be found.
+            is missing, invalid, refers to another contest, or the actor is ineligible.
 
     Notes:
-        UberAdmins are allowed on any contest route using this dependency. Contest users are
+        Enabled UberAdmins can access any contest route using this dependency. Contest users are
         only accepted when the token `contest_id` matches the provided contest.
     """
     from shared.enumerations import ALL_CONTEST_ROLES
@@ -49,9 +78,7 @@ async def get_actor_from_token(
         raise await build_session_auth_redirect_exception(request, session, "/contests")
 
     if result.aud == RoleEnum.UBERADMIN.value:
-        uberadmin = (
-            await session.execute(select(UberAdmin).where(UberAdmin.username == result.sub))
-        ).scalar_one_or_none()
+        uberadmin = await load_enabled_uberadmin(request, session, result.sub)
         if uberadmin:
             mark_auth_refresh_eligible(request)
             return uberadmin

@@ -14,7 +14,7 @@ Related references:
 - [SHARED_SERVICES.md](SHARED_SERVICES.md) for the shared service contracts
 - [PROBLEM_PACKAGE_FORMAT.md](PROBLEM_PACKAGE_FORMAT.md) for the import/export ZIP format
 - [Interactive validator guide](custom-validator/INTERACTIVE_VALIDATOR.md) for authoring, exit codes, and applicable limits
-- [Output checker validator rationale](custom-validator/OUTPUT_CHECKER_VALIDATOR.md) for the planned non-interactive output-checker strategy
+- [Output checker validator](custom-validator/OUTPUT_CHECKER_VALIDATOR.md) for the non-interactive output-checker strategy
 - [BOOTSTRAP.md](BOOTSTRAP.md) for what a data root must support
 - [CONFIG.md](CONFIG.md) for the security-header and cookie settings
 
@@ -81,7 +81,7 @@ is made of.
 
 Every problem in both domains stores its **validation strategy** explicitly in
 `problems.validator_type` / `arena_problems.validator_type` (`ProblemValidatorType`:
-`standard`, `interactive`, or the reserved `checker`), NOT NULL with no server default so
+`standard`, `interactive`, or `checker`), NOT NULL with no server default so
 every creation path states it and a path that forgets fails loudly. It replaces the previous
 derivation from custom-validator row presence, which was wrong in both directions: a problem
 whose validator source was removed silently became a standard problem judged by the token
@@ -92,6 +92,42 @@ SQL is outside that boundary and is not detected. Presence of validator *source*
 separate axis, governing revision actions -- upload, replace, remove -- so an interactive
 problem whose source was removed stays interactive and simply becomes non-judgeable until an
 active `VALID` revision exists.
+
+Both code-bearing strategies keep their revisions in the same validator tables
+(`problem_custom_validators`, `arena_problem_custom_validators`, built once by
+`shared/db_schema/_custom_validator_table.py`): an active revision and a staged
+candidate. Promotion moves the source and language in one token-fenced update.
+Each validator row mirrors the problem's immutable `validator_type` through a
+composite foreign key to the problem's unique `(id, validator_type)` index
+(revision `202611210001`). The tables are low-churn reference data.
+
+An output-checker problem is judgeable with at least one test case and an active
+`VALID` checker. The checker source implements the problem's validation rules.
+
+Running the checker (#381) adds two schema pieces (migration `202611210001`):
+
+- Four identically shaped **attempt tables**, built once by
+  `shared/db_schema/_output_checker_attempt_table.py`:
+  `submission_output_checker_attempts`, `arena_submission_output_checker_attempts`,
+  `solution_test_output_checker_attempts` and `profiling_output_checker_attempts`.
+  One row per checker process attempt of the owner's last executed case (attempt
+  1 or 2, unique per owner): exit code and signal, wall time, memory, stdout byte
+  count, bounded stdout/stderr, `stdout_truncated`, and either a clean verdict
+  (`AC`, `WA`, `PE`) or a typed `failure_reason`, never both; a staging failure has
+  no process fields. Every attempt 1 deletes the previous case's rows, so they
+  churn with the cases judged and carry the pipeline autovacuum settings.
+- **Internal-failure results.** The four per-case result tables gained
+  `internal_failure`, and `verdict` became nullable under
+  `CHECK ((verdict IS NULL) = (internal_failure = TRUE))`: a case whose checker
+  failed internally keeps the contestant's row without a verdict.
+  `profiling_case_results` also gained contestant excerpts.
+  `arena_submission_test_results` is unique per (judgment, case) instead of per
+  judgment, because an Arena checker judgment stores every executed case.
+- **Result history (#14).** `arena_submission_test_results` stores
+  `test_case_ordinal` (the case's ordinal in the judgment's snapshot) and its
+  `test_case_id` foreign key is `ON DELETE SET NULL`; the unique key is
+  `(judgment_id, test_case_ordinal)`. `arena_submission_judgments.test_data_generation`
+  records the problem's `artifact_generation` in that snapshot.
 
 ### Generation counters
 
@@ -203,21 +239,41 @@ gated to cases where both sides are ≤ `MAX_INLINE_TESTCASE_BYTES` (10 KB); lar
 edited offline via a single-case ZIP download/replace round-trip. The autojudge reads test
 files directly from the appropriate domain subdirectory.
 
+An output checker's optional reference output (`.out`) is also managed per case, besides
+ZIPs: owners upload, replace, remove and download it on its own (#13), through the same
+staged swap, with the input carried from staging (`CaseContent.carry_input`). Pages show
+it through bounded previews observed on the file (`shared/services/testcase_text_preview.py`:
+4 KiB on the edit page, 80 bytes in a list cell, cut at a UTF-8
+character boundary), never a whole file, and keep "absent" and "empty" apart. Public
+problem pages show samples in full, like a standard problem's
+(`shared/services/public_sample_text.py`), omitting the Output of a sample with no reference. The inline
+gate is unchanged: a checker case is offline when its input or its reference exceeds it.
+The owner's reference download #13 adds reads under the problem lock
+(`shared/services/locked_testcase_reads.py`), decides its access again once it holds
+it, and streams through a handle owned by `shared/services/pinned_file.py`. Public
+sample pages, print views, booklets, Arena PDFs, public archive snapshots/cache,
+and owner edit forms likewise read under the problem lock and edit-journal fence
+(#393) via `locked_problem_connection`, `public_sample_text.load_locked_public_samples`,
+`locked_archive_snapshot.snapshot_public_export`, `locked_testcase_edit.load_locked_testcase_edit_data`,
+and `problem_export_cache.ensure_cached_export`.
+
 ### Problem packages
 
 Problem **packages** — the import/export ZIP both domains speak — are owned end to end by
 `shared/services/problem_package/`, which is the single place every format decision is made:
 integer coercion, null semantics, string widths, UTF-8, image resolution, archive safety, and the
-export field set. The format is at **version 5**. Since version 2 a package carries the stored
+export field set. The format is at **version 6**. Since version 2 a package carries the stored
 `validator_type` explicitly rather than leaving it to be inferred from validator presence; version 3
 made `language_limits[].time_limit_ms` a per-run limit, and version 4 added the optional
 `collection` key. Version 5 relaxes test-case discovery and uses four-digit
 minimum case/explanation export padding, while storage keeps three digits.
-Versions 2, 3, and 4 are still read, and so is version 1 (and a package with no
+Versions 2 through 5 are still read, and so is version 1 (and a package with no
 version key at all), with the strategy derived from `custom_validator` presence, which is the only
-thing such a package says. A `checker` package is refused centrally in the shared parser rather
-than by each importer, and only version 5 is written — so a `full` export refuses an interactive
-problem with no validator source, which version 5 cannot express.
+thing such a package says. Version 6 adds the `checker` strategy: its source under
+`validator/`. A `checker` package below version 6 is refused centrally in the
+shared parser. The writer uses version 6 for every package with metadata. A
+`full` export requires validator source for interactive and output-checker
+problems.
 
 Editorials extend version 2 additively. `problem.json.editorial` names
 `editorial.md` and carries that member's SHA-256 digest. The editorial stays out

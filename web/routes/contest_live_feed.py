@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from shared.language_icons import language_icon_path
 from shared.queue_schema import VerdictEvent
 from shared.services.sse_refresh import iter_refresh_events
 from web.database import get_db
@@ -86,7 +87,7 @@ async def live_feed_json(
                     "language_icon_svg_url": str(
                         request.url_for(
                             "static_vendor",
-                            path=f"img/devicon/{row.language_icon.split('-')[1]}-original.svg",
+                            path=language_icon_path(row.language_icon),
                         )
                     ),
                     "verdict": str(row.verdict) if row.verdict is not None else None,

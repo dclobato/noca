@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -59,8 +59,8 @@ from web.models.language import Language  # noqa: E402
 
 
 def _source(language_id: str, accepted: bool) -> str:
-    if language_id != "python3":
-        raise RuntimeError("This smoke script currently ships built-in source only for python3.")
+    if language_id not in {"python3", "pypy3"}:
+        raise RuntimeError("This smoke script currently ships built-in source only for python3 and pypy3.")
     return "print(input())\n" if accepted else "print('wrong')\n"
 
 

@@ -87,6 +87,8 @@
 }
 
 .noca-contest-nav-track {
+    /* Keep the current item's visually hidden label inside the scrolling track. */
+    position: relative;
     display: flex;
     align-items: stretch;
     gap: 0.25rem;

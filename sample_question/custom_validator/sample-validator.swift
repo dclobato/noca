@@ -1,3 +1,9 @@
+//  NOCA -- Next Online Contest Administrator
+//  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+//  This program is distributed in the hope that it will be useful,
+//  but WITHOUT ANY WARRANTY; without even the implied warranty of
+//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 import Foundation
 
 let AC: Int32 = 0
@@ -30,15 +36,13 @@ func envNumber(_ name: String) -> String {
 
 func printLimits() {
     let userLanguage = ProcessInfo.processInfo.environment["USER_LANGUAGE"]
-    let perLanguageLimits = ProcessInfo.processInfo.environment["PER_LANGUAGE_LIMITS"]
 
     let limits = "{"
         + "\"problem_time_limit\": \(envNumber("PROBLEM_TIME_LIMIT")), "
         + "\"problem_output_limit\": \(envNumber("PROBLEM_OUTPUT_LIMIT")), "
         + "\"problem_memory_limit\": \(envNumber("PROBLEM_MEMORY_LIMIT")), "
         + "\"problem_pid_limit\": \(envNumber("PROBLEM_PID_LIMIT")), "
-        + "\"user_language\": \(userLanguage.map { "\"\($0)\"" } ?? "null"), "
-        + "\"per_language_limits\": \(perLanguageLimits ?? "null")"
+        + "\"user_language\": \(userLanguage.map { "\"\($0)\"" } ?? "null")"
         + "}"
     FileHandle.standardError.write((limits + "\n").data(using: .utf8)!)
 }

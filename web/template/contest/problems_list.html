@@ -1,3 +1,10 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
 {% extends "_base.html" %}
 {% from "_macros.html" import problem_card, render_icon %}
 {% set live_refresh = current_user.role == RoleEnum.TEAM.value and contest.is_running %}
@@ -31,7 +38,8 @@
                     row.problem.title,
                     row.solving_rate,
                     row.problem.id,
-                    viewer_status=row.viewer_status) }}
+                    viewer_status=row.viewer_status,
+                    has_output_checker=row.problem.validator_type.value == 'checker') }}
                 {% endfor %}
             </div>
         {% else %}

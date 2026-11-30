@@ -8,8 +8,10 @@
 
 The cache serves a problem that is still being edited, so the interesting cases
 are all about *not* serving a stale or damaged file: a superseded generation, a
-digest that no longer matches, and a sidecar that cannot be parsed must each
-rebuild rather than be trusted or raise.
+digest that no longer matches, a missing ``snapshot_provenance`` marker, and a
+sidecar that cannot be parsed must each rebuild rather than be trusted or raise.
+Every hit and miss returns a verified :class:`PinnedFile` handle so a concurrent
+replace cannot swap the archive being streamed.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from pathlib import Path
 import anyio
 import pytest
 
+from shared.services.pinned_file import PinnedFile
 from shared.services.problem_export_cache import (
     EXPORT_CACHE_SUBDIR,
     cached_export_path,
@@ -39,12 +42,21 @@ def _sidecar(cache_dir: Path, problem_id: str = PROBLEM_ID) -> Path:
     return cached_export_path(cache_dir, problem_id).with_suffix(".zip.sha256")
 
 
-def _builder(payload: bytes, calls: list[bytes]):
+def _read_and_close(pinned: PinnedFile) -> bytes:
+    """Read the full pinned bytes and close the handle."""
+    try:
+        return pinned.handle.read()
+    finally:
+        pinned.close()
+
+
+def _builder(payload: bytes, calls: list[bytes], *, generation: int | None = None):
     """Return a build callable recording every invocation."""
 
-    async def build(destination: Path) -> None:
+    async def build(destination: Path) -> int | None:
         calls.append(payload)
         await anyio.to_thread.run_sync(destination.write_bytes, payload)
+        return generation
 
     return build
 
@@ -61,8 +73,8 @@ async def test_the_first_request_builds_and_the_second_is_served_from_disk(tmp_p
     first = await ensure_cached_export(cache_dir, PROBLEM_ID, 3, _builder(b"package-v3", calls))
     second = await ensure_cached_export(cache_dir, PROBLEM_ID, 3, _builder(b"package-v3", calls))
 
-    assert first == second == cached_export_path(cache_dir, PROBLEM_ID)
-    assert first.read_bytes() == b"package-v3"
+    assert _read_and_close(first) == b"package-v3"
+    assert _read_and_close(second) == b"package-v3"
     assert len(calls) == 1
 
 
@@ -70,88 +82,62 @@ async def test_a_newer_generation_rebuilds_in_place(tmp_path: Path) -> None:
     """The whole point of the counter: an edited problem stops being cached."""
     calls: list[bytes] = []
     cache_dir = export_cache_dir(tmp_path)
-    await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"old", calls))
+    _read_and_close(await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"old", calls)))
 
-    path = await ensure_cached_export(cache_dir, PROBLEM_ID, 2, _builder(b"new", calls))
+    pinned = await ensure_cached_export(cache_dir, PROBLEM_ID, 2, _builder(b"new", calls))
 
-    assert path.read_bytes() == b"new"
+    assert _read_and_close(pinned) == b"new"
     assert len(calls) == 2
-    # Rebuilt in place, not alongside: a generation-keyed name would accumulate.
     archives = sorted(p.name for p in cache_dir.iterdir())
     assert archives == [f"{PROBLEM_ID}-public.zip", f"{PROBLEM_ID}-public.zip.sha256"]
-    assert json.loads(_sidecar(cache_dir).read_text())["generation"] == 2
+    sidecar = json.loads(_sidecar(cache_dir).read_text())
+    assert sidecar["generation"] == 2
+    assert sidecar["snapshot_provenance"] is True
 
 
 @pytest.mark.parametrize("generation", [0, 1, 2**31, 2**63 - 1])
 async def test_the_full_bigint_range_round_trips_through_the_sidecar(tmp_path: Path, generation: int) -> None:
-    """The sidecar must represent anything the column can hold, exactly.
-
-    ``public_export_generation`` is a ``BigInteger``, and JSON plus Python
-    integers are arbitrary precision, so no upper bound is checked when reading a
-    sidecar. This pins that: a value at the top of the range is stored, read back
-    identically, and recognised as a hit rather than silently truncated into a
-    permanent rebuild loop.
-    """
+    """The sidecar must represent anything the column can hold, exactly."""
     calls: list[bytes] = []
     cache_dir = export_cache_dir(tmp_path)
 
-    await ensure_cached_export(cache_dir, PROBLEM_ID, generation, _builder(b"payload", calls))
-    await ensure_cached_export(cache_dir, PROBLEM_ID, generation, _builder(b"payload", calls))
+    _read_and_close(await ensure_cached_export(cache_dir, PROBLEM_ID, generation, _builder(b"payload", calls)))
+    _read_and_close(await ensure_cached_export(cache_dir, PROBLEM_ID, generation, _builder(b"payload", calls)))
 
     assert json.loads(_sidecar(cache_dir).read_text())["generation"] == generation
     assert len(calls) == 1
 
 
 async def test_an_out_of_range_generation_is_a_miss(tmp_path: Path) -> None:
-    """A generation outside the column's range rebuilds rather than being trusted.
-
-    The recorded value is only ever compared for equality with the row's, so a
-    negative or absurd number is a miss like any other. That is why reading one
-    needs no range validation -- not that such a value is *rejected*, but that it
-    cannot match. See the neighbouring test for what this does **not** cover.
-    """
+    """A generation outside the column's range rebuilds rather than being trusted."""
     calls: list[bytes] = []
     cache_dir = export_cache_dir(tmp_path)
-    await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"stale", calls))
+    _read_and_close(await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"stale", calls)))
 
     for tampered in (-1, 2**63, 10**40):
         payload = json.loads(_sidecar(cache_dir).read_text())
         payload["generation"] = tampered
         _sidecar(cache_dir).write_text(json.dumps(payload), encoding="ascii")
 
-        path = await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"fresh", calls))
+        pinned = await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"fresh", calls))
 
-        assert path.read_bytes() == b"fresh"
+        assert _read_and_close(pinned) == b"fresh"
         assert json.loads(_sidecar(cache_dir).read_text())["generation"] == 1
 
 
 async def test_the_digest_proves_integrity_not_freshness(tmp_path: Path) -> None:
-    """A stale archive re-labelled with the current generation is served.
-
-    Pinned deliberately, because it bounds what the sidecar is for. The digest
-    establishes that the sidecar matches the archive beside it, which catches a
-    corrupted or torn file; it says nothing about whether that archive is
-    current. Freshness rests entirely on the generation, so rewriting a stale
-    entry's generation -- leaving its still-correct digest alone -- is a hit.
-
-    That is not a hole to close. The cache directory is trusted storage: anyone
-    able to rewrite a sidecar can replace the archive outright, which no check
-    here could detect either. What must not happen is someone reading the
-    integrity check as a staleness guarantee, so the behaviour is asserted rather
-    than left to be rediscovered.
-    """
+    """A stale archive re-labelled with the current generation and provenance is served."""
     calls: list[bytes] = []
     cache_dir = export_cache_dir(tmp_path)
-    await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"stale", calls))
+    _read_and_close(await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"stale", calls)))
 
-    # Only the generation is edited; the digest still matches the stale archive.
     payload = json.loads(_sidecar(cache_dir).read_text())
     payload["generation"] = 2
     _sidecar(cache_dir).write_text(json.dumps(payload), encoding="ascii")
 
-    path = await ensure_cached_export(cache_dir, PROBLEM_ID, 2, _builder(b"fresh", calls))
+    pinned = await ensure_cached_export(cache_dir, PROBLEM_ID, 2, _builder(b"fresh", calls))
 
-    assert path.read_bytes() == b"stale"
+    assert _read_and_close(pinned) == b"stale"
     assert len(calls) == 1
 
 
@@ -159,12 +145,12 @@ async def test_a_corrupted_archive_is_rebuilt_rather_than_served(tmp_path: Path)
     """The digest is what stops a damaged file reaching a contestant."""
     calls: list[bytes] = []
     cache_dir = export_cache_dir(tmp_path)
-    path = await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"intact", calls))
-    path.write_bytes(b"truncated")
+    _read_and_close(await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"intact", calls)))
+    cached_export_path(cache_dir, PROBLEM_ID).write_bytes(b"truncated")
 
     rebuilt = await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"intact", calls))
 
-    assert rebuilt.read_bytes() == b"intact"
+    assert _read_and_close(rebuilt) == b"intact"
     assert len(calls) == 2
 
 
@@ -183,22 +169,22 @@ async def test_an_unusable_sidecar_is_a_miss_not_a_failure(tmp_path: Path, conte
     """Every malformed shape rebuilds; none of them raises at request time."""
     calls: list[bytes] = []
     cache_dir = export_cache_dir(tmp_path)
-    await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"payload", calls))
+    _read_and_close(await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"payload", calls)))
     _sidecar(cache_dir).write_text(content, encoding="ascii")
 
-    path = await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"payload", calls))
+    pinned = await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"payload", calls))
 
-    assert path.read_bytes() == b"payload"
+    assert _read_and_close(pinned) == b"payload"
     assert len(calls) == 2
 
 
 async def test_a_missing_sidecar_is_a_miss(tmp_path: Path) -> None:
     calls: list[bytes] = []
     cache_dir = export_cache_dir(tmp_path)
-    await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"payload", calls))
+    _read_and_close(await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"payload", calls)))
     _sidecar(cache_dir).unlink()
 
-    await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"payload", calls))
+    _read_and_close(await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"payload", calls)))
 
     assert len(calls) == 2
 
@@ -223,7 +209,7 @@ async def test_a_failed_rebuild_does_not_destroy_the_published_archive(tmp_path:
     """Publishing by rename is what makes a failed rebuild harmless."""
     calls: list[bytes] = []
     cache_dir = export_cache_dir(tmp_path)
-    await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"good", calls))
+    _read_and_close(await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"good", calls)))
 
     async def failing(destination: Path) -> None:
         raise RuntimeError("rebuild failed")
@@ -231,8 +217,6 @@ async def test_a_failed_rebuild_does_not_destroy_the_published_archive(tmp_path:
     with pytest.raises(RuntimeError, match="rebuild failed"):
         await ensure_cached_export(cache_dir, PROBLEM_ID, 2, failing)
 
-    # The old entry survives intact; it is simply stale, and the next successful
-    # request replaces it. Serving it is prevented by the generation check.
     assert cached_export_path(cache_dir, PROBLEM_ID).read_bytes() == b"good"
     assert json.loads(_sidecar(cache_dir).read_text())["generation"] == 1
 
@@ -241,17 +225,23 @@ async def test_concurrent_first_hits_build_once(tmp_path: Path) -> None:
     """The per-problem lock is what keeps a burst from costing many builds."""
     calls: list[bytes] = []
     cache_dir = export_cache_dir(tmp_path)
+    results: list[bytes] = []
 
     async def slow(destination: Path) -> None:
         calls.append(b"x")
         await anyio.sleep(0.01)
         await anyio.to_thread.run_sync(destination.write_bytes, b"payload")
 
+    async def worker() -> None:
+        pinned = await ensure_cached_export(cache_dir, PROBLEM_ID, 1, slow)
+        results.append(_read_and_close(pinned))
+
     async with anyio.create_task_group() as group:
         for _ in range(5):
-            group.start_soon(ensure_cached_export, cache_dir, PROBLEM_ID, 1, slow)
+            group.start_soon(worker)
 
     assert len(calls) == 1
+    assert results == [b"payload"] * 5
     assert cached_export_path(cache_dir, PROBLEM_ID).read_bytes() == b"payload"
 
 
@@ -260,8 +250,8 @@ async def test_two_problems_do_not_share_an_entry(tmp_path: Path) -> None:
     cache_dir = export_cache_dir(tmp_path)
     other = "99999999-8888-7777-6666-555555555555"
 
-    await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"first", calls))
-    await ensure_cached_export(cache_dir, other, 1, _builder(b"second", calls))
+    _read_and_close(await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"first", calls)))
+    _read_and_close(await ensure_cached_export(cache_dir, other, 1, _builder(b"second", calls)))
 
     assert cached_export_path(cache_dir, PROBLEM_ID).read_bytes() == b"first"
     assert cached_export_path(cache_dir, other).read_bytes() == b"second"
@@ -271,7 +261,7 @@ async def test_discard_removes_both_files_and_is_idempotent(tmp_path: Path) -> N
     """Removal must leave nothing behind, and must not fail on a cold cache."""
     calls: list[bytes] = []
     cache_dir = export_cache_dir(tmp_path)
-    await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"payload", calls))
+    _read_and_close(await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"payload", calls)))
 
     await discard_cached_export(cache_dir, PROBLEM_ID)
 
@@ -286,7 +276,7 @@ async def test_package_format_change_invalidates_export_cache(tmp_path: Path, ve
     """A current problem generation does not make a pre-v5 archive current."""
     calls: list[bytes] = []
     cache_dir = export_cache_dir(tmp_path)
-    path = await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"old", calls))
+    _read_and_close(await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"old", calls)))
     payload = json.loads(_sidecar(cache_dir).read_text())
     if version is None:
         payload.pop("format_version")
@@ -294,6 +284,36 @@ async def test_package_format_change_invalidates_export_cache(tmp_path: Path, ve
         payload["format_version"] = version
     _sidecar(cache_dir).write_text(json.dumps(payload), encoding="ascii")
     rebuilt = await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"new", calls))
-    assert rebuilt == path
-    assert rebuilt.read_bytes() == b"new"
+    assert _read_and_close(rebuilt) == b"new"
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("missing_key", ["excludes_checker_references", "snapshot_provenance"])
+async def test_an_old_digest_valid_public_export_is_replaced(tmp_path: Path, missing_key: str) -> None:
+    """An old sidecar without snapshot provenance or checker exclusion is rebuilt at the same generation."""
+    cache = export_cache_dir(tmp_path)
+    calls: list[bytes] = []
+    _read_and_close(await ensure_cached_export(cache, PROBLEM_ID, 1, _builder(b"legacy artifact", calls)))
+    sidecar = _sidecar(cache)
+    payload = json.loads(sidecar.read_text(encoding="ascii"))
+    del payload[missing_key]
+    sidecar.write_text(json.dumps(payload), encoding="ascii")
+
+    rebuilt = await ensure_cached_export(cache, PROBLEM_ID, 1, _builder(b"public artifact", calls))
+
+    assert _read_and_close(rebuilt) == b"public artifact"
+    assert calls == [b"legacy artifact", b"public artifact"]
+
+
+async def test_pinned_cache_hit_keeps_serving_verified_bytes_after_concurrent_overwrite(tmp_path: Path) -> None:
+    """Pinning the opened inode prevents a concurrent publish from mutating a hit in flight."""
+    cache_dir = export_cache_dir(tmp_path)
+    calls: list[bytes] = []
+    _read_and_close(await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"gen-1-public", calls)))
+
+    hit = await ensure_cached_export(cache_dir, PROBLEM_ID, 1, _builder(b"unused", calls))
+    # Overwrite the canonical cache path with generation 2 before reading `hit`.
+    _read_and_close(await ensure_cached_export(cache_dir, PROBLEM_ID, 2, _builder(b"gen-2-public", calls)))
+
+    assert _read_and_close(hit) == b"gen-1-public"
+    assert cached_export_path(cache_dir, PROBLEM_ID).read_bytes() == b"gen-2-public"

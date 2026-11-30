@@ -158,14 +158,15 @@ async def test_dispatch_submission_filters_by_contest_and_carries_payload() -> N
     assert _drain(other) == []
 
 
-async def test_dispatch_submission_suppressed_when_frozen() -> None:
+async def test_dispatch_submission_sends_only_refresh_when_frozen() -> None:
     stream = AnimatorEventStream(_FakeRuntime([]))
     channel = stream.register(_make_contest("c1", frozen=True))
 
     stream._dispatch_submission(_make_submission(contest_id="c1"))
 
-    # No frame at all while frozen (no redacted variant).
-    assert _drain(channel) == []
+    events = _drain(channel)
+    assert [event.event for event in events] == [EVENT_SCOREBOARD_REFRESH]
+    assert events[0].data.model_dump() == {}
 
 
 async def test_released_final_scoreboard_events_are_not_redacted() -> None:

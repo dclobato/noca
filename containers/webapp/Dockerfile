@@ -31,6 +31,7 @@ COPY scripts/web/backfill_job_contest_id.py /app/scripts/web/backfill_job_contes
 COPY scripts/web/cleanup_problem_files.py /app/scripts/web/cleanup_problem_files.py
 COPY scripts/web/valkey_queue_status.py /app/scripts/web/valkey_queue_status.py
 COPY scripts/bootstrap_languages.py /app/scripts/bootstrap_languages.py
+COPY scripts/build_pkg.py /app/scripts/build_pkg.py
 COPY scripts/run_migrations.py /app/scripts/run_migrations.py
 COPY scripts/secrets_config.py /app/scripts/secrets_config.py
 COPY scripts/validate_email_templates.py /app/scripts/validate_email_templates.py

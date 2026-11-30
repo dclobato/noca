@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -70,6 +70,7 @@ def _result_values(judgment_id: str, test_case_id: str) -> dict[str, Any]:
     return {
         "judgment_id": judgment_id,
         "test_case_id": test_case_id,
+        "test_case_ordinal": 1,
         "verdict": Verdict.WA,
         "wall_time_ms": 25,
         "memory_kb": 4096,
@@ -162,20 +163,47 @@ async def test_set_arena_judgment_failed_does_not_overwrite_terminal(
     assert reloaded.error_message is None
 
 
-async def test_insert_arena_test_result_rejects_conflicting_case(
+async def test_insert_arena_test_result_keeps_one_row_per_case(
     engine: AsyncEngine,
     session: AsyncSession,
 ) -> None:
-    """A replay blaming a different test case is a real inconsistency."""
+    """Rows are unique per (judgment, ordinal): an output-checker judgment keeps every executed case (#381, #14)."""
     judgment, test_case = await _seed_judgment(session)
     other_case = _add_arena_tc(session, test_case.problem_id, 2)
     await session.commit()
     values = _result_values(judgment.id, test_case.id)
 
     async with open_db(engine) as db:
+        await db.insert_arena_test_result(**(values | {"verdict": Verdict.AC}))
+        await db.insert_arena_test_result(**(values | {"test_case_id": other_case.id, "test_case_ordinal": 2}))
+
+    async with async_sessionmaker(engine, expire_on_commit=False)() as verify:
+        results = (
+            await verify.scalars(
+                select(ArenaSubmissionTestResult).where(ArenaSubmissionTestResult.judgment_id == judgment.id)
+            )
+        ).all()
+
+    assert {(result.test_case_id, result.test_case_ordinal, result.verdict) for result in results} == {
+        (test_case.id, 1, Verdict.AC.value),
+        (other_case.id, 2, values["verdict"].value),
+    }
+
+
+async def test_insert_arena_test_result_records_an_internal_failure(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
+    """A checker's internal failure keeps the contestant's row, without a verdict."""
+    judgment, test_case = await _seed_judgment(session)
+    values = _result_values(judgment.id, test_case.id) | {"verdict": None, "internal_failure": True}
+
+    async with open_db(engine) as db:
         await db.insert_arena_test_result(**values)
-        with pytest.raises(RuntimeError, match=r"different columns: test_case_id"):
-            await db.insert_arena_test_result(**(values | {"test_case_id": other_case.id}))
+        # A replay of the same failure is the same work.
+        await db.insert_arena_test_result(**values)
+        with pytest.raises(RuntimeError, match=r"different columns"):
+            await db.insert_arena_test_result(**(values | {"verdict": Verdict.WA, "internal_failure": False}))
 
     async with async_sessionmaker(engine, expire_on_commit=False)() as verify:
         result = await verify.scalar(
@@ -183,7 +211,9 @@ async def test_insert_arena_test_result_rejects_conflicting_case(
         )
 
     assert result is not None
-    assert result.test_case_id == test_case.id
+    assert result.verdict is None
+    assert result.internal_failure
+    assert result.stdout_excerpt == values["stdout_excerpt"].decode()
 
 
 async def test_insert_arena_test_result_rejects_conflicting_replay(

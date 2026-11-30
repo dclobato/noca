@@ -12,6 +12,8 @@ the chooser offers exactly the strategies that exist, and the create routes read
 the strategy from the path and from nowhere a request body can reach.
 """
 
+import re
+
 import pytest
 from _admin_problem_app import (
     build_admin_app as _build_admin_app,
@@ -65,16 +67,16 @@ async def _editor_client(session: AsyncSession, email: str) -> tuple[AsyncClient
 
 
 @pytest.mark.asyncio
-async def test_chooser_offers_the_two_live_strategies_and_import(session: AsyncSession) -> None:
-    """Standard, Interactive and Import are actionable links out of the chooser."""
+async def test_chooser_offers_every_strategy_and_import(session: AsyncSession) -> None:
+    """Standard, Interactive, Output checker and Import are actionable links."""
     client, _ = await _editor_client(session, "chooser1@test.example")
     async with client:
         response = await client.get("/admin/problems/new")
 
     assert response.status_code == 200
     markup = response.text
-    assert "/admin/problems/new/standard" in markup
-    assert "/admin/problems/new/interactive" in markup
+    for strategy in ProblemValidatorType:
+        assert f'href="http://testserver/admin/problems/new/{strategy.value}' in markup
     assert "/admin/problems/import" in markup
 
 
@@ -88,20 +90,20 @@ async def test_chooser_states_what_each_strategy_means(session: AsyncSession) ->
     markup = response.text
     assert "compares your program's output against a fixed expected output" in markup
     assert "The problem is a conversation." in markup
-    assert "your checker inspects its output" in markup
+    assert "your checker program inspects its output" in markup
 
 
 @pytest.mark.asyncio
-async def test_output_checker_card_is_disabled_and_not_actionable(session: AsyncSession) -> None:
-    """The reserved strategy is inert: no link, no focus, and marked disabled."""
+async def test_no_strategy_card_is_disabled(session: AsyncSession) -> None:
+    """The Output checker card is released: nothing on the chooser is inert."""
     client, _ = await _editor_client(session, "chooser3@test.example")
     async with client:
         response = await client.get("/admin/problems/new")
 
     markup = response.text
-    assert 'aria-disabled="true"' in markup
-    assert "/admin/problems/new/checker" not in markup
-    assert "Coming soon" in markup
+    assert "aria-disabled" not in markup
+    assert "Coming soon" not in markup
+    assert "noca-validator-choice-card-disabled" not in markup
 
 
 @pytest.mark.asyncio
@@ -112,23 +114,28 @@ async def test_chooser_carries_the_list_return_state_into_the_form(session: Asyn
         response = await client.get("/admin/problems/new?page=3&search=graph&language=en")
 
     markup = response.text
-    assert "page=3" in markup
-    assert "search=graph" in markup
-    assert "language=en" in markup
+    for strategy in ProblemValidatorType:
+        match = re.search(rf'href="([^"]*/admin/problems/new/{strategy.value}\?[^"]*)"', markup)
+        assert match is not None, strategy
+        for fragment in ("page=3", "search=graph", "language=en"):
+            assert fragment in match.group(1)
 
 
 # ── Route-parameter resolution ───────────────────────────────────────────────
 
 
 @pytest.mark.asyncio
-async def test_checker_redirects_to_the_chooser_rather_than_opening_an_editor(session: AsyncSession) -> None:
-    """Typing the reserved URL cannot bypass the disabled card."""
-    client, _ = await _editor_client(session, "chooser5@test.example")
+@pytest.mark.parametrize("strategy", list(ProblemValidatorType), ids=lambda strategy: strategy.value)
+async def test_each_strategy_opens_its_own_creation_editor(
+    session: AsyncSession, strategy: ProblemValidatorType
+) -> None:
+    """Every strategy renders its editor, which posts back to its own path."""
+    client, _ = await _editor_client(session, f"chooser5-{strategy.value}@test.example")
     async with client:
-        response = await client.get("/admin/problems/new/checker")
+        response = await client.get(f"/admin/problems/new/{strategy.value}")
 
-    assert response.status_code == 303
-    assert response.headers["location"].startswith("http://testserver/admin/problems/new")
+    assert response.status_code == 200
+    assert f"/admin/problems/new/{strategy.value}" in response.text
 
 
 @pytest.mark.asyncio
@@ -136,8 +143,7 @@ async def test_unknown_strategy_is_404_not_422(session: AsyncSession) -> None:
     """The parameter is resolved in the handler, so an unknown value is a 404.
 
     Annotated as the enum it would be a framework 422 rendered as neutral JSON,
-    which is wrong for an HTML admin page and would make an unknown strategy
-    indistinguishable from the reserved one.
+    which is wrong for an HTML admin page.
     """
     client, _ = await _editor_client(session, "chooser6@test.example")
     async with client:
@@ -179,33 +185,30 @@ async def test_interactive_path_stores_interactive_without_any_validator_source(
 
 
 @pytest.mark.asyncio
-async def test_a_tampered_validator_type_field_is_never_read(session: AsyncSession) -> None:
-    """A crafted body field cannot select a strategy: only the path is read."""
-    client, _ = await _editor_client(session, "chooser10@test.example")
+@pytest.mark.parametrize(
+    ("path_strategy", "body_strategy"),
+    [
+        (ProblemValidatorType.STANDARD, ProblemValidatorType.INTERACTIVE),
+        (ProblemValidatorType.INTERACTIVE, ProblemValidatorType.STANDARD),
+        (ProblemValidatorType.STANDARD, ProblemValidatorType.OUTPUT_CHECKER),
+        (ProblemValidatorType.OUTPUT_CHECKER, ProblemValidatorType.STANDARD),
+    ],
+    ids=lambda strategy: strategy.value,
+)
+async def test_a_tampered_validator_type_field_is_never_read(
+    session: AsyncSession, path_strategy: ProblemValidatorType, body_strategy: ProblemValidatorType
+) -> None:
+    """A crafted body field cannot select a strategy: the path wins, in both directions."""
+    client, _ = await _editor_client(session, f"chooser10-{path_strategy.value}-{body_strategy.value}@test.example")
     async with client:
         response = await client.post(
-            "/admin/problems/new/standard",
-            data=_create_form(title="Tampered Body", validator_type="interactive"),
+            f"/admin/problems/new/{path_strategy.value}",
+            data=_create_form(title="Tampered Body", validator_type=body_strategy.value),
         )
 
     assert response.status_code == 303
     problem = (await session.execute(select(ArenaProblem).where(ArenaProblem.title == "Tampered Body"))).scalar_one()
-    assert problem.validator_type is ProblemValidatorType.STANDARD
-
-
-@pytest.mark.asyncio
-async def test_the_reverse_tamper_is_also_ignored(session: AsyncSession) -> None:
-    """The path wins in both directions, not just the safe one."""
-    client, _ = await _editor_client(session, "chooser11@test.example")
-    async with client:
-        response = await client.post(
-            "/admin/problems/new/interactive",
-            data=_create_form(title="Reverse Tamper", validator_type="standard"),
-        )
-
-    assert response.status_code == 303
-    problem = (await session.execute(select(ArenaProblem).where(ArenaProblem.title == "Reverse Tamper"))).scalar_one()
-    assert problem.validator_type is ProblemValidatorType.INTERACTIVE
+    assert problem.validator_type is path_strategy
 
 
 @pytest.mark.asyncio

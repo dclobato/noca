@@ -33,13 +33,26 @@ flash described below under [Error responses](#error-responses).
 
 ## Authentication bounce and browser drafts
 
-An authentication bounce on a contest path carries the page to return to:
-`enforce_web_default_auth` appends `?next=` to `/c/{slug}/login` -- the request's
-own path for a `GET`, the same-origin `Referer` for a `POST`, since a save target
-cannot be revisited with a `GET` -- and the contest login honours it only after
-re-validating it (`safe_contest_next_url`: same-origin, inside `/c/{slug}/`, never
-the login page itself). This is what makes the browser-draft safety net reachable
-in Web: both problem definition editors (Web and Arena) bind
+Web checks that the account named by an UberAdmin token is enabled before
+granting access to protected routes or allowing cookie renewal. The global
+check also covers `POST /session/heartbeat`. The contest, dashboard, and avatar
+resolvers reuse the account loaded for the request. A missing or disabled
+account is sent to `/contests` without a refreshed cookie. `POST /logout` can
+still clear the cookie and record the logout while the account is disabled.
+
+Disabling an account blocks access and renewal on the next request regardless
+of the absolute session cap. An explicit re-enable restores access with an
+existing token if it still passes expiry, cap, and revocation checks. The
+account flag controls this behavior, so a per-account session counter is
+unnecessary for denying access while the account is disabled.
+
+When a protected contest request lacks a valid cookie,
+`enforce_web_default_auth` appends `?next=` to `/c/{slug}/login`. It uses the
+request's own path for a `GET` and the same-origin `Referer` for a `POST`, since
+a save target cannot be revisited with a `GET`. The contest login honours it
+only after re-validating it (`safe_contest_next_url`: same-origin, inside
+`/c/{slug}/`, never the login page itself). This makes the browser-draft safety
+net reachable in Web. Both problem definition editors (Web and Arena) bind
 `shared/static/js/noca-form-draft.js`, which keeps an account-scoped copy of the
 form in `localStorage`, probes the session heartbeat before a Save, and offers --
 never applies -- the draft on the next load, clearing it only once the save route
@@ -275,13 +288,19 @@ construction* rather than by coincidence: an announcement stores `team_id` as it
 so the own-answers counter must exclude the flag or a demoted author would be counted
 twice in the merged number.
 
+System rejudge announcements reuse the same read markers and list visibility.
+They have no contest user author. Their required problem identifies their
+contest, and the linked event records who requested the rejudge. Automated
+announcements are written with the rejudge event, even after the contest ends.
+Manual announcements still follow the existing role and timing checks.
+
 ## Problem-set release
 
 Finished contests whose problem set has been released (`is_past` and
 `release_problem_set_after_end`) expose their complete problem materials to
 **anonymous** callers:
 `GET /problem-set/{slug}.zip` (listed in Web's public auth allowlist) streams one
-ZIP with an `index.json` manifest plus each problem's full version-5 package
+ZIP with an `index.json` manifest plus each problem's full version-6 package
 spliced under `problems/{ordinal:03d}-{label}/`. Because the packages are built
 with `require_importable=False`, a contest holding an interactive problem whose
 validator source was removed still exports. The package-merge step lives in
@@ -300,7 +319,9 @@ contest withdraws the download again, which is the safe direction and needs no
 bookkeeping. `release_scoreboard_after_end` continues to gate the scoreboard and
 the team submissions download, and the migration that introduced the split
 backfills from it, because every contest with a released scoreboard was already
-serving this archive.
+serving this archive. The release archive excludes all checker reference files and their digests
+(#395). Its cache accepts sidecars written with that exclusion, so an older
+digest-valid archive is rebuilt before it can be served.
 
 Two admin surfaces write the flag, and both are usable in any contest state:
 a contest-configuration radio on the metadata form — setting it before the end
@@ -448,6 +469,48 @@ entirely, along with the two modules that held those predicates and the "version
 shapes" ambiguity that motivated them. An older archive is refused with a message naming the
 supported version rather than restored approximately.
 
+## Contest event log
+
+The contest event log (#391) records every unusual change to a contest:
+rejudges, verdict overrides, users added or edited after the start, early start
+and end, settings and chief-judge changes, scoreboard and problem-set releases,
+and limit changes. It is a record, not the mechanism: each action keeps changing
+its own data and writes its event in the same transaction, so a rolled-back
+action leaves none.
+
+- **Table.** `contest_events` (`shared/db_schema/contest_event.py`) is
+  append-only: kind, contest time in seconds since the start, the actor (contest
+  user or UberAdmin, mutually exclusive) with a label snapshot, visibility
+  (`public` or `staff`), a reason category and free-text reason, references to the
+  affected problem, submission, team, task and clarification, an optional
+  `caused_by_event_id`, and a `{"public", "staff"}` payload. It keeps the default
+  autovacuum settings: low volume and no retention loop.
+- **Ownership.** `web/services/contest_event_service/` is the only writer and
+  reader. Each kind has a fixed visibility (`shared/contest_events.py`) and a typed
+  payload schema (`shared/contest_event_payloads.py`), enforced on write, on backup
+  restore, and on the public read path.
+- **One event per action.** Primary events are written after the action's own
+  checks pass, with decisions taken under the row lock the action already holds
+  (contest row `FOR NO KEY UPDATE`, submission lock, or the problem's save lock).
+  Lock order: contest before user, and a problem's key share before its
+  submissions, so a rejudge waits for an in-flight limit save rather than
+  deadlocking with it. Consequence events name their primary through
+  `caused_by_event_id`. A no-op, an empty batch or a request that loses a race
+  writes nothing.
+- **Per-submission detail stays.** `submission_judgment_audit` and
+  `verdict_overrides` remain the per-submission detail and gain a
+  `contest_event_id` link instead of a new `request_origin` value per cause. The
+  `model_hook` audits an action causes are stamped through a session scope
+  (`web/models/submission_invariants.py`); ordinary judging transitions stay
+  unlinked.
+- **Readers.** The staff **Contest events** report (`/c/{slug}/stats/events`
+  and its PDF, roles UberAdmin, admin and judge) shows every row. The public
+  projection (`list_public_events`) exposes only public rows, and from them only
+  the kind, time, problem, category, actor and re-validated public payload; it is
+  the contract #392 builds the scoreboard list and the animator ticker on.
+- **Backups and removal.** Backups carry the log from format version 10
+  (pending), and contest removal deletes it with the contest.
+
 ## Permanent contest removal
 
 Permanent inactive-contest removal coordinates all three infrastructure
@@ -509,14 +572,29 @@ follow that same private rule. Final release after the end removes it.
 
 Scoreboard keys include phase, policy, and the shared result generation. Frozen
 and released-final entries expire after 5 s and receive result invalidations.
-HTMX swaps the full dynamic region every 30 s while running and 60 s after an
-unreleased end, preserving the site filter outside it. Final release stops polling.
+HTMX swaps the full dynamic region every 30 s while running and 60 s after
+the end, including after final release. The site filter stays outside it.
 
 
 Public problem and sample ZIP cache sidecars record the package format version
 alongside the digest and problem generation. Whole problem-set cache sidecars
 record the format version and digest as JSON. Older sidecars rebuild in place,
 so a deployment of v5 cannot keep serving the previous export naming policy.
+
+### Judging updates
+
+Scoreboard refreshes load the public rejudge log and pending problem labels
+independently of cached standings. This applies to global and site views, and
+to live, frozen, and released final standings. The rejudge history stays
+visible when a column returns to its normal appearance. The submission-time
+freeze still determines which results may appear.
+
+Ordinary rejudges leave one pending row for each affected problem. Judging-data
+fixes use their existing pending generations. The Web reconciler follows the
+linked audit members to their current judgments and settles each problem under
+its publication lock. A completion event, a team announcement, and removal of
+pending state commit together. An unconfirmed machine verdict keeps the work
+pending.
 
 ### Test-case explanation authoring
 
@@ -582,3 +660,38 @@ fields) were renamed accordingly; the old URLs answer `404` with no redirect.
 **Out of scope:** Arena, autojudge, rating, animator, and the database schema
 (`solution_test_runs`, `profiling_runs` tables, their indexes and constraints,
 `per_run_time_limit` columns).
+
+## Output-checker reference downloads (#13)
+
+An output checker's public samples show like a standard problem's: full text,
+stacked, in the shared `_partials/sample_test_cases.html`. The sample output
+is public. Authorized editors manage each private reference on the judgment
+pages. The routes recheck the actor's role while holding the problem row lock.
+Sample and reference downloads hold `FOR KEY SHARE` and check the edit journal
+before reading, so a concurrent reorder cannot make a download serve another
+case's file. Public problem pages, standalone print, multi-problem booklets,
+public archives, and the per-case edit form use `locked_problem_connection`
+to check the edit journal under the problem lock. Rolling back the Core
+savepoint releases the lock and leaves the caller's ORM objects usable.
+Contest backups also fence their reads of judging data.
+
+
+## Judging-data fixes
+
+After the start, a correction requires current-password confirmation, a reason
+and the count of submissions to rejudge. The editor serializes against the
+contest start and submission admission. It commits a new artifact generation,
+an audit event and one replacement judgment per submission. The worker pins
+test data and the active validator revision to its dispatched snapshot.
+
+A periodic Web reconciler tracks replacement chains and writes the completion
+event after every member settles. The pending state and completion event drive
+the scoreboard and reveal behavior described above.
+
+Web and AutoJudge share a balloon reconciler. Under the problem lock it compares
+the live delivery queue with current final judgments. It moves the star to the
+first solver, removes unclaimed deliveries and queues typed retrievals for
+deliveries someone may have handled. Rejudge settlements and verdict overrides
+link their staff-only task events to the initiating action. During a freeze,
+only pre-freeze solves can decide the star. After the contest ends the task
+reaper closes open retrievals and verdict changes leave balloon tasks alone.

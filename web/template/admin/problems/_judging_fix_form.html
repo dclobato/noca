@@ -1,0 +1,60 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+#}
+{% if judging_fix %}
+    <form class="alert alert-warning mb-3"
+          data-judging-fix
+          data-judging-base="{{ request.url_for('problem_judgment_home', slug=contest.login_slug, problem_id=problem.id).path }}">
+        <p class="mb-2">This change will rejudge {{ judging_fix.count }} submission(s). The reason is public.</p>
+        <input type="hidden" name="fix_problem" value="{{ problem.id }}">
+        <input type="hidden"
+               name="fix_generation"
+               value="{{ judging_fix.generation }}">
+        <input type="hidden" name="fix_count" value="{{ judging_fix.count }}">
+        <div class="row g-2">
+            <div class="col-md-3">
+                <label class="form-label" for="judging-fix-category">Reason category</label>
+                <select class="form-select"
+                        id="judging-fix-category"
+                        name="fix_category"
+                        required>
+                    <option value="">Choose a category</option>
+                    {% for category in judging_fix.categories %}
+                        <option value="{{ category.value }}">{{ judging_fix.category_labels[category] }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-6">
+                <label class="form-label" for="judging-fix-reason">Reason</label>
+                <input id="judging-fix-reason"
+                       class="form-control"
+                       name="fix_reason"
+                       minlength="10"
+                       maxlength="500"
+                       required>
+            </div>
+            <div class="col-md-3">
+                <label class="form-label" for="judging-fix-password">Current password</label>
+                <input id="judging-fix-password"
+                       class="form-control"
+                       type="password"
+                       name="fix_password"
+                       autocomplete="current-password"
+                       required>
+            </div>
+        </div>
+        <label class="form-check mt-2">
+            <input class="form-check-input"
+                   type="checkbox"
+                   name="fix_ack"
+                   value="yes"
+                   required>
+            <span class="form-check-label">I confirm the rejudge of {{ judging_fix.count }} submission(s).</span>
+        </label>
+    </form>
+{% endif %}

@@ -14,6 +14,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import attributes as orm_attrs
 
+from shared.db_schema import profiling_runs, solution_test_runs
 from web.models.contest import Contest
 from web.models.problem import Problem, ProblemTestCase
 
@@ -87,13 +88,30 @@ async def load_contest_problems(session: AsyncSession, contest_id: str) -> list[
     return list(result.scalars().all())
 
 
-async def load_problem_test_cases(session: AsyncSession, problem_id: str) -> list[ProblemTestCase]:
-    """Load problem test cases in stable ordinal order."""
-    result = await session.execute(
+async def load_problem_test_cases(
+    session: AsyncSession, problem_id: str, *, fresh: bool = False
+) -> list[ProblemTestCase]:
+    """Load problem test cases in stable ordinal order.
+
+    Args:
+        session: Active async session.
+        problem_id: The problem whose cases to load.
+        fresh: Overwrite instances the session already holds with the current
+            row values (``populate_existing``). A caller that has just taken the
+            problem-row lock must ask for this: instances loaded before the lock
+            may carry ordinals a concurrent action has since changed.
+
+    Returns:
+        list[ProblemTestCase]: The cases, by ordinal.
+    """
+    statement = (
         select(ProblemTestCase)
         .where(ProblemTestCase.problem_id == problem_id)
         .order_by(ProblemTestCase.ordinal, ProblemTestCase.id)
     )
+    if fresh:
+        statement = statement.execution_options(populate_existing=True)
+    result = await session.execute(statement)
     return list(result.scalars().all())
 
 
@@ -165,6 +183,18 @@ async def remove_problem_and_resequence(
 
     problems = await load_contest_problems(session, contest.id)
     remaining_problems = [item for item in problems if item.id != problem.id]
+
+    # The delete cascades to the problem's test cases and to its profiling and
+    # solution-test runs, in an order PostgreSQL chooses. A worker writing a
+    # result locks its run row before the test case, so lock the runs first too:
+    # reaching a case before its run could deadlock with an in-flight writer.
+    for run_table in (profiling_runs, solution_test_runs):
+        await session.execute(
+            select(run_table.c.id)
+            .where(run_table.c.problem_id == problem.id)
+            .order_by(run_table.c.id)
+            .with_for_update()
+        )
 
     # Delete the removed row first so it can never collide with the temp ordinals
     # used while resequencing the survivors, then close the gap densely.

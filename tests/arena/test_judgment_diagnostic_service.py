@@ -42,3 +42,27 @@ def test_held_judgment_has_safe_waiting_message() -> None:
     )
     assert visible.compile_log is None
     assert visible.error_message == "Judging is waiting for administrator repair. No verdict has been assigned."
+
+
+def test_a_checker_internal_failure_replaces_the_staff_summary() -> None:
+    """An output checker's failure summary is replaced; real compiler output stays (#15)."""
+    visible = participant_judgment_diagnostics(
+        compile_log="main.c:1: warning: unused variable",
+        error_message="The output checker reported a contract error (exit code 3).",
+        held_at=None,
+        checker_internal_failure=True,
+    )
+    assert visible.compile_log == "main.c:1: warning: unused variable"
+    assert visible.error_message == (
+        "An internal judging error stopped this submission from being judged. No verdict has been assigned."
+    )
+
+
+def test_a_checker_message_is_kept_without_the_flag() -> None:
+    """The flag, not the text, decides: the caller passes it only for viewers without authority."""
+    visible = participant_judgment_diagnostics(
+        compile_log=None,
+        error_message="The output checker reported a contract error (exit code 3).",
+        held_at=None,
+    )
+    assert visible.error_message == "The output checker reported a contract error (exit code 3)."

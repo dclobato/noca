@@ -17,7 +17,7 @@ from web.models import Contest, Submission
 from .history_data import HistoryData
 from .types import JudgingHistoryEntry
 
-_Origin = Literal["individual", "limit_change_batch", "failure_recovery_batch"]
+_Origin = Literal["individual", "limit_change_batch", "failure_recovery_batch", "judging_fix"]
 _KNOWN_ORIGINS: dict[str, _Origin] = {
     "individual": "individual",
     "limit_change_batch": "limit_change_batch",
@@ -66,7 +66,10 @@ def rejudge_history_entries(
             actor_role = "UBERADMIN" if actor_id in data.uberadmins else None
         related_id = audit.related_judgment_id if audit else previous.id if previous else None
         raw_origin = audit.request_origin if audit else "limit_change_batch" if batch else None
-        origin = _KNOWN_ORIGINS.get(raw_origin) if raw_origin else None
+        fix = data.fix_events.get(audit.contest_event_id or "") if audit else None
+        origin: _Origin | None = "judging_fix" if fix else _KNOWN_ORIGINS.get(raw_origin or "")
+        if fix is not None and display is None:
+            display = fix.actor_label
         entries[judgment.id] = JudgingHistoryEntry(
             judgment_id=UUID(judgment.id),
             status=JudgmentStatus.QUEUED,

@@ -1,3 +1,9 @@
+//  NOCA -- Next Online Contest Administrator
+//  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+//  This program is distributed in the hope that it will be useful,
+//  but WITHOUT ANY WARRANTY; without even the implied warranty of
+//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 #include <cstdlib>
 #include <iostream>
 #include <optional>
@@ -46,7 +52,6 @@ std::string env_number(const char *name) {
 
 void print_limits() {
     const char *user_language = std::getenv("USER_LANGUAGE");
-    const char *per_language_limits = std::getenv("PER_LANGUAGE_LIMITS");
 
     std::cerr << "{"
               << "\"problem_time_limit\": " << env_number("PROBLEM_TIME_LIMIT") << ", "
@@ -54,9 +59,7 @@ void print_limits() {
               << "\"problem_memory_limit\": " << env_number("PROBLEM_MEMORY_LIMIT") << ", "
               << "\"problem_pid_limit\": " << env_number("PROBLEM_PID_LIMIT") << ", "
               << "\"user_language\": "
-              << (user_language != nullptr ? "\"" + std::string(user_language) + "\"" : "null") << ", "
-              << "\"per_language_limits\": "
-              << (per_language_limits != nullptr ? std::string(per_language_limits) : "null") << "}"
+              << (user_language != nullptr ? "\"" + std::string(user_language) + "\"" : "null") << "}"
               << std::endl;
 }
 

@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -97,8 +97,8 @@ async def move_sample_interaction(
     problem: Problem,
     interaction: ProblemSampleInteraction,
     new_ordinal: int,
-) -> None:
-    """Move a sample interaction to a new 1-based position inside its problem."""
+) -> bool:
+    """Move the interaction and return whether its position changed."""
     if interaction.problem_id != problem.id:
         raise ValueError("Sample interaction does not belong to the provided problem.")
 
@@ -109,10 +109,13 @@ async def move_sample_interaction(
 
     moving = interactions.pop(current_index)
     destination_index = clamp_ordinal(new_ordinal, size=len(interactions) + 1) - 1
+    if destination_index == current_index:
+        return False
     interactions.insert(destination_index, moving)
 
     apply_dense_ordinals(interactions)
     await bulk_update_ordinals(session, _TABLE, interactions)
+    return True
 
 
 async def remove_sample_interaction_and_resequence(

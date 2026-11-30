@@ -24,6 +24,7 @@ from shared.services.problem_export_cache import discard_cached_export, export_c
 from shared.services.problem_image import process_problem_image_upload
 from shared.services.problem_package import DEFAULT_OUTPUT_LIMIT_BYTES, MAX_TITLE_CHARS
 from shared.services.problem_package.edit_swap import commit_with_edit_swap
+from shared.services.problem_package.testcase_output_policy import output_policy_for
 from shared.services.problem_templates import UNEDITED_TEMPLATE_FLASH, ProblemTemplateKind, editor_templates_context
 from web.config import settings
 from web.dependencies import ContestAdminContext, get_contest_admin_context
@@ -43,7 +44,7 @@ from web.routes.contest_admin_problem_helpers import (
 )
 from web.routes.contest_admin_problem_judgment_urls import judgment_page_url
 from web.routes.contest_admin_problem_limits_helpers import _validate_language_limit_inputs
-from web.routes.contest_admin_problem_new import resolve_choice_or_redirect
+from web.routes.contest_admin_problem_new import resolve_choice_or_404
 from web.routes.contest_admin_problem_view import build_problem_form_view
 from web.services.category_service import get_or_create_categories, replace_problem_categories
 from web.services.problem_service import (
@@ -130,22 +131,18 @@ async def manage_problems(
 @router.get("/new/{validator_type}", response_class=HTMLResponse, response_model=None, name="new_problem_form")
 async def new_problem_form(
     request: Request,
-    flash: FlashDep,
     validator_type: str,
     tab: str = Query(""),
     ctx: ContestAdminContext = Depends(get_contest_admin_context),
-) -> HTMLResponse | RedirectResponse:
+) -> HTMLResponse:
     """Render the creation editor for one validation strategy.
 
     ``validator_type`` is taken as ``str`` and resolved in the handler on purpose:
     annotated as the enum, FastAPI answers ``422`` before the handler runs, which
     ``shared.error_handlers`` renders as a neutral JSON body -- wrong for an HTML
-    admin page, and it would make an unknown strategy indistinguishable from the
-    reserved one.
+    admin page.
     """
-    strategy = resolve_choice_or_redirect(request, flash, ctx.contest.login_slug, validator_type)
-    if isinstance(strategy, RedirectResponse):
-        return strategy
+    strategy = resolve_choice_or_404(validator_type)
     templates = request.app.state.templates
     languages = await get_contest_languages(ctx.session, ctx.contest)
     return _editor_html(
@@ -224,13 +221,10 @@ async def new_problem_submit(
     active_tab: str = Form(""),
 ) -> HTMLResponse | RedirectResponse:
     """Create one problem under the strategy named by the route parameter."""
-    resolved = resolve_choice_or_redirect(request, flash, ctx.contest.login_slug, validator_type)
-    if isinstance(resolved, RedirectResponse):
-        return resolved
     # The strategy comes from the validated route parameter and from nowhere else:
     # any `validator_type` a crafted POST body carries is never read, so form
     # tampering cannot select or change one.
-    strategy = resolved
+    strategy = resolve_choice_or_404(validator_type)
     interactive = strategy is ProblemValidatorType.INTERACTIVE
 
     templates = request.app.state.templates
@@ -443,7 +437,7 @@ async def new_problem_submit(
         # A new problem starts with no test cases; staging an empty directory is
         # what gives the problem a test-case directory to fill in on its judgment
         # pages.
-        await stage_test_cases(swap, [], interactive=interactive)
+        await stage_test_cases(swap, [], output_policy=output_policy_for(strategy))
         if pdf_bytes is not None:
             swap.stage_file(pdf_bytes, get_statement_path(problem.id, statement_dir), statement_dir)
         elif md_text is not None:
@@ -463,9 +457,10 @@ async def new_problem_submit(
         problem_definition_draft_key("web", contest_id=ctx.contest.login_slug, validator_type=strategy.value),
     )
     flash("Problem created. Now add the data it will be judged against.", FlashCategory.SUCCESS)
-    # An interactive problem cannot be judged at all until a validator compiles,
-    # so creation lands on that page; everything else starts at its test cases.
-    page = "validator" if interactive else "test-cases"
+    # A problem judged by a validator program -- interactive or output checker --
+    # cannot be judged at all until that program compiles, so creation lands on
+    # its page; a standard problem starts at its test cases.
+    page = "test-cases" if strategy is ProblemValidatorType.STANDARD else "validator"
     return _redirect(judgment_page_url(request, ctx.contest.login_slug, pid, page))
 
 

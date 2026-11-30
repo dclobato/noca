@@ -209,23 +209,15 @@
 
   // Watch an ENDED but still-frozen contest for its scoreboard release.
   //
-  // There is nothing to stream here, so the live transport is not started at
-  // all. Releasing a scoreboard publishes no event -- it writes a flag, audits
-  // it and pre-warms a cache -- `timer_tick` deliberately triggers no refetch,
-  // and once the pre-end judging queue drains, no verdict fires either. An open
-  // SSE connection would therefore sit there delivering nothing, under a badge
-  // reading "Live", while the release it was supposedly waiting for never
-  // arrived: a projector in the hall would keep showing frozen standings until
-  // somebody reloaded the page.
+  // Completed contests still stream judging updates. A scoreboard release
+  // carries no stream event, so it needs its own poll until the flag changes.
   //
   // So the board re-reads the snapshot on the same interval it would have polled
   // on had the stream failed, and stops the moment the release lands. Meta is
   // re-applied then rather than every tick, because the release is the only
   // thing that changes -- it flips the timer from Frozen to Final.
-  function watchForRelease(refs, timer, board, appliers, meta, connectionStatus) {
+  function watchForRelease(refs, timer, board, appliers, meta) {
     cancelReleaseWatch();
-    connectionStatus.setStatus("waiting");
-    setHidden(refs.connection, false);
     releaseWatchHandle = window.setInterval(function () {
       fetchJson(refs.snapshotUrl)
         .then(function (snapshot) {
@@ -395,21 +387,14 @@
         // for a running one, so the connection badge is already reporting Live
         // while the audience watches the countdown. What it cannot do is deliver
         // the start itself, hence the re-check below.
-        // Three end states, not two. A released final board is done and shows
-        // no badge. An ended but still-frozen board has nothing to stream and
-        // watches for its release instead. Anything else -- running, or not yet
-        // started -- streams.
         var now = Date.now();
         var endMs = Date.parse(meta && meta.end_time);
         var ended = !isNaN(endMs) && now > endMs;
         var finalReleased = render.isReleasedFinal(meta, snapshot, now);
         setHidden(refs.connection, finalReleased);
-        if (finalReleased) {
-          cancelReleaseWatch();
-        } else if (ended) {
-          watchForRelease(refs, timer, board, appliers, meta, connectionStatus);
-        } else {
-          startLive(refs, appliers.external, onSubmission, connectionStatus, snapshotGate);
+        startLive(refs, appliers.external, onSubmission, connectionStatus, snapshotGate);
+        if (ended && !finalReleased) {
+          watchForRelease(refs, timer, board, appliers, meta);
         }
         if (awaitingStart) {
           scheduleStartRecheck(meta, function () {
@@ -496,12 +481,16 @@
         teamModal.teardown();
       });
     }
+    var activityList = document.getElementById("animator-events-list");
+    var judgingList = document.getElementById("animator-judging-updates-list");
+    var reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    eventFactory.bindTickerMotion(window, activityList, judgingList, reducedMotion);
     refs.activity = eventFactory.createEventRail({
       doc: document,
       container: document.getElementById("animator-events"),
-      list: document.getElementById("animator-events-list"),
+      list: activityList,
       now: Date.now,
-      reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)"),
+      reducedMotion: reducedMotion,
     });
     // A contest that has not started, or has finished, produces no live
     // activity worth a glowing indicator; "scheduled" and "unknown" are not
@@ -523,6 +512,12 @@
       container: refs.pending,
       list: refs.pendingList,
     });
+    var judging = window.NocaAnimatorJudgingUpdates;
+    var updates = judging && judging.createJudgingUpdates(
+      document,
+      document.getElementById("animator-judging-updates"),
+      judgingList,
+    );
     var board = boardFactory.createBoard({
       doc: document,
       render: render,
@@ -530,6 +525,8 @@
       applier: applier,
       timer: timer,
       pending: pending,
+      judging: judging,
+      updates: updates,
       activity: refs.activity,
       refs: refs,
       setHidden: setHidden,

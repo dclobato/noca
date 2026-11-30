@@ -19,6 +19,7 @@ from sqlalchemy.sql import ColumnElement, Executable
 from shared.db_schema import (
     clarification_reads,
     clarifications,
+    contest_events,
     contest_languages,
     contests,
     human_submission_confirmations,
@@ -27,6 +28,7 @@ from shared.db_schema import (
     judgment_recovery_batch_items,
     judgment_recovery_batches,
     login_history,
+    pending_rejudges,
     problem_categories_map,
     problem_custom_validators,
     problem_language_limits,
@@ -36,13 +38,16 @@ from shared.db_schema import (
     problem_sample_interactions,
     problems,
     profiling_case_results,
+    profiling_output_checker_attempts,
     profiling_runs,
     sites,
     solution_test_case_results,
+    solution_test_output_checker_attempts,
     solution_test_runs,
     submission_interactive_attempts,
     submission_judgment_audit,
     submission_judgments,
+    submission_output_checker_attempts,
     submission_test_results,
     submissions,
     tasks,
@@ -51,6 +56,7 @@ from shared.db_schema import (
     users_media,
     verdict_overrides,
 )
+from shared.services.clarification_ownership import clarification_in_contest
 from shared.services.problem_export_cache import discard_cached_export
 from shared.services.security_events import record_security_event
 from shared.services.valkey_service import (
@@ -151,7 +157,7 @@ async def _collect_targets(session: AsyncSession, contest_id: str) -> ContestRem
     task_ids = await _string_ids(session, select(tasks.c.id).where(tasks.c.team_id.in_(user_ids)))
     clarification_ids = await _string_ids(
         session,
-        select(clarifications.c.id).where(clarifications.c.team_id.in_(user_ids)),
+        select(clarifications.c.id).where(clarification_in_contest(contest_id)),
     )
     batch_ids = await _string_ids(
         session,
@@ -212,10 +218,16 @@ async def _delete_contest_graph(session: AsyncSession, targets: ContestRemovalTa
         human_submission_confirmations,
         submission_test_results,
         submission_interactive_attempts,
+        submission_output_checker_attempts,
         submission_judgment_audit,
     ):
         await session.execute(delete(table).where(table.c.judgment_id.in_(judgment_ids)))
     await session.execute(delete(verdict_overrides).where(verdict_overrides.c.submission_id.in_(submission_ids)))
+    # The event log goes with the contest, after the rows that link to it and before
+    # the submissions, tasks, clarifications, users and problems it references (#391).
+    if targets.problem_ids:
+        await session.execute(delete(pending_rejudges).where(pending_rejudges.c.problem_id.in_(targets.problem_ids)))
+    await session.execute(delete(contest_events).where(contest_events.c.contest_id == targets.contest_id))
     await _delete_judge_diagnostics(
         session,
         (judge_dispatches.c.submission_judgment_id.in_(judgment_ids))
@@ -227,12 +239,22 @@ async def _delete_contest_graph(session: AsyncSession, targets: ContestRemovalTa
     await session.execute(
         delete(profiling_case_results).where(profiling_case_results.c.profiling_run_id.in_(profiling_ids))
     )
+    await session.execute(
+        delete(profiling_output_checker_attempts).where(
+            profiling_output_checker_attempts.c.profiling_run_id.in_(profiling_ids)
+        )
+    )
     await session.execute(delete(profiling_runs).where(profiling_runs.c.id.in_(profiling_ids)))
 
     solution_test_ids = targets.solution_test_run_ids
     await session.execute(
         delete(solution_test_case_results).where(
             solution_test_case_results.c.solution_test_run_id.in_(solution_test_ids)
+        )
+    )
+    await session.execute(
+        delete(solution_test_output_checker_attempts).where(
+            solution_test_output_checker_attempts.c.solution_test_run_id.in_(solution_test_ids)
         )
     )
     await session.execute(delete(solution_test_runs).where(solution_test_runs.c.id.in_(solution_test_ids)))

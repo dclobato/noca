@@ -34,6 +34,90 @@
 
   var MAX_EVENTS = 30;
   var EMPTY_MESSAGE = "No activity yet";
+  var ACTIVITY_LOOP_MS = { short: 16000, medium: 32000, long: 55000 };
+
+  function bindTickerMotion(win, activityList, judgingList, reducedMotion) {
+    if (!activityList || !judgingList || !win.ResizeObserver || !activityList.animate) {
+      return;
+    }
+
+    function attach(list) {
+      var viewport = list.parentElement;
+      var button = viewport.parentElement.querySelector(".animator-events-toggle");
+      if (!button) return null;
+      var label = button.getAttribute("data-ticker-label");
+      var animation = null;
+      var paused = false;
+      var start = 0;
+      var distance = 0;
+      var speed = 0;
+
+      function updateButton() {
+        var stopped = !animation || paused;
+        button.disabled = !animation;
+        button.setAttribute("data-paused", String(stopped));
+        button.setAttribute("aria-label", (stopped ? "Play " : "Pause ") + label + " ticker");
+      }
+
+      button.addEventListener("click", function () {
+        if (!animation) return;
+        paused = !paused;
+        if (paused) animation.pause();
+        else animation.play();
+        updateButton();
+      });
+
+      return function sync(nextSpeed) {
+        var nextStart = viewport.clientWidth;
+        var width = list.offsetWidth;
+        if (reducedMotion.matches || !nextStart || !width || list.getAttribute("data-pace") === "idle") {
+          if (animation) animation.cancel();
+          animation = null;
+          viewport.removeAttribute("data-moving");
+          updateButton();
+          return;
+        }
+
+        var nextDistance = nextStart + width;
+        if (animation && start === nextStart && distance === nextDistance && speed === nextSpeed) return;
+
+        // Preserve the current pixel position when the content, viewport, or speed changes.
+        var position = nextStart;
+        if (animation) {
+          position = start - distance * (animation.effect.getComputedTiming().progress || 0);
+          animation.cancel();
+        }
+        start = nextStart;
+        distance = nextDistance;
+        speed = nextSpeed;
+        animation = list.animate(
+          [{ transform: "translateX(" + start + "px)" }, { transform: "translateX(" + -width + "px)" }],
+          { duration: distance / speed, easing: "linear", iterations: Infinity },
+        );
+        if (paused) animation.pause();
+        animation.currentTime = Math.max(0, Math.min(distance, start - position)) / speed;
+        viewport.setAttribute("data-moving", "true");
+        updateButton();
+      };
+    }
+
+    var tracks = [attach(activityList), attach(judgingList)].filter(Boolean);
+    function sync() {
+      // Match Activity's previous velocity, including its 100vw of travel.
+      var duration = ACTIVITY_LOOP_MS[activityList.getAttribute("data-pace")];
+      var speed = (win.innerWidth + (duration ? activityList.offsetWidth : 0)) / (duration || ACTIVITY_LOOP_MS.short);
+      tracks.forEach(function (track) { track(speed); });
+    }
+
+    var observer = new win.ResizeObserver(sync);
+    [activityList, judgingList].forEach(function (list) {
+      observer.observe(list);
+      observer.observe(list.parentElement);
+    });
+    win.addEventListener("resize", sync);
+    reducedMotion.addEventListener("change", sync);
+    sync();
+  }
 
   function pad2(value) {
     return value < 10 ? "0" + value : String(value);
@@ -365,6 +449,7 @@
   return {
     MAX_EVENTS: MAX_EVENTS,
     EMPTY_MESSAGE: EMPTY_MESSAGE,
+    bindTickerMotion: bindTickerMotion,
     createEventRail: createEventRail,
     formatEventTime: formatEventTime,
   };

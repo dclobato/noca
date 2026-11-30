@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
     Column,
@@ -26,6 +27,11 @@ from sqlalchemy import Enum as SAEnum
 from shared.enumerations import CustomValidatorCrashReason, JudgmentStatus, Verdict
 
 from ._base import _created_at_column, _id_column, _updated_at_column, _utcnow, metadata
+from ._output_checker_attempt_table import (
+    build_output_checker_attempt_table,
+    internal_failure_check,
+    internal_failure_column,
+)
 
 submissions = Table(
     "submissions",
@@ -98,6 +104,12 @@ submission_judgments = Table(
         "final_verdict",
         SAEnum(Verdict, values_callable=lambda e: [m.value for m in e]),
         nullable=True,
+    ),
+    Column(
+        "test_data_generation",
+        BigInteger().with_variant(Integer, "sqlite"),
+        nullable=True,
+        comment="Artifact generation of the snapshot used by this judgment. NULL until stamped by its attempt.",
     ),
     Column("compile_log", Text, nullable=True),
     Column("max_wall_time_ms", Integer, nullable=True),
@@ -196,8 +208,15 @@ submission_test_results = Table(
         nullable=False,
         index=True,
     ),
-    Column("test_case_id", String(36), ForeignKey("test_cases.id", ondelete="CASCADE"), nullable=False, index=True),
-    Column("verdict", SAEnum(Verdict, values_callable=lambda e: [m.value for m in e]), nullable=False),
+    Column("test_case_id", String(36), ForeignKey("test_cases.id", ondelete="SET NULL"), nullable=True, index=True),
+    Column("test_case_ordinal", Integer, nullable=False),
+    CheckConstraint("test_case_ordinal >= 1", name="ck_submission_test_results_test_case_ordinal"),
+    Column(
+        "verdict",
+        SAEnum(Verdict, values_callable=lambda e: [m.value for m in e]),
+        nullable=True,
+        comment="Null only when internal_failure is set: the output checker failed, not the contestant.",
+    ),
     Column("wall_time_ms", Integer, nullable=True),
     Column("memory_kb", Integer, nullable=True),
     Column("exit_code", Integer, nullable=True),
@@ -209,8 +228,18 @@ submission_test_results = Table(
     ),
     Column("stdout_excerpt", Text, nullable=True),
     Column("stderr_excerpt", Text, nullable=True),
+    internal_failure_column(),
     Column("created_at", DateTime(timezone=True), default=_utcnow, nullable=False),
-    UniqueConstraint("judgment_id", "test_case_id", name="uq_submission_test_results_case"),
+    UniqueConstraint("judgment_id", "test_case_ordinal", name="uq_submission_test_results_ordinal"),
+    internal_failure_check("submission_test_results"),
+)
+
+submission_output_checker_attempts = build_output_checker_attempt_table(
+    metadata,
+    name="submission_output_checker_attempts",
+    owner_column="judgment_id",
+    owner_table="submission_judgments",
+    prefix="submission_output_checker",
 )
 
 submission_interactive_attempts = Table(
@@ -342,6 +371,14 @@ submission_judgment_audit = Table(
         nullable=True,
         comment="Seconds since contest start when this audit event occurred. Null for pre-migration rows.",
     ),
+    Column(
+        "contest_event_id",
+        String(36),
+        ForeignKey("contest_events.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        comment="Contest event that caused this audit row (#391); null for ordinary judging transitions.",
+    ),
 )
 
 verdict_overrides = Table(
@@ -382,4 +419,12 @@ verdict_overrides = Table(
     ),
     _created_at_column(),
     _updated_at_column(),
+    Column(
+        "contest_event_id",
+        String(36),
+        ForeignKey("contest_events.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        comment="Contest event this override recorded (#391). Null for pre-migration rows.",
+    ),
 )

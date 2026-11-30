@@ -647,7 +647,7 @@ async def test_problem_assignment_post_maps_authorization_missing_and_stale(
 
 
 @pytest.mark.asyncio
-async def test_problem_detail_renders_custom_validator_banner(session: AsyncSession) -> None:
+async def test_problem_pages_identify_the_judging_strategy(session: AsyncSession) -> None:
     app = _build_problem_detail_app(session)
     author = await _create_user(
         session,
@@ -660,8 +660,12 @@ async def test_problem_detail_renders_custom_validator_banner(session: AsyncSess
     validator_problem = await _create_enabled_problem(
         session, author, title="Interactive Detail", validator_type=ProblemValidatorType.INTERACTIVE
     )
+    checker_problem = await _create_enabled_problem(
+        session, author, title="Checker Detail", validator_type=ProblemValidatorType.OUTPUT_CHECKER
+    )
     session.add(
         ArenaProblemCustomValidator(
+            validator_type=ProblemValidatorType.INTERACTIVE,
             problem_id=validator_problem.id,
             active_language_id=language.id,
             active_source="print('validator')\n",
@@ -678,12 +682,21 @@ async def test_problem_detail_renders_custom_validator_banner(session: AsyncSess
     ) as client:
         validator_response = await client.get(f"/problems/{validator_problem.arena_number}")
         plain_response = await client.get(f"/problems/{plain_problem.arena_number}")
+        checker_response = await client.get(f"/problems/{checker_problem.arena_number}")
+        list_response = await client.get("/problems")
 
     assert validator_response.status_code == 200
     assert "interactive</strong> problem" in validator_response.text
     assert "published_with_changes" in validator_response.text
     assert plain_response.status_code == 200
     assert "interactive</strong> problem" not in plain_response.text
+    assert checker_response.status_code == 200
+    assert "This problem uses an <strong>output checker</strong>" in checker_response.text
+    assert "interactive</strong> problem" not in checker_response.text
+    for response in (validator_response, plain_response):
+        assert "This problem uses an <strong>output checker</strong>" not in response.text
+    assert list_response.status_code == 200
+    assert list_response.text.count('aria-label="Output checker"') == 1
 
 
 @pytest.mark.asyncio
@@ -702,6 +715,7 @@ async def test_interactive_problem_renders_sample_interactions_not_test_cases(se
     )
     session.add(
         ArenaProblemCustomValidator(
+            validator_type=problem.validator_type,
             problem_id=problem.id,
             active_language_id=language.id,
             active_source="print('validator')\n",
@@ -766,6 +780,7 @@ async def test_interactive_problem_without_interactions_says_so(session: AsyncSe
     )
     session.add(
         ArenaProblemCustomValidator(
+            validator_type=problem.validator_type,
             problem_id=problem.id,
             active_language_id=language.id,
             active_source="print('validator')\n",

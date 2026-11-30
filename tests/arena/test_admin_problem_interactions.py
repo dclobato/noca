@@ -96,6 +96,7 @@ async def _problem(session: AsyncSession, owner_id: str, *, interactive: bool = 
         language = await _create_language(session)
         session.add(
             ArenaProblemCustomValidator(
+                validator_type=problem.validator_type,
                 problem_id=problem.id,
                 active_language_id=language.id,
                 active_source="print('validator')\n",

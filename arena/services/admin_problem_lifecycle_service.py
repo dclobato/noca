@@ -41,6 +41,7 @@ from shared.db_schema.arena import (
     arena_submission_ai_reviews,
     arena_submission_interactive_attempts,
     arena_submission_judgments,
+    arena_submission_output_checker_attempts,
     arena_submission_teacher_feedback,
     arena_submission_test_results,
     arena_submissions,
@@ -308,7 +309,7 @@ async def inspect_problem_impact(session: AsyncSession, problem_id: str) -> Prob
     ).where(arena_problem_set_membership_snapshots.c.problem_id == problem_id)
     dependent_counts = (
         (
-            "custom validator",
+            "validator or checker",
             await _count(
                 session,
                 arena_problem_custom_validators,
@@ -357,6 +358,14 @@ async def inspect_problem_impact(session: AsyncSession, problem_id: str) -> Prob
                 session,
                 arena_submission_interactive_attempts,
                 arena_submission_interactive_attempts.c.judgment_id.in_(judgment_ids),
+            ),
+        ),
+        (
+            "output-checker attempts",
+            await _count(
+                session,
+                arena_submission_output_checker_attempts,
+                arena_submission_output_checker_attempts.c.judgment_id.in_(judgment_ids),
             ),
         ),
         ("test cases", await _count(session, arena_test_cases, arena_test_cases.c.problem_id == problem_id)),

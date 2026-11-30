@@ -73,7 +73,8 @@ def _compute_queue_time_map(
 ) -> dict[str, str]:
     result: dict[str, str] = {}
     for t in tasks:
-        result[t.id] = format_elapsed_minutes(t.created_at, now=t.finished_at or now_aware)
+        if not t.balloon_revoked or t.finished_at is not None:
+            result[t.id] = format_elapsed_minutes(t.created_at, now=t.finished_at or now_aware)
     return result
 
 
@@ -95,7 +96,7 @@ def _compute_service_time_map(
     for t in tasks:
         if t.finished_at is not None and t.service_started_at is not None:
             result[t.id] = _elapsed_str(elapsed_since(t.service_started_at, now=t.finished_at))
-        elif t.finished_at is None and t.acquired_at is not None:
+        elif not t.balloon_revoked and t.finished_at is None and t.acquired_at is not None:
             result[t.id] = _elapsed_str(elapsed_since(t.acquired_at, now=now_aware))
         else:
             result[t.id] = None

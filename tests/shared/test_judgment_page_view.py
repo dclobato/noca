@@ -8,10 +8,11 @@
 
 from dataclasses import replace
 
-from shared.enumerations import ProblemValidatorType
+from shared.enumerations import CustomValidatorCandidateState, ProblemValidatorType
 from shared.services.custom_validator import status_view
-from shared.services.judgment_page_view import build_judgment_readiness
+from shared.services.judgment_page_view import build_judgment_nav, build_judgment_readiness
 from shared.services.problem_judgeability import ProblemJudgeabilityFacts
+from tests.shared.test_custom_validator_service import Record
 
 
 def _facts(
@@ -114,3 +115,42 @@ def test_missing_standard_outputs_never_read_as_ready() -> None:
 
     assert readiness.state == "incomplete"
     assert readiness.detail == "Replace every test case that has no expected output."
+
+
+def test_an_output_checker_problem_has_a_checker_page_and_no_interactions() -> None:
+    urls = {"test-cases": "/cases", "validator": "/checker", "interactions": "/interactions"}
+    nav = build_judgment_nav(validator_type=ProblemValidatorType.OUTPUT_CHECKER, urls=urls)
+
+    assert [(item.key, item.label) for item in nav] == [("test-cases", "Test cases"), ("validator", "Output checker")]
+
+
+def test_an_output_checker_problem_without_a_checker_names_both_steps() -> None:
+    readiness = build_judgment_readiness(
+        facts=_facts(ProblemValidatorType.OUTPUT_CHECKER, total=0),
+        validator_status=status_view(None),
+    )
+
+    assert readiness.state == "incomplete"
+    assert readiness.detail == "Upload and validate an output checker. Add at least one test case."
+
+
+def test_an_output_checker_waiting_for_its_first_checker_is_pending() -> None:
+    record = Record(candidate_language_id="python3", candidate_source="src", candidate_token="t")
+    record.candidate_state = CustomValidatorCandidateState.PENDING
+    readiness = build_judgment_readiness(
+        facts=_facts(ProblemValidatorType.OUTPUT_CHECKER, total=1),
+        validator_status=status_view(record),
+    )
+
+    assert readiness.state == "pending"
+    assert readiness.detail == "Checker compilation is still in progress."
+
+
+def test_an_output_checker_with_a_case_and_a_valid_checker_is_ready() -> None:
+    readiness = build_judgment_readiness(
+        facts=_facts(ProblemValidatorType.OUTPUT_CHECKER, total=1, missing_output=1, active_validator=True),
+        validator_status=status_view(None),
+    )
+
+    assert readiness.state == "ready"
+    assert "active checker" in readiness.detail

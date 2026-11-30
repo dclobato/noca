@@ -61,7 +61,7 @@ function makeElement(initialClasses = []) {
   };
 }
 
-function buildHarness({ confetti = true, root = true, snapshots = [] } = {}) {
+function buildHarness({ confetti = true, root = true, snapshots = [], diagnostics = false } = {}) {
   const celebrations = [];
   const requests = [];
   const eventSources = [];
@@ -74,6 +74,15 @@ function buildHarness({ confetti = true, root = true, snapshots = [] } = {}) {
   const wallTime = makeElement();
   const currentResultCard = makeElement();
   const refreshedResultCard = makeElement();
+  const currentDiagnostics = diagnostics ? { open: true } : null;
+  const refreshedDiagnostics = diagnostics ? { open: false } : null;
+  const processedDiagnostics = [];
+  currentResultCard.querySelector = (selector) => (
+    selector === ".arena-judgment-diagnostics" ? currentDiagnostics : null
+  );
+  refreshedResultCard.querySelector = (selector) => (
+    selector === ".arena-judgment-diagnostics" ? refreshedDiagnostics : null
+  );
   verdictLabel.textContent = "Pending judgment";
   verdictStatus.textContent = "Current status: QUEUED";
   wallTime.textContent = "\u2014";
@@ -165,6 +174,7 @@ function buildHarness({ confetti = true, root = true, snapshots = [] } = {}) {
       return timerId;
     },
     window: {
+      htmx: { process: (element) => processedDiagnostics.push(element) },
       ...(confetti ? {
         NocaConfetti: {
           celebrate: (key) => celebrations.push(key),
@@ -186,6 +196,8 @@ function buildHarness({ confetti = true, root = true, snapshots = [] } = {}) {
     requests,
     currentResultCard,
     refreshedResultCard,
+    refreshedDiagnostics,
+    processedDiagnostics,
     summary,
     verdictCode,
     verdictLabel,
@@ -261,6 +273,7 @@ test("live status does not depend on the optional confetti helper", async () => 
 
 test("an SSE-confirmed AC updates the verdict and celebrates", async () => {
   const harness = buildHarness({
+    diagnostics: true,
     snapshots: [{
       submission_id: "submission-1",
       is_final: true,
@@ -284,6 +297,8 @@ test("an SSE-confirmed AC updates the verdict and celebrates", async () => {
   assert.equal(harness.summary.classList.contains("is-accepted"), true);
   assert.equal(harness.verdictCode.children[0].textContent, "AC");
   assert.equal(harness.currentResultCard.replacedWith, harness.refreshedResultCard);
+  assert.equal(harness.refreshedDiagnostics.open, true);
+  assert.deepEqual(harness.processedDiagnostics, [harness.refreshedDiagnostics]);
   assert.equal(source.closed, true);
 });
 

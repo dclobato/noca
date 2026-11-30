@@ -126,7 +126,7 @@ async def test_pdf_handles_start_gate_and_retryable_render_failures(
 
 
 @pytest.mark.parametrize("scenario", ["ready", "upcoming", "disabled"])
-def test_export_page_groups_five_reports_and_handles_unavailable_states(scenario: str) -> None:
+def test_export_page_groups_six_reports_and_handles_unavailable_states(scenario: str) -> None:
     root = Path(__file__).resolve().parents[2]
     env = Environment(
         loader=ChoiceLoader(
@@ -145,6 +145,7 @@ def test_export_page_groups_five_reports_and_handles_unavailable_states(scenario
             "export_clarifications_pdf": "/c/example/admin/export/clarifications.pdf",
             "export_submissions_pdf": "/c/example/admin/export/submissions.pdf",
             "export_submissions_history_pdf": "/c/example/admin/export/submissions-history.pdf",
+            "contest_events_report_pdf": "/c/example/stats/events/pdf",
         }
         return paths.get(name, f"/stub/{name}")
 
@@ -165,9 +166,10 @@ def test_export_page_groups_five_reports_and_handles_unavailable_states(scenario
         assert '/c/example/stats/pdf"' in html
         assert '/c/example/admin/export/clarifications.pdf"' in html
         assert '/c/example/admin/export/submissions.pdf"' in html
-        assert html.count('target="_blank"') == 5
+        assert html.count('target="_blank"') == 6
+        assert '/c/example/stats/events/pdf"' in html
         assert '/c/example/admin/users-per-site-report"' in html
     else:
-        assert html.count(" disabled") == (4 if scenario == "upcoming" else 5)
+        assert html.count(" disabled") == (5 if scenario == "upcoming" else 6)
         assert ('/c/example/admin/users-per-site-report"' in html) == (scenario == "upcoming")
         assert '/c/example/admin/export/clarifications.pdf"' not in html

@@ -11,7 +11,8 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import and_, func, or_, select
 
-from shared.enumerations import JudgmentStatus, RoleEnum
+from shared.enumerations import JudgmentStatus, RoleEnum, TaskType
+from shared.services.judgment_provenance import current_judgment_generation
 from shared.services.scoreboard_projection import ordinal_to_label
 from web.dependencies import ContestContext, get_contest_context
 from web.models.contest import Task
@@ -85,6 +86,7 @@ async def _build_team_solved_problems(ctx: ContestContext, team_id: str) -> list
             Problem.contest_id == ctx.contest.id,
             Submission.team_id == team_id,
             SubmissionJudgment.status != JudgmentStatus.SUPERSEDED,
+            current_judgment_generation(SubmissionJudgment.test_data_generation, Problem.artifact_generation),
             SubmissionJudgment.final_verdict.in_(accepted_verdicts(accept_pe=ctx.contest.accept_pe)),
             team_result_eligibility(ctx.contest),
         )
@@ -128,6 +130,7 @@ async def _build_submissions_without_verdict_count(ctx: ContestContext, team_id:
             .join(SubmissionJudgment)
             .where(
                 SubmissionJudgment.status == JudgmentStatus.DONE,
+                current_judgment_generation(SubmissionJudgment.test_data_generation, Problem.artifact_generation),
                 SubmissionJudgment.final_verdict.is_not(None),
                 team_result_eligibility(ctx.contest),
             )
@@ -172,6 +175,7 @@ async def _build_tasks_pending_count(ctx: ContestContext, team_id: str | None = 
         .where(
             and_(
                 Task.finished_at.is_(None),
+                Task.balloon_revoked.is_(False),
                 or_(
                     Problem.contest_id == ctx.contest.id,
                     and_(Task.problem_id.is_(None), User.contest_id == ctx.contest.id),
@@ -180,7 +184,7 @@ async def _build_tasks_pending_count(ctx: ContestContext, team_id: str | None = 
         )
     )
     if team_id is not None:
-        query = query.where(Task.team_id == team_id)
+        query = query.where(Task.team_id == team_id, Task.type != TaskType.REVOKE_BALLOON)
     result = await ctx.session.execute(query)
     count = result.scalar() or 0
     return int(count)

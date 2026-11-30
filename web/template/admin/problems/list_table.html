@@ -6,6 +6,7 @@
   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 #}
 {% from "_macros.html" import render_icon %}
+{% from "_partials/output_checker_indicator.html" import output_checker_marker %}
 <div id="problem-list-panel">
     {% if problem_rows %}
         <div class="card shadow-sm">
@@ -52,6 +53,7 @@
                                     </td>
                                     <td>
                                         <a href="{{ request.url_for('edit_problem_form', slug=contest.login_slug, problem_id=p.id) }}">{{ p.title }}</a>
+                                        {% if p.validator_type.value == "checker" %}{{ output_checker_marker() }}{% endif %}
                                         {% if tc_count == 0 %}<span class="badge bg-warning text-dark ms-1" title="No test cases">!</span>{% endif %}
                                     </td>
                                     <td class="text-muted small">{{ p.author or "—" }}</td>

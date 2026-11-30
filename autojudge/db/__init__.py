@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -16,7 +16,6 @@ single file) remain importable from this package without any change.
 from autojudge.db.access import DatabaseAccess
 from autojudge.db.engine import create_worker_engine, open_db
 from autojudge.types import (
-    ArenaQueuedTestCase,
     ArenaSubmissionRecoveryIdentity,
     ProfilingObservedLimits,
     QueuedArenaSubmission,
@@ -29,7 +28,6 @@ from autojudge.types import (
 
 __all__ = [
     "DatabaseAccess",
-    "ArenaQueuedTestCase",
     "ArenaSubmissionRecoveryIdentity",
     "create_worker_engine",
     "open_db",

@@ -13,6 +13,7 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from shared.enumerations import TaskType
 from shared.timing import compute_timestamp_seconds
 from web.models._base import _utcnow
 from web.models.contest import Contest, Task
@@ -49,7 +50,9 @@ async def conclude_finished_contest_tasks(
         .join(Contest, Problem.contest_id == Contest.id)
         .where(
             Task.finished_at.is_(None),
+            Task.balloon_revoked.is_(False),
         )
+        .with_for_update(of=Task, skip_locked=True)
     )
 
     result_sos = await session.execute(
@@ -59,7 +62,9 @@ async def conclude_finished_contest_tasks(
         .where(
             Task.problem_id.is_(None),
             Task.finished_at.is_(None),
+            Task.balloon_revoked.is_(False),
         )
+        .with_for_update(of=Task, skip_locked=True)
     )
 
     concluded = 0
@@ -84,8 +89,9 @@ async def conclude_finished_contest_tasks(
         # An administrative close is not a handled service: clearing the
         # acquisition here keeps a task abandoned hours earlier from reporting
         # a multi-hour service time against whoever last held it.
-        task.acquired_at = None
-        task.acquired_timestamp_seconds = None
+        if task.type not in (TaskType.BALLOON, TaskType.FIRST_BALLOON):
+            task.acquired_at = None
+            task.acquired_timestamp_seconds = None
         concluded += 1
 
     if concluded > 0:

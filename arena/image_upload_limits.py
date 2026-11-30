@@ -4,11 +4,19 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""Arena image-upload routes and their streaming byte ceilings."""
+"""Arena upload routes and their streaming byte ceilings.
+
+Images, problem packages, and an output checker's single reference output.
+"""
 
 from shared.services.multipart_file_size import MultipartFileSizeRule
 from shared.services.problem_image import MAX_PROBLEM_IMAGE_BYTES
 from shared.services.problem_package import MAX_UPLOAD_BYTES
+from shared.services.testcase_reference_upload import (
+    MAX_REFERENCE_UPLOAD_BYTES,
+    REFERENCE_UPLOAD_FIELD,
+    SAMPLE_OUTPUT_UPLOAD_FIELD,
+)
 
 ARENA_LOGO_MAX_FILE_SIZE = 2 * 1024 * 1024
 
@@ -56,5 +64,17 @@ def arena_image_upload_rules(max_file_size: int) -> tuple[MultipartFileSizeRule,
             max_file_size=MAX_UPLOAD_BYTES,
             label="Problem package",
             field_names=frozenset({"package"}),
+        ),
+        MultipartFileSizeRule(
+            path_pattern=r"^/admin/problems/[^/]+/judgment/test-cases/[^/]+/reference$",
+            max_file_size=MAX_REFERENCE_UPLOAD_BYTES,
+            label="Reference output",
+            field_names=frozenset({REFERENCE_UPLOAD_FIELD}),
+        ),
+        MultipartFileSizeRule(
+            path_pattern=r"^/admin/problems/[^/]+/testcases/[^/]+/replace$",
+            max_file_size=MAX_REFERENCE_UPLOAD_BYTES,
+            label="Sample output",
+            field_names=frozenset({SAMPLE_OUTPUT_UPLOAD_FIELD}),
         ),
     )

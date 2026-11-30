@@ -7,6 +7,7 @@
 #}
 {% extends "_base.html" %}
 {% from "_macros.html" import problem_sort_link, filter_more_panel, filter_more_toggle, render_icon with context %}
+{% from "_partials/output_checker_indicator.html" import output_checker_marker %}
 {% block title_suffix %}— Problems{% endblock %}
 {% block nav_problems %}active{% endblock %}
 {% block content %}
@@ -34,7 +35,7 @@
                     </h1>
                 </div>
             {% endif %}
-            {% set _more_active = language or judge_type %}
+            {% set _more_active = language or judge_type or source %}
             <form method="get"
                   class="arena-filter-bar mb-3"
                   id="problem-filter-form"
@@ -131,6 +132,7 @@
                             {% endfor %}
                         </select>
                     </div>
+                    {% include "_partials/filter_source_select.html" %}
                 {% endcall %}
                 {% if sort_was_explicit %}<input type="hidden" name="sort_by" value="{{ sort_by }}">{% endif %}
                 <input type="hidden" name="page" value="1">
@@ -147,7 +149,8 @@
                 {% endif %}
             </div>
             <p class="text-muted small mb-2">
-                Problems marked with {{ render_icon(icon="published_with_changes", classes="arena-custom-validator-legend-icon", title="Custom validator") }} use a custom validator.
+                Problems marked with {{ render_icon(icon="published_with_changes", classes="arena-custom-validator-legend-icon", title="Interactive validator") }} use an interactive validator.
+                Problems marked with {{ render_icon(icon="rule", classes="arena-custom-validator-legend-icon") }} use an output checker.
             </p>
             {% with pagination=pagination, page_param="page", label="Problem list pagination", nav_margin="mb-2" %}
                 {% include "_partials/pagination.html" %}
@@ -195,7 +198,9 @@
                                     <a href="{{ detail_url }}?{{ back_params_qs }}"
                                        class="fw-medium arena-link-no-underline">{{ item.title }}</a>
                                     {% if item.has_custom_validator %}
-                                        {{ render_icon(icon="published_with_changes", classes="text-info", title="This problem uses a custom validator", label="This problem uses a custom validator") }}
+                                        {{ render_icon(icon="published_with_changes", classes="text-info", title="This problem uses an interactive validator", label="This problem uses an interactive validator") }}
+                                    {% elif item.has_output_checker %}
+                                        {{ output_checker_marker() }}
                                     {% endif %}
                                 </td>
                                 <td class="noca-small-text">

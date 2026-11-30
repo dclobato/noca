@@ -106,14 +106,14 @@ async def stage_candidate_revision(
     # addition or an illegal silent replacement. A problem whose source was
     # removed stays interactive and may upload a replacement.
     if problem.validator_type is not ProblemValidatorType.INTERACTIVE:
-        raise ValueError("Only an interactive problem can have a custom validator.")
+        raise ValueError("Only interactive problems can have a validator uploaded here.")
 
     validator = problem.custom_validator
     if status_view(validator).configured:
         raise ValueError("Remove the current validator before uploading a different one.")
 
     if validator is None:
-        validator = ArenaProblemCustomValidator(problem_id=problem.id)
+        validator = ArenaProblemCustomValidator(problem_id=problem.id, validator_type=problem.validator_type)
         session.add(validator)
     token = stage_candidate(validator, language_id=upload.language_id, source=upload.source)
 

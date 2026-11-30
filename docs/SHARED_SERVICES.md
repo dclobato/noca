@@ -9,6 +9,28 @@ For arena-specific services see [arena/docs/SERVICES.md](../arena/docs/SERVICES.
 
 ---
 
+## Language runtimes and icons
+
+`shared/language_configs.py` seeds separate CPython (`python3`) and PyPy
+(`pypy3`) language rows. `shared/language_registry.py` reconstructs their Python
+editor modes from the stored IDs. `shared/language_stubs.py` reuses the Python
+starter for PyPy. Existing installations synchronize rows through
+`scripts/bootstrap_languages.py`; no data migration is needed.
+
+`shared/language_icons.py` exposes `language_icon_path(icon)`, returning a
+vendor-relative SVG path. Web and Arena register it as a template global and
+use it for live-feed URLs. Devicon classes retain their existing paths;
+`noca-pypy` resolves to `img/languages/pypy-original.svg`. The same class uses
+that asset through `common.css` when a template renders a font-sized icon.
+
+`scripts/fetch_assets.py` excludes custom classes from Devicon downloads. It
+fetches the [official PyPy logo](https://pypy.org/images/pypy-logo.svg), and
+`scripts/language_icon_assets.py` verifies its pinned checksum, removes the
+four wordmark paths, and crops the SVG to the snake symbol. A changed source
+fails the asset build until the new artwork has been reviewed. The Docker
+assets base includes this helper, so clean installs and image builds share
+the same transformation.
+
 ## `timing.py`
 
 Purpose:
@@ -1086,9 +1108,13 @@ The rules:
   validator revision. A problem that lost its validator source stays interactive
   and is refused here, rather than being token-compared against cases that carry
   no expected output.
-- **Anything else** (currently the reserved output checker) -- never judgeable,
-  rejected explicitly rather than by falling through, so a future strategy cannot
-  inherit the standard rules by accident.
+- **Output checker** -- at least one case (sample or secret; each reference
+  output is optional) and an active `VALID` checker. Removing the checker leaves
+  it a checker problem that is refused here until another candidate compiles.
+  The autojudge runs the active checker after the contestant (#381).
+- **Anything else** -- never judgeable, rejected explicitly rather than by
+  falling through, so a future strategy cannot inherit the standard rules by
+  accident.
 
 The module runs no queries and imports neither `web` nor `arena`: each caller
 gathers the facts with whatever query shape suits it, and the decision stays in
@@ -1202,8 +1228,15 @@ on existing data posts immediately.
   compiles.
 - `build_judgment_nav(validator_type, urls, badges)` — which pages a strategy
   offers, in display order. A standard problem is offered Test cases alone; an
-  interactive problem is offered all three; the reserved `checker` strategy is
-  refused before any page is built.
+  interactive problem is offered all three; an output-checker problem is offered
+  Test cases and its checker page (on the `validator` key, labelled "Output
+  checker"), with no sample interactions.
+- `JudgmentShellView.is_checker` / `.output_policy` — the stored strategy's flags
+  for the shared partials: the shell renders `_partials/judgment_checker_page.html`
+  on the `validator` key for a checker, and the inline add rows read
+  `output_policy` (`required`, `ignored`, `optional`).
+- `CheckerPageView` — the checker page's upload/remove/status URLs, the
+  active-only download/view URLs, and a `CheckerStatusView` of both revisions.
 - `TestCasesPageView`, `ValidatorPageView`, `InteractionsPageView` — one small
   per-page model carrying that page's own action URLs, so the shared page
   partials resolve no module route names, exactly as
@@ -1257,8 +1290,8 @@ The list column renders through the macros in
 Purpose: the one place a judgment action that touches **files** is staged, so the
 ordering is written once instead of once per endpoint.
 
-`stage_case_action(...)` takes the current cases and a single-op
-`PendingTestCaseOps`, plans the desired directory, opens the edit-aware swap and
+`stage_case_action(...)` takes the current cases, a single-op
+`PendingTestCaseOps`, and the problem's `output_policy`, plans the desired directory, opens the edit-aware swap and
 returns it with the materialized cases; the caller applies the rows and finishes
 with `commit_with_edit_swap`, abandoning the swap on failure. Staging is seeded by
 hardlink (see `testcase_files.py`), except for a replace-all, which claims nothing
@@ -1334,25 +1367,25 @@ parameter and ignore any `validator_type` the body carries.
 
 | Symbol | Behavior |
 | --- | --- |
-| `CHOOSABLE_VALIDATOR_TYPES` | The strategies a chooser may open an editor for: `standard` and `interactive`. |
-| `VALIDATOR_CHOICE_UNAVAILABLE_MESSAGE` | The operator-facing message for the reserved strategy. |
-| `resolve_validator_choice(raw)` | Return the choosable strategy the segment names. Raise `UnavailableValidatorChoiceError` for `checker` and `UnknownValidatorChoiceError` for anything else. |
+| `CHOOSABLE_VALIDATOR_TYPES` | The strategies a chooser may open an editor for, in display order: `standard`, `interactive` and `checker` -- every stored strategy (#16). |
+| `resolve_validator_choice(raw)` | Return the strategy the segment names. Raise `UnknownValidatorChoiceError` for anything else, including a wrong-case value. |
 
-Three outcomes must stay distinguishable, which is why this resolves through two
-exception types rather than an `Optional`: a choosable strategy opens its editor;
-the reserved `checker` value parses but has no runtime in this release, so the
-caller redirects back to the chooser with an explanation rather than pretending
-the URL does not exist; anything else answers `404`.
+There are two outcomes: a strategy opens its editor, and anything else answers
+`404`. Until #16 the `checker` value took a third path, a redirect back to the
+chooser while its creation card was not released; that path is gone.
 
 The route parameter is deliberately typed `str` at the handler and resolved here.
 Typed as the enum, FastAPI answers `422` before the handler runs, and
 `shared.error_handlers` renders that as a neutral JSON `{"error": ...}` body --
-wrong for an HTML admin page, and it would make the reserved and unknown outcomes
-indistinguishable. Each module wraps this in its own
-`resolve_choice_or_redirect` (`web/routes/contest_admin_problem_new.py`,
-`arena/routes/admin_problem_new.py`), which owns the module's flash category and
-chooser URL; Arena's additionally preserves the list-return query state across the
-redirect.
+wrong for an HTML admin page. Each module wraps this in its own
+`resolve_choice_or_404` (`web/routes/contest_admin_problem_new.py`,
+`arena/routes/admin_problem_new.py`), which turns an unknown segment into the
+module's `HTTPException(404)`.
+
+After a successful create, both modules land a problem judged by a validator
+program -- `interactive` or `checker` -- on its validator page, since it cannot be
+judged until that program compiles, and a `standard` problem on its test cases.
+Arena first honours a validated same-origin `next`.
 
 ---
 
@@ -1409,20 +1442,23 @@ Canonical location:
 
 | Module | Responsibility |
 | --- | --- |
-| `constants.py` | `FORMAT_VERSION`, field-length caps, archive ceilings, member regexes |
+| `constants.py` | `FORMAT_VERSION`, `OUTPUT_CHECKER_FORMAT_VERSION`, field-length caps, archive ceilings, member regexes |
 | `errors.py` | `PackageError(ValueError)`, frozen `PackageWarning(code, message)` |
 | `model.py` | the frozen slotted records both domains consume |
 | `metadata.py` | `problem.json` parse → validate → defaults |
+| `metadata_strategy.py` | the strategy keys: `validator_type`, `custom_validator`; `written_format_version` |
 | `preflight.py` | archive safety scan and member classification |
 | `extraction.py` | streaming extraction with SHA-256 accounting and manifest verification |
 | `content.py` | statement (Markdown / PDF), explanation, and test-case content validation |
 | `testcase_archive.py` | shared multi-case classification and bare-ZIP parsing; reuses an open, validated archive for single-case replacement |
 | `testcase_index.py` | source identities and member indexes shared by discovery and pairing |
 | `testcase_pairing.py` | pairing, ordering, source metadata resolution, and unmatched-file warnings |
+| `testcase_output_policy.py` | the strategy's `.out` rule (required, ignored, or optional per case) and whether an export or download ships a case's `.out` |
 | `testcase_names.py` | canonical archive member names with explicit minimum padding |
 | `archive_safety.py` | shared safety and size checks for all ZIP readers |
 | `reader.py` | ZIP path → `StagedPackage` |
 | `writer.py` | `ProblemPackage` + profile → ZIP on disk |
+| `validator_projection.py` | a validator row ↔ package: which revision an export ships (`project_validator`) and how an import stages it (`stage_packaged_validator`) |
 | `staging.py` | `PackageStagingArea`, reversible `ArtifactPromotion`, shared path guards |
 | `quarantine.py` | `QuarantiningPromotion` — displace-and-restore promotion for content that already exists |
 | `promotion.py` | `ArtifactPromoter` — orders an **import's** filesystem writes against the transaction |
@@ -1439,11 +1475,17 @@ Main entrypoints:
   `ProblemPackage` plus the staging area holding its payloads. Leaving the context removes every
   temporary path, which is why the live handle lives *outside* the frozen value object
 - `build_package(package, destination, *, profile, require_importable=True, testcase_width=4)` — writes `"full"`
-  (importable, every version-5 key and optional editorial) or `"public"`
+  (importable, every version-6 key and optional editorial) or `"public"`
   (contestant statement bundle, no `problem.json` or editorial)
   to a path on disk. `require_importable=False` waives the version-2 completeness rules for a
   caller whose package is not a restore source of record; the contest backup exporter and the
   public problem-set exporter use it
+- `project_validator(validator_type, record) -> PackagedValidator | None`
+  — what a full export carries: nothing for `standard`, the current source for `interactive`, and
+  for `checker` the active revision's language and source, or the candidate's when no active revision exists. Both domain exporters call it
+- `stage_packaged_validator(record, package) -> str` — stages an imported validator as a
+  `PENDING` candidate and
+  returns the token the import route enqueues after the commit
 - `append_package_folder(dest_path, prefix, package_path)` — copies every member of a built
   per-problem package into the outer archive under `prefix`, chunked so a multi-problem archive's
   peak disk usage stays at the outer archive plus one package
@@ -1477,9 +1519,19 @@ rather than `validator is not None`.
 The rules are enforced in two places, and the split is structural rather than stylistic:
 `metadata.py` enforces what `problem.json` alone can see (a `standard` problem declares no
 validator; an `interactive` one declares a validator), while `reader.py` enforces what only the
-extracted archive index can see (a `standard` problem ships no `validator/` members). `checker` is
-rejected in `metadata.py`, before any `ProblemPackage` is returned, so neither domain importer
-implements that check and the two cannot diverge on it.
+extracted archive index can see (a `standard` problem ships no `validator/` members; extra
+`validator/` members beside a declared source warn with `ignored_validator_member`). `checker`
+below version 6 is rejected in `metadata_strategy.py`, before any `ProblemPackage` is returned, so
+neither domain importer implements that check and the two cannot diverge on it.
+
+### The output-checker strategy (format version 6)
+
+`metadata_strategy.py` accepts `checker` from version 6 and requires a
+`custom_validator` declaration. The reader verifies the declared checker source.
+`preflight.py` refuses `.out` members in a version-6 interactive package.
+
+The writer uses `FORMAT_VERSION` (6) for every export with metadata.
+`SUPPORTED_FORMAT_VERSIONS` is the explicit `(1, 2, 3, 4, 5, 6)`.
 
 See [PROBLEM_PACKAGE_FORMAT.md](PROBLEM_PACKAGE_FORMAT.md) for the wire format.
 
@@ -1667,6 +1719,16 @@ journal described.
 Both problem tables live in the shared schema, so one query answers either question for either
 domain.
 
+### Publication fence
+
+`shared/services/problem_package/publication_fence.py::unresolved_publication(journal_root,
+problem_id)` returns the edit journal that keeps a problem's test-case directory from being read,
+or `None`. An edit journal in any state but `committed` blocks its problem; an unreadable journal
+blocks the problem it still names, or every problem of the domain when it names none; a journal
+directory that exists but cannot be listed blocks the whole domain. Every doubt fails closed. The
+autojudge consults it inside its test-case snapshot, and Arena before reading an expected output
+for a submission's diff (#14). It moved here from `autojudge/` so both can use it.
+
 **Every path read from a journal — staged, target, and quarantine — is re-validated against its
 configured root before anything is deleted _or restored_**, so a corrupted or tampered journal can
 never direct either outside the problem storage roots. A journal that cannot be parsed is logged and left in place rather than acted on.
@@ -1699,13 +1761,41 @@ source-metadata association, and deterministic ordering; normalization stays sha
 test-case uploads use its byte-oriented parser. `shared/tc_zip.py` re-exports that public parser
 for compatibility and keeps only the separate single-case ZIP helpers.
 
+### Test-case output policy
+
+`testcase_output_policy.py` turns the problem's stored strategy into one of three
+`.out` rules. Every pairing, staging, export, and download path asks it, so no
+caller reduces the strategy to an `interactive` boolean and gives a `checker`
+problem standard semantics by accident.
+
+| Strategy | `TestCaseOutputPolicy` | Archive pairing | Storage and export |
+| --- | --- | --- | --- |
+| `standard` | `REQUIRED` | A case missing a side is dropped with `unmatched_testcase` (v5) or refused (v1–v4) | Every case has a `.out` |
+| `interactive` | `IGNORED` | Every `.out` is dropped with one `ignored_interactive_output` warning | No case has a `.out` |
+| `checker` | `OPTIONAL` | Requires `.out` on samples and ignores it on secrets. Refuses orphan `.out` and `.ref` members. | Public output on samples; optional private reference on every case. |
+
+- `output_policy_for(validator_type)` maps the stored strategy to its policy.
+  The package reader and preflight use the declared `validator_type`, and fall
+  back to `REQUIRED` when the archive has no `problem.json`.
+- `ships_output(policy, is_sample=...)` decides whether the case requires a
+  stored output. `packaged_output_path(policy, path, is_sample=...)` returns
+  that path for the package projection.
+- Private references use `reference/<case>.ref` and independent nullable
+  size metadata. Full administrative packages preserve them. Public and
+  released packages omit them.
+
 Reused by:
 - `arena/services/admin_problem_io_service.py`, `arena/routes/admin_problem_io.py`,
   `arena/routes/problems.py` (public export), `web/services/problem_service/`
   (`importing.py`, `files.py`), `web/routes/contest_admin_problem_io.py`,
   `web/routes/contest_problems.py` (public export),
   `web/services/contest_backup_service/export.py`,
-  `shared/services/sample_problem_package.py`, and `scripts/validate_problem_package.py`
+  `shared/services/sample_problem_package.py`, `scripts/validate_problem_package.py`, and
+  `scripts/build_pkg.py`
+- `autojudge/db/_problem.py` (`load_test_case_snapshot`), which reads each job's
+  test cases under the locked problem row's strategy: a required `.out` is
+  LF-normalized as before, an ignored one is never read, and an optional
+  reference is kept exactly as stored, checked against its nullable size
 
 ---
 
@@ -2668,7 +2758,9 @@ Canonical location:
 Main types:
 - `RenderTemplate` — the print templates the renderer knows: `document`, `cover`,
   `problem`, `contest_report`, `contest_records` (administrative
-  clarification and submission lists), `submissions_history` (complete
+  clarification and submission lists), `contest_events` (the staff contest event
+  log report, #391; an older renderer that does not know it fails the job instead
+  of guessing a layout, so deploy the renderer first), `submissions_history` (complete
   administrative judging and dispatch history), `submission_evolution` (Arena's
   printable evolution of one student's solution to a problem), and
   `problem_set_report` (Arena's printable teacher problem set matrix)
@@ -5254,10 +5346,17 @@ and `testcase_form_echo.py` went with it.
   case's sample flag and explanation, rather than merely supplying content alongside them. An
   inline edit form states both (it shows the checkbox and the explanation box, so clearing either
   is a decision); a single-case ZIP states neither, and a replacement that does not state them
-  keeps what the row holds
-- `parse_inline_added_cases(form, *, interactive)` — the one form parser still needed: the rows an
-  author typed and has not saved. Strategy-aware from the **stored** `ProblemValidatorType`, never
-  from validator presence, so an interactive problem's rows carry input only and are never samples
+  keeps what the row holds. The three streams use independent carry flags.
+- `reference_change_content(reference_bytes)` replaces or removes a private
+  `.ref` and carries the input and sample output. An empty byte string
+  creates a present zero-byte file.
+- `sample_output_change_content(output_bytes, make_sample=...)` replaces a
+  public sample output and carries the input and reference. The optional flag
+  promotes a secret case while keeping its explanation.
+- `inline_edit_content` writes the input and any output required by the
+  strategy. Checker inline edits carry the existing reference.
+- `parse_inline_added_cases` converts submitted rows according to the stored
+  strategy. A checker inline row provides sample output when it is public.
 - `SubmittedCaseRow` / `submitted_case_rows(form)` — retain the raw text, sparse row index, sample
   choice and row-level error after a rejected POST;
   `parse_inline_case_submission` returns checked immutable case objects and
@@ -5332,9 +5431,9 @@ index. `parse_pending_interactions(form)` returns `PendingInteraction` values an
 can return HTTP 422, keep every submitted row, and focus the exact invalid transcript before any
 interaction is written.
 
-- `problem_save_errors.py` — `PendingOpsError`, `require_supported_strategy(...)` and
-  `unsupported_strategy_message(...)`: the refusal vocabulary both families share, including the
-  one the retained satellite endpoints use because they reduce the strategy to a boolean
+- `problem_save_errors.py` — `PendingOpsError`, the refusal both families share for an operation
+  that cannot be applied as stated. No stored strategy is refused any more: every one has its own
+  test-case rules, so the former strategy gate was removed with #382
 
 ## `testcase_save_plan.py`
 
@@ -5346,11 +5445,12 @@ no filesystem.
 - `build_desired_cases(current, ops, *, interactive)` — pure: the final ordered list, each entry
   carried from the current directory, replaced by an upload, or new. Ordinals are renumbered
   contiguously, so removing case 2 of 3 leaves 1 and 2
-- `materialize(desired, staged_dir, *, interactive)` — applies that decision inside the seeded
-  staging directory, parking every carried file under a temporary name first so a reorder cannot
-  overwrite a file it still needs. Returns the on-disk sizes the rows must record. A carried case
-  with no input, or a carried Standard case with no expected output, raises `MissingCarriedCase`
-  instead of converting storage corruption into committed empty or incomplete judge data
+- `testcase_materialization.materialize` parks the three named files in the
+  staged directory, then writes or carries them to the final ordinal. The
+  returned sizes track input, output, and reference separately. Missing
+  required inputs and outputs refuse publication. Reorders and partial
+  replacements preserve the files of every unaffected case.
+
 
 ## `problem_editor_save.py`
 
@@ -5367,8 +5467,14 @@ whole change exists to prevent.
   invalidates the public export cache, and opens the swap. It is the single production caller of
   `bump_artifact_generation`, and is reached by the definition editor's Save, problem creation, and
   every file-changing test-case action, so bumping the cache counter here covers all three at once
-- `stage_test_cases(swap, desired, *, interactive)` — builds the complete directory in staging,
-  with no exception for a single small case
+- `stage_test_cases(swap, desired, *, output_policy)` — builds the complete directory in staging,
+  with no exception for a single small case. Under the `OPTIONAL` (output-checker) policy it first
+  applies the editor's text rule to every reference output the action brings
+  (`testcase_reference_upload.require_testcase_text`): strict UTF-8 and no NUL byte, raising
+  `PendingOpsError` before anything is staged. Every editor path that writes a reference reaches
+  this function -- the single upload, add from single-case ZIPs, replace one case from a ZIP,
+  replace all -- and nothing else does: package import and backup restore keep their format
+  readers' rules. Carried cases bring no new bytes and are not re-checked
 - `abandon_swap(session, swap)` — the window `commit_with_edit_swap` does not cover: a failure
   between staging and promotion rolls back and drops the staging paths, with no quarantine to
   restore because nothing was promoted. The cleanup is cancellation-shielded so both operations
@@ -5383,12 +5489,12 @@ Purpose:
 
 Main entrypoints:
 - `export_cache_dir(pack_path) -> Path` — the `problem-export/` subdirectory of the configured root, so one setting and one mount back both package caches
-- `ensure_cached_export(cache_dir, problem_id, generation, build) -> Path` — returns a verified, *current* cached package, building it via the async `build` callable on a miss; concurrent builds of one problem are serialized by a per-problem `anyio.Lock` with a double-checked test inside the lock
-- `cached_export_path(cache_dir, problem_id) -> Path` — the canonical per-problem location (`<problem_id>-public.zip`)
-- `discard_cached_export(cache_dir, problem_id) -> None` — drops the package and its sidecar; called when a problem is removed on its own and when its contest is permanently removed. Removing nothing is a normal outcome, so a missing file is not an error
+- `ensure_cached_export(cache_dir, problem_id, generation, build, *, suffix=PUBLIC_PACKAGE_SUFFIX, filename="export.zip") -> PinnedFile` — opens the cached archive first, verifies sidecar `format_version`, `excludes_checker_references`, `snapshot_provenance: true`, `generation`, and SHA-256 over the opened handle, and returns a rewound `PinnedFile`; on a miss, serializes per-artifact builds with an `anyio.Lock`, runs `build(temp_path)` (which returns the locked snapshot's `public_export_generation`), pins the handle before atomic `os.replace`, and cleans up all leftovers on failure (including `TestCaseReadUnavailable`, caching nothing)
+- `cached_export_path(cache_dir, problem_id, *, suffix=PUBLIC_PACKAGE_SUFFIX) -> Path` — the canonical per-problem location (`<problem_id>-public.zip` or `<problem_id>-samples.zip`)
+- `discard_cached_export(cache_dir, problem_id, *, suffix=PUBLIC_PACKAGE_SUFFIX) -> None` — drops the package and its sidecar; called when a problem is removed on its own and when its contest is permanently removed. Removing nothing is a normal outcome, so a missing file is not an error
 
 Do not reimplement:
-- the integrity and freshness contract: the sidecar records both the SHA-256 of the archive **and** the `public_export_generation` it was built from, and a hit requires both to match. Publishing is atomic (temp sibling + `os.replace`), so no reader observes a half-written archive and a failed rebuild leaves the previous entry intact
+- the integrity, provenance, and pinning contract: the sidecar records the SHA-256, `public_export_generation`, `format_version`, `excludes_checker_references`, and `snapshot_provenance: true`. Every hit and miss returns a `PinnedFile` whose inode was verified before publishing/serving, so a concurrent `os.replace` cannot swap bytes in flight (#393)
 
 Notes:
 - unlike [`problem_set_cache.py`](#problem_set_cachepy), this caches a problem that is **still being edited** — the Limits tab stays open while a contest runs — so it cannot rely on a gate that only opens once a contest is over. Invalidation is the counter, read fresh from PostgreSQL on the request, which is what lets every replica detect its own stale copy with no cross-replica messaging
@@ -5460,16 +5566,20 @@ Key functions / constants:
 - `save_testcase_files(problem_id, ordinal, in_bytes, out_bytes, testcase_dir) -> (in_size, out_size | None)` — normalize to LF and write a case **directly in the live directory**, returning on-disk byte sizes. Not atomic and not undoable: this is the satellite routes' historical behavior, and the editor's Save path must not use it
 - `write_testcase_files_into(base, ordinal, in_bytes, out_bytes)`, `delete_testcase_files_in(base, ordinal)`, `reorder_testcase_files_in(base, ordinal_map)` — the same operations against an already-resolved directory, which is how a Save writes into its staging copy
 - `copy_testcase_files_into(problem_id, testcase_dir, destination) -> int` — seed a staging directory with the problem's current files, using hardlinks where supported and durable streamed copies as the fallback, so a Save materializes the complete desired directory without mutating live inodes
-- `read_testcase_preview` (reads only its `max_bytes` prefix from disk), `read_testcase_full`, `read_testcase_sizes`
-- `read_testcase_output_prefix(problem_id, ordinal, testcase_dir, max_bytes) -> (text, truncated)` — the participant-facing read: at most `max_bytes` of the `.out` file plus whether more remained, so a page never loads an unbounded test file and never holds more of a secret answer than it can show
+- `read_testcase_preview` (reads only its `max_bytes` prefix from disk), `read_testcase_full`
+- `read_testcase_sizes(problem_id, ordinal, testcase_dir) -> (in_size, out_size | None)` — on-disk sizes via `stat`; a missing input reports `0`, a missing `.out` reports `None`, matching the nullable size column
+- `read_testcase_output_prefix(problem_id, ordinal, testcase_dir, max_bytes, *, missing_ok=True) -> (text, truncated)` — the participant-facing read: at most `max_bytes` of the `.out` file plus whether more remained, so a page never loads an unbounded test file and never holds more of a secret answer than it can show. A missing `.out` reads as empty unless `missing_ok=False`, which raises `FileNotFoundError` so a caller can tell a missing file from a valid empty one (Arena's expected-output diff, #14)
 - `delete_testcase_files`, `delete_all_testcase_files`, `renumber_testcase_files`, `reorder_testcase_files`
+- the existing `read_testcase_preview` and `read_testcase_full` stay as they were, so standard and
+  interactive output is byte-identical; the bounded, presence-aware reads of #13 live in
+  `testcase_text_preview.py`
 
 Notes:
 - callers pass the domain-specific root (`settings.PROBLEM_TESTCASE_DIR`, already resolved to `<root>/contest` for Web and `<root>/arena` for Arena); the helper is domain-agnostic
-- an **interactive** (custom-validator) problem's cases have no expected output: pass `out_bytes=None`, which writes the `.in` only, removes any stale `.out`, and reports an output size of `None` (stored as a null `output_size_bytes`). The other helpers already tolerate a missing `.out`
+- an **interactive** problem's cases and a secret **checker** case have no `.out`: pass `out_bytes=None`, which writes the `.in` only, removes any stale `.out`, and reports an output size of `None` (stored as a null `output_size_bytes`). Pass `b""` for a present empty file, which reports `0`. The other helpers already tolerate a missing `.out`
 - problem ids must be UUID/slug-like path segments; resolved paths must remain
   under the configured test-case root before read, write, rename, or delete
-- the single-source-of-truth inline-edit threshold `MAX_INLINE_TESTCASE_BYTES` (10 KB) and the single-case ZIP helpers (`parse_single_testcase_zip`, `build_single_testcase_zip`, `SingleTestCase`) live in `shared/tc_zip.py`; the ZIP parsers take `require_output=False` for an interactive problem, where the archive carries `input.txt` / `in/NNN.in` alone
+- the single-source-of-truth inline-edit threshold `MAX_INLINE_TESTCASE_BYTES` (10 KB) and the single-case ZIP helpers (`parse_single_testcase_zip`, `build_single_testcase_zip`, `SingleTestCase`) live in `shared/tc_zip.py`; the ZIP parsers take `output_policy=output_policy_for(problem.validator_type)` (see [Test-case output policy](#test-case-output-policy)): an interactive archive's outputs are ignored, and a checker sample requires output and any checker case can carry a private reference under `reference/`
 
 ---
 
@@ -5485,12 +5595,17 @@ Canonical location:
 Key types:
 - `TestCaseRowView` — frozen dataclass holding per-row display fields (`ordinal`,
   `is_sample`, `has_explanation`, previews, sizes, `is_large`) plus pre-built per-row
-  URLs (`edit_url`, `download_url`, `replace_url`, `move_url`, `toggle_sample_url`)
+  URLs (`edit_url`, `download_url`, `replace_url`, `move_url`, `toggle_sample_url`).
+  `reference` is set only for an output-checker row; every other row renders from
+  `output_preview` / `output_size_bytes` exactly as before
+- `ReferenceCellView` — an output-checker row's reference cell (#13): the observed
+  `TextPreview` and the owner's download, upload and delete URLs. The partial shows
+  "No reference output", "Empty (0 bytes)", or the preview and size
 
 Notes:
 - each module builds the URLs in its own route layer (Web adapter in
   `web/routes/contest_admin_problem_helpers.py::build_testcase_row_views`, Arena adapter in
-  `arena/routes/admin_problem_form_views.py::build_testcase_row_views`) so the shared
+  `arena/routes/admin_problem_tc_row_views.py::build_testcase_row_views`) so the shared
   partial never resolves module-specific `url_for` names
 - `is_large` (case exceeds `MAX_INLINE_TESTCASE_BYTES`) is baked in so the template needs
   no Jinja global
@@ -5499,6 +5614,138 @@ Notes:
   scripts (`tc-reorder-sortable.js`, `tc-add-row.js`, `judgment-actions.js`) complete the
   unified test-case editing UI, with row-action confirmations (`data-confirm`) handled by
   the globally loaded `confirm-submit.js`
+
+---
+
+## `testcase_text_preview.py`
+
+Purpose:
+- bounded text previews of test-case files that keep "absent" and "empty" apart (#13)
+
+Canonical location:
+- `shared/services/testcase_text_preview.py`
+
+Key types / functions:
+- `TEXT_PREVIEW_MAX_BYTES = 4096` (owner edit page, public checker sample cards), `LIST_PREVIEW_MAX_BYTES = 80` (one list cell)
+- `TextPreview` — `present`, `text`, `truncated`, `size` (`None` when absent); `is_empty` for a present zero-byte file
+- `read_testcase_text_preview(problem_id, ordinal, ext, testcase_dir, max_bytes)` / `read_file_text_preview(path, max_bytes)` — presence and size observed on the **opened file** (`fstat`), never from a size column; only the prefix is read
+- `decode_prefix(data, *, truncated)` — an incomplete trailing UTF-8 sequence of a truncated prefix is dropped, never shown as U+FFFD; invalid bytes elsewhere are replaced as every preview does
+- `CheckerRowPreview` / `read_checker_row_preview(problem_id, ordinal, testcase_dir)` — a checker list row with input, sample output, and reference previews
+
+Notes:
+- these are page reads, unlocked like every other page render; the download routes use `locked_testcase_reads.py`
+
+---
+
+## `testcase_reference_upload.py`
+
+Purpose:
+- the editor's text rule for an output checker's reference output (#13)
+
+Canonical location:
+- `shared/services/testcase_reference_upload.py`
+
+Key functions / constants:
+- `require_testcase_text(data, name)` — `PendingOpsError` unless the bytes are strict UTF-8 **without a NUL byte** (NUL is valid UTF-8, but such a file is binary in every practical sense)
+- `read_reference_upload(upload) -> bytes` — reads at most `MAX_REFERENCE_UPLOAD_BYTES` (64 MiB) + 1, applies the rule, and normalizes CRLF / lone CR to LF; an empty file is a valid, present, empty reference
+- `REFERENCE_UPLOAD_FIELD = "reference_file"` — the multipart field both modules' routes, templates and upload-limit rules use
+
+Notes:
+- the 64 MiB ceiling is enforced while the body streams by `MultipartFileSizeLimitMiddleware` rules (`arena/image_upload_limits.py`, `web/upload_limit_rules.py`); the bounded read repeats it for a route reached without the middleware
+
+---
+
+## `locked_testcase_reads.py`
+
+Purpose:
+- open a whole test-case file for download under the problem lock, so a concurrent editor action can never make a download serve another case's file (#13)
+
+Canonical location:
+- `shared/services/locked_testcase_reads.py`
+
+Contract for authorized checker reference and sample output downloads in both modules:
+1. inside a savepoint, take `FOR KEY SHARE` on the problem row with a bounded `lock_timeout` (`DOWNLOAD_LOCK_TIMEOUT_MS`), restored afterwards. An editor action holds `FOR UPDATE` from before it promotes until it commits, so the read waits it out; the problem must still be an output checker
+2. run the caller's `recheck` (a `Recheck`, an async callable that refuses by raising): access the route decided before the wait is decided again from fresh rows -- for Arena, ownership, with the actor's account re-read too (it must still clear the per-request account gates; role and `can_edit` as they are now); for Contest, the contest's `active` flag and the actor's current role and membership, against contest administration
+3. re-select the case with a fresh Core query, by `(problem_id, id)`
+4. refuse while `publication_fence.unresolved_publication` reports a journal
+5. open the file (`pinned_file.open_pinned_file`), then end the request transaction (rollback: the routes write nothing), releasing the lock. Promotion replaces directories by rename, so the open handle keeps the authorized inode
+
+Key functions / types:
+- `LockedProblemRow` (`validator_type`, `public_export_generation`)
+- `locked_problem_connection(session, *, domain, problem_id, testcase_dir, timeout_ms=DOWNLOAD_LOCK_TIMEOUT_MS, recheck=None, block_metadata_updates=False)` — async context manager that opens a Core savepoint on `session`'s own connection (no second pool checkout), takes `FOR KEY SHARE` (or `FOR SHARE` when `block_metadata_updates=True` so non-key updates such as `bump_public_export_generation` cannot commit mid-snapshot), runs optional `recheck`, checks `unresolved_publication`, yields `(conn, LockedProblemRow)`, and unconditionally rolls back only the savepoint in a shielded `finally` block (immediately releasing the row lock on PostgreSQL without rolling back `session` or expiring caller ORM objects) (#393)
+- `tables_for_domain(domain)` — returns `(problem_table, test_case_table)` for `"contest"` or `"arena"`
+- `open_case_reference_file(session, *, domain, problem_id, test_case_id, testcase_dir, recheck=None, sample_output=False)` -> `PinnedFile`
+- `Recheck` -- the type of the under-lock access check; the case-action services (`apply_case_action` in both modules) and `locked_problem_connection` accept the same shape as `recheck=`
+- `TestCaseNotPublic` (answer `404`: the same for a missing problem/case and an absent file) and `TestCaseReadUnavailable` (answer `read_unavailable_error()`: `503` with `Retry-After`)
+
+Notes:
+- `open_case_reference_file` rolls back the caller's session to release its lock; callers that continue using ORM state after the read (problem detail, print, multi-problem booklet, archives, edit forms) use `locked_problem_connection` instead (#393)
+
+---
+
+## `pinned_file.py`
+
+Purpose:
+- own a download's open handle from the worker thread's `open()` until the response is done with it, whatever cancels, disconnects or fails in between (#13, #393)
+
+Canonical location:
+- `shared/services/pinned_file.py`
+
+Key functions / types:
+- `PinnedFile` (`handle`, `size`, `filename`, `close()`)
+- `open_pinned_file(path, filename)` -> `PinnedFile`: opens off the event loop; cancelling the caller while the worker is still opening never leaks the handle (whichever of worker and caller comes second closes it). Raises `FileNotFoundError`
+- `pinned_file_response(pinned, *, media_type="text/plain; charset=utf-8")` -> `PinnedFileResponse`: the one response contract, a streamed attachment (`text/plain; charset=utf-8` by default, `application/zip` for public archives) with `Content-Disposition` (ASCII/Latin-1 `filename="..."`, or RFC 5987 `filename*=utf-8''...` for non-Latin-1 filenames), `Content-Length`, and `X-Content-Type-Options: nosniff` (no Range, `Last-Modified`, or conditional `304`), closing the handle when the body finishes, on a read error, and on cancellation or client disconnect (including before the first chunk); a failure building the response closes it too. The close runs in a worker thread, shielded, because closing a buffered file waits for a read a cancelled request may have left running. The body never exceeds `Content-Length`, and a file that ends early fails the stream instead of ending it, so a truncated transfer is never mistaken for a complete one
+
+---
+
+## `public_sample_text.py`
+
+Purpose:
+- the full text of a problem's public samples, for both modules' problem pages, print views, booklets, and Arena PDFs. Standard and output-checker samples show the same way
+
+Canonical location:
+- `shared/services/public_sample_text.py`
+
+Key types / functions:
+- `SampleText` — `(ordinal, input, output or None, explanation)`
+- `LockedPublicSamples` — `(validator_type, samples, statement_kind, statement_md, statement_pdf_path)`
+- `read_sample_text(problem_id, ordinal, testcase_dir, *, checker)` — one sample's full input and output: checker samples require actual input and output files. An explicitly empty sample output reads as `""`. The reader never opens a reference
+- `load_sample_texts(problem_id, samples, testcase_dir, *, checker)` — every sample, `samples` as `(ordinal, explanation)` pairs in display order, read off the event loop
+- `load_locked_public_samples(session, *, domain, problem_id, testcase_dir, statement_dir=None, recheck=None)` -> `LockedPublicSamples` — re-selects `is_sample` cases with a fresh Core query and reads them (and, when `statement_dir` is given, captures the Web statement format/content) under `locked_problem_connection` (`FOR KEY SHARE` + journal fence + optional under-lock `Recheck`), returning the locked `validator_type` and sample texts without rolling back `session` (#393)
+
+Notes:
+- rendered by `shared/template/_partials/sample_test_cases.html` (context `sample_cases`, `checker`, `pre_class`, `explanation_class`); on an output checker the Output carries a note that the checker can accept other valid outputs. Interactive problems show sample interactions instead
+
+---
+
+## `locked_archive_snapshot.py`
+
+Purpose:
+- capture a coherent snapshot of every public field written into contestant-facing ZIP archives (`profile="public"` packages and Arena sample ZIPs) under `FOR SHARE` and the edit-journal fence (#393)
+
+Canonical location:
+- `shared/services/locked_archive_snapshot.py`
+
+Key types / functions:
+- `PublicCaseDescriptor(ordinal, explanation, input_path, output_path)` — observed presence and snapshot file paths for one public sample case
+- `LockedExportMetadata(validator_type, public_export_generation, has_samples)` — brief locked read (`read_locked_export_metadata(..., recheck=None)`) before checking the export cache
+- `PublicExportSnapshot` — context manager owning `<testcase_dir>/.noca-export-snapshots/snap-*`; holds `validator_type`, `public_export_generation`, `title`, `cases`, visible `interactions`, `statement_md`/`statement_path`, and `image_*`
+- `snapshot_public_export(session, *, domain, problem_id, testcase_dir, statement_dir=None, include_statement_and_interactions=True, recheck=None)` -> `PublicExportSnapshot` — hard-links test-case files via `testcase_files.link_or_copy_file`, copies Web statements directly via `shutil.copy2` (avoiding cross-mount `EXDEV` poisoning of `_NO_HARDLINK_ROOTS`), and prunes orphaned snapshot directories older than 1 hour
+- `public_snapshot_to_package(snapshot, *, statement)` -> `ProblemPackage` — shared projection used by Web and Arena public package exporters; enforces required sample `.out` presence via `ships_output(output_policy_for(snapshot.validator_type), is_sample=True)` and raises `PackageError` on missing files so incomplete archives are never cached
+
+---
+
+## `locked_testcase_edit.py`
+
+Purpose:
+- resolve an owner edit form's metadata, sizes, offline flag, inline `.in`/`.out` text, and checker `.ref` preview together by stable `tc_id` under `locked_problem_connection` with optional under-lock `Recheck` (#393)
+
+Canonical location:
+- `shared/services/locked_testcase_edit.py`
+
+Key types / functions:
+- `LockedTestCaseEditData` — coherent metadata, sizes, `offline`, `validator_type`, inline text, and optional `reference_preview`
+- `load_locked_testcase_edit_data(session, *, domain, problem_id, tc_id, testcase_dir, load_inline_content, recheck=None)` -> `LockedTestCaseEditData`
 
 ---
 
@@ -5961,6 +6208,37 @@ returns `None` when no complete source/language pair exists.
 `shared.services.valkey_service.enqueue_custom_validator_validation_job`
 stores validation job metadata and pushes the validation identifier onto the
 profiling-priority queue after the owning database transaction commits.
+
+The same row and lifecycle serve output checkers. An active checker continues
+judging while its replacement compiles.
+
+## Output checker configuration
+
+`shared.services.output_checker` exposes `CheckerStatusView` and
+`checker_status_view` so a pending or failed candidate can be shown alongside
+the active checker. `active_checker_source` serves the current active revision,
+labelled `ACTIVE_CHECKER_LABEL`. The checker program defines the validation rules.
+
+`shared.services.checker_attempt_view` (#15) reads the retained checker
+attempts (#8) for the pages that show them -- the Web review page, the Web
+team feedback page, the Arena submission detail page, the Web solution-test
+and profiling pages -- and decides which ones each audience sees:
+
+| Symbol | Behavior |
+| --- | --- |
+| `CheckerAttemptView` | Frozen view of one attempt row: case, attempt number, exit code and signal (`signal_description`), wall time, memory, stdout size, both excerpts, `stdout_truncated`, the clean verdict or the typed failure reason (`failure_label`, worded by `FAILURE_REASON_LABELS`). `is_clean` means exit 0, 1 or 2. |
+| `load_checker_attempts(session, table, owner_column, owner_id)` | One select over any of the four attempt tables, ordered by case and attempt. |
+| `stopping_case_ordinal(results)` | The first case whose result is not `AC` (a failing verdict, or none after an internal checker failure); for an all-`AC` run, the highest executed case. |
+| `case_attempts(attempts, ordinal)` | The attempts of that case only. The judge clears a run's attempts only when the checker runs again, so after a contestant failure on a later case (a TLE, say) the retained rows still describe the earlier, accepted case; every reader matches them to the stopping case first. |
+| `clean_feedback(attempts, ordinal)` | What a submitter may read: the **latest** attempt of the stopping case, only when it exited cleanly -- so after a crash and a clean retry only the retry is shown, and a final `AC` message is shown too. `None` otherwise. |
+| `INTERNAL_JUDGING_FAILURE_MESSAGE` | The generic text a submitter sees in place of an internal checker failure. |
+
+The shared partials `_partials/checker_feedback.html` (**Validation result** =
+stdout, with a notice when `stdout_truncated`; **Validation errors** = stderr,
+whose truncation is never claimed) and `_partials/checker_attempts.html` (every
+attempt with full details, for staff, labelling attempts of another case) render
+them. Each module decides the audience: see the Web `submission_checker_feedback`
+and `submission_review` routes and the Arena `arena_submission_detail` route.
 # Sample interactions
 
 `shared.services.sample_interactions` owns everything about the worked examples an
@@ -6000,7 +6278,7 @@ of them public — global limits, and `python3` / `rust` per-language limits) of
 from both import pages. It writes to a caller-owned path, exactly as a real export does.
 
 It is generated from code rather than committed as a binary so it cannot drift from the reader,
-and it goes through the **shared writer**, so it carries every version-5 key and a valid `sha256`
+and it goes through the **shared writer**, so it carries every version-6 key and a valid `sha256`
 manifest — what a real export looks like. Its fields deliberately span both domains (Arena's
 `source` / `license` / `statement_language`, the Contest's `color` / `language_limits`), because
 the format is their union and each importer keeps what its own schema can store. Round-trip tests
@@ -6096,3 +6374,37 @@ TTL. It shares `contest_report_generation_key` and its purge lifecycle, so no
 new permanent key is created. Worker diagnostics and operational commits now
 rotate the same generation after committing. This also invalidates statistics
 page data. Cache failures never change committed judging outcomes.
+
+
+Web judging-data readers use `locked_testcase_reads.lock_testcase_publication`
+when they need a consistent set of case rows and files, such as a preview or
+archive. The lock is held until the reader copies the bytes. Checker reference
+downloads pin an open file in the same publication protocol.
+
+
+### Balloon reconciliation
+
+Web and AutoJudge call `balloon_reconciliation.reconcile_problem_balloons`
+with their database session or connection. It locks the problem and its
+balloon tasks and uses the scoreboard's submission ordering and
+accepted-verdict rules. A pending judging-data fix defers reconciliation for
+the problem. An ordinary rejudge keeps each member's previous verdict in the
+balloon projection until settlement. The live delivery tasks
+record which teams may already hold a regular balloon or the first-solve star.
+A retrieval references the exact withdrawn delivery. If the team again needs
+that same balloon and staff have never acquired the retrieval, the reconciler
+withdraws the retrieval and restores the delivery. Staff-only event snapshots
+record the type of every new retrieval.
+
+
+## Contest rejudge history
+
+`shared/services/contest_public_events.py` validates public event payloads at
+the read boundary and returns safe projections. `contest_rejudge_board.py`
+formats judging updates, reads active columns, and supplies an append-only
+revision for scoreboard and reveal freshness. The Animator can hide a rejudge
+start once a public completion links to it and the start has no pending
+problems. The Web scoreboard requests the full history. Freeze logic stays in
+the shared scoring projection. Clarification readers use
+`shared/services/clarification_ownership.py` to resolve ownership through a
+contest user or through the problem of an authorless announcement.

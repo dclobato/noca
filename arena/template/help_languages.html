@@ -68,12 +68,55 @@
                         <code>#verdict-TLE</code>.
                     </p>
                 </section>
+                {# ── Output checker problems ── #}
+                <section class="arena-help-section" id="output-checker">
+                    <h2 class="arena-help-heading">Output checker problems</h2>
+                    <p class="arena-help-lede">
+                        Some problems admit more than one valid answer — any valid construction, items in any
+                        order, or floating-point values within a tolerance. Instead of comparing your output
+                        byte-for-byte against a single expected file, the judge runs a program supplied by the
+                        author — the <em>output checker</em> — to decide whether your output satisfies the
+                        rules in the statement.
+                    </p>
+                    <p>
+                        Your solution still reads from standard input and writes to standard output just as on
+                        a regular problem — there is no back-and-forth exchange and no need to flush between
+                        lines. On each test case, the judge runs your program first under the normal
+                        compilation, time, memory, output, and process limits. If your program crashes or
+                        exceeds a limit, that verdict is reported directly and the checker never runs on that
+                        case.
+                    </p>
+                    <p>
+                        When your program finishes a test case cleanly, the judge passes the input, your
+                        output, and any optional reference data to the checker, which decides whether the case
+                        is <strong>Accepted</strong>, <strong>Wrong Answer</strong>, or
+                        <strong>Presentation Error</strong> according to the rules in the statement (including
+                        any formatting or tolerance rules). The checker's own runtime and memory do not count
+                        against your limits, and an internal failure in the checker is never charged to your
+                        submission as a verdict. If a case passes, judging moves to the next;
+                        <strong>the first test case you do not pass ends the judgment</strong> and becomes your
+                        verdict. You are Accepted only when every test case passes.
+                    </p>
+                    <p>
+                        Public samples on the statement may include a sample output, or input alone when no
+                        reference output is provided. When a sample output is shown, treat it as one valid
+                        example or reference data for the checker — other outputs may also be accepted if they
+                        follow the statement.
+                    </p>
+                    <p>
+                        Once judging finishes, the submission page displays any feedback message the checker
+                        printed for the case judging stopped on (under <em>Validation result</em> and
+                        <em>Validation errors</em>), along with your program's output when the verdict is
+                        <code>WA</code> or <code>PE</code>. A checker is not required to print a message, so
+                        that section may simply report that it printed nothing.
+                    </p>
+                </section>
                 {# ── Interactive problems ── #}
                 <section class="arena-help-section" id="interactive">
                     <h2 class="arena-help-heading">Interactive problems</h2>
                     <p class="arena-help-lede">
                         Some problems have no fixed expected output. Instead the author supplies a program — the
-                        <em>custom validator</em> — and the judge runs it beside your solution: everything you print is read by
+                        <em>interactive validator</em> — and the judge runs it beside your solution: everything you print is read by
                         the validator, and everything it prints becomes your input. The two talk until the conversation ends.
                     </p>
                     <p>
@@ -129,7 +172,7 @@
                             {% for lang in languages %}
                                 <div class="arena-lang-row" data-lang-name="{{ lang.name }}">
                                     <div class="arena-lang-identity">
-                                        <img src="{{ request.url_for('static_vendor', path='img/devicon/' ~ lang.icon.split('-')[1] ~ '-original.svg') }}"
+                                        <img src="{{ request.url_for('static_vendor', path=language_icon_path(lang.icon) ) }}"
                                              class="arena-lang-icon"
                                              width="28"
                                              height="28"
@@ -189,6 +232,9 @@
                 <ul class="arena-help-index-list">
                     <li>
                         <a class="arena-help-index-link" href="#verdicts">What the judge can say</a>
+                    </li>
+                    <li>
+                        <a class="arena-help-index-link" href="#output-checker">Output checker problems</a>
                     </li>
                     <li>
                         <a class="arena-help-index-link" href="#interactive">Interactive problems</a>

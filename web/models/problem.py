@@ -98,8 +98,11 @@ class Problem(Base):
         cascade="all, delete-orphan",
         order_by=lambda: ProblemLimitChangeBatch.created_at.desc(),
     )
+    # Two foreign-key paths lead to the validator row -- the plain ``problem_id``
+    # and the composite strategy fence -- so the join names the plain one.
     custom_validator: Mapped[ProblemCustomValidator | None] = relationship(
         back_populates="problem",
+        foreign_keys=lambda: [problem_custom_validators_table.c.problem_id],
         cascade="all, delete-orphan",
         uselist=False,
     )
@@ -127,6 +130,7 @@ class ProblemTestCase(Base):
     is_sample: Mapped[bool]
     input_size_bytes: Mapped[int | None]
     output_size_bytes: Mapped[int | None]
+    reference_size_bytes: Mapped[int | None]
     explanation: Mapped[str | None]
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]
@@ -157,6 +161,7 @@ class ProblemCustomValidator(Base):
     __table__ = problem_custom_validators_table
 
     problem_id: Mapped[str]
+    validator_type: Mapped[ProblemValidatorType]
     active_language_id: Mapped[str | None]
     active_source: Mapped[str | None]
     active_state: Mapped[CustomValidatorActiveState | None]
@@ -170,7 +175,10 @@ class ProblemCustomValidator(Base):
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]
 
-    problem: Mapped[Problem] = relationship(back_populates="custom_validator")
+    problem: Mapped[Problem] = relationship(
+        back_populates="custom_validator",
+        foreign_keys=lambda: [problem_custom_validators_table.c.problem_id],
+    )
 
 
 class ProblemLanguageLimit(Base):
@@ -302,8 +310,11 @@ class ProfilingCaseResult(Base):
     peak_memory_kb: Mapped[int | None]
     peak_output_bytes: Mapped[int | None]
     peak_pids: Mapped[int | None]
-    verdict: Mapped[Verdict]
+    verdict: Mapped[Verdict | None]
     exit_code: Mapped[int | None]
+    stdout_excerpt: Mapped[str | None]
+    stderr_excerpt: Mapped[str | None]
+    internal_failure: Mapped[bool]
     created_at: Mapped[datetime]
 
     profiling_run: Mapped[ProfilingRun] = relationship(back_populates="case_results")

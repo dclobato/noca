@@ -33,6 +33,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.routing import NoMatchFound
 
 from shared.enumerations import ALL_CONTEST_ROLES, RoleEnum
+from shared.language_icons import language_icon_path
 from shared.services.form_draft import draft_owner_token, pop_confirmed_form_drafts
 from web.access_matrix import (
     ACCESS_ACTORS,
@@ -285,6 +286,7 @@ def template_globals() -> dict[str, object]:
         The role vocabulary plus the navigation request helpers.
     """
     return {
+        "language_icon_path": language_icon_path,
         "RoleEnum": RoleEnum,
         "all_contest_roles": ALL_CONTEST_ROLES,
         "role_labels": ROLE_LABELS,

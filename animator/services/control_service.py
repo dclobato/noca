@@ -46,13 +46,20 @@ from animator.models.command_receipt import CommandReceipt
 from animator.models.query_records import ContestRecord
 from animator.models.reveal_session import RevealSessionState
 from animator.services import reveal_engine
+from animator.services.rejudge_reveal import (
+    RevealRejudgePendingError,
+    StaleRevealGenerationError,
+    completion_revision,
+    lock_rejudge_completion,
+)
 from animator.services.reveal_engine import RevealTransition
 from animator.services.reveal_loader import (
     RevealDataset,
     initialize_reveal_session,
     load_reveal_dataset,
 )
-from animator.services.reveal_session_store import RevealSessionStore
+from animator.services.reveal_session_store import RevealSessionStore, RevealStorePayloadError
+from animator.services.reveal_store_records import RevealJudgingMetadata
 from shared.reveal_schema import RevealCommand
 
 if TYPE_CHECKING:
@@ -201,6 +208,7 @@ def _apply(
         current: The stored state, or ``None`` when nothing is persisted.
         command: The operator command to apply.
         team_id: Jump target; required for ``jump``.
+        expected_generation: Generation of the operator's previously loaded board.
         restart: Explicit opt-in to rebuild an active session from scratch.
 
     Returns:
@@ -257,6 +265,7 @@ async def execute_command(
     restart: bool = False,
     idempotency_key: str | None = None,
     cache: AnimatorFeedCache | None = None,
+    expected_generation: str | None = None,
 ) -> CommandResult:
     """Apply one reveal command durably and return its safe projection.
 
@@ -317,7 +326,28 @@ async def execute_command(
     """
     rebuilding = command == "start" and restart
     async with store.mutate(contest, site_id, controller_id=controller_id, command=command) as handle:
-        current = None if rebuilding else await handle.load()
+        await lock_rejudge_completion(session, contest.id)
+        revision = await completion_revision(session, contest.id)
+        if rebuilding:
+            stored = None
+            if expected_generation is not None:
+                try:
+                    rebuilding_from = await handle.load_record()
+                except RevealStorePayloadError:
+                    rebuilding_from = None
+                if rebuilding_from is not None and expected_generation != rebuilding_from.state.dataset_generation:
+                    raise StaleRevealGenerationError(rebuilding_from.restart_notice)
+        else:
+            stored = await handle.load_record()
+        current = stored.state if stored else None
+        if stored is not None and stored.revision != revision:
+            raise RevealRejudgePendingError("The ceremony is rebuilding after a rejudge.")
+        if current is not None and (
+            (expected_generation is not None and expected_generation != current.dataset_generation)
+            or (expected_generation is None and stored is not None and stored.restart_notice)
+        ):
+            raise StaleRevealGenerationError(stored.restart_notice if stored else None)
+        judging = stored.judging if stored else None
         replayed = _replay_target(current, idempotency_key=idempotency_key, command=command)
         if replayed is not None:
             # A recognized retry. Leaving the result unset is what makes this a
@@ -325,7 +355,10 @@ async def execute_command(
             # fenced save nor the publish, so the ceremony does not move and
             # spectators are not nudged a second time.
             dataset = await _dataset_for(session, contest, site_id=site_id, state=replayed, cache=cache)
-            return CommandResult(reveal_engine.project(dataset, replayed), replayed=True)
+            notice = stored.restart_notice if stored else None
+            return CommandResult(
+                replace(reveal_engine.project(dataset, replayed), restart_notice=notice), replayed=True
+            )
 
         if command == "start" and (current is None or restart):
             # A new universe: read live rows, and remember them under the
@@ -339,6 +372,12 @@ async def execute_command(
             dataset = await _dataset_for(session, contest, site_id=site_id, state=current, cache=cache)
 
         transition = _apply(dataset, current, command=command, team_id=team_id, restart=restart)
+        if current is None or command == "start" and restart:
+            generation = transition.state.dataset_generation
+            if generation is not None:
+                judging = RevealJudgingMetadata(generation=generation, completion_revision=revision)
+        if stored is not None:
+            transition = replace(transition, restart_notice=stored.restart_notice)
         if cache is not None and transition.state.dataset_generation is not None:
             await cache.reveal_dataset(
                 contest,
@@ -353,7 +392,9 @@ async def execute_command(
             transition = replace(transition, state=transition.state.with_receipt(receipt))
         # Always persist, even when the transition changed nothing: one command,
         # one durable save, one nudge.
-        handle.set_result(transition.state)
+        if revision != await completion_revision(session, contest.id):
+            raise RevealRejudgePendingError("The ceremony is rebuilding after a rejudge.")
+        handle.set_result(transition.state, judging=judging)
     return CommandResult(transition, replayed=False)
 
 
@@ -374,8 +415,8 @@ async def load_projection(
     projector renders.
 
     This is the spectator hot path (``/reveal/state`` after every nudge), so
-    with a ``cache`` it is one Valkey load plus a projection: the dataset is
-    reused for as long as the stored state's ``dataset_generation`` lives.
+    it reads the stored generation and checks the completion revision around
+    the projection. The dataset cache is reused while that generation lives.
 
     Args:
         session: Active database session.
@@ -394,11 +435,17 @@ async def load_projection(
         reveal_session_store.RevealStoreError: If the store is unavailable or
             the stored payload is corrupt.
     """
-    state = await store.load(contest.id, site_id)
-    if state is None:
+    stored = await store.load_record(contest.id, site_id)
+    if stored is None:
         raise MissingSessionError(contest.id, site_id)
-    dataset = await _dataset_for(session, contest, site_id=site_id, state=state, cache=cache)
-    return reveal_engine.project(dataset, state)
+    revision = await completion_revision(session, contest.id)
+    if stored.revision != revision:
+        raise RevealRejudgePendingError("The ceremony is rebuilding after a rejudge.")
+    dataset = await _dataset_for(session, contest, site_id=site_id, state=stored.state, cache=cache)
+    transition = reveal_engine.project(dataset, stored.state)
+    if revision != await completion_revision(session, contest.id):
+        raise RevealRejudgePendingError("The ceremony is rebuilding after a rejudge.")
+    return replace(transition, restart_notice=stored.restart_notice)
 
 
 async def _dataset_for(

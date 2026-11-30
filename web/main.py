@@ -78,10 +78,14 @@ from web.routes.contest_admin_export import router as contest_admin_export_route
 from web.routes.contest_admin_metadata import router as contest_admin_metadata_router
 from web.routes.contest_admin_problem import router as contest_admin_problem_router
 from web.routes.contest_admin_problem_categories import router as contest_admin_problem_categories_router
+from web.routes.contest_admin_problem_checker import router as contest_admin_problem_checker_router
 from web.routes.contest_admin_problem_edit import router as contest_admin_problem_edit_router
 from web.routes.contest_admin_problem_interactions import router as contest_admin_problem_interactions_router
 from web.routes.contest_admin_problem_io import router as contest_admin_problem_io_router
 from web.routes.contest_admin_problem_judgment_pages import router as contest_admin_problem_judgment_pages_router
+from web.routes.contest_admin_problem_judgment_reference import (
+    router as contest_admin_problem_judgment_reference_router,
+)
 from web.routes.contest_admin_problem_judgment_tc import router as contest_admin_problem_judgment_tc_router
 from web.routes.contest_admin_problem_limits import router as contest_admin_problem_limits_router
 from web.routes.contest_admin_problem_new import router as contest_admin_problem_new_router
@@ -106,6 +110,7 @@ from web.routes.contest_score import router as contest_score_router
 from web.routes.contest_solution_tests import router as contest_solution_tests_router
 from web.routes.contest_submissions import router as contest_submissions_router
 from web.routes.contest_submissions_actions import router as contest_submissions_actions_router
+from web.routes.contest_submissions_checker import router as contest_submissions_checker_router
 from web.routes.contest_submissions_diagnostics import router as contest_submissions_diagnostics_router
 from web.routes.contest_submissions_events import router as contest_submissions_events_router
 from web.routes.contest_submissions_files import router as contest_submissions_files_router
@@ -134,11 +139,13 @@ from web.routes.user_media import router as user_media_router
 from web.services.assorted_utils import contest_minutes, contest_verdict_badge_class, format_site_identity
 from web.services.authentication_service import AuthAction, AuthenticationService
 from web.services.clarification_reaper import run_clarification_reaper
+from web.services.judging_service.fix_completion import run_judging_fix_reconciler
 from web.services.problem_templates import validate_problem_template_overrides, web_problem_templates
 from web.services.session_lock_reaper import run_session_lock_reaper
 from web.services.task_reaper import run_task_reaper
 from web.services.valkey_service import ValkeyRuntime
 from web.template_globals import register_template_globals
+from web.upload_limit_rules import REFERENCE_UPLOAD_RULES
 from web.version import APP_VERSION
 
 logger = logging.getLogger(__name__)
@@ -463,7 +470,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 
     logger.info("| Contest running |".center(80, "-"))
 
-    yield
+    fix_reconciler_stop = asyncio.Event()
+    fix_reconciler = asyncio.create_task(
+        run_judging_fix_reconciler(app.state.db_session, fix_reconciler_stop, logger), name="judging-fix-reconciler"
+    )
+    try:
+        yield
+    finally:
+        fix_reconciler_stop.set()
+        await fix_reconciler
 
     logger.info("*" * 80)
     reaper_task = app.state.clarification_reaper_task
@@ -565,6 +580,7 @@ app.add_middleware(
             label="Problem package",
             field_names=frozenset({"zip_file"}),
         ),
+        *REFERENCE_UPLOAD_RULES,
     ),
 )
 
@@ -630,6 +646,7 @@ app.include_router(contest_submissions_router)
 app.include_router(contest_submissions_review_router)
 app.include_router(contest_submissions_files_router)
 app.include_router(contest_submissions_diagnostics_router)
+app.include_router(contest_submissions_checker_router)
 app.include_router(contest_tasks_router)
 app.include_router(contest_tasks_staff_router)
 app.include_router(contest_tasks_source_router)
@@ -640,8 +657,10 @@ app.include_router(contest_admin_problem_new_router)
 app.include_router(contest_admin_problem_router)
 app.include_router(contest_admin_problem_edit_router)
 app.include_router(contest_admin_problem_judgment_tc_router)
+app.include_router(contest_admin_problem_judgment_reference_router)
 app.include_router(contest_admin_problem_judgment_pages_router)
 app.include_router(contest_admin_problem_validator_router)
+app.include_router(contest_admin_problem_checker_router)
 app.include_router(contest_admin_problem_limits_router)
 app.include_router(contest_admin_problem_categories_router)
 app.include_router(contest_admin_problem_io_router)

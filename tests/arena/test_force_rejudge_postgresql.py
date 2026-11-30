@@ -30,7 +30,7 @@ from arena.database import create_engine
 from arena.models.arena_problems import ArenaProblem
 from arena.models.arena_submissions import ArenaSubmission, ArenaSubmissionJudgment
 from arena.models.arena_users import ArenaUser
-from arena.services import admin_submission_service
+from arena.services import admin_submission_service, rejudge_service
 from arena.services.admin_submission_service import ArenaRejudgeInFlightError
 from shared.db_schema import arena_problems, arena_submissions, arena_users
 from shared.enumerations import JudgmentStatus, ProblemValidatorType, Verdict
@@ -208,3 +208,34 @@ async def test_a_force_rejudge_behind_a_reenqueue_refuses_the_requeued_judgment(
 
     assert isinstance(await _race(seed, first), ArenaRejudgeInFlightError)
     assert await seed.statuses() == [JudgmentStatus.QUEUED.value]
+
+
+async def test_a_force_rejudge_behind_a_rejudge_all_refuses_its_judgment(seed: _Seed) -> None:
+    """Issue #14: the bulk action and the individual one serialize on the same submission lock."""
+    await seed.submission(JudgmentStatus.DONE)
+
+    async def first(session: AsyncSession) -> Any:
+        return await rejudge_service.build_rejudge_jobs(session, seed.ids["problem"])
+
+    assert isinstance(await _race(seed, first), ArenaRejudgeInFlightError)
+    assert await seed.statuses() == [JudgmentStatus.SUPERSEDED.value, JudgmentStatus.QUEUED.value]
+
+
+async def test_a_rejudge_all_behind_a_force_rejudge_skips_the_requeued_submission(seed: _Seed) -> None:
+    """Issue #14: a bulk request that waited on the lock re-reads the judgment queued meanwhile."""
+    submission_id = await seed.submission(JudgmentStatus.DONE)
+    async with seed.factory() as session_a, seed.factory() as session_b:
+        await admin_submission_service.force_rejudge_arena_submission(session_a, submission_id=submission_id)
+        pid = int(await session_b.scalar(text("SELECT pg_backend_pid()")) or 0)
+        bulk = asyncio.create_task(rejudge_service.build_rejudge_jobs(session_b, seed.ids["problem"]))
+        try:
+            await _wait_until_blocked(seed, pid)
+            await session_a.commit()
+            result = await asyncio.wait_for(bulk, timeout=_FINISH_SECONDS)
+            await session_b.commit()
+        finally:
+            if not bulk.done():
+                bulk.cancel()
+
+    assert (result.jobs, result.skipped_in_flight) == ([], 1)
+    assert await seed.statuses() == [JudgmentStatus.SUPERSEDED.value, JudgmentStatus.QUEUED.value]

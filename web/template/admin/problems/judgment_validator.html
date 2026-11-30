@@ -16,16 +16,35 @@
                 <a href="{{ shell.problem_list_url }}">Problems</a>
             </li>
             <li class="breadcrumb-item">
-                <a href="{{ shell.definition_url }}">{{ problem.title }}</a>
+                {% if shell.definition_url %}
+                    <a href="{{ shell.definition_url }}">{{ problem.title }}</a>
+                {% else %}
+                    {{ problem.title }}
+                {% endif %}
             </li>
             <li class="breadcrumb-item active" aria-current="page">Judgment data</li>
         </ol>
     </nav>
 {% endblock %}
 {% block content %}
-    <div class="container py-5">{% include "_partials/judgment_shell.html" %}</div>
+    <div class="container py-5">
+        {% include "admin/problems/_judging_fix_form.html" %}
+        {% if problem.custom_validator and problem.custom_validator.candidate_state and problem.custom_validator.candidate_state.value == 'VALIDATED' %}
+            <form method="post"
+                  class="mb-3"
+                  action="{{ request.url_for('publish_judging_validator', slug=contest.login_slug, problem_id=problem.id) }}">
+                <input type="hidden"
+                       name="candidate_token"
+                       value="{{ problem.custom_validator.candidate_token }}">
+                <button class="btn btn-primary" type="submit">Publish compiled revision</button>
+            </form>
+        {% endif %}
+        {% include "_partials/judgment_shell.html" %}
+    </div>
 {% endblock %}
 {% block extra_script %}
+    <script src="{{ request.url_for('static_js', path='judging-fix.js') }}?v={{ app_version }}"
+            defer></script>
     <script src="{{ request.url_for('static_shared_js', path='judgment-actions.js') }}?v={{ app_version }}"
             defer></script>
     <script src="{{ request.url_for('static_shared_js', path='language-file-accept.js') }}?v={{ app_version }}"

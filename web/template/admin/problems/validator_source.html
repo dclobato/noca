@@ -1,9 +1,19 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  Highlighted source of a problem's interactive validator or, with
+  `source_title`/`source_heading`, of its current active output checker.
+#}
 <!DOCTYPE html>
 <html lang="en">
     <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>{{ brand_name }} - Problem {{ problem_label }} validator source</title>
+        <title>{{ brand_name }} - Problem {{ problem_label }} {{ source_title | default("validator source") }}</title>
         <link href="{{ request.url_for('static_vendor', path='bootstrap.min.css') }}"
               rel="stylesheet">
         <link href="{{ request.url_for('static_vendor', path='noca-fonts.css') }}"
@@ -48,7 +58,7 @@
                     <div class="lh-sm">
                         <div class="fw-semibold">Contest: {{ contest.contest_name }}</div>
                         <div class="fw-semibold">Problem {{ problem_label }}: {{ problem.title }}</div>
-                        <div class="text-body-secondary small">Custom validator source code</div>
+                        <div class="text-body-secondary small">{{ source_heading | default("Interactive validator source code") }}</div>
                     </div>
                 </div>
             </div>

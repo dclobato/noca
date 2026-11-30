@@ -22,8 +22,10 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi_flash import FlashCategory, FlashDep
 from sqlalchemy import select
 
-from shared.enumerations import RoleEnum
+from shared.db_schema import solution_test_output_checker_attempts
+from shared.enumerations import ProblemValidatorType, RoleEnum
 from shared.http_params import PageNumber
+from shared.services.checker_attempt_view import CheckerAttemptView, load_checker_attempts
 from web.config import settings
 from web.dependencies import ContestContext, ensure_allowed_role, get_contest_context
 from web.models.problem import Problem
@@ -207,6 +209,18 @@ async def _load_visible_run(ctx: ContestContext, run_id: str) -> SolutionTestRun
     return run
 
 
+async def _checker_attempts(ctx: ContestContext, run: SolutionTestRun) -> list[CheckerAttemptView]:
+    """Return a finished output-checker run's retained checker attempts (#15).
+
+    The case cards render only for a finished run, so nothing is loaded earlier.
+    """
+    if not run.is_terminal or run.problem.validator_type is not ProblemValidatorType.OUTPUT_CHECKER:
+        return []
+    return await load_checker_attempts(
+        ctx.session, solution_test_output_checker_attempts, "solution_test_run_id", run.id
+    )
+
+
 @router.get("/{run_id}", response_class=HTMLResponse, name="contest_solution_test_detail")
 async def detail(
     request: Request,
@@ -225,6 +239,7 @@ async def detail(
                 "current_user": ctx.actor,
                 "contest": ctx.contest,
                 "run": run,
+                "checker_attempts": await _checker_attempts(ctx, run),
                 "highlight_theme_path": "highlight/styles/github.min.css",
                 "highlight_core_path": "highlight/highlight.min.js",
                 "highlight_line_numbers_path": "highlight/plugins/highlightjs-line-numbers.min.js",
@@ -247,6 +262,11 @@ async def status_partial(
         request.app.state.templates.TemplateResponse(
             request,
             "contest/_solution_test_status.html",
-            {"current_user": ctx.actor, "contest": ctx.contest, "run": run},
+            {
+                "current_user": ctx.actor,
+                "contest": ctx.contest,
+                "run": run,
+                "checker_attempts": await _checker_attempts(ctx, run),
+            },
         )
     )

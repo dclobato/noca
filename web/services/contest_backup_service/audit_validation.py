@@ -11,6 +11,7 @@ from typing import Any
 
 from shared.db_schema import submission_judgment_audit
 
+from .event_validation import link_optional_columns
 from .models import REJUDGE_AUDIT_VERSION, ContestBackupError
 from .row_validation import validate_optional_user_reference, validate_row
 
@@ -32,11 +33,12 @@ def validate_judgment_audit(
     format_version: int,
 ) -> None:
     """Check local references while allowing external actors/batches as data only."""
+    optional = REJUDGE_AUDIT_COLUMNS if format_version < REJUDGE_AUDIT_VERSION else set()
     child = validate_row(
         submission_judgment_audit,
         row,
         "judgment audit",
-        optional_columns=REJUDGE_AUDIT_COLUMNS if format_version < REJUDGE_AUDIT_VERSION else set(),
+        optional_columns=optional | link_optional_columns(format_version),
     )
     if child.get("judgment_id") != judgment_id or child.get("submission_id") != submission_id:
         raise ContestBackupError("Judgment audit has mismatched judgment or submission id.")

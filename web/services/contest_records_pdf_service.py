@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, load_only, selectinload
 
 from shared.enumerations import RoleEnum
+from shared.services.clarification_ownership import clarification_in_contest
 from shared.services.render_spool import RenderJobSpec, RenderTemplate
 from web.models.clarification import Clarification
 from web.models.contest import Contest
@@ -48,8 +49,7 @@ async def _clarifications(session: AsyncSession, contest: Contest, actors: dict[
     """Include hidden, private, unanswered, and announcement records in time order."""
     result = await session.execute(
         select(Clarification)
-        .join(User, Clarification.team_id == User.id)
-        .where(User.contest_id == contest.id)
+        .where(clarification_in_contest(contest.id))
         .options(joinedload(Clarification.problem).load_only(Problem.ordinal, Problem.title))
         .order_by(Clarification.created_timestamp_seconds, Clarification.created_at, Clarification.id)
     )
@@ -59,7 +59,7 @@ async def _clarifications(session: AsyncSession, contest: Contest, actors: dict[
             "announcement": item.is_announcement,
             "time": _time(item.created_timestamp_seconds),
             "minutes": item.created_timestamp_seconds // 60 if item.created_timestamp_seconds is not None else None,
-            "author": actors.get(item.team_id, item.team_id),
+            "author": actors.get(item.team_id, item.team_id) if item.team_id else "System",
             "problem": f"{_label(item.problem.ordinal)} — {item.problem.title}" if item.problem else "General",
             "question": item.question,
             "answer": item.answer,
@@ -81,6 +81,7 @@ async def _submissions(session: AsyncSession, contest: Contest, actors: dict[str
         SubmissionJudgment.created_at,
         SubmissionJudgment.status,
         SubmissionJudgment.autojudge_verdict,
+        SubmissionJudgment.test_data_generation,
         SubmissionJudgment.final_verdict,
     )
     result = await session.execute(
@@ -90,7 +91,7 @@ async def _submissions(session: AsyncSession, contest: Contest, actors: dict[str
         .where(Problem.contest_id == contest.id, User.contest_id == contest.id, User.role == RoleEnum.TEAM)
         .options(
             load_only(Submission.id, Submission.timestamp_seconds),
-            joinedload(Submission.problem).load_only(Problem.ordinal, Problem.title),
+            joinedload(Submission.problem).load_only(Problem.ordinal, Problem.title, Problem.artifact_generation),
             joinedload(Submission.team).load_only(User.fullname, User.username),
             joinedload(Submission.language).load_only(Language.name, Language.version),
             judgments.selectinload(SubmissionJudgment.confirmations),

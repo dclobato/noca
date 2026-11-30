@@ -8,6 +8,20 @@ The startup image check remains eager: the worker still verifies required
 compile and run images for all active languages before accepting work, so
 missing images fail fast even though run containers are not created at startup.
 
+## PyPy runtime images
+
+The `pypy3` language uses separate compile and run images built on Debian
+trixie slim with PyPy 8.0.1 / Python 3.12.15. Neither image installs CPython.
+After registry synchronization enables this language, startup checks require
+both images just as for other active languages. Publish them before running
+`scripts/bootstrap_languages.py` on an existing installation.
+
+The compile image runs syntax checking as the `judge` user. The run image
+starts the same idle process as other isolate-enabled images, and runs source
+through `/usr/local/lib/pypy3/bin/pypy3` inside isolate. The standard library
+is installed under `/usr`, covered by read-only runtime bindings. No additional
+container privileges or runtime mounts are required for PyPy.
+
 ## Startup matrix
 
 | `NOCA_JUDGE_IMAGE_REGISTRY` | `NOCA_JUDGE_IMAGE_PULL_POLICY` | `NOCA_JUDGE_PRE_WARM_CONTAINERS` | Worker startup behavior | First submission for language | Missing image behavior |

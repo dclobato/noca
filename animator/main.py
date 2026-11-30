@@ -40,6 +40,9 @@ from animator.routes.reveal_public import router as reveal_public_router
 from animator.routes.team_media import router as team_media_router
 from animator.services.event_stream_service import AnimatorEventStream
 from animator.services.feed_cache import AnimatorFeedCache
+from animator.services.rejudge_reveal import watch_rejudged_ceremonies
+from animator.services.rejudge_watch import watch_scoreboard_rejudges
+from animator.services.reveal_session_store import RevealSessionStore
 from animator.services.sse_capacity import SseCapacity
 from animator.version import SERVER_VERSION as APP_VERSION
 from shared.app_logging import configure_logging
@@ -96,6 +99,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 
     valkey_runtime: ValkeyRuntime | None = None
     event_stream: AnimatorEventStream | None = None
+    rejudge_watch: asyncio.Task[None] | None = None
+    reveal_watch: asyncio.Task[None] | None = None
     presence_stop: asyncio.Event | None = None
     presence_task: asyncio.Task[None] | None = None
     worker_id: str | None = None
@@ -112,6 +117,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         await event_stream.start()
         app.state.event_stream = event_stream
         logger.info("- Animator event stream started")
+        rejudge_watch = asyncio.create_task(
+            watch_scoreboard_rejudges(app.state.db_session, event_stream), name="animator-scoreboard-rejudge-watch"
+        )
+
+        reveal_watch = asyncio.create_task(
+            watch_rejudged_ceremonies(
+                app.state.db_session,
+                valkey_runtime.scan_keys,
+                RevealSessionStore(valkey_runtime, ttl_margin_seconds=settings.REVEAL_TTL_MARGIN_SECONDS),
+                feed_cache,
+            ),
+            name="animator-rejudge-reveal-watch",
+        )
 
         # Presence-only heartbeat: the animator is watched by the health monitor
         # but never appears in the Arena worker dashboard or its pause machinery.
@@ -188,6 +206,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
                 # event-stream shutdown (its subscriber may re-raise an
                 # unrecoverable error) never skips Valkey cleanup.
                 try:
+                    watchers = [task for task in (reveal_watch, rejudge_watch) if task is not None]
+                    for task in watchers:
+                        task.cancel()
+                    await asyncio.gather(*watchers, return_exceptions=True)
                     if event_stream is not None:
                         await event_stream.stop()
                         logger.info("Animator event stream stopped")

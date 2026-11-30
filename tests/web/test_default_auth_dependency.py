@@ -17,6 +17,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import web.dependencies as web_dependencies
+from shared.enumerations import RoleEnum
 from web.dependencies import enforce_web_default_auth
 
 
@@ -106,7 +107,7 @@ async def test_default_web_auth_allows_valid_cached_token(
     """A validated token lets the request reach the route handler."""
 
     def _valid_token(_request: Any) -> SimpleNamespace:
-        return SimpleNamespace(valid=True)
+        return SimpleNamespace(valid=True, aud=RoleEnum.TEAM.value)
 
     monkeypatch.setattr(web_dependencies, "get_validated_auth_token", _valid_token)
     app = _build_app(session)

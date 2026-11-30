@@ -1,3 +1,10 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
 <div id="profiling-limits-panel"
      {% if problem and active_profiling_run %} hx-get="{{ request.url_for('problem_profiling_status_partial', slug=contest.login_slug, problem_id=problem.id) }}" hx-trigger="every 2s" hx-swap="outerHTML" {% endif %}>
     {% if problem %}
@@ -129,7 +136,7 @@
                                     {% for result in latest_profiling_run.case_results %}
                                         <tr>
                                             <td>{{ result.ordinal }}</td>
-                                            <td>{{ result.verdict.value }}</td>
+                                            <td>{{ 'Internal failure' if result.internal_failure else result.verdict.value }}</td>
                                             <td>{{ result.total_wall_time_ms if result.total_wall_time_ms is not none else '—' }}</td>
                                             <td>{{ result.peak_memory_kb if result.peak_memory_kb is not none else '—' }}</td>
                                             <td>{{ result.peak_output_bytes if result.peak_output_bytes is not none else '—' }}</td>
@@ -138,6 +145,15 @@
                                     {% endfor %}
                                 </tbody>
                             </table>
+                        </div>
+                    {% endif %}
+                    {# The run keeps only its last checked case's checker attempts (#8, #15). #}
+                    {% if profiling_checker_attempts is defined and profiling_checker_attempts %}
+                        <div class="mt-3">
+                            <div class="fw-semibold small mb-1">Output checker attempts</div>
+                            {% with checker_attempts = profiling_checker_attempts, checker_stopping_ordinal = profiling_checker_stopping_ordinal %}
+                                {% include "_partials/checker_attempts.html" %}
+                            {% endwith %}
                         </div>
                     {% endif %}
                 {% endif %}

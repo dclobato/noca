@@ -17,6 +17,8 @@ from functools import partial
 import docker
 import valkey.asyncio as aiovalkey
 
+from autojudge.checker_case import CheckedCase, CheckerFailure, PreparedOutputChecker
+from autojudge.checker_wiring import build_checker_judge, case_verdict, check_repeated_case, checked_case_attempt
 from autojudge.compiler import compile_submission
 from autojudge.custom_validator_submission import (
     CustomValidatorUnavailableError,
@@ -28,8 +30,9 @@ from autojudge.metrics import SUBMISSION_DURATION_SECONDS, TEST_CASES_RUN_TOTAL,
 from autojudge.operational import JudgeConfigurationError, JudgeOperationalError, OperationalFailureReason
 from autojudge.pool import PoolExhaustedError, PoolManager, PoolShutdownError
 from autojudge.queue_ops import publish_arena_verdict, refresh_job_progress
+from autojudge.repetitions import _run_repeated_test_case
 from autojudge.standard_case_attempts import CaseContainer, run_standard_case
-from autojudge.submission_job import _run_repeated_test_case
+from autojudge.submission_job import load_job_snapshot
 from autojudge.types import QueueEntry, SubmissionSource
 from autojudge.verdict import CaseResult, aggregate_verdict, worst_resource_usage
 from shared.enumerations import Verdict
@@ -109,6 +112,8 @@ async def process_arena_submission_job(
         queue_entry=queue_entry or QueueEntry(),
     )
     progress = partial(refresh_job_progress, valkey, job_id=judgment_id, lock_token=attempt_token)
+    snapshot = await load_job_snapshot(db, "arena", submission.problem_id)
+    await db.record_arena_test_data_generation(judgment_id, attempt_token, snapshot.artifact_generation)
     try:
         language = get_language(language_registry, submission.language_id)
     except KeyError as exc:
@@ -172,7 +177,7 @@ async def process_arena_submission_job(
         contestant_language=language,
         contestant_artifact=compile_result.artifact_data or b"",
         limits=submission.limits,
-        test_cases=[(test_case.ordinal, test_case.input_data) for test_case in submission.test_cases],
+        test_cases=snapshot.inputs,
         db=db,
         pool_manager=pool_manager,
         language_registry=language_registry,
@@ -226,12 +231,25 @@ async def process_arena_submission_job(
     record_attempt = partial(
         db.record_standard_case_attempt, domain="arena", owner_id=judgment_id, attempt_token=attempt_token
     )
+    checker_judge = build_checker_judge(
+        prepared_validator,
+        limits=submission.limits,
+        user_language_id=submission.language_id,
+        pool_manager=pool_manager,
+        db=db,
+        target="arena",
+        owner_id=judgment_id,
+        attempt_token=attempt_token,
+        on_progress=progress,
+        docker_client=docker_client,
+        executor=executor,
+    )
     try:
         case_results: list[CaseResult] = []
         start_judge = time.monotonic()
         await db.mark_dispatch_cases_started(dispatch_id)
 
-        for test_case in submission.test_cases:
+        for test_case in snapshot.cases:
             outcome = await run_standard_case(
                 ordinal=test_case.ordinal,
                 container=case_container,
@@ -241,7 +259,8 @@ async def process_arena_submission_job(
                     limits=submission.limits,
                     artifact_data=compile_result.artifact_data or b"",
                     input_data=test_case.input_data,
-                    expected_output=test_case.expected_output,
+                    # An output checker replaces the comparator: never compare a checker case.
+                    expected_output=None if checker_judge is not None else test_case.expected_output,
                     docker_client=docker_client,
                     executor=executor,
                 ),
@@ -257,11 +276,40 @@ async def process_arena_submission_job(
                 },
             )
             repeated_result = outcome.result
+            checked = await check_repeated_case(checker_judge, test_case, repeated_result)
+            verdict = case_verdict(repeated_result, checked)
+            case_attempt = checked_case_attempt(outcome.attempt, checked)
 
             TEST_CASES_RUN_TOTAL.labels(language_id=submission.language_id).inc()
+            # A standard judgment stores only its stopping case; an output-checker
+            # judgment stores every executed case, as its contract requires.
+            if verdict != Verdict.AC or checker_judge is not None:
+                await db.insert_arena_test_result(
+                    judgment_id=judgment_id,
+                    test_case_id=test_case.test_case_id,
+                    test_case_ordinal=test_case.ordinal,
+                    verdict=verdict,
+                    wall_time_ms=repeated_result.total_wall_time_ms,
+                    memory_kb=repeated_result.peak_memory_kb,
+                    exit_code=repeated_result.exit_code,
+                    exit_signal=repeated_result.exit_signal,
+                    stdout_excerpt=repeated_result.stdout_excerpt,
+                    stderr_excerpt=repeated_result.stderr_excerpt,
+                    attempt_token=attempt_token,
+                    case_attempt=case_attempt,
+                    internal_failure=verdict is None,
+                )
+            elif case_attempt is not None:
+                # An AC case without a result row writes its diagnostics row alone,
+                # fenced on the claim.
+                await record_attempt(case_attempt)
+            if verdict is None:
+                # Only an output checker's internal failure leaves a run without a verdict.
+                await _fail_on_checker(db, valkey, submission, attempt_token, prepared_validator, checked)
+                return
             case_results.append(
                 CaseResult(
-                    verdict=repeated_result.verdict,
+                    verdict=verdict,
                     wall_time_ms=repeated_result.total_wall_time_ms,
                     memory_kb=repeated_result.peak_memory_kb,
                     output_bytes=repeated_result.peak_output_bytes,
@@ -272,25 +320,8 @@ async def process_arena_submission_job(
                     stderr_excerpt=repeated_result.stderr_excerpt,
                 )
             )
-            if repeated_result.verdict != Verdict.AC:
-                await db.insert_arena_test_result(
-                    judgment_id=judgment_id,
-                    test_case_id=test_case.test_case_id,
-                    verdict=repeated_result.verdict,
-                    wall_time_ms=repeated_result.total_wall_time_ms,
-                    memory_kb=repeated_result.peak_memory_kb,
-                    exit_code=repeated_result.exit_code,
-                    exit_signal=repeated_result.exit_signal,
-                    stdout_excerpt=repeated_result.stdout_excerpt,
-                    stderr_excerpt=repeated_result.stderr_excerpt,
-                    attempt_token=attempt_token,
-                    case_attempt=outcome.attempt,
-                )
+            if verdict != Verdict.AC:
                 break
-            # An AC case has no result row of its own; its diagnostics row is
-            # written alone, fenced on the claim.
-            if outcome.attempt is not None:
-                await record_attempt(outcome.attempt)
 
         total_judge_ms = int((time.monotonic() - start_judge) * 1000)
         final_verdict = aggregate_verdict(case_results)
@@ -315,3 +346,42 @@ async def process_arena_submission_job(
         if case_container.container_id is not None:
             with suppress(Exception):
                 await pool_manager.release(case_container.container_id)
+        if checker_judge is not None:
+            await checker_judge.close()
+
+
+async def _fail_on_checker(
+    db: DatabaseAccess,
+    valkey: Valkey_Client,
+    submission: QueuedArenaSubmission,
+    attempt_token: str,
+    prepared: object,
+    checked: CheckedCase | None,
+) -> None:
+    """End an Arena judgment whose output checker produced no verdict.
+
+    A contract failure is a problem defect a retry cannot cure: the judgment is
+    ``FAILED``, and the checker and the problem are left untouched. A checker
+    that crashed twice by its own fault is contained exactly like an interactive
+    validator: its revision becomes ``RUNTIME_FAILED``, the problem is disabled,
+    this and the problem's queued judgments are held, and the owner and admins
+    are notified. Worker and staging failures are operational.
+
+    Raises:
+        JudgeOperationalError: For a staging failure or a worker fault.
+    """
+    if checked is None or not isinstance(prepared, PreparedOutputChecker):
+        raise RuntimeError("A test case ended without a verdict outside the output checker")
+    if checked.failure is CheckerFailure.CONTRACT:
+        await db.set_arena_judgment_failed(submission.judgment_id, checked.failure_message, attempt_token)
+        return
+    if checked.operational_error is not None:
+        raise checked.operational_error
+    queued_ids = await db.contain_arena_validator_crash(
+        submission.problem_id,
+        submission.judgment_id,
+        attempt_token=attempt_token,
+        validator_language_id=prepared.language.id,
+        validator_source=prepared.source_code,
+    )
+    await _remove_contained_jobs(valkey, queued_ids)

@@ -61,7 +61,12 @@
   }
 
   async function postMove(container, row, newOrdinal) {
+    const confirmation = document.querySelector("form[data-judging-fix]");
+    if (confirmation && !confirmation.reportValidity()) {
+      throw new Error("Confirm the rejudge before moving cases or interactions.");
+    }
     const response = await fetch(moveUrl(row, newOrdinal), {
+      body: confirmation ? new FormData(confirmation) : undefined,
       method: "POST",
       credentials: "same-origin",
       headers: {
@@ -69,9 +74,17 @@
       }
     });
     if (!response.ok) {
-      throw new Error("Could not save the new order.");
+      let detail;
+      if (confirmation && response.headers.get("content-type")?.includes("application/json")) {
+        detail = (await response.json().catch(() => null))?.detail;
+      }
+      throw new Error(typeof detail === "string" ? detail : "Could not save the new order.");
     }
 
+    if (confirmation) {
+      window.location.reload();
+      return;
+    }
     const html = await response.text();
     const target = targetFor(container);
     if (target) {
@@ -118,9 +131,9 @@
         announce(label + " moved to position " + (newIndex + 1) + ".");
         focusMovedRow(rowId);
       })
-      .catch(function () {
+      .catch(function (error) {
         handle.setAttribute("aria-disabled", "false");
-        showError(container, "Order was not saved. The previous order has been restored.");
+        showError(container, error.message);
         handle.focus();
       });
   }
@@ -165,10 +178,10 @@
             initAll();
             announce(label + " moved to position " + newOrdinal + ".");
           })
-          .catch(function () {
+          .catch(function (error) {
             sortable.sort(previousOrder, true);
             sortable.option("disabled", disabled);
-            showError(container, "Order was not saved. The previous order has been restored.");
+            showError(container, error.message);
           });
       }
     });

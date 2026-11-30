@@ -56,6 +56,7 @@ from animator.routes.team_media import media_base_url
 from animator.services import control_service
 from animator.services.control_service import MissingSessionError
 from animator.services.public_scope_service import PublicScope
+from animator.services.rejudge_reveal import RevealRejudgePendingError
 from animator.services.reveal_loader import UnknownSiteError
 from animator.services.reveal_session_store import (
     RevealStorePayloadError,
@@ -159,6 +160,12 @@ async def reveal_state(
         # The site was removed between scope resolution and this read. Answer the
         # same bare 404 an unknown scope gets, never a shape that confirms it.
         raise HTTPException(status_code=404) from None
+    except RevealRejudgePendingError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="The ceremony is rebuilding after a rejudge. Retry shortly.",
+            headers={"Retry-After": _RETRY_AFTER_SECONDS},
+        ) from exc
     except RevealStoreUnavailableError as exc:
         raise HTTPException(
             status_code=503,

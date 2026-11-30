@@ -19,6 +19,8 @@ import zipfile
 from pathlib import Path
 
 from arena.models.arena_problems import ArenaTestCase
+from shared.enumerations import ProblemValidatorType
+from shared.services.locked_archive_snapshot import PublicExportSnapshot
 from shared.services.problem_package.testcase_names import testcase_member_names
 from shared.services.testcase_files import get_testcase_path
 
@@ -29,6 +31,7 @@ def build_sample_testcases_zip(
     testcase_dir: Path,
     *,
     has_custom_validator: bool = False,
+    checker: bool = False,
 ) -> bytes:
     """Build an in-memory ZIP archive of sample test cases (Layout A).
 
@@ -56,11 +59,49 @@ def build_sample_testcases_zip(
             names = testcase_member_names(tc.ordinal, 4)
             in_path = get_testcase_path(problem_id, tc.ordinal, "in", testcase_dir)
             out_path = get_testcase_path(problem_id, tc.ordinal, "out", testcase_dir)
-            zf.writestr(names.input, in_path.read_bytes() if in_path.exists() else b"")
+            zf.writestr(names.input, in_path.read_bytes() if checker or in_path.exists() else b"")
             # An interactive problem's cases have no expected output at all, so the
             # archive ships inputs only rather than a misleading empty .out.
-            if not has_custom_validator and out_path.exists():
+            if not has_custom_validator and (checker or out_path.exists()):
                 zf.writestr(names.output, out_path.read_bytes())
             if tc.explanation:
                 zf.writestr(names.explanation, tc.explanation.encode())
     return buf.getvalue()
+
+
+def build_sample_testcases_zip_from_snapshot(
+    snapshot: PublicExportSnapshot,
+    destination: Path,
+) -> None:
+    """Write a sample test-cases ZIP (Layout A) to ``destination`` from ``snapshot``.
+
+    Reads exclusively from the locked snapshot's descriptors and strategy,
+    never touching ORM rows or the live test-case directory.
+
+    Args:
+        snapshot: Coherent snapshot captured under ``FOR SHARE``.
+        destination: Path to write the ZIP archive to.
+
+    Raises:
+        FileNotFoundError: If a checker sample's required ``.in`` or ``.out`` is
+            absent from the snapshot.
+    """
+    has_custom_validator = snapshot.validator_type is ProblemValidatorType.INTERACTIVE
+    checker = snapshot.validator_type is ProblemValidatorType.OUTPUT_CHECKER
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for case in sorted(snapshot.cases, key=lambda item: item.ordinal):
+            names = testcase_member_names(case.ordinal, 4)
+            if case.input_path is not None:
+                zf.writestr(names.input, case.input_path.read_bytes())
+            elif checker:
+                raise FileNotFoundError(f"Sample test case {case.ordinal} input is missing.")
+            else:
+                zf.writestr(names.input, b"")
+            if not has_custom_validator:
+                if case.output_path is not None:
+                    zf.writestr(names.output, case.output_path.read_bytes())
+                elif checker:
+                    raise FileNotFoundError(f"Sample test case {case.ordinal} output is missing.")
+            if case.explanation:
+                zf.writestr(names.explanation, case.explanation.encode())

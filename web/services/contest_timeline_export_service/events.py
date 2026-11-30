@@ -34,7 +34,7 @@ def build_clarification_events(
     for clarification in ordered:
         is_general = clarification.problem_id is None
         problem = problems_by_id.get(clarification.problem_id or "")
-        team = users_by_id.get(clarification.team_id)
+        team = users_by_id.get(clarification.team_id or "")
         problem_reference = "the contest in general" if is_general else problem_ref(problem)
         # The typed discriminator, not the ``question`` placeholder: a team is free
         # to type the word "Announcement" into its own question.
@@ -44,8 +44,12 @@ def build_clarification_events(
                     timestamp_seconds=clarification.created_timestamp_seconds,
                     created_at=clarification.created_at,
                     sequence=sequence,
-                    actor=actor_label(team),
-                    what=f"Judge publishes an announcement for {problem_reference}",
+                    actor=actor_label(team) if clarification.team_id else "System",
+                    what=(
+                        f"Judge publishes an announcement for {problem_reference}"
+                        if clarification.team_id
+                        else f"System publishes an announcement for {problem_reference}"
+                    ),
                     kind=EventKind.ANNOUNCEMENT,
                 )
             )
@@ -118,6 +122,8 @@ def _task_phrases(task: Task, team_label: str, problem_reference: str) -> tuple[
             return "System", f"First balloon task {{phase}} for {team_label} on {problem_reference}"
         case TaskType.BALLOON:
             return "System", f"Balloon task {{phase}} for {team_label} on {problem_reference}"
+        case TaskType.REVOKE_BALLOON:
+            return "System", f"Balloon revocation task {{phase}} for {team_label} on {problem_reference}"
         case TaskType.PRINT:
             return team_label, f"Print task {{phase}} for {problem_reference}"
         case TaskType.SOS:
@@ -141,8 +147,8 @@ def build_task_events(
         problem = problems_by_id.get(task.problem_id or "")
         problem_reference = problem_ref(problem) if task.problem_id is not None else "team help request"
         created_actor, template = _task_phrases(task, actor_label(team), problem_reference)
-        # ``staff_id`` is only written when the task is finished, so an acquired
-        # but still open task has no persisted holder to name.
+        # Keep open-task attribution generic. A persisted balloon handler may
+        # have let the lock expire or released it before someone else finished.
         handler_actor = actor_label(staff) if task.finished_at is not None else "Staff"
 
         events.append(

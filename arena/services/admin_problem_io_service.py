@@ -49,8 +49,8 @@ from arena.services.statement_language_service import (
     parse_statement_language,
 )
 from shared.enumerations import ArenaEditorialReleasePolicy, ProblemValidatorType, StatementLanguage
-from shared.services.custom_validator import PackagedValidator, current_validator_source, stage_candidate
 from shared.services.imageprocessing_service import ImageProcessingService
+from shared.services.locked_archive_snapshot import PublicExportSnapshot, public_snapshot_to_package
 from shared.services.problem_image import export_image_filename, load_staged_image
 from shared.services.problem_package import (
     PackageError,
@@ -73,6 +73,12 @@ from shared.services.problem_package.model import (
 )
 from shared.services.problem_package.promotion import ArtifactPromoter, commit_with_promotion
 from shared.services.problem_package.reconcile import reconcile_import_journals
+from shared.services.problem_package.testcase_output_policy import (
+    TestCaseOutputPolicy,
+    output_policy_for,
+    packaged_output_path,
+)
+from shared.services.problem_package.validator_projection import project_validator, stage_packaged_validator
 from shared.services.problem_package.writer import PackageProfile
 from shared.services.sample_interactions import PackagedInteraction
 from shared.services.testcase_files import get_testcase_path
@@ -176,7 +182,7 @@ async def import_problem_package(
     )
     if package.validator is not None:
         await _require_active_validator_language(session, package.validator.language_id)
-        _stage_validator(session, problem.id, package.validator)
+        _stage_validator(session, problem, package)
     _add_interactions(session, problem.id, package.interactions)
 
     promoter = ArtifactPromoter(domain="arena", journal_root=journal_root_for(testcase_dir), testcase_dir=testcase_dir)
@@ -211,16 +217,49 @@ def export_problem_package(
             loudly instead of shipping an empty member that would re-import with
             silently different semantics.
     """
-    return build_package(_to_package(problem, owner_name, testcase_dir), destination, profile=profile)
+    return build_package(
+        _to_package(problem, owner_name, testcase_dir, include_references=profile == "full"),
+        destination,
+        profile=profile,
+    )
 
 
-def _to_package(problem: ArenaProblem, owner_name: str, testcase_dir: Path) -> ProblemPackage:
+def export_public_problem_package_from_snapshot(
+    snapshot: PublicExportSnapshot,
+    destination: Path,
+) -> Path:
+    """Write a contestant-facing ``public`` Arena package purely from ``snapshot``.
+
+    Projects statement, image, public sample cases, and visible interactions
+    exclusively from the locked snapshot, never reading ORM relationships or the
+    live test-case directory.
+
+    Args:
+        snapshot: Coherent snapshot captured under ``FOR SHARE``.
+        destination: Path to write the ZIP archive to.
+
+    Returns:
+        Path: ``destination``.
+
+    Raises:
+        PackageError: If a required public sample file is missing from the snapshot.
+    """
+    statement = PackageStatement(kind="md", path=None, text=snapshot.statement_md or "")
+    package = public_snapshot_to_package(snapshot, statement=statement)
+    return build_package(package, destination, profile="public")
+
+
+def _to_package(
+    problem: ArenaProblem, owner_name: str, testcase_dir: Path, *, include_references: bool = True
+) -> ProblemPackage:
     """Project an Arena problem onto the shared package contract."""
-    validator_source = current_validator_source(problem.custom_validator)
+    validator = project_validator(problem.validator_type, problem.custom_validator)
     # The export's shape follows the stored strategy, so an interactive problem
     # whose source was removed still exports as interactive rather than silently
-    # changing kind.
+    # changing kind. A checker case ships its reference output only when the row
+    # records one.
     interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
+    output_policy = output_policy_for(problem.validator_type)
 
     cases: list[PackageTestCase] = []
     for test_case in sorted(problem.test_cases, key=lambda item: item.ordinal):
@@ -229,10 +268,19 @@ def _to_package(problem: ArenaProblem, owner_name: str, testcase_dir: Path) -> P
                 ordinal=test_case.ordinal,
                 is_sample=test_case.is_sample,
                 input_path=get_testcase_path(problem.id, test_case.ordinal, "in", testcase_dir),
-                output_path=(
-                    None if interactive else get_testcase_path(problem.id, test_case.ordinal, "out", testcase_dir)
+                output_path=packaged_output_path(
+                    output_policy,
+                    get_testcase_path(problem.id, test_case.ordinal, "out", testcase_dir),
+                    is_sample=test_case.is_sample,
                 ),
                 explanation=test_case.explanation,
+                reference_path=(
+                    get_testcase_path(problem.id, test_case.ordinal, "ref", testcase_dir)
+                    if include_references
+                    and output_policy is TestCaseOutputPolicy.OPTIONAL
+                    and test_case.reference_size_bytes is not None
+                    else None
+                ),
             )
         )
 
@@ -287,15 +335,10 @@ def _to_package(problem: ArenaProblem, owner_name: str, testcase_dir: Path) -> P
         statement=PackageStatement(kind="md", path=None, text=problem.problem_statement or ""),
         test_cases=tuple(cases),
         image=image,
-        # Gated on the stored strategy, not merely on a row existing: a standard
-        # problem carrying a stale validator row would otherwise export a
-        # 'standard' declaration alongside validator/ members, which is a version-2
-        # package this build's own reader refuses.
-        validator=(
-            PackagedValidator(validator_source.language_id, validator_source.source)
-            if interactive and validator_source is not None
-            else None
-        ),
+        # Gated on the stored strategy by project_validator, not merely on a row
+        # existing: a standard problem carrying a stale validator row exports no
+        # validator/ members, which its own reader would refuse.
+        validator=validator,
         interactions=interactions if interactive else (),
         warnings=(),
         editorial=problem.editorial,
@@ -314,6 +357,7 @@ def _add_test_cases(session: AsyncSession, problem_id: str, package: ProblemPack
                 is_sample=case.is_sample,
                 input_size_bytes=case.input_path.stat().st_size,
                 output_size_bytes=(case.output_path.stat().st_size if case.output_path is not None else None),
+                reference_size_bytes=(case.reference_path.stat().st_size if case.reference_path is not None else None),
                 explanation=case.explanation,
                 created_at=now,
                 updated_at=now,
@@ -330,13 +374,13 @@ async def _require_active_validator_language(session: AsyncSession, language_id:
     """
     active_ids = {row.id for row in await validator_languages(session)}
     if language_id not in active_ids:
-        raise PackageError(f"The package's custom validator language {language_id!r} is not active on this platform.")
+        raise PackageError(f"The package's validator language {language_id!r} is not active on this platform.")
 
 
-def _stage_validator(session: AsyncSession, problem_id: str, packaged: PackagedValidator) -> None:
-    """Stage the package's validator as a pending candidate revision."""
-    validator = ArenaProblemCustomValidator(problem_id=problem_id)
-    stage_candidate(validator, language_id=packaged.language_id, source=packaged.source)
+def _stage_validator(session: AsyncSession, problem: ArenaProblem, package: ProblemPackage) -> None:
+    """Stage the package's validator (and a checker's rules) as a pending candidate revision."""
+    validator = ArenaProblemCustomValidator(problem_id=problem.id, validator_type=problem.validator_type)
+    stage_packaged_validator(validator, package)
     session.add(validator)
 
 

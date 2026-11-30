@@ -31,6 +31,8 @@ internal fun projectionFixtureParses() {
     assertEquals(2, projection.teams.size)
     assertEquals(4, projection.medalCutoffs?.gold)
     assertEquals("B", projection.nextCell?.label)
+    assertEquals("1234567890abcdef1234567890abcdef", projection.datasetGeneration)
+    assertEquals("The ceremony restarted because a rejudge completed.", projection.restartNotice)
 
     val first = projection.teams.first()
     assertEquals(1, first.currentRank)

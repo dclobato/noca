@@ -15,7 +15,7 @@ from pathlib import Path
 from shared.enumerations import ProblemValidatorType
 from shared.problem_statement_markdown import validate_editorial_content as validate_editorial_content  # noqa: F401
 from shared.problem_statement_markdown import validate_md_content as validate_md_content  # noqa: F401
-from shared.services.custom_validator import PackagedValidator, current_validator_source
+from shared.services.locked_archive_snapshot import PublicExportSnapshot, public_snapshot_to_package
 from shared.services.problem_image import export_image_filename
 from shared.services.problem_package import (
     FORMAT_VERSION,
@@ -28,9 +28,16 @@ from shared.services.problem_package import (
     ProblemPackage,
     build_package,
 )
+from shared.services.problem_package.testcase_output_policy import (
+    TestCaseOutputPolicy,
+    output_policy_for,
+    packaged_output_path,
+)
+from shared.services.problem_package.validator_projection import project_validator
 from shared.services.problem_package.writer import PackageProfile
 from shared.services.sample_interactions import PackagedInteraction
 from shared.services.testcase_files import get_problem_testcase_dir as _shared_get_problem_testcase_dir
+from shared.services.testcase_files import get_testcase_path as get_testcase_path
 from shared.services.testcase_files import save_testcase_files as _shared_save_testcase_files
 from shared.tc_zip import normalize_testcase_bytes as normalize_testcase_bytes  # noqa: F401
 from shared.tc_zip import parse_testcases_zip as parse_testcases_zip  # noqa: F401
@@ -77,18 +84,6 @@ def delete_problem_statement(problem_id: str, statement_dir: Path) -> None:
 def delete_md_statement(problem_id: str, statement_dir: Path) -> None:
     """Delete the Markdown statement file if it exists."""
     get_md_statement_path(problem_id, statement_dir).unlink(missing_ok=True)
-
-
-def get_testcase_path(problem_id: str, ordinal: int, ext: str, testcase_dir: Path) -> Path:
-    """Return the path for one test-case file."""
-    if ext not in {"in", "out"}:
-        raise ValueError(f"Invalid testcase extension: {ext!r}")
-    base = _shared_get_problem_testcase_dir(problem_id, testcase_dir)
-    path = (base / f"{ordinal:03d}.{ext}").resolve(strict=False)
-    root = testcase_dir.resolve()
-    if not path.is_relative_to(root):
-        raise ValueError(f"Testcase path escapes configured root: {problem_id!r}")
-    return path
 
 
 def save_testcase_files(
@@ -149,6 +144,7 @@ def delete_testcase_files(problem_id: str, ordinal: int, testcase_dir: Path) -> 
     """Delete one testcase pair if present."""
     get_testcase_path(problem_id, ordinal, "in", testcase_dir).unlink(missing_ok=True)
     get_testcase_path(problem_id, ordinal, "out", testcase_dir).unlink(missing_ok=True)
+    get_testcase_path(problem_id, ordinal, "ref", testcase_dir).unlink(missing_ok=True)
 
 
 def delete_all_testcase_files(problem_id: str, testcase_dir: Path) -> None:
@@ -159,7 +155,7 @@ def delete_all_testcase_files(problem_id: str, testcase_dir: Path) -> None:
 def renumber_testcase_files(problem_id: str, old_ordinal: int, new_ordinal: int, testcase_dir: Path) -> None:
     """Rename test case files from old_ordinal to new_ordinal."""
     base = _shared_get_problem_testcase_dir(problem_id, testcase_dir)
-    for ext in ("in", "out"):
+    for ext in ("in", "out", "ref"):
         src = base / f"{old_ordinal:03d}.{ext}"
         dst = base / f"{new_ordinal:03d}.{ext}"
         if src.exists():
@@ -171,6 +167,8 @@ def problem_to_package(
     testcase_dir: Path,
     statement_dir: Path,
     language_limits: dict[str, ProblemLanguageLimit],
+    *,
+    include_references: bool = True,
 ) -> ProblemPackage:
     """Project a contest problem onto the shared package contract.
 
@@ -185,21 +183,32 @@ def problem_to_package(
     if active_statement is None:
         raise PackageError(f"Cannot export: no statement file is stored for problem {problem.id}.")
 
-    validator_source = current_validator_source(problem.custom_validator)
+    validator = project_validator(problem.validator_type, problem.custom_validator)
     # The export's shape follows the stored strategy, so an interactive problem
     # whose source was removed still exports as interactive (input-only cases and
-    # its sample interactions) rather than silently changing kind.
+    # its sample interactions) rather than silently changing kind. A checker case
+    # ships its reference output only when the row records one.
     interactive = problem.validator_type is ProblemValidatorType.INTERACTIVE
+    output_policy = output_policy_for(problem.validator_type)
 
     cases = tuple(
         PackageTestCase(
             ordinal=test_case.ordinal,
             is_sample=test_case.is_sample,
             input_path=get_testcase_path(problem.id, test_case.ordinal, "in", testcase_dir),
-            output_path=(
-                None if interactive else get_testcase_path(problem.id, test_case.ordinal, "out", testcase_dir)
+            output_path=packaged_output_path(
+                output_policy,
+                get_testcase_path(problem.id, test_case.ordinal, "out", testcase_dir),
+                is_sample=test_case.is_sample,
             ),
             explanation=test_case.explanation,
+            reference_path=(
+                get_testcase_path(problem.id, test_case.ordinal, "ref", testcase_dir)
+                if include_references
+                and output_policy is TestCaseOutputPolicy.OPTIONAL
+                and test_case.reference_size_bytes is not None
+                else None
+            ),
         )
         for test_case in sorted(problem.test_cases, key=lambda item: item.ordinal)
     )
@@ -268,15 +277,10 @@ def problem_to_package(
         ),
         test_cases=cases,
         image=image,
-        # Gated on the stored strategy, not merely on a row existing: a standard
-        # problem carrying a stale validator row would otherwise export a
-        # 'standard' declaration alongside validator/ members, which is a version-2
-        # package this build's own reader refuses.
-        validator=(
-            PackagedValidator(validator_source.language_id, validator_source.source)
-            if interactive and validator_source is not None
-            else None
-        ),
+        # Gated on the stored strategy by project_validator, not merely on a row
+        # existing: a standard problem carrying a stale validator row exports no
+        # validator/ members, which its own reader would refuse.
+        validator=validator,
         interactions=interactions if interactive else (),
         warnings=(),
         editorial=problem.editorial,
@@ -298,8 +302,9 @@ def build_problem_export(
 
     Args:
         profile: ``"full"`` for an importable admin package, ``"public"`` for the
-            contestant-facing statement bundle, which carries no ``problem.json``.
-        language_limits: Required for the ``full`` profile, which exports them.
+            contestant-facing statement bundle, or ``"released"`` for a
+            problem-set package that includes metadata and public cases.
+        language_limits: Required for both profiles that write ``problem.json``.
         testcase_width: Minimum archive member padding; backups pass 3.
         require_importable: Whether a ``full`` package must be re-importable.
             Only archive exporters whose package is a convenience artifact —
@@ -307,12 +312,19 @@ def build_problem_export(
             pass ``False``.
 
     Raises:
+        ValueError: If a full or released package has no language limits map.
         PackageError: If a required stored file is missing, or if an importable
             ``full`` package cannot be expressed in the current format version.
     """
-    if profile == "full" and language_limits is None:
-        raise ValueError("language_limits is required for the full export profile.")
-    package = problem_to_package(problem, testcase_dir, statement_dir, language_limits or {})
+    if profile != "public" and language_limits is None:
+        raise ValueError(f"language_limits is required for the {profile} export profile.")
+    package = problem_to_package(
+        problem,
+        testcase_dir,
+        statement_dir,
+        language_limits or {},
+        include_references=profile == "full",
+    )
     return build_package(
         package,
         destination,
@@ -320,3 +332,38 @@ def build_problem_export(
         require_importable=require_importable,
         testcase_width=testcase_width,
     )
+
+
+def build_public_problem_export_from_snapshot(
+    snapshot: PublicExportSnapshot,
+    destination: Path,
+    *,
+    testcase_width: int = 4,
+) -> Path:
+    """Write a contestant-facing ``public`` contest package purely from ``snapshot``.
+
+    Projects statement, image, public sample cases, and visible interactions
+    exclusively from the locked snapshot, never reading ORM relationships or the
+    live test-case directory.
+
+    Args:
+        snapshot: Coherent snapshot captured under ``FOR SHARE``.
+        destination: Path to write the ZIP archive to.
+        testcase_width: Minimum archive member padding.
+
+    Returns:
+        Path: ``destination``.
+
+    Raises:
+        PackageError: If the problem has no statement file or a required public
+            sample file is missing from the snapshot.
+    """
+    if snapshot.statement_path is None:
+        raise PackageError(f"Cannot export: no statement file is stored for problem {snapshot.problem_id}.")
+    statement = PackageStatement(
+        kind="md" if snapshot.statement_path.suffix == ".md" else "pdf",
+        path=snapshot.statement_path,
+        text=None,
+    )
+    package = public_snapshot_to_package(snapshot, statement=statement)
+    return build_package(package, destination, profile="public", testcase_width=testcase_width)

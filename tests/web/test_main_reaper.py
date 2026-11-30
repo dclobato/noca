@@ -84,8 +84,7 @@ async def test_lifespan_does_not_start_reaper_when_disabled(monkeypatch: pytest.
         assert main_module.app.state.valkey_runtime.started is True
         assert main_module.app.state.clarification_reaper_task is None
 
-    # The always-on worker-presence heartbeat is the only task allowed here.
-    assert created_task_names == ["worker-presence-loop"]
+    assert created_task_names == ["worker-presence-loop", "judging-fix-reconciler"]
     assert main_module.app.state.valkey_runtime.stopped is True
 
 

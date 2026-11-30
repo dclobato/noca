@@ -14,6 +14,7 @@ from shared.enumerations import RoleEnum
 from web.config import settings
 from web.dependencies import ContestContext, ensure_allowed_role, get_contest_context
 from web.routes.contest_admin_problem_helpers import _label
+from web.routes.contest_submissions_checker import team_checker_feedback_ids
 from web.routes.contest_submissions_helpers import (
     _ALLOWED,
     _access_blocked,
@@ -139,9 +140,11 @@ async def view(
         filters=listing.filters,
     )
     team_results: dict[str, TeamSubmissionResult] = {}
+    checker_feedback_ids: set[str] = set()
     if ctx.actor.role == RoleEnum.TEAM:
         team_results, visible_first = await team_submission_views(ctx.session, ctx.contest, submissions)
         first_balloon_submission_ids = visible_first
+        checker_feedback_ids = team_checker_feedback_ids(ctx.contest, submissions, team_results)
     lock_service_available, review_lock_map = await _build_review_lock_context(request, ctx.contest, submissions)
     reaper_requeue_map = await _build_reaper_requeue_map(ctx.session, ctx.actor, submissions)
 
@@ -164,6 +167,7 @@ async def view(
                 "submit_limits": submit_limits,
                 "submissions": submissions,
                 "team_results": team_results,
+                "checker_feedback_ids": checker_feedback_ids,
                 "first_balloon_submission_ids": first_balloon_submission_ids,
                 "lock_service_available": lock_service_available,
                 "review_lock_map": review_lock_map,
@@ -248,9 +252,11 @@ async def list_partial(
         else await _build_first_balloon_submission_ids(ctx.session, ctx.contest)
     )
     team_results: dict[str, TeamSubmissionResult] = {}
+    checker_feedback_ids: set[str] = set()
     if ctx.actor.role == RoleEnum.TEAM:
         team_results, visible_first = await team_submission_views(ctx.session, ctx.contest, submissions)
         first_balloon_submission_ids = visible_first
+        checker_feedback_ids = team_checker_feedback_ids(ctx.contest, submissions, team_results)
     lock_service_available, review_lock_map = await _build_review_lock_context(request, ctx.contest, submissions)
     reaper_requeue_map = await _build_reaper_requeue_map(ctx.session, ctx.actor, submissions)
 
@@ -265,6 +271,7 @@ async def list_partial(
                 "problem_map": problem_map,
                 "submissions": submissions,
                 "team_results": team_results,
+                "checker_feedback_ids": checker_feedback_ids,
                 "first_balloon_submission_ids": first_balloon_submission_ids,
                 "lock_service_available": lock_service_available,
                 "review_lock_map": review_lock_map,

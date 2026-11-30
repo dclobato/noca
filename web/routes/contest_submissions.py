@@ -28,6 +28,7 @@ from web.models import (
 from web.routes import contest_submissions_files as _contest_submissions_files
 from web.routes import contest_submissions_review as _contest_submissions_review
 from web.routes.contest_admin_problem_helpers import _label
+from web.routes.contest_submissions_checker import build_review_checker_context
 from web.routes.contest_submissions_diagnostics import build_review_diagnostics_context
 from web.routes.contest_submissions_helpers import (
     _build_confirmation_panel,
@@ -254,12 +255,14 @@ async def review_submission(
     }
 
     diagnostics_context = await build_review_diagnostics_context(request, ctx, submission)
+    checker_context = await build_review_checker_context(ctx, submission)
 
     return _html(
         templates.TemplateResponse(
             request,
             "submissions/submission_review.html",
             diagnostics_context
+            | checker_context
             | {
                 "current_user": ctx.actor,
                 "contest": ctx.contest,

@@ -1050,6 +1050,29 @@ September 15, 2026, SecretsManager signature. Genuine compiler output remains
 visible even when it contains ordinary words such as "error" or "Docker". Arena
 admins retain the raw operator diagnostic; held participants receive a fixed
 repair message.
+`participant_judgment_diagnostics(..., checker_internal_failure=True)` also
+replaces the error message with `INTERNAL_JUDGING_FAILURE_MESSAGE` (#15): the
+autojudge stores a staff summary of an output checker's internal failure, such
+as "The output checker reported a contract error (exit code 3).", which a viewer
+without authority over the problem must not read. The flag comes from the
+judgment and its results (see `checker_attempt_context.py`), never from the
+message text.
+
+`checker_attempt_context.py` builds the submission detail page's output-checker
+view (#15). `build_checker_view(session, *, viewer, problem_id, judgment_id,
+judgment_status, final_verdict, held_at)` returns an `ArenaCheckerView`: for a
+viewer who manages the problem (`manages_problem`: an `ARENA_ADMIN`, or a
+`can_edit` user who owns it, as the problem's checker routes require) every
+retained attempt and the stopping case; for any other viewer the page admits,
+only the checker's clean feedback for the stopping case of a `DONE` judgment
+with that verdict, and `mask_failure_message` set when the checker failed
+internally. Authority is read from the persisted problem row; the detail route
+alone decides who may open the page. The stopping case is identified by each
+result row's stored `test_case_ordinal` -- the case's ordinal in the judgment's
+snapshot -- never by joining the current test cases, so a case moved or deleted
+since then cannot re-label the run or hide its feedback (#14).
+For a completed `WA` or `PE`, the submission detail template uses the stopping
+case's stored program stdout excerpt in the checker panel when available.
 
 ---
 
@@ -1228,18 +1251,24 @@ exception: it can reuse values from any enabled problem and from the caller's ow
 
 **Key behavior**
 
-- validates titles, sources, authorship, licenses, limits, Markdown statements, and optional editorials before persistence
+- validates titles, sources, authorship, licenses, limits, Markdown statements, and optional editorials before persistence;
+  a source equal to the reserved filter value `__none__` (`problem_source_filter.NO_SOURCE_FILTER`) is refused, because the
+  list filters use it to mean "no source" -- the check sits here, not in the shared package parser that Web also uses, and
+  Arena package import reaches it through `create_problem`
+- stores a whitespace-only source as `NULL`, like an empty one
 - creates new problems with `enabled=False`
 - updates category links through direct SQL on `arena_problem_category_map`
 - supports sorting by relevance, title, public number, and rating
 - supports OR-semantics category filtering for the admin problem list
+- includes indicators for interactive problems and output checkers based on the
+  stored validator type
 
 **Public API:**
 
 | Symbol / Function | Description |
 |---|---|
 | `ProblemListItem` | Immutable list projection containing only the problem ID, public number, title, enabled state, public/private test-case counts, an evidence-gated `difficulty: DifficultyDisplay`, rendered categories, custom-validator marker, editorial presence/release-policy markers, and the cached rating-cycle favorite count (`favorite_users`, owner included). |
-| `list_problems_paginated(session, *, page, per_page, search, category_ids, category_slugs, collection_id, owner_id, language, validator_type, status, editorial, sort_by, caller_id, is_admin)` | Paginated problem list with shared weighted PostgreSQL full-text search over title/source/statement/free-text author, trigram substring fallback over every text field, fuzzy trigram matching over title/source/resolved author, and compatible number matching. Owner-backed author names use the separately indexed `arena_users.nome` trigram path because they cannot participate in the problem-row FTS expression index. Search defaults to deterministic relevance order; callers can select another sort. Optional filters cover admin-only owner, OR category IDs or slugs, `StatementLanguage`, judge type (`ProblemValidatorType`, an equality on the stored strategy), lifecycle `status` (`enabled`/`disabled`/`retired`; `ck_arena_problems_retired_disabled` makes retirement imply disabled, so `disabled` is qualified with `retired_at IS NULL` and the three values partition the problem base), and editorial state (`none` for no editorial text, or a release policy for problems that have editorial text). Ordering reuses the catalogue's `sort_terms` for the admin subset of keys, so every non-number sort ends in a number-ascending tie-breaker and `source_*` matches the public lists. Each row carries the problem's `source`. The count remains filter-only; the favorite count comes from the page query's rating outer join, while categories, test-case counts, and validator markers are loaded with bounded page-ID queries. |
+| `list_problems_paginated(session, *, page, per_page, search, category_ids, category_slugs, collection_id, owner_id, language, validator_type, source, status, editorial, sort_by, caller_id, is_admin)` | Paginated problem list with shared weighted PostgreSQL full-text search over title/source/statement/free-text author, trigram substring fallback over every text field, fuzzy trigram matching over title/source/resolved author, and compatible number matching. Owner-backed author names use the separately indexed `arena_users.nome` trigram path because they cannot participate in the problem-row FTS expression index. Search defaults to deterministic relevance order; callers can select another sort. Optional filters cover admin-only owner, OR category IDs or slugs, `StatementLanguage`, judge type (`ProblemValidatorType`, an equality on the stored strategy), exact `source` (`problem_source_filter.source_filter_clause`), lifecycle `status` (`enabled`/`disabled`/`retired`; `ck_arena_problems_retired_disabled` makes retirement imply disabled, so `disabled` is qualified with `retired_at IS NULL` and the three values partition the problem base), and editorial state (`none` for no editorial text, or a release policy for problems that have editorial text). Ordering reuses the catalogue's `sort_terms` for the admin subset of keys, so every non-number sort ends in a number-ascending tie-breaker and `source_*` matches the public lists. Each row carries the problem's `source`. The count remains filter-only; the favorite count comes from the page query's rating outer join, while categories, test-case counts, and validator markers are loaded with bounded page-ID queries. |
 | `get_problem(session, problem_id, *, caller_id, is_admin)` | Fetch one problem with categories, test cases, collection, custom validator, and sample interactions eagerly loaded — the export builder reads them from a worker thread — applying owner scoping for non-admin editors. |
 | `get_problem_definition(session, problem_id, *, caller_id, is_admin)` | Fetch the definition-editor profile with categories only, applying the same owner scope while deliberately excluding test cases, validator, and sample interactions. |
 | `create_problem(session, *, caller_id, author, author_is_owner, license, statement_language, editorial=None, editorial_release_policy=ArenaEditorialReleasePolicy.NEVER, expected_difficulty=None, validator_type, ...)` | Validate and create a disabled problem owned by `caller_id`. Stores owner-backed or free-text authorship, optional license and editorial metadata, an optional `StatementLanguage`, the editorial release policy (defaulting to `never`), the optional author `expected_difficulty` (internal 1–100, validated in range; the rating worker uses it as the solve-rate prior), category links, and an optional `collection_id`. Blank editorial content becomes `None`; nonblank content uses the statement Markdown restrictions. `validator_type` is required and immutable. |
@@ -1294,7 +1323,13 @@ depending on an administrator mutation service. It also owns
 `accepts_free_practice(enabled, retired_at)`, the one definition of whether a
 problem still takes submissions outside an assignment; `submission_service`
 enforces it and the problem detail page renders from it, so the editor a viewer
-is offered and the submission the service accepts cannot drift apart.
+is offered and the submission the service accepts cannot drift apart. And it
+owns `current_actor_privileges(session, user_id) -> ActorPrivileges | None`, the
+user's role and `can_edit` read fresh from the row (`is_admin`,
+`may_edit_problems`), or `None` when the account is gone or no longer clears
+the per-request account gates (`evaluate_account_access_gates`: active,
+confirmed, age rules): the under-lock rechecks of the reference routes (#13) use
+it instead of the privileges loaded when the request authenticated.
 
 ---
 
@@ -1304,7 +1339,23 @@ Arena bulk rejudge, split out of `admin_problem_service` (at its size ceiling) b
 
 | Function | Description |
 |---|---|
-| `build_rejudge_jobs(session, problem_id) -> RejudgeBuildResult` | Lock the problem's `arena_submissions` rows `FOR UPDATE`, then for every submission with **no** judgment outside `TERMINAL_JUDGMENT_STATUSES` mark its non-superseded judgments `SUPERSEDED` and insert a fresh `QUEUED` `ArenaSubmissionJudgment`; return the ready-to-enqueue `ArenaSubmissionJob` list plus `skipped_in_flight`, the count of submissions left alone because a judgment of theirs is still `QUEUED`/`DISPATCHED`/`JUDGING`. That skip is what makes `POST /admin/problems/{id}/rejudge-all` safe to repeat, and the lock is what keeps two overlapping requests from each building a judgment for the same submission. Caller commits then enqueues. |
+| `build_rejudge_jobs(session, problem_id) -> RejudgeBuildResult` | Lock the problem's `arena_submissions` rows `FOR UPDATE`, then -- in a second statement run with the locks held, so it sees a judgment an individual rejudge queued while this request waited (#14) -- for every submission with **no** judgment outside `TERMINAL_JUDGMENT_STATUSES` mark its non-superseded judgments `SUPERSEDED` and insert a fresh `QUEUED` `ArenaSubmissionJudgment`; return the ready-to-enqueue `ArenaSubmissionJob` list plus `skipped_in_flight`, the count of submissions left alone because a judgment of theirs is still `QUEUED`/`DISPATCHED`/`JUDGING`. That skip is what makes `POST /admin/problems/{id}/rejudge-all` safe to repeat, and the lock is what keeps two overlapping requests from each building a judgment for the same submission. Caller commits then enqueues. |
+
+### `problem_source_filter.py`
+
+Exact-match **Source** filter shared by the public catalogue (`/problems`, `/problems/c/{slug}`,
+their Previous/Next) and the admin problem list. Free-text search still reaches `source`
+through full-text and trigram matching; this is the exact alternative.
+
+| Symbol / Function | Description |
+|---|---|
+| `NO_SOURCE_FILTER` | `"__none__"`: the query value selecting problems whose source is `NULL` or blank. Reserved -- `admin_problem_service` refuses to store it. |
+| `normalize_source_filter(raw)` | Trim the raw query/form value; `""` means no filter. Unknown values are kept, so a stale link filters to an empty list instead of widening. |
+| `source_filter_clause(value)` | WHERE clause for a normalized value: `None` when blank; `nullif(trim(source), '') IS NULL` for the sentinel; `false()` for a value longer than the 256-character column; otherwise `trim(source) = value` (case-sensitive, never partial). Portable `trim`/`nullif`, so SQLite tests and PostgreSQL agree. Applied through `problem_catalogue_query.apply_scope_filters` (list, count, both adjacency paths) and by `list_problems_paginated`. |
+| `list_source_options(session, *, enabled_only, collection_id=None, owner_id=None)` | One grouped statement over `nullif(trim(source), '')` returning `SourceFilterOptions(options=[SourceOption(value, count)], no_source_count)`, ordered by `lower()` then value (the `source_asc` rule). The scope is visibility only, never the other active filters: enabled problems (optionally one collection) for the catalogue; every problem for an admin, or the editor's own (`owner_id`) on the admin list. Measured at well under a millisecond on ~350 problems; no index or cache. |
+| `source_select_choices(options, selected)` | `SourceChoice(value, label, selected)` rows for `_partials/filter_source_select.html`: "All sources", `No source (N)` only when N > 0 or it is selected, each `Name (N)`, then an unoffered selected value echoed without a count so the active filter stays visible and clearable. |
+
+---
 
 ### `problem_list_query_service.py`
 
@@ -1390,7 +1441,7 @@ inline explanation size cap is imposed; existing archive limits remain.
 | Function | Description |
 |---|---|
 | `list_testcases(session, problem_id)` | Return all test cases for one problem ordered by `ordinal`. |
-| `list_testcase_views(session, problem_id, testcase_dir)` | Lightweight per-case views (`id`, `ordinal`, `is_sample`, `has_explanation`, `input_preview`, `output_preview`, `input_size_bytes`, `output_size_bytes`, `is_large`) — previews read from disk, no full-content load. |
+| `list_testcase_views(session, problem_id, testcase_dir, *, checker=False)` | Lightweight per-case views (`id`, `ordinal`, `is_sample`, `has_explanation`, `input_preview`, `output_preview`, `input_size_bytes`, `output_size_bytes`, `is_large`) — previews read from disk, no full-content load. With `checker=True` each view also carries `reference`, the reference output's presence, size and 80-byte boundary-safe preview observed on the file (#13); the standard fields keep their values, including a legacy `NULL` size read as `0`. |
 | `get_testcase(session, tc_id, *, problem_id)` | Fetch one test case scoped to its parent problem. |
 | `is_interactive(session, problem_id)` | Whether the problem's **stored strategy** is interactive, so its cases carry no expected output. Never derived from validator source presence: a problem that lost its source stays interactive, and a stale validator row never makes a standard problem interactive. |
 | `judgeability_facts_for(session, problem)` | Gather the shared strategy, case, expected-output, secrecy, and active-validator facts used by execution gates and by the judgment editor's readiness summary. |
@@ -1401,7 +1452,7 @@ inline explanation size cap is imposed; existing archive limits remain.
 | `toggle_sample(session, tc)` | Flip the sample/secret flag without touching content and bump `updated_at`. Raises `ValueError` on an **interactive** problem: such a problem shows sample interactions, so none of its cases may be public. |
 | `delete_testcase(session, tc, *, testcase_dir)` | Delete one test case + files, then renumber remaining rows and files contiguously. |
 | `move_testcase(session, tc, new_ordinal, *, testcase_dir)` | Move one test case to a clamped 1-based ordinal; reorder rows and files. |
-| `replace_all_from_zip(session, problem, zip_bytes, *, default_is_sample=False, testcase_dir)` | Replace the full set from a ZIP parsed by `shared.tc_zip.parse_testcases_zip` (with `require_output=False` on an interactive problem); writes files + sizes under shared archive ceilings. Production upload routes consume parser warnings directly after successful mutation. |
+| `replace_all_from_zip(session, problem, zip_bytes, *, default_is_sample=False, testcase_dir)` | Replace the full set from a ZIP parsed by `shared.tc_zip.parse_testcases_zip` (with `output_policy=output_policy_for(problem.validator_type)`: outputs ignored on an interactive problem, optional per case on a checker problem); writes files + sizes under shared archive ceilings. Production upload routes consume parser warnings directly after successful mutation. |
 
 ---
 
@@ -1418,8 +1469,8 @@ that were never written, nor files describing rows that were never committed.
 
 | Function | Purpose |
 |----------|---------|
-| `load_current_cases(session, problem_id)` | The planner's view of the problem's rows, in ordinal order. |
-| `apply_materialized_cases(session, problem, materialized)` | Make the rows describe the staged directory exactly: delete the dropped ones, push survivors through a disjoint temporary range (`(problem_id, ordinal)` is unique, so a direct renumbering collides midway), then take the final 1..n positions and append the added rows. |
+| `load_current_cases(session, problem_id)` | The planner's view of the problem's rows, in ordinal order. Called after the problem-row lock; it selects plain columns, not entities, because instances the request loaded before the lock (the problem's eager load, the edited case) keep their old ordinals in the identity map, and planning from them would park and restore the wrong files after a concurrent reorder. |
+| `apply_materialized_cases(session, problem, materialized)` | Make the rows describe the staged directory exactly, loading them with `populate_existing`: delete the dropped ones, push survivors through a disjoint temporary range (`(problem_id, ordinal)` is unique, so a direct renumbering collides midway), then take the final 1..n positions and append the added rows. |
 
 ### `problem_auto_disable.py`
 
@@ -1449,6 +1500,20 @@ enqueue *after* the commit, so a delayed worker never sees a token that was roll
 | `parse_validator_upload(session, *, language_id, source_file)` | Read and check the upload without touching the database. Returns a `ValidatorUpload`, or `None` when neither field was supplied. Raises `ValueError` if only one of language/file is given, the language is not globally active, or the source is not valid UTF-8. |
 | `stage_candidate_revision(session, problem, upload)` | Stage the parsed upload as the problem's candidate revision and return its `CustomValidatorValidationJob`. Raises `ValueError` if the problem's stored `validator_type` is not `INTERACTIVE`, or if a validator is already configured — two independent axes, so an interactive problem whose source was removed may still upload a replacement. A validator's test cases parametrize it, so they may be secret like any other problem's — there is no all-samples rule. |
 | `stage_validator_source(session, problem, *, language_id, source_file)` | Parse and stage in one step, for callers that have a persisted problem already. |
+
+---
+
+### `admin_problem_checker_service.py`
+
+Stages output-checker candidates for an output-checker problem's judgment-data validator page.
+Split like the validator service so a bad upload is refused before any database write; the caller
+commits and then enqueues the returned job. Unlike an interactive validator, a replacement is staged
+over a live checker (which keeps judging until the candidate compiles) and no test case changes.
+
+| Function | Purpose |
+|----------|---------|
+| `parse_checker_upload(session, *, language_id, source_file)` | Check the globally active language and the source (`parse_validator_source`) without touching the database. Returns a `CheckerUpload`; raises `ValueError` on any violation. |
+| `stage_checker_candidate_revision(session, problem, upload)` | Stage the source and language as the problem's candidate (creating the validator row with `validator_type` when missing) and return its `CustomValidatorValidationJob`. Raises `ValueError` unless the problem's stored strategy is `OUTPUT_CHECKER`. |
 
 ---
 
@@ -1486,8 +1551,9 @@ is what only Arena knows.
 
 | Function | Description |
 |---|---|
-| `export_problem_package(problem, owner_name, testcase_dir, destination, *, profile="full")` | Write the package ZIP to `destination`, reading test-case content from `<testcase_dir>/<problem_id>/NNN.in\|out` and resolving its plain-text author from the problem's authorship mode. Full version-2 exports include optional `editorial.md` with its nested digest and the problem's `editorial_release_policy` as the nested `editorial.release_policy`; `profile="public"` omits both. Validator source is attached only for interactive problems. |
-| `import_problem_package(session, package, *, caller_id, image_service, testcase_dir)` | Persist a validated `ProblemPackage`; promotes test-case files under `testcase_dir` before committing; resolves the statement language from the package or by detection; sets the new problem's `editorial_release_policy` from the package's nested `editorial.release_policy`, falling back to `never` when the package states none (an unknown value is refused by the shared parser); sets the new problem's `validator_type` from the package's normalized strategy — stated explicitly by a version-2 package, derived from `custom_validator` presence by the shared parser for a version-1 one; returns an `ArenaProblemImportResult` holding the committed `ArenaProblem`, the resolved `statement_language`, its `language_source`, `is_interactive` (read from the stored strategy, not the package), and the structured `warnings` the route flashes. |
+| `export_problem_package(problem, owner_name, testcase_dir, destination, *, profile="full")` | Write the package ZIP to `destination`, reading test-case content from `<testcase_dir>/<problem_id>/NNN.in\|out` and resolving its plain-text author from the problem's authorship mode. Full version-2 exports include optional `editorial.md` with its nested digest and the problem's `editorial_release_policy` as the nested `editorial.release_policy`; `profile="public"` omits both. Validator source comes from the shared `project_validator`: the current source for an interactive problem, and for an output checker the active revision's language and source (else the candidate's), written as format version 6. Checker samples carry public output. Full packages preserve private references through `reference_path`, independently of sample status. |
+| `export_public_problem_package_from_snapshot(snapshot, destination)` | Write the contestant-facing `public` package ZIP exclusively from a `PublicExportSnapshot` captured under `FOR SHARE` (`shared/services/locked_archive_snapshot.py`, #393), never reading ORM relationships or live test-case directories. |
+| `import_problem_package(session, package, *, caller_id, image_service, testcase_dir)` | Persist a validated `ProblemPackage`; promotes test-case files under `testcase_dir` before committing; resolves the statement language from the package or by detection; sets the new problem's `editorial_release_policy` from the package's nested `editorial.release_policy`, falling back to `never` when the package states none (an unknown value is refused by the shared parser); sets the new problem's `validator_type` from the package's normalized strategy — stated explicitly by a version-2 package, derived from `custom_validator` presence by the shared parser for a version-1 one; stages a packaged validator through the shared `stage_packaged_validator`, so a version-6 output checker's source and language become a `PENDING` candidate; returns an `ArenaProblemImportResult` holding the committed `ArenaProblem`, the resolved `statement_language`, its `language_source`, `is_interactive` (read from the stored strategy, not the package), and the structured `warnings` the route flashes. |
 
 ---
 
@@ -1910,6 +1976,7 @@ Uses the following services:
 - **`statement_language_service.resolve_statement_language()`** — Decides the statement language on save, or refuses the commit until the author confirms a mismatch
 - **`statement_language_service.safe_statement_language()`** — Validates the `language` list filter on `GET /admin/problems`
 - **`shared.services.problem_definition_view.safe_validator_type()`** — Validates the `judge_type` list filter on `GET /admin/problems` (`judge_type_filter_options()` builds its select)
+- **`problem_source_filter.normalize_source_filter()` / `list_source_options()` / `source_select_choices()`** — The exact `source` list filter on `GET /admin/problems` and its select (options scoped to the caller's visible problems)
 
 ### `arena/routes/admin_problem_io.py`
 
@@ -2556,9 +2623,9 @@ detail pages at `/problems` and `/problems/{arena_number}`.
 
 | Symbol | Description |
 |--------|-------------|
-| `list_enabled_problems_paginated(session, *, page, per_page=25, search, category_slugs, collection_id=None, language=None, validator_type=None, sort_by, user_id=None)` | Paginated enabled-problem list returned as narrow immutable projections. An optional `StatementLanguage` narrows the list to problems written in that language. Search delegates to `problem_search_service`, including resolved free-text or owner-backed authors, and defaults to relevance when active. Category filtering uses OR semantics; `collection_id` is a separate axis that ANDs with it, narrowing the OR-set to one collection. The caller resolves the slug itself so an unknown one can 404 rather than render an empty, unnamed scope. Solver counts use `coalesce(arena_problem_ratings.solved_users, 0)` from the existing rating outer join for display and `solvers_*` ordering, with number-ascending tie-breaks. This snapshot excludes only owners and shares the AC-rate numerator; it normally refreshes daily and can remain older if the worker is delayed. Missing or zero counts display a dash; positive counts are independent of the difficulty display threshold. Personal solved status remains live via a page-bounded lookup. Favorite counts and `favorites_*` ordering use `coalesce(arena_problem_ratings.favorite_users, 0)` from the same join, with the same cycle delay; the viewer's `is_favorite` remains live. Each row carries the problem's `source`; `source_*` ordering is case-insensitive on the trimmed source with number-ascending tie-breaks, and problems with a `NULL` or blank source come last in both directions. A missing rating row yields no rating or AC rate; a zero-attempt rating row yields a `0.0` AC rate. |
+| `list_enabled_problems_paginated(session, *, page, per_page=25, search, category_slugs, collection_id=None, language=None, validator_type=None, source="", sort_by, user_id=None)` | Paginated enabled-problem list returned as narrow immutable projections. An optional `StatementLanguage` narrows the list to problems written in that language; a normalized `source` applies the exact-source filter (`problem_source_filter`). Search delegates to `problem_search_service`, including resolved free-text or owner-backed authors, and defaults to relevance when active. Category filtering uses OR semantics; `collection_id` is a separate axis that ANDs with it, narrowing the OR-set to one collection. The caller resolves the slug itself so an unknown one can 404 rather than render an empty, unnamed scope. Solver counts use `coalesce(arena_problem_ratings.solved_users, 0)` from the existing rating outer join for display and `solvers_*` ordering, with number-ascending tie-breaks. This snapshot excludes only owners and shares the AC-rate numerator; it normally refreshes daily and can remain older if the worker is delayed. Missing or zero counts display a dash; positive counts are independent of the difficulty display threshold. Personal solved status remains live via a page-bounded lookup. Favorite counts and `favorites_*` ordering use `coalesce(arena_problem_ratings.favorite_users, 0)` from the same join, with the same cycle delay; the viewer's `is_favorite` remains live. Each row carries the problem's `source`; `source_*` ordering is case-insensitive on the trimmed source with number-ascending tie-breaks, and problems with a `NULL` or blank source come last in both directions. A missing rating row yields no rating or AC rate; a zero-attempt rating row yields a `0.0` AC rate. |
 | `get_enabled_problem_by_number(session, arena_number)` | Fetch a single enabled problem by its public `arena_number`. Returns `(ArenaProblem, AuthorInfo)` or `None` if not found or disabled. Also outer-joins `arena_affiliations` to populate the affiliation name, country code, and subdivision code. Eagerly loads `rating`, `categories`, `collection`, `test_cases`, and `custom_validator`. |
-| `get_adjacent_problem_numbers(session, arena_number, *, category_slugs=None, collection_id=None, language=None, validator_type=None, search="", sort_by="")` | Return `(prev_number, next_number)` in the originating list's filtered search/sort order through the shared `apply_scope_filters` and `sort_terms`. Numeric sorts use bounded seeks without search, or one search aggregate. Other sorts window over filtered candidates plus the accessible current problem as an anchor. Rating and solver sorts share a rating outer join; `solvers_*` reads `coalesce(solved_users, 0)` from the last rating cycle, with number-ascending tie-breaks. `favorites_*` reads `coalesce(favorite_users, 0)` from the same rating join. `source_*` reads only the problem row. Either neighbour is `None` at a boundary. |
+| `get_adjacent_problem_numbers(session, arena_number, *, category_slugs=None, collection_id=None, language=None, validator_type=None, source="", search="", sort_by="")` | Return `(prev_number, next_number)` in the originating list's filtered search/sort order through the shared `apply_scope_filters` and `sort_terms`. Numeric sorts use bounded seeks without search, or one search aggregate. Other sorts window over filtered candidates plus the accessible current problem as an anchor. Rating and solver sorts share a rating outer join; `solvers_*` reads `coalesce(solved_users, 0)` from the last rating cycle, with number-ascending tie-breaks. `favorites_*` reads `coalesce(favorite_users, 0)` from the same rating join. `source_*` reads only the problem row. Either neighbour is `None` at a boundary. |
 | `get_all_categories(session)` | Return all categories alphabetically by name, for the filter dropdown. |
 | `get_all_collections(session)` | Return collection records alphabetically by name for catalogue consumers; the global list no longer loads a collection dropdown. |
 | `list_collections_with_counts(session)` | Return one `CollectionCard` per collection (`id`, `name`, `slug`, `problem_count`, description source, logo presence, and revision) for the `/collections` index. Cards show revisioned logos with generic fallback, count beside the name, and a shared-pipeline Markdown description below, visually clamped to three lines. Counts **only enabled** problems, so a card never advertises problems the catalogue will not show. |
@@ -2694,7 +2761,8 @@ ZIP export helpers for Arena problem test cases. Content is read from the shared
 
 | Symbol | Description |
 |--------|-------------|
-| `build_sample_testcases_zip(problem_id, test_cases, testcase_dir)` | Build an in-memory ZIP of the given `ArenaTestCase` objects, reading content from disk. Layout A: `in/{ordinal:04d}.in` + `out/{ordinal:04d}.out` (plus optional `explanation/{ordinal:04d}.txt`), sorted by ordinal, DEFLATE compressed. Missing files are written empty. Synchronous — callers in async context must use `anyio.to_thread.run_sync`. Returns `bytes`. |
+| `build_sample_testcases_zip(problem_id, test_cases, testcase_dir, *, has_custom_validator=False, checker=False)` | Build an in-memory ZIP of the given `ArenaTestCase` objects, reading content from disk. Layout A: `in/{ordinal:04d}.in` + `out/{ordinal:04d}.out` (plus optional `explanation/{ordinal:04d}.txt`), sorted by ordinal, DEFLATE compressed. A missing input is written empty for standard and interactive problems. For a checker sample, a missing input or output raises `FileNotFoundError`. Reference files are excluded. Synchronous — callers in async context must use `anyio.to_thread.run_sync`. Returns `bytes`. |
+| `build_sample_testcases_zip_from_snapshot(snapshot, destination)` | Write the Layout A sample ZIP directly to `destination` from a `PublicExportSnapshot` captured under `FOR SHARE` (`shared/services/locked_archive_snapshot.py`, #393), never reading ORM rows or live test-case directories. |
 
 ### Notifications
 
@@ -3279,8 +3347,33 @@ agree.
 | Function | Description |
 |----------|-------------|
 | `get_non_ac_counts_for_set(session, *, actor_id, actor_role, set_id)` | Teacher/admin only. Returns `{problem_id: count}` of active class members with no Accepted set-tied submission on that problem yet whose most recent non-AC attempt carries no teacher feedback (via the shared `_needs_feedback` predicate over that student's full attempt history). Problems with zero qualifying students are omitted. |
-| `get_batch_feedback_data(session, *, actor_id, actor_role, set_id, problem_id)` | Teacher/admin only. Returns `BatchFeedbackData`: problem statement/title/number, the 8-bucket verdict summary (fixed order AC, WA, PE, TLE, MLE, OLE, CE, RE), one `BatchFeedbackStudentEntry` per non-AC most-recent submission (with source code, compile log, first failing testcase context when available -- a `BatchFeedbackTestResult` whose `output_diff` is the bounded `output_diff.py` comparison for WA/PE and `None` otherwise -- optional AI review context, highlight language, and any existing feedback text), and the deduped set of highlight languages needed by the page's script tags. Raises `ArenaProblemSetNotFoundError` when the problem is not in the set. |
+| `get_batch_feedback_data(session, *, actor_id, actor_role, set_id, problem_id)` | Teacher/admin only. Returns `BatchFeedbackData`: problem statement/title/number, the 8-bucket verdict summary (fixed order AC, WA, PE, TLE, MLE, OLE, CE, RE), one `BatchFeedbackStudentEntry` per non-AC most-recent submission (with source code, compile log, the stopping testcase's context when available -- a `StoppingCaseResult` from `arena_stopping_case_result.py` whose `output_diff` is the bounded `output_diff.py` comparison for WA/PE on a problem with expected outputs, built only from test data the judgment provably ran (`diff_withheld` says why it is missing otherwise), and `None` for other verdicts; all entries share one `ExpectedOutputGuard`, so the page takes the problem lock once -- optional AI review context, highlight language, and any existing feedback text), and the deduped set of highlight languages needed by the page's script tags. Raises `ArenaProblemSetNotFoundError` when the problem is not in the set. |
 | `validate_batch_submission_ids(session, *, set_id, problem_id, submission_ids)` | Re-derives, for a candidate list of submission ids, which are still the active member's most-recent non-AC submission for the problem; returns `{submission_id: (user_id, existing_feedback_text)}` for the still-valid subset, silently dropping stale/tampered ids. Used by the POST route to close the rejudge/supersede TOCTOU window. |
+
+### `arena_stopping_case_result.py`
+
+The case an Arena judgment stopped on, shared by the submission detail page and
+batch feedback (#381). A standard judgment stores only that case, an interactive
+one none; an output-checker judgment stores every executed case. Each row keeps
+the case's ordinal in the judgment's snapshot and outlives its case (#14), so the
+ordinal comes from the row and a deleted case counts as secret. The stopping case is the one
+result that is not AC -- a failing verdict, or a case whose output checker failed
+internally (null verdict, `internal_failure`) -- so at most one row matches and an
+all-AC judgment has none.
+
+**Dataclass:** `StoppingCaseResult` (verdict or `None`, stdout/stderr excerpts,
+`output_diff`, sample flag, ordinal, signal description, `internal_failure`,
+`diff_withheld`, with the `test_data_changed` and `diff_unavailable` properties).
+**Enum:** `DiffWithheld` -- `CHANGED` (the problem was republished since, the case is
+gone or moved, or the judgment records no snapshot: only a rejudgment compares it
+again) or `UNAVAILABLE` (lock timeout, unresolved publication or unreadable `.out`
+during this request). **Class:** `ExpectedOutputGuard`, a per-request memo of the
+problem check below, so a page rendering many results locks each problem once and
+reuses a timeout instead of waiting again.
+
+| Function | Description |
+|----------|-------------|
+| `load_stopping_case_result(session, *, judgment_id, problem_id, guard=None)` | Returns the stopping case or `None`. Builds the bounded expected-output diff only for WA/PE on a problem that compares against an expected output; output-checker problems have no built-in comparison and receive no expected-output diff. The diff is built only from data the judgment saw (#14): the case must still exist at the judged ordinal; then, once per problem per `guard`, in the request's own session, inside a savepoint with a `PROBLEM_LOCK_TIMEOUT_MS` (3 s) `lock_timeout` (the request's own value is restored afterwards), it takes `FOR KEY SHARE` on the problem row -- the judge's snapshot lock, which waits out an editor Save -- and checks the edit-journal fence (`shared.services.problem_package.publication_fence`); the judgment's `test_data_generation` must equal the problem's `artifact_generation`; and the `.out` is read strictly (`missing_ok=False`), so a missing file is a failed read rather than an empty answer. Otherwise it returns no diff and sets `diff_withheld`. Without a `guard` it uses a fresh one. |
 
 ### `arena_problem_set_snapshot_service.py`
 
@@ -3523,7 +3616,19 @@ release 2020) and likewise English-only.
 `assess_problem_output_limits(session, problem, *, output_sizes=None)` adapts the shared
 output-limit advisory to Arena's single problem-level output limit and the shared global judge
 ceiling. Test-case actions pass their final staged sizes and return advisories only after the
-row/file commit succeeds; definition saves and package imports use the same adapter.
+row/file commit succeeds; definition saves and package imports use the same adapter. Only a
+problem whose cases require an expected output is assessed: an output checker's reference output
+is not what the contestant prints, so it never produces an advisory (#13).
+
+Reference-output actions (#13, `arena/routes/admin_problem_judgment_reference.py`) go through
+`admin_problem_case_actions.apply_case_action()` like every case action, with
+`testcase_pending_ops.reference_change_content()`: staged swap, journal, generation bump and
+auto-disable all apply, and nothing is queued -- the judgment pages keep their "Rejudge all"
+prompt. They pass `recheck=`, which `apply_case_action()` runs once it holds the problem row lock
+and before it stages anything: it refreshes the problem's owner and strategy and refuses by
+raising, so an account transfer or a strategy change committed while the request waited wins.
+It also reads the caller's role and `can_edit` again (`current_actor_privileges`), so only a
+caller who is an administrator *now* keeps the override, and a revoked `can_edit` refuses.
 
 ## Still planned (Phase 2)
 
@@ -3603,7 +3708,8 @@ The route checks authentication and problem access before reading or generating
 any PDF and applies the existing per-user problem-download budget.
 
 `build_problem_print_spec(...)` snapshots the statement, figure, public test
-cases or visible sample interactions, resource limits, and public metadata,
+cases or visible sample interactions, resource limits, and public metadata
+(checker samples print their public output),
 headed by the problem number and title; the brand appears only in the footer.
 Attribution follows the browse service's owner/free-text author resolution and
 source-only visibility setting. Last update is printed in UTC, never in the viewer's
@@ -3742,6 +3848,8 @@ per-column initial direction, alignment, and optional tooltip.
 without collection display projections or a collection enrichment query now
 that the global table omits that column;
 `problem_catalogue_types` holds those immutable projections and sort constants.
+The display rows derive the interactive and output checker indicators from the
+stored validator type.
 `problem_browse_service` preserves its public imports and delegates adjacency
 to `problem_adjacency_service`. Without search, number sorts use two bounded
 `<`/`>` queries with `LIMIT 1`,

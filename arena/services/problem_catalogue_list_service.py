@@ -33,6 +33,7 @@ async def list_enabled_problems_paginated(
     collection_id: str | None = None,
     language: StatementLanguage | None = None,
     validator_type: ProblemValidatorType | None = None,
+    source: str = "",
     sort_by: str = "",
     user_id: str | None = None,
 ) -> Pagination[PublicProblemListItem]:
@@ -54,6 +55,8 @@ async def list_enabled_problems_paginated(
             than silently render an empty, unnamed scope.
         language: Restrict to problems whose statement is in this language. None = no filter.
         validator_type: Restrict to problems judged by this strategy. None = no filter.
+        source: Normalized exact-source filter; ``"__none__"`` selects problems without
+            one. "" = no filter.
         sort_by: One of the ``VALID_SORTS`` values.
         user_id: When provided, populate ``is_favorite`` for each row.
 
@@ -73,6 +76,7 @@ async def list_enabled_problems_paginated(
         collection_id=collection_id,
         language=language,
         validator_type=validator_type,
+        source=source,
     )
     count_stmt = select(func.count()).select_from(filtered_ids_stmt.subquery())
     total: int = (await session.execute(count_stmt)).scalar_one()
@@ -92,12 +96,6 @@ async def list_enabled_problems_paginated(
         (ArenaProblem.author_is_owner.is_(True), _users_table.c.nome),
         else_=ArenaProblem.author,
     ).label("author_name")
-    # The public "interactive problem" marker follows the stored strategy: a
-    # problem whose validator source was removed is still interactive, and a
-    # stale validator row never makes a standard problem look like one.
-    has_custom_validator = (ArenaProblem.validator_type == ProblemValidatorType.INTERACTIVE).label(
-        "has_custom_validator"
-    )
     filtered_ids = filtered_ids_stmt.subquery()
     display_statement = (
         select(
@@ -112,7 +110,7 @@ async def list_enabled_problems_paginated(
             ArenaRatingProblem.attempted_users,
             ArenaRatingProblem.solved_users,
             ArenaProblem.expected_difficulty,
-            has_custom_validator,
+            ArenaProblem.validator_type,
         )
         .join(filtered_ids, filtered_ids.c.id == ArenaProblem.id)
         .outerjoin(ArenaRatingProblem, ArenaProblem.id == ArenaRatingProblem.problem_id)
@@ -173,7 +171,8 @@ async def list_enabled_problems_paginated(
                 ac_rate=ac_rate,
                 is_solved=row.id in solved_ids,
                 solved=solver_count_value if solver_count_value > 0 else None,
-                has_custom_validator=row.has_custom_validator,
+                has_custom_validator=row.validator_type is ProblemValidatorType.INTERACTIVE,
+                has_output_checker=row.validator_type is ProblemValidatorType.OUTPUT_CHECKER,
                 favorites=int(row.favorite_count or 0),
                 source=row.source,
             )

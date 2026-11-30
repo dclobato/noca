@@ -4,6 +4,85 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adota o [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [27.0.0] - 2026-11-30
+
+### ⚠ Breaking Changes
+
+- **autojudge:** Stop passing PER_LANGUAGE_LIMITS to custom validators
+
+  validators no longer receive PER_LANGUAGE_LIMITS. It
+  was never part of the documented contract, but Web contest validators
+  saw it and the shipped sample read it. A validator that requires it
+  must switch to the seven per-language variables; one that treats it as
+  optional is unaffected. Arena validators never received it.
+
+- **Problem packages:** All packages with metadata now export as format 6.
+  Older NOCA releases that only read through format 5 will reject them.
+  This release still imports versions 1 through 5.
+- **Contest backups:** New backups use format 10. Restore them on a server
+  that supports format 10. This release still restores versions 7 through 9.
+
+### Features
+
+- **shared,web,arena:** Keep optional checker reference outputs per test case
+- **autojudge:** Judge every job from one coherent test-case snapshot
+- **shared,web,arena,autojudge:** Register, validate and activate output checkers (#382)
+- **shared,web,arena,autojudge:** Judge output-checker problems and keep checker-attempt diagnostics (#381, #8)
+- **shared,web,arena:** Import and export output-checker problems in package format v6 (#383)
+- **shared,web,arena:** Offer the output-checker strategy in the problem chooser (#16)
+- **shared,web,arena:** Show output-checker diagnostics to authorized audiences (#15)
+- **autojudge,shared,web,arena,similarity:** Support Python on PyPy (#387)
+- **arena,autojudge,shared:** Keep judgment history across test-case changes (#14)
+- **web,arena,shared:** Manage and publish checker reference files (#13)
+- **web,arena:** Identify problems that use an output checker
+- **arena:** Improve diagnostics on submission details
+- **judging:** Separate checker samples from private references
+- **scripts:** Build problem packages from a directory with build_pkg.py
+- **web:** Record unusual contest changes in a contest event log
+- **web:** Rejudge problems after contest judging-data fixes
+- **contest:** Announce rejudges and refresh scoreboards
+
+### Bug Fixes
+
+- **arena:** Filter problem lists by exact source (#379)
+- **[BREAKING]** **autojudge:** Stop passing PER_LANGUAGE_LIMITS to custom validators
+- **shared:** Enable GNU dialects for C and C++
+- **autojudge:** Share real-Docker fixtures through conftest
+- **web:** Block disabled UberAdmin sessions before refresh
+- **autojudge:** Lock the attempt claim before every claim-fenced write (#390)
+- **judging:** Let the output checker define comparison rules
+- **autojudge:** Release isolate box-id only after container teardown
+- **web,arena:** Say "interactive validator" instead of "custom validator"
+- **shared,web,arena:** Fence and lock all public test-case reads
+- **web,shared,autojudge:** Remove the per-problem output comparison setting
+- **web:** Correct judging fixes, balloon tasks, and scoreboard scroll
+- **animator:** Synchronize tickers and trim judging updates
+- **web:** Repair CI failures in contest tests and navigation
+- **web:** Reconcile contest balloons after verdict changes
+- **animator:** Mark post-freeze attempts on the scoreboard
+
+### UI & Design
+
+- **tests:** Format the contest booklet fixture
+
+### Refactoring
+
+- **web,arena,shared:** Show checker samples like standard ones
+
+### Documentation
+
+- Describe the output checker as an implemented contract
+
+### Build & CI
+
+- **deps:** Pin Playwright 1.61.0 so CI installs Chromium on Ubuntu 26.04
+
+### Other
+
+- Revert "fix(autojudge): share real-Docker fixtures through conftest"
+
+
+
 ## [26.3.0] - 2026-11-13
 
 ### Features

@@ -61,6 +61,7 @@ def _report(package: ProblemPackage) -> None:
     cases = package.test_cases
     samples = [case.ordinal for case in cases if case.is_sample]
     print(f"OK  format_version={metadata.format_version}  title={metadata.title!r}")
+    print(f"    validator type: {metadata.validator_type.value}")
     print(f"    statement: {package.statement.kind}")
     print(f"    test cases: {len(cases)} ({len(samples)} public: {samples or '-'})")
     print(f"    categories: {', '.join(metadata.categories) or '-'}")

@@ -709,6 +709,24 @@ Examples:
 - Docker Hub namespace: `docker.io/myuser/noca`
 - GHCR namespace: `ghcr.io/myorg/noca`
 
+## PyPy judge images
+
+Build the separate `pypy3` compile and run images with
+`./containers/build.sh pypy3`. The serial script discovers the language
+folder; Bake includes `judge-pypy3-compile` and `judge-pypy3-run` in its default
+group, including versioned and alternate-registry tags.
+
+Both images start from digest-pinned Debian trixie slim and install only the
+official PyPy 8.0.1 / Python 3.12.15 distribution, with separate pinned
+checksums for amd64 and arm64. They do not derive from the CPython image.
+The run image copies the platform's isolate binary from `isolate-base`.
+See the [language reference](LANGUAGE_REFERENCE.md#python-with-pypy-pypy3).
+
+Publish both images before seeding the new active language. Existing installs
+need the registry synchronization below and refreshed frontend assets. CI
+builds PyPy from this checkout for the real-Docker tests, so it does not depend
+on the images having been published already.
+
 ## Language Registry Rows
 
 Rebuilding the judge images is only half of a toolchain change. `shared/language_configs.py` is

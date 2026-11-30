@@ -155,6 +155,7 @@ def build_validator_isolate_command(
     container: Container,
     language: LanguageConfig,
     environment: dict[str, str] | None = None,
+    extra_dirs: tuple[str, ...] = (),
 ) -> list[str]:
     """Build an attached isolate command without contestant resource limits.
 
@@ -162,11 +163,14 @@ def build_validator_isolate_command(
         environment: Variables the validator reads. They must be forwarded through
             isolate, which starts the sandboxed process with an empty environment:
             variables set on the enclosing Docker exec never reach the validator.
+        extra_dirs: Further container directories to bind read-write at the same
+            path inside the box -- the output checker's ``/data`` (#381).
     """
     command = _isolate_base_cmd(_box_id_for(container)) + [
         f"--meta={ISOLATE_META_PATH}",
         "--processes",
         f"--dir={SANDBOX_DIR}={SANDBOX_DIR}:rw",
+        *(f"--dir={path}={path}:rw" for path in extra_dirs),
     ]
     for name, value in sorted((environment or {}).items()):
         command.append(f"--env={name}={value}")
@@ -224,7 +228,7 @@ def _isolate_base_cmd(box_id: int) -> list[str]:
 
 def _runtime_isolate_dirs(language: LanguageConfig) -> list[str]:
     """Return extra read-only directory bindings needed by runtime-based languages."""
-    if language.id in {"python3", "javascript", "c-sharp", "php"}:
+    if language.id in {"python3", "pypy3", "javascript", "c-sharp", "php"}:
         return [
             "--dir=/etc=/etc",
             "--dir=/lib=/lib",

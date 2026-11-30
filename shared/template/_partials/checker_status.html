@@ -1,0 +1,62 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  Status of an output-checker problem's two checker revisions, shared by both
+  judgment pages and by the HTMX poll that replaces its inner content.
+
+  Unlike the interactive validator badge, which shows one state, this shows the
+  active revision and the candidate side by side: a replacement is staged over a
+  live checker that keeps judging until the candidate compiles, so a pending or
+  failed candidate must never hide the revision that is actually in use.
+
+  Required context:
+    checker_status   shared.services.output_checker.CheckerStatusView
+    status_poll_url  URL the pending state polls, pre-built by the caller
+#}
+<div id="checker-status-region"
+     role="status"
+     aria-live="polite"
+     aria-atomic="true">
+    <div id="checker-status-content"
+         {% if checker_status.polling %} hx-get="{{ status_poll_url }}" hx-trigger="load delay:2s" hx-target="#checker-status-content" hx-select="#checker-status-content" hx-swap="outerHTML" {% endif %}>
+        <div class="row g-3">
+            <div class="col-md-6">
+                <h3 class="h6 fw-semibold mb-1">Active checker</h3>
+                {% if checker_status.is_usable %}
+                    <span class="badge text-bg-success">Active and validated</span>
+                {% elif checker_status.active_state and checker_status.active_state.value == 'RUNTIME_FAILED' %}
+                    <span class="badge text-bg-danger">Disabled after runtime failure</span>
+                {% else %}
+                    <span class="badge text-bg-secondary">None</span>
+                    <p class="small text-muted mb-0 mt-1">Submissions are refused until a checker compiles.</p>
+                {% endif %}
+                {% if checker_status.active_language_id %}
+                    <div class="small mt-1">
+                        Language: <code>{{ checker_status.active_language_id }}</code>
+                    </div>
+                {% endif %}
+            </div>
+            {% if checker_status.candidate_state %}
+                <div class="col-md-6">
+                    <h3 class="h6 fw-semibold mb-1">Uploaded replacement</h3>
+                    {% if checker_status.polling %}
+                        <span class="badge text-bg-warning">Validation pending</span>
+                    {% else %}
+                        <span class="badge text-bg-danger">Compilation failed</span>
+                        <p class="small text-muted mb-0 mt-1">The active checker, if any, is unchanged.</p>
+                    {% endif %}
+                    <div class="small mt-1">
+                        Language: <code>{{ checker_status.candidate_language_id }}</code>
+                    </div>
+                    {% if checker_status.candidate_compile_log %}
+                        <pre class="small mt-2 mb-0"><code>{{ checker_status.candidate_compile_log }}</code></pre>
+                    {% endif %}
+                </div>
+            {% endif %}
+        </div>
+    </div>
+</div>

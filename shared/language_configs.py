@@ -24,6 +24,7 @@ INPUT_PATH = f"{SANDBOX_DIR}/input"
 STDOUT_PATH = f"{SANDBOX_DIR}/stdout"
 STDERR_PATH = f"{SANDBOX_DIR}/stderr"
 PYTHON3_PATH = "/usr/local/bin/python3"
+PYPY3_PATH = "/usr/local/lib/pypy3/bin/pypy3"
 JAVA_PATH = "/opt/java/openjdk/bin/java"
 NODE_PATH = "/usr/local/bin/node"
 DOTNET_PATH = "/usr/bin/dotnet"
@@ -76,7 +77,7 @@ def default_language_configs() -> list[LanguageConfig]:
             run_image="noca/judge-gcc-c17:run",
             compile_cmd=[
                 "gcc",
-                "-std=c17",
+                "-std=gnu17",
                 "-O2",
                 "-D_GNU_SOURCE",
                 "-o",
@@ -104,7 +105,7 @@ def default_language_configs() -> list[LanguageConfig]:
             run_image="noca/judge-gcc-cpp23:run",
             compile_cmd=[
                 "g++",
-                "-std=c++23",
+                "-std=gnu++23",
                 "-O2",
                 "-o",
                 BINARY_PATH,
@@ -147,6 +148,26 @@ def default_language_configs() -> list[LanguageConfig]:
             profiling_repetitions_default=3,
             profiled_pids_floor=32,
             version="Python 3.14.4",
+            stdout_flush_hint="`print(..., flush=True)` or `sys.stdout.flush()`",
+        ),
+        LanguageConfig(
+            id="pypy3",
+            name="Python 3.12 (PyPy 8.0.1)",
+            icon="noca-pypy",
+            highlightjs_language="python",
+            ace_mode="python",
+            compile_image="noca/judge-pypy3:compile",
+            run_image="noca/judge-pypy3:run",
+            compile_cmd=[PYPY3_PATH, "-m", "py_compile", f"{SANDBOX_DIR}/source.py"],
+            run_cmd=[PYPY3_PATH, "-u", f"{SANDBOX_DIR}/source.py"],
+            source_filename="source.py",
+            default_extension=".py",
+            artifact_path=f"{SANDBOX_DIR}/source.py",
+            artifact_is_source=True,
+            compile_timeout_s=10.0,
+            profiling_repetitions_default=3,
+            profiled_pids_floor=32,
+            version="Python 3.12.15 / PyPy 8.0.1",
             stdout_flush_hint="`print(..., flush=True)` or `sys.stdout.flush()`",
         ),
         LanguageConfig(

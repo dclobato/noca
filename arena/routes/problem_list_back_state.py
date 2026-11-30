@@ -32,6 +32,7 @@ def problem_detail_url(
     back_language: str = "",
     back_collection_slug: str = "",
     back_judge_type: str = "",
+    back_source: str = "",
     collection_path: bool = False,
 ) -> str:
     """Build a problem detail URL preserving back-state query params.
@@ -48,6 +49,7 @@ def problem_detail_url(
             category slugs it needs no ``doseq`` pass of its own.
         back_judge_type: Judge-type filter to restore. Without it the second arrow
             click would walk out of a judge-type-filtered list.
+        back_source: Exact-source filter to restore, for the same reason.
 
         collection_path: Use the validated path collection instead of legacy query scope.
 
@@ -63,6 +65,8 @@ def problem_detail_url(
         params["back_language"] = back_language
     if back_judge_type:
         params["back_judge_type"] = back_judge_type
+    if back_source:
+        params["back_source"] = back_source
     if back_sort_by and (back_search.strip() or back_sort_by != problem_browse_service.DEFAULT_SORT):
         params["back_sort_by"] = back_sort_by
     if back_collection_slug and not collection_path:
@@ -88,6 +92,7 @@ def problem_list_back_url(
     back_language: str = "",
     back_collection_slug: str = "",
     back_judge_type: str = "",
+    back_source: str = "",
     collection_path: bool = False,
 ) -> str:
     """Reconstruct the problem list URL from the back-state query params.
@@ -101,6 +106,7 @@ def problem_list_back_url(
         back_language: Statement-language filter to restore.
         back_collection_slug: Collection scope to restore.
         back_judge_type: Judge-type filter to restore, as ``?judge_type=``.
+        back_source: Exact-source filter to restore, as ``?source=``.
 
         collection_path: Use the validated path collection instead of legacy query scope.
 
@@ -116,6 +122,8 @@ def problem_list_back_url(
         params["language"] = back_language
     if back_judge_type:
         params["judge_type"] = back_judge_type
+    if back_source:
+        params["source"] = back_source
     if back_sort_by and (back_search.strip() or back_sort_by != problem_browse_service.DEFAULT_SORT):
         params["sort_by"] = back_sort_by
     if back_collection_slug and not collection_path:

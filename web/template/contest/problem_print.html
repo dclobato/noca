@@ -129,7 +129,12 @@
                     </div>
                 {% endif %}
                 {# An interactive problem's public examples are conversations, not test cases. #}
-                {% if has_custom_validator %}
+                {% if samples_unavailable %}
+                    <h2 class="h5 mb-3">Sample Test Cases</h2>
+                    <div class="alert alert-warning small" role="alert">
+                        Sample test cases are temporarily unavailable while test data is being updated. Please try again in a few seconds.
+                    </div>
+                {% elif has_custom_validator %}
                     <div class="alert alert-info d-flex align-items-start gap-2 mb-3"
                          role="alert">
                         {{ render_icon(icon="published_with_changes", classes=["flex-shrink-0", "mt-1"]) }}
@@ -164,10 +169,12 @@
                                         <div class="text-muted small fw-semibold mb-1">Input</div>
                                         <pre class="bg-light p-3 rounded small mb-0 noca-sample-pre">{{ in_text | e }}</pre>
                                     </div>
-                                    <div>
-                                        <div class="text-muted small fw-semibold mb-1">Output</div>
-                                        <pre class="bg-light p-3 rounded small mb-0 noca-sample-pre">{{ out_text | e }}</pre>
-                                    </div>
+                                    {% if out_text is not none %}
+                                        <div>
+                                            <div class="text-muted small fw-semibold mb-1">Output</div>
+                                            <pre class="bg-light p-3 rounded small mb-0 noca-sample-pre">{{ out_text | e }}</pre>
+                                        </div>
+                                    {% endif %}
                                     {% if explanation %}
                                         <div class="text-muted small mt-2">
                                             <div class="fw-semibold mb-1">Explanation of example #{{ loop.index }}:</div>

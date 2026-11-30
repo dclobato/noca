@@ -1,3 +1,9 @@
+//  NOCA -- Next Online Contest Administrator
+//  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+//  This program is distributed in the hope that it will be useful,
+//  but WITHOUT ANY WARRANTY; without even the implied warranty of
+//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 using System;
 using System.Globalization;
 
@@ -42,7 +48,6 @@ internal static class SampleValidator
     private static void PrintLimits()
     {
         string userLanguage = Environment.GetEnvironmentVariable("USER_LANGUAGE");
-        string perLanguageLimits = Environment.GetEnvironmentVariable("PER_LANGUAGE_LIMITS");
 
         Console.Error.WriteLine(
             "{"
@@ -50,8 +55,7 @@ internal static class SampleValidator
             + "\"problem_output_limit\": " + EnvNumber("PROBLEM_OUTPUT_LIMIT") + ", "
             + "\"problem_memory_limit\": " + EnvNumber("PROBLEM_MEMORY_LIMIT") + ", "
             + "\"problem_pid_limit\": " + EnvNumber("PROBLEM_PID_LIMIT") + ", "
-            + "\"user_language\": " + (userLanguage == null ? "null" : "\"" + userLanguage + "\"") + ", "
-            + "\"per_language_limits\": " + (perLanguageLimits ?? "null")
+            + "\"user_language\": " + (userLanguage == null ? "null" : "\"" + userLanguage + "\"")
             + "}");
         Console.Error.Flush();
     }

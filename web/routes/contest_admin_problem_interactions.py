@@ -34,11 +34,12 @@ from shared.services.sample_interactions import (
     transcript_preview,
     transcript_to_text,
 )
-from web.dependencies import ContestAdminContext, get_contest_admin_context
+from web.dependencies import ContestAdminContext
 from web.models.contest import Contest
 from web.models.problem import Problem, ProblemSampleInteraction
-from web.routes.contest_admin_problem_helpers import _html, _is_edit_allowed, _redirect
+from web.routes.contest_admin_problem_helpers import _html, _redirect
 from web.routes.contest_admin_problem_judgment_urls import judgment_page_url
+from web.routes.contest_judging_fix import JudgingEdit, editor_fix_allowed, get_judging_data_context, judging_fix_form
 from web.services.problem_service import (
     get_problem_in_contest,
     load_sample_interactions,
@@ -123,7 +124,7 @@ async def edit_problem_interaction_form(
     problem_id: str,
     si_id: str,
     flash: FlashDep,
-    ctx: ContestAdminContext = Depends(get_contest_admin_context),
+    ctx: ContestAdminContext = Depends(get_judging_data_context),
 ) -> HTMLResponse | RedirectResponse:
     """Render the single sample-interaction edit page."""
     edit_url = judgment_page_url(request, ctx.contest.login_slug, problem_id, "interactions")
@@ -143,7 +144,8 @@ async def edit_problem_interaction_form(
                 "problem": problem,
                 "interaction": interaction,
                 "is_edit": True,
-                "is_edit_allowed": _is_edit_allowed(ctx.contest),
+                "is_edit_allowed": editor_fix_allowed(ctx),
+                "judging_fix": await judging_fix_form(ctx, problem),
                 "post_action_url": str(
                     request.url_for(
                         "update_problem_interaction",
@@ -168,13 +170,10 @@ async def update_problem_interaction(
     flash: FlashDep,
     transcript: str = Form(""),
     explanation: str = Form(""),
-    ctx: ContestAdminContext = Depends(get_contest_admin_context),
+    ctx: ContestAdminContext = Depends(get_judging_data_context),
 ) -> RedirectResponse:
     """Save an edited sample interaction."""
     edit_url = judgment_page_url(request, ctx.contest.login_slug, problem_id, "interactions")
-    if not _is_edit_allowed(ctx.contest):
-        flash("Contest is not editable.", FlashCategory.DANGER)
-        return _redirect(edit_url)
 
     found = await _get_interaction(ctx, problem_id, si_id)
     if found is None:
@@ -197,10 +196,14 @@ async def update_problem_interaction(
             )
         )
 
-    await update_sample_interaction(interaction, transcript=parsed, explanation=explanation.strip() or None)
-    # Sample interactions are public package members.
-    await bump_public_export_generation(ctx.session, "contest", problem.id)
-    await ctx.session.commit()
+    edit = JudgingEdit(request, ctx, problem)
+    await edit.authorize()
+    await ctx.session.refresh(interaction)
+    description = explanation.strip() or None
+    if (interaction.transcript, interaction.explanation) != (parsed, description):
+        await update_sample_interaction(interaction, transcript=parsed, explanation=description)
+        await bump_public_export_generation(ctx.session, "contest", problem.id)
+        await edit.commit()
     flash(f"Sample interaction #{interaction.ordinal} updated.", FlashCategory.SUCCESS)
     return _redirect(editor_url(edit_url, anchor=f"si-{interaction.id}"))
 
@@ -217,23 +220,21 @@ async def move_problem_interaction(
     si_id: str,
     flash: FlashDep,
     new_ordinal: int = Query(..., ge=1, le=PG_INT32_MAX),
-    ctx: ContestAdminContext = Depends(get_contest_admin_context),
+    ctx: ContestAdminContext = Depends(get_judging_data_context),
 ) -> HTMLResponse | RedirectResponse:
     """Move a sample interaction and return the refreshed list partial."""
-    edit_url = judgment_page_url(request, ctx.contest.login_slug, problem_id, "interactions")
-    if not _is_edit_allowed(ctx.contest):
-        flash("Contest is not editable.", FlashCategory.DANGER)
-        return _redirect(edit_url)
 
     found = await _get_interaction(ctx, problem_id, si_id)
     if found is None:
         raise HTTPException(status_code=404, detail="Sample interaction not found.")
     problem, interaction = found
 
-    await move_sample_interaction(ctx.session, problem, interaction, new_ordinal)
-    # Interaction order is part of the public package.
-    await bump_public_export_generation(ctx.session, "contest", problem.id)
-    await ctx.session.commit()
+    edit = JudgingEdit(request, ctx, problem)
+    await edit.authorize()
+    await ctx.session.refresh(interaction)
+    if await move_sample_interaction(ctx.session, problem, interaction, new_ordinal):
+        await bump_public_export_generation(ctx.session, "contest", problem.id)
+        await edit.commit()
 
     rows = await load_sample_interactions(ctx.session, problem.id)
     return _html(
@@ -245,7 +246,7 @@ async def move_problem_interaction(
                 "current_user": ctx.actor,
                 "problem": problem,
                 "interaction_rows": build_interaction_row_views(request, ctx.contest, rows),
-                "is_edit_allowed": _is_edit_allowed(ctx.contest),
+                "is_edit_allowed": editor_fix_allowed(ctx),
                 "max_interactions": MAX_SAMPLE_INTERACTIONS,
                 "validator_status": status_view(problem.custom_validator),
                 "is_interactive": problem.validator_type is ProblemValidatorType.INTERACTIVE,

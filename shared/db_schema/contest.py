@@ -400,6 +400,14 @@ tasks = Table(
         comment="True when the task reaper closed the task after the contest ended, on behalf of the contest "
         "owner, rather than a handler finishing it.",
     ),
+    Column("balloon_revoked", Boolean, nullable=False, default=False, server_default="false"),
+    Column(
+        "retrieval_delivery_id",
+        String(36),
+        ForeignKey("tasks.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    ),
     Column("source_code", Text, nullable=False),
     Column(
         "source_hash",
@@ -417,6 +425,6 @@ Index(
     "ux_tasks_first_balloon_problem_id",
     tasks.c.problem_id,
     unique=True,
-    postgresql_where=text("type = 'FIRST_BALLOON'"),
-    sqlite_where=text("type = 'FIRST_BALLOON'"),
+    postgresql_where=text("type = 'FIRST_BALLOON' AND NOT balloon_revoked"),
+    sqlite_where=text("type = 'FIRST_BALLOON' AND NOT balloon_revoked"),
 )

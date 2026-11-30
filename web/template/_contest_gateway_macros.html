@@ -40,7 +40,7 @@
                  aria-label="Allowed languages">
                 {% for lang in visible_languages %}
                     <span class="noca-language-icon" role="listitem" title="{{ lang.name }}">
-                        <img src="{{ request.url_for('static_vendor', path='img/devicon/' ~ lang.icon.split('-')[1] ~ '-original.svg') }}"
+                        <img src="{{ request.url_for('static_vendor', path=language_icon_path(lang.icon) ) }}"
                              class="noca-language-icon-img"
                              alt="{{ lang.name }}">
                         <span class="visually-hidden">{{ lang.name }}</span>

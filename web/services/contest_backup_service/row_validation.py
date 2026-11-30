@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -90,9 +90,16 @@ def validate_row(
     return validated
 
 
-def validate_child(table: Table, row: dict[str, Any], judgment_id: str, label: str) -> dict[str, Any]:
+def validate_child(
+    table: Table,
+    row: dict[str, Any],
+    judgment_id: str,
+    label: str,
+    *,
+    optional_columns: set[str] | None = None,
+) -> dict[str, Any]:
     """Validate a judgment child row and confirm it links to ``judgment_id``."""
-    child = validate_row(table, row, label)
+    child = validate_row(table, row, label, optional_columns=optional_columns)
     if child.get("judgment_id") != judgment_id:
         raise ContestBackupError(f"{label.title()} has a mismatched judgment id.")
     return child

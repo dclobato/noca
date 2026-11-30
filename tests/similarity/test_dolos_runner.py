@@ -47,7 +47,9 @@ def _process_is_gone(pid: int) -> bool:
     try:
         with open(f"/proc/{pid}/stat", encoding="utf-8") as handle:
             return handle.read().rsplit(")", 1)[1].split()[0] == "Z"
-    except FileNotFoundError:
+    except FileNotFoundError, ProcessLookupError:
+        # The process was reaped between the signal probe and the read:
+        # opening a vanished pid fails with ENOENT, reading one with ESRCH.
         return True
 
 

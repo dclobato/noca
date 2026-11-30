@@ -28,11 +28,12 @@
 - Exhaustion tombstone: when a `solution_test` job exceeds `REAPER_MAX_REQUEUE_COUNT`, the reaper does **not** delete its job hash. It rewrites the hash with `reaper_dropped=true` (the same treatment `custom_validator_validation` gets) and clears the lock and inflight entries. Deleting the hash would make the run look like missing queue state and resurrect it on every pass. The reconciler detects the tombstone inside its atomic decision, marks the run `FAILED` with an explanatory `error_message`, and only then deletes the hash.
 - Jobs are intentionally lightweight in Redis. The worker dequeues a bare `job_id`, reads `job_kind` from that job's hash to pick a pipeline, and loads the full payload for that kind from PostgreSQL.
 - Arena jobs share the normal pending queue and the same compile/run containers as web
-  jobs. Their adapter reads test-case ordinals from Arena database rows and loads the
-  content from the shared filesystem at
-  `<NOCA_PROBLEM_TESTCASE_DIR>/arena/<problem_id>/NNN.in|out` (web jobs read
-  `<root>/contest/<problem_id>`), stores only the first non-AC test result, and does not
-  publish `judge:results` events.
+  jobs. Every job reads its test cases through one snapshot path,
+  `load_test_case_snapshot`: case rows from the domain's table and content from
+  `<NOCA_PROBLEM_TESTCASE_DIR>/arena/<problem_id>/NNN.in|out` for Arena or
+  `<root>/contest/<problem_id>` for web jobs, once per dispatch and before compiling.
+  The Arena adapter stores only the first non-AC test result and does not publish
+  `judge:results` events.
 - The worker uses a Redis `SET NX` lock keyed on the dequeued `job_id` (`judge:lock:<job_id>`), whatever its kind, to avoid duplicate processing after requeue races.
 
 ### Attempt claims: why the lock is not enough
@@ -64,10 +65,17 @@ Every subsequent write of an attempt is then fenced on the token it stamped:
   first-solve accounting, or — for profiling — publish its `problem_language_limits` over
   the new owner's. `set_profiling_done` takes the claim *before* writing the limits, in the
   same transaction, so a lost claim leaves nothing behind.
-- Result inserts fold the ownership test into the INSERT's source
-  (`INSERT … SELECT … WHERE EXISTS (claim)`, `_DatabaseBase._claimed_insert_source`), so no
-  window exists between checking the claim and writing.
-- `insert_interactive_attempt` and its solution-test counterpart check the claim *before*
+- `record_arena_test_data_generation` and `record_contest_test_data_generation`
+  write the snapshot's `artifact_generation` immediately after loading it and
+  before compilation. The attempt token and non-terminal status fence both
+  writes. Dispatch clears the value so a replacement attempt never carries
+  the previous attempt's provenance (#14, #389).
+- Result inserts, standard case attempts and both interactive writers **lock the claim**
+  first: `_DatabaseBase._lock_claim` reads the run row `WHERE id = … AND attempt_token = …`
+  `FOR SHARE`, in the writer's transaction, and rolls back and raises when the claim is gone
+  (#390). The insert still folds the ownership test into its source
+  (`INSERT … SELECT … WHERE EXISTS (claim)`, `_claimed_insert_source`) as a second check.
+- `insert_interactive_attempt` and its solution-test counterpart lock the claim *before*
   their delete, which would otherwise drop the new owner's transcript.
 - `set_*_failed` is fenced on a non-terminal status **and** on a claim that is either this
   attempt's or absent: a run claimed by another attempt is that attempt's to finish, while
@@ -80,12 +88,15 @@ the attempt is logged and counted as `jobs_completed_total{outcome="ownership_lo
 is about to write. Legacy rows with a NULL token, and callers that pass no token, keep the
 previous unfenced behavior.
 
-Two result tables have a unique key of their own
-(`arena_submission_test_results.judgment_id`,
-`submission_test_results (judgment_id, test_case_id)`); those keep it as a second line of
-defence, and `_insert_result_row_once` reconciles a collision from the *same* attempt
-rather than failing a judgment that already holds a correct verdict: the replay is accepted
-when both writes blamed the same case with the same verdict (re-measured time, memory, exit
+Two result tables have a unique key of their own: `submission_test_results` on
+`(judgment_id, test_case_id)`, and `arena_submission_test_results` on
+`(judgment_id, test_case_ordinal)` -- the case's ordinal in the job's snapshot, since an
+Arena row outlives its case and keeps a `NULL` case id once the case is deleted (#14; the
+Arena key was the judgment alone until output-checker judgments began storing every
+executed case, #381). Those keep it as a second line of defence, and `_insert_result_row_once` reconciles a collision from
+the *same* attempt rather than failing a judgment that already holds a correct verdict: the
+replay is accepted when both writes recorded the same outcome (verdict and
+`internal_failure`) for the case (re-measured time, memory, exit
 status, and output legitimately differ between two executions and are only logged), and
 raised only when they disagree on *which* failure was recorded, which no ordering of one
 attempt's own work can produce. `profiling_case_results` and `solution_test_case_results`
@@ -93,12 +104,73 @@ have no such key — a stale row there would silently interleave with the new ow
 than collide — so for them the claim is the only guard, applied through
 `_DatabaseBase._insert_claimed_row`.
 
+#### Why the claim is locked, and in which order
+
+Under READ COMMITTED an unlocked check reads the last *committed* token, and the result
+row's foreign key takes only `FOR KEY SHARE` on the run row, which does not conflict with a
+non-key `UPDATE`. So a stale attempt could check, see its committed token while a
+replacement's dispatch (`UPDATE` the token, `DELETE` the results) was still uncommitted,
+insert, and commit; the replacement's `DELETE` had run before the row existed, and the row
+survived in the new owner's result set. `FOR SHARE` closes that: it conflicts with the
+dispatch's `UPDATE`, so the stale attempt waits for a takeover in flight and then re-reads
+the token and loses, and once held it makes the next takeover wait until the write commits,
+after which the dispatch's `DELETE` removes the row. `open_judge_dispatch` and
+`refresh_judgment_progress` already take the claim row lock the same way.
+
+**Lock order: run row (`FOR SHARE`) → test case (`FOR KEY SHARE`, `_lock_live_test_case`)
+→ result rows.** Writers that reference a case go through
+`_lock_claim_then_live_case`; the interactive solution-test writer resolves its case before
+deleting its earlier rows. The order was checked against every path that can race a writer,
+and none closes a cycle with it:
+
+- **Replacement dispatch** (`set_*_dispatched`): `UPDATE` run row, then `DELETE` results;
+  no test case.
+- **Arena editor Save** (`arena/services/admin_problem_tc_pending.py`): deletes dropped
+  cases first (setting their result rows' case to `NULL`), then renumbers the survivors (a
+  key update on each case). With the test case locked first, Save → stale writer →
+  replacement dispatch → Save would be a cycle: Save waits on the writer's case, the writer
+  on the dispatch's run row, the dispatch's `DELETE` on the row Save nulled. Taking the run
+  row first leaves the writer holding nothing while it waits.
+- **Contest editor Save** (`web/services/problem_edit_save.py`): renumbers every case first,
+  then deletes the dropped ones. The interactive solution-test writer used to delete its
+  earlier result row before locking its case, which deadlocked with this Save's
+  `ON DELETE SET NULL`; it now locks the case first.
+- **Holds and recovery**, **rejudge and supersede** (Contest and Arena, single, batch and
+  bulk), **diagnostics retention** (`SKIP LOCKED`): they lock or update run rows, never a
+  test case or a result row the writer needs afterwards. Only the Arena force rejudge of a
+  held judgment clears a live token; the others skip, refuse or supersede judgments no live
+  attempt owns.
+- **Deletions that cascade into judging data**: contest removal deletes judgments and runs
+  before the problems; Arena problem deletion locks submissions and judgments before deleting;
+  Arena account and contest-user deletion never reach a test case. The **Web problem
+  removal** (`remove_problem_and_resequence`) cascades from one `DELETE` to the cases and
+  the profiling and solution-test runs in an order PostgreSQL chooses, so it locks the runs
+  `FOR UPDATE` first, as the writers do.
+
+This is "no cycle among the listed paths", not a proof for every future path: a new
+transaction that locks a test case or a result row and then waits on a run row would close
+one. If a deadlock does occur, PostgreSQL aborts one transaction after `deadlock_timeout`
+and nothing hangs. On the worker the error reaches `dispatch_job`'s generic handler: a
+Contest or Arena judgment is recorded as an operational failure and retried or held
+(`record_operational_failure` rolls back first), and a profiling or solution-test run is
+marked `FAILED` (`set_profiling_failed` and `set_solution_test_failed` roll back first, so
+an aborted transaction does not leave the run waiting for the reaper). On the Web or Arena
+side the victim gets its route's ordinary database error. Inside one cascading `DELETE`
+PostgreSQL chooses the order, which is why each deletion above that reaches test cases removes or locks the run rows
+in an earlier statement than the one that cascades into test cases.
+
 Custom-validator validation jobs need none of this: they are already idempotent through the
 candidate token, which the worker re-checks before promoting or updating a revision.
 
 - Compile phase:
   - always uses a short-lived compile container
   - interpreted languages still go through the same abstraction, but may only syntax-check and return the source as the artifact
+- Python runtimes:
+  - `python3` is CPython; `pypy3` is PyPy 8.0.1 implementing Python 3.12.15.
+  - Both use syntax checking and source artifacts, including for solution tests
+    and profiling. PyPy has its own images and per-language limits.
+  - The PyPy distribution lives under `/usr/local/lib/pypy3`, exposed by the
+    read-only `/usr` runtime binding. Each run starts a fresh JIT process.
 - Language registry:
   - each language row persists profiling defaults used by Auto-Limit runs
   - `profiling_repetitions_default` controls how many times each test case is repeated while profiling that language; the count a run actually used is frozen in `profiling_runs.repetitions` when the run starts, so the suggestion can be recomputed later without depending on a default that may since have been edited
@@ -174,6 +246,15 @@ candidate token, which the worker re-checks before promoting or updating a revis
     - some probes are enforcement assertions: the probe intentionally checks that an operation is blocked, prints `BLOCKED`, exits `0`, and therefore expects `AC`
     - companion probes intentionally do not handle the blocked operation and therefore expect the contestant-visible outcome `RE`
   - `uv run scripts/autojudge/smoke_test_judge.py` validates per-language integration through the same judge path using real sample solutions and test cases. It is the compatibility check for runtime wiring, compile/run images, and language-specific execution details.
+  - `uv run scripts/autojudge/smoke_test_output_checker.py` compiles the solutions
+    and checkers for the path and numeric-tolerance samples in real judge
+    containers. It checks the solutions' outputs and the saved samples for AC,
+    and deliberately invalid outputs for WA. It stages a reference only when
+    the sample has a `.ref` file. Use `--problem path` or `--problem tolerance`
+    and `--language python3`, `gcc-cpp23`, `gcc-c17`, or `java` to narrow the run.
+    The script returns a nonzero status if any selected combination fails.
+    Run it on a Docker host without another AutoJudge process using the same
+    isolate box IDs.
 - The reaper scans stale inflight jobs and requeues them up to a configured retry limit.
 - Operational failures of Arena and Contest judgments preserve the inflight claim
   instead of writing `FAILED`. Each dispatch increments a PostgreSQL attempt counter before running
@@ -289,9 +370,14 @@ submission runner does not select this mode and always uses the default
 comparison described above.
 
 `STANDARD` keeps this existing behavior for compatibility with historical
-judgments and rejudging. The proposed `OUTPUT_CHECKER` strategy uses the same
-six tokenizing bytes but has its own explicit whitespace policy. See the
-[output-checker comparison rationale](../../docs/custom-validator/OUTPUT_CHECKER_VALIDATOR.md#relationship-with-standard-comparison)
+judgments and rejudging. An `OUTPUT_CHECKER` problem never reaches this
+comparator: the runner skips it for every case (`expected_output=None`) and the
+problem's checker decides, applying whatever whitespace, letter-case or numeric
+rules the problem defines (#381, `52e3c366`). The checker runs in its own run container from
+the same pool, with no contestant limits; `NOCA_JUDGE_CUSTOM_VALIDATOR_WATCHDOG_SECONDS`
+bounds each attempt, and `NOCA_JUDGE_CONTAINER_MEM_LIMIT_MB` /
+`NOCA_JUDGE_CONTAINER_PID_LIMIT` remain the outer backstops. See the
+[output-checker comparison policy](../../docs/custom-validator/OUTPUT_CHECKER_VALIDATOR.md#comparison-policy)
 for that distinction.
 
 ## Recovery boundary: reconciler vs reaper

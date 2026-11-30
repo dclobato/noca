@@ -37,6 +37,8 @@ from shared.services.problem_package.content import (
     read_pdf_statement,
 )
 from shared.services.problem_package.errors import (
+    WARN_IGNORED_SECRET_CHECKER_OUTPUT,
+    WARN_IGNORED_VALIDATOR_MEMBER,
     WARN_INTERACTIONS_DROPPED,
     WARN_UNDECLARED_EDITORIAL,
     WARN_VALIDATOR_EXTENSION_MISMATCH,
@@ -56,6 +58,7 @@ from shared.services.problem_package.preflight import ArchivePlan, MemberKind, s
 from shared.services.problem_package.staging import PackageStagingArea
 from shared.services.problem_package.testcase_archive import index_testcase_members
 from shared.services.problem_package.testcase_index import SourceKey
+from shared.services.problem_package.testcase_output_policy import TestCaseOutputPolicy, output_policy_for
 from shared.services.problem_package.testcase_pairing import resolve_numeric_reference, select_testcases
 from shared.services.sample_interactions import PackagedInteraction, parse_packaged_interactions
 
@@ -143,7 +146,6 @@ def _assemble(plan: ArchivePlan, extracted: dict[str, ExtractedMember]) -> Probl
 
     validator, validator_warnings = _read_validator(metadata, extracted)
     warnings.extend(validator_warnings)
-
     # Every downstream decision reads the normalized strategy, never validator
     # presence: version 2 states it and version 1 has it derived, so the reader
     # has one answer to "what kind of problem is this" in both cases.
@@ -151,7 +153,7 @@ def _assemble(plan: ArchivePlan, extracted: dict[str, ExtractedMember]) -> Probl
     interactions = _read_interactions(plan, extracted, interactive=interactive, warnings=warnings)
     statement = _read_statement(plan, extracted)
     editorial = _read_editorial(plan, extracted, metadata, warnings)
-    test_cases, case_warnings = _read_test_cases(plan, extracted, metadata, interactive=interactive)
+    test_cases, case_warnings = _read_test_cases(plan, extracted, metadata)
     warnings.extend(case_warnings)
     image = _read_image(plan, extracted, metadata)
 
@@ -220,6 +222,11 @@ def _read_validator(
     exactly the kind of quiet data loss the format must refuse. The same applies
     to a ``standard`` problem shipping them, which the metadata parser cannot
     see -- only the reader holds the extracted archive index.
+
+    When a source *is* declared (interactive or checker), any other
+    ``validator/`` member is ignored with ``ignored_validator_member``: the
+    format carries exactly one source file, and an author who shipped helpers
+    beside it should learn here rather than when the candidate fails to compile.
     """
     staged_validators = [name for name in extracted if name.startswith("validator/")]
     if metadata.custom_validator is None:
@@ -250,7 +257,14 @@ def _read_validator(
     if packaged is None:  # pragma: no cover - metadata is not None here
         return None, []
 
-    warnings: list[PackageWarning] = []
+    warnings = [
+        PackageWarning(
+            WARN_IGNORED_VALIDATOR_MEMBER,
+            f"Validator member {name!r} is not the declared source {spec.source_file!r} and was ignored.",
+        )
+        for name in sorted(staged_validators)
+        if name != spec.source_file
+    ]
     # The language ID is authoritative; a disagreeing extension is worth saying
     # out loud but is not a reason to refuse an otherwise valid package.
     expected = packaged_validator_member(spec.language_id)
@@ -299,10 +313,14 @@ def _read_test_cases(
     plan: ArchivePlan,
     extracted: dict[str, ExtractedMember],
     metadata: PackageMetadata,
-    *,
-    interactive: bool,
 ) -> tuple[tuple[PackageTestCase, ...], list[PackageWarning]]:
-    """Pair, validate, and remap the package's test cases."""
+    """Pair, validate, and remap the package's test cases.
+
+    Checker samples require an output, secrets ignore it, and the optional
+    private reference is independent of the sample flag.
+    """
+    output_policy = output_policy_for(metadata.validator_type)
+    interactive = output_policy is TestCaseOutputPolicy.IGNORED
     try:
         index = index_testcase_members(
             (
@@ -312,13 +330,14 @@ def _read_test_cases(
                 in {
                     MemberKind.TESTCASE_INPUT,
                     MemberKind.TESTCASE_OUTPUT,
+                    MemberKind.TESTCASE_REFERENCE,
                     MemberKind.EXPLANATION,
                 }
             ),
             format_version=metadata.format_version,
-            require_output=not interactive,
+            output_policy=output_policy,
         )
-        selection = select_testcases(index, require_output=not interactive)
+        selection = select_testcases(index, output_policy=output_policy)
         samples = _resolve_samples(metadata, selection.keys, interactive=interactive)
     except ValueError as exc:
         raise PackageError(str(exc)) from exc
@@ -327,23 +346,40 @@ def _read_test_cases(
     explanations = selection.explanations
     kept = selection.keys
     warnings = selection.warnings
+    if output_policy is TestCaseOutputPolicy.OPTIONAL and (ignored := index.outputs.keys() - samples):
+        warnings.append(
+            PackageWarning(WARN_IGNORED_SECRET_CHECKER_OUTPUT, f"Ignored {len(ignored)} secret checker outputs.")
+        )
     cases: list[PackageTestCase] = []
     for new_ordinal, source_ordinal in enumerate(kept, start=1):
         input_path = extracted[inputs[source_ordinal]].path
         decode_test_case(input_path, ordinal=new_ordinal, stream="input")
         normalize_in_place(input_path)
         output_path = None
-        if not interactive:
-            output_path = extracted[outputs[source_ordinal]].path
+        is_sample = source_ordinal in samples
+        output_member = None if interactive else outputs.get(source_ordinal)
+        if output_policy is TestCaseOutputPolicy.OPTIONAL:
+            if is_sample and output_member is None:
+                raise PackageError(f"Sample test case {source_ordinal!r} has no output file.")
+            if not is_sample:
+                output_member = None
+        if output_member is not None:
+            output_path = extracted[output_member].path
             decode_test_case(output_path, ordinal=new_ordinal, stream="output")
             normalize_in_place(output_path)
+        reference_path = None
+        if reference_member := index.references.get(source_ordinal):
+            reference_path = extracted[reference_member].path
+            decode_test_case(reference_path, ordinal=new_ordinal, stream="reference")
+            normalize_in_place(reference_path)
         explanation_name = explanations.get(source_ordinal)
         cases.append(
             PackageTestCase(
                 ordinal=new_ordinal,
-                is_sample=source_ordinal in samples,
+                is_sample=is_sample,
                 input_path=input_path,
                 output_path=output_path,
+                reference_path=reference_path,
                 explanation=(
                     read_explanation(extracted[explanation_name].path, source_ordinal, member=explanation_name)
                     if explanation_name is not None

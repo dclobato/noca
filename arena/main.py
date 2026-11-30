@@ -56,9 +56,11 @@ from arena.routes.admin_dashboard_problem_templates import router as arena_admin
 from arena.routes.admin_dashboard_security import router as arena_admin_dashboard_security_router
 from arena.routes.admin_dashboard_terms import router as arena_admin_dashboard_terms_router
 from arena.routes.admin_problem_api import router as arena_admin_problem_api_router
+from arena.routes.admin_problem_checker import router as arena_admin_problem_checker_router
 from arena.routes.admin_problem_interaction import router as arena_admin_problem_interaction_router
 from arena.routes.admin_problem_io import router as arena_admin_problem_io_router
 from arena.routes.admin_problem_judgment import router as arena_admin_problem_judgment_router
+from arena.routes.admin_problem_judgment_reference import router as arena_admin_problem_judgment_reference_router
 from arena.routes.admin_problem_lifecycle import router as arena_admin_problem_lifecycle_router
 from arena.routes.admin_problem_new import router as arena_admin_problem_new_router
 from arena.routes.admin_problem_save import router as arena_admin_problem_save_router
@@ -775,10 +777,12 @@ app.include_router(arena_admin_problems_router)
 app.include_router(arena_admin_problem_lifecycle_router)
 app.include_router(arena_admin_problem_save_router)
 app.include_router(arena_admin_problem_judgment_router)
+app.include_router(arena_admin_problem_judgment_reference_router)
 app.include_router(arena_admin_problem_io_router)
 app.include_router(arena_admin_problem_tc_router)
 app.include_router(arena_admin_problem_interaction_router)
 app.include_router(arena_admin_problem_validator_router)
+app.include_router(arena_admin_problem_checker_router)
 app.include_router(arena_admin_problem_api_router)
 
 

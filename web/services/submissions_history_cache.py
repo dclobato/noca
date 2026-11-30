@@ -19,7 +19,7 @@ from web.services.submissions_history_report import build_submissions_history_da
 
 logger = logging.getLogger(__name__)
 TTL_SECONDS = 600
-_VERSION = 5
+_VERSION = 6
 _local: SingleFlightCache[str, dict[str, Any]] = SingleFlightCache()
 
 

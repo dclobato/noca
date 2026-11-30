@@ -26,6 +26,10 @@
                             all disappear and every case shows as secret.
     sample_toggle_disabled  bool, kept for callers that suppress the toggle for a
                             reason other than the strategy; `interactive` implies it
+  An output-checker row carries `tc.reference` (a ReferenceCellView): its Output
+  cell then shows the reference's observed state -- "No reference output", an
+  empty file, or a preview -- and the row menu gains the reference actions.
+  Every other row renders from output_preview/output_size_bytes as before.
   All per-row URLs are pre-built in the view model so this partial never resolves
   module-specific url_for names. render_icon is called without `title=` so it
   resolves under either module's _macros.html.
@@ -43,7 +47,12 @@
                         <th class="noca-tc-order-col">Order</th>
                         <th>#</th>
                         <th>Input (preview)</th>
-                        {% if not interactive %}<th>Output (preview)</th>{% endif %}
+                        {% if rows[0].reference is not none %}
+                            <th>Sample output</th>
+                            <th>Checker reference</th>
+                        {% elif not interactive %}
+                            <th>Output (preview)</th>
+                        {% endif %}
                         <th>Type</th>
                         <th class="text-center">Explanation?</th>
                         <th>Actions</th>
@@ -73,7 +82,30 @@
                                 <pre class="tc-preview noca-tc-preview-cell">{{ tc.input_preview }}</pre>
                                 <span class="badge bg-light text-dark border">{{ tc.input_size_bytes | filesizeformat(true) }}</span>
                             </td>
-                            {% if not interactive %}
+                            {% if tc.reference is not none %}
+                                <td>
+                                    {% if tc.is_sample %}
+                                        <pre class="tc-preview noca-tc-preview-cell">{{ tc.output_preview }}</pre>
+                                        <span class="badge bg-light text-dark border">{{ tc.output_size_bytes | filesizeformat(true) }}</span>
+                                    {% else %}
+                                        <span class="text-body-secondary small">—</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    {% if not tc.reference.preview.present %}
+                                        <span class="text-body-secondary small fst-italic">No reference output</span>
+                                    {% else %}
+                                        <pre class="tc-preview noca-tc-preview-cell">{{ tc.reference.preview.text }}</pre>
+                                        <span class="badge bg-light text-dark border">
+                                            {% if tc.reference.preview.is_empty %}
+                                                Empty (0 bytes)
+                                            {% else %}
+                                                {{ tc.reference.preview.size | filesizeformat(true) }}
+                                            {% endif %}
+                                        </span>
+                                    {% endif %}
+                                </td>
+                            {% elif not interactive %}
                                 <td>
                                     <pre class="tc-preview noca-tc-preview-cell">{{ tc.output_preview }}</pre>
                                     <span class="badge bg-light text-dark border">{{ tc.output_size_bytes | filesizeformat(true) }}</span>
@@ -123,6 +155,20 @@
                                                     {{ render_icon(icon="download", classes="me-2") }}Download ZIP
                                                 </a>
                                             </li>
+                                            {% if tc.reference is not none and tc.is_sample %}
+                                                <li>
+                                                    <a href="{{ tc.download_url }}?file=output" class="dropdown-item">
+                                                        {{ render_icon(icon="download", classes="me-2") }}Download sample output
+                                                    </a>
+                                                </li>
+                                            {% endif %}
+                                            {% if tc.reference is not none and tc.reference.preview.present %}
+                                                <li>
+                                                    <a href="{{ tc.reference.download_url }}" class="dropdown-item">
+                                                        {{ render_icon(icon="download", classes="me-2") }}Download reference
+                                                    </a>
+                                                </li>
+                                            {% endif %}
                                             {% if is_edit_allowed %}
                                                 <li>
                                                     {# Choosing the file submits the form: an offline replacement is
@@ -140,9 +186,45 @@
                                                         </button>
                                                     </form>
                                                 </li>
-                                                {% if not sample_toggle_disabled %}
+                                                {% if tc.reference is not none %}
                                                     <li>
-                                                        <form method="post" action="{{ tc.toggle_sample_url }}">
+                                                        {# Choosing the file submits the form, like "Replace from ZIP". #}
+                                                        <form method="post"
+                                                              action="{{ tc.reference.upload_url }}"
+                                                              enctype="multipart/form-data">
+                                                            <input type="file"
+                                                                   name="reference_file"
+                                                                   class="d-none"
+                                                                   data-tc-replace-input>
+                                                            <button type="button" class="dropdown-item" data-tc-replace-trigger>
+                                                                {{ render_icon(icon="upload_file", classes="me-2") }}
+                                                                {{ 'Replace reference' if tc.reference.preview.present else 'Upload reference' }}
+                                                            </button>
+                                                        </form>
+                                                    </li>
+                                                    {% if tc.reference.preview.present %}
+                                                        <li>
+                                                            <form method="post"
+                                                                  action="{{ tc.reference.delete_url }}"
+                                                                  data-confirm="Remove the reference output of test case {{ tc.ordinal }}? The case keeps its input.">
+                                                                <button type="submit" class="dropdown-item">
+                                                                    {{ render_icon(icon="backspace", classes="me-2") }}Remove reference
+                                                                </button>
+                                                            </form>
+                                                        </li>
+                                                    {% endif %}
+                                                {% endif %}
+                                                {% if not sample_toggle_disabled and tc.reference is not none and not tc.is_sample %}
+                                                    <li>
+                                                        <a href="{{ tc.edit_url }}" class="dropdown-item">
+                                                            {{ render_icon(icon="swap_horiz", classes="me-2") }}Add sample output
+                                                        </a>
+                                                    </li>
+                                                {% elif not sample_toggle_disabled %}
+                                                    <li>
+                                                        <form method="post"
+                                                              action="{{ tc.toggle_sample_url }}"
+                                                              {% if tc.reference is not none %}data-confirm="Make this case secret and remove its sample output?"{% endif %}>
                                                             <button type="submit" class="dropdown-item">
                                                                 {{ render_icon(icon="swap_horiz", classes="me-2") }}
                                                                 {{ 'Make secret' if tc.is_sample else 'Make sample' }}

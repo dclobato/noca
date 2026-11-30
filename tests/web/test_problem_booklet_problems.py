@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.enumerations import ProblemValidatorType
 from shared.services.render_spool import RenderSpool, RenderTemplate
+from shared.services.testcase_files import save_testcase_files, save_testcase_reference
 from web.models.contest import Contest
 from web.models.problem import Problem, ProblemSampleInteraction, ProblemTestCase
 from web.services.problem_booklet import write_booklet
@@ -120,6 +121,31 @@ async def test_markdown_statement_is_one_render_job(
     assert data["samples"] == [{"input": "in 1\n", "output": "out 1\n", "explanation": "Why **1**"}]
     assert data["image"] == {"name": "figure.png", "caption": "Figura 1"}
     assert part.spec.images == {"figure.png": PNG}
+
+
+async def test_a_checker_booklet_excludes_private_references(
+    session: AsyncSession, running_contest: Contest, dirs: Path
+) -> None:
+    """Present, absent and empty references through the booklet producer (#13)."""
+    problem = await _problem(session, running_contest, 1, "Checker", validator_type=ProblemValidatorType.OUTPUT_CHECKER)
+    get_md_statement_path(problem.id, dirs / "statements").write_text("Check.", encoding="utf-8")
+    for ordinal, reference, sample in ((1, b"3\n", True), (2, None, True), (3, b"", True), (4, b"zz-secret\n", False)):
+        session.add(ProblemTestCase(problem_id=problem.id, ordinal=ordinal, is_sample=sample))
+        output = f"public {ordinal}\n".encode() if sample else None
+        save_testcase_files(problem.id, ordinal, f"in {ordinal}\n".encode(), output, dirs / "testcases")
+        if reference is not None:
+            save_testcase_reference(problem.id, ordinal, reference, dirs / "testcases")
+    await session.flush()
+
+    [part] = await _parts(session, running_contest, dirs)
+
+    assert part.spec is not None
+    assert [(sample["input"], sample["output"]) for sample in part.spec.data["samples"]] == [
+        ("in 1\n", "public 1\n"),
+        ("in 2\n", "public 2\n"),
+        ("in 3\n", "public 3\n"),
+    ]
+    assert "zz-secret" not in str(part.spec.manifest())
 
 
 async def test_pdf_statement_is_inserted_before_its_samples(

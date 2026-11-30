@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from arena.models.arena_problems import ArenaCategory, ArenaProblem, ArenaRatingProblem
 from arena.services.problem_catalogue_types import DEFAULT_SORT, RELEVANCE_SORT, VALID_SORTS
 from arena.services.problem_search_service import prepare_problem_search
+from arena.services.problem_source_filter import source_filter_clause
 from shared.db_schema.arena import arena_problem_category_map as _cat_map_table
 from shared.db_schema.arena import arena_users as _users_table
 from shared.enumerations import ProblemValidatorType, StatementLanguage
@@ -51,6 +52,7 @@ def apply_scope_filters(
     collection_id: str | None,
     language: StatementLanguage | None,
     validator_type: ProblemValidatorType | None = None,
+    source: str = "",
 ) -> Select[Any]:
     """Narrow a statement to the problems the catalogue is currently showing.
 
@@ -64,10 +66,15 @@ def apply_scope_filters(
         collection_id: Restrict to one collection. None = no filter.
         language: Restrict to one statement language. None = no filter.
         validator_type: Restrict to one judge type (stored strategy). None = no filter.
+        source: Normalized exact-source filter (see ``problem_source_filter``). "" = no filter.
 
     Returns:
         Select: The statement with the active scope filters applied.
     """
+    source_clause = source_filter_clause(source)
+    if source_clause is not None:
+        stmt = stmt.where(source_clause)
+
     if language is not None:
         stmt = stmt.where(ArenaProblem.statement_language == language)
 
@@ -102,6 +109,7 @@ async def filtered_problem_ids(
     collection_id: str | None = None,
     language: StatementLanguage | None = None,
     validator_type: ProblemValidatorType | None = None,
+    source: str = "",
 ) -> Select[Any]:
     """Build the catalogue's filter-only ID and optional relevance projection."""
     normalized_search = search.strip()
@@ -111,6 +119,7 @@ async def filtered_problem_ids(
         collection_id=collection_id,
         language=language,
         validator_type=validator_type,
+        source=source,
     )
 
     if normalized_search:

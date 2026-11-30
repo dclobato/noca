@@ -1,3 +1,9 @@
+#  NOCA -- Next Online Contest Administrator
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 import json
 import os
 import sys
@@ -45,13 +51,6 @@ def optional_int_env(name: str) -> int | None:
     return int(value)
 
 
-def optional_json_env(name: str) -> Any | None:
-    value = os.environ.get(name)
-    if value is None:
-        return None
-    return json.loads(value)
-
-
 def read_limits() -> dict[str, Any]:
     return {
         # PROBLEM_TIME_LIMIT is the budget for the whole test case; the per-run
@@ -63,7 +62,6 @@ def read_limits() -> dict[str, Any]:
         "problem_memory_limit": optional_int_env("PROBLEM_MEMORY_LIMIT"),
         "problem_pid_limit": optional_int_env("PROBLEM_PID_LIMIT"),
         "user_language": os.environ.get("USER_LANGUAGE"),
-        "per_language_limits": optional_json_env("PER_LANGUAGE_LIMITS"),
     }
 
 

@@ -26,6 +26,7 @@ Three differences carry the whole design:
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -290,7 +291,9 @@ async def _undo(session: AsyncSession, swap: EditArtifactSwap) -> None:
         await anyio.to_thread.run_sync(swap.cleanup)
 
 
-async def commit_with_edit_swap(session: AsyncSession, swap: EditArtifactSwap) -> None:
+async def commit_with_edit_swap(
+    session: AsyncSession, swap: EditArtifactSwap, *, before_commit: Callable[[], Awaitable[None]] | None = None
+) -> None:
     """Journal, promote, commit, and retire the journal — in that order.
 
     The asymmetry mirrors :func:`shared.services.problem_package.promotion.commit_with_promotion`,
@@ -317,6 +320,8 @@ async def commit_with_edit_swap(session: AsyncSession, swap: EditArtifactSwap) -
         raise
 
     try:
+        if before_commit is not None:
+            await before_commit()
         await session.commit()
     except BaseException:
         await _undo(session, swap)

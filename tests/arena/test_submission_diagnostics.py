@@ -118,11 +118,14 @@ async def test_admins_see_the_history_after_any_outcome(
     assert page.status_code == 200, page.text
     text = page.text
     assert "Judgment diagnostics" in text
+    assert re.search(r'<details\s+class="noca-form-disclosure arena-judgment-diagnostics">\s*<summary>', text)
+    assert re.search(r'<summary>\s*Judgment diagnostics.*?</summary>\s*<div id="judge-diagnostics"', text, re.S)
     assert "Dispatch 2" in text and "Dispatch 1" in text
     assert "98.583 s" in text
     assert "Unknown — the end was never observed" in text
     assert "htmx.min.js" in text
     assert summary.status_code == 200 and "Judgment diagnostics" in summary.text
+    assert "arena-judgment-diagnostics" not in summary.text
     assert cases.status_code == 200 and "Case duration (ms)" in cases.text
 
 

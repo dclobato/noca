@@ -45,7 +45,7 @@ LANGUAGES = sorted(SUPPORTED_LANGUAGE_IDS)
 # escape sequence inside a string is a syntax node of its own. Replacing "\n"
 # with "!" in the C++ fixture drops the score to 0.95, so the disguises swap
 # one escape for another instead.
-DISGUISED_SCORE = {"c-sharp": 1.0, "gcc-c17": 1.0, "gcc-cpp23": 1.0, "java": 1.0, "python3": 1.0}
+DISGUISED_SCORE = {"c-sharp": 1.0, "gcc-c17": 1.0, "gcc-cpp23": 1.0, "java": 1.0, "pypy3": 1.0, "python3": 1.0}
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -55,7 +55,8 @@ def _require_real_docker() -> None:
 
 
 def _fixture(language_id: str, name: str) -> str:
-    return (FIXTURES / language_id / f"{name}.src").read_text(encoding="utf-8")
+    directory = "python3" if language_id == "pypy3" else language_id  # PyPy runs the same Python grammar
+    return (FIXTURES / directory / f"{name}.src").read_text(encoding="utf-8")
 
 
 def _record(submission: str, participant: str, source: str, language_id: str, problem: str = "p1") -> dict[str, str]:

@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.enumerations import JudgmentStatus, Verdict
 from web.models.contest import Contest
-from web.models.submission import Submission
+from web.models.submission import Submission, SubmissionJudgment
 from web.services.first_solve_service import first_accepted_submission_ids_by_problem
 
 
@@ -45,6 +45,33 @@ def team_result_eligibility(contest: Contest) -> ColumnElement[bool]:
     return Submission.timestamp_seconds <= contest.stop_answers_after * 60
 
 
+def team_result_masked(contest: Contest, submission: Submission) -> bool:
+    """Return whether silence hides every judgment field of ``submission`` from its team.
+
+    Args:
+        contest: The submission's contest.
+        submission: A submission of that contest.
+
+    Returns:
+        bool: True for a submission made after the silence cutoff while results
+        are still withheld.
+    """
+    if silence_cutoff(contest) is None:
+        return False
+    return submission.timestamp_seconds > contest.stop_answers_after * 60
+
+
+def current_team_judgment(submission: Submission) -> SubmissionJudgment | None:
+    """Return the newest judgment if its generation can still be shown to the team."""
+    newest = max(submission.judgments, key=lambda row: (row.created_at, row.id), default=None)
+    if newest is None or newest.status == JudgmentStatus.SUPERSEDED:
+        return None
+    generation = newest.test_data_generation
+    if generation is not None and generation != submission.problem.artifact_generation:
+        return None
+    return newest
+
+
 async def team_submission_views(
     session: AsyncSession, contest: Contest, submissions: list[Submission]
 ) -> tuple[dict[str, TeamSubmissionResult], set[str]]:
@@ -53,10 +80,10 @@ async def team_submission_views(
     first = await first_accepted_submission_ids_by_problem(session, contest, submitted_before_seconds=cutoff_seconds)
     results: dict[str, TeamSubmissionResult] = {}
     for submission in submissions:
-        if cutoff_seconds is not None and submission.timestamp_seconds > cutoff_seconds:
+        if team_result_masked(contest, submission):
             results[str(submission.id)] = TeamSubmissionResult(JudgmentStatus.JUDGING, None)
             continue
-        newest = max(submission.judgments, key=lambda row: (row.created_at, row.id), default=None)
+        newest = current_team_judgment(submission)
         verdict = newest.final_verdict if newest is not None else None
         status = newest.status if newest is not None else JudgmentStatus.QUEUED
         if status == JudgmentStatus.DONE and verdict is None:

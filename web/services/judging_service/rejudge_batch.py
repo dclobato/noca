@@ -13,10 +13,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from shared.contest_events import ContestEventKind, ContestEventReasonCategory
 from shared.enumerations import JudgmentStatus
 from shared.services.lock_service import LockClient
 from web.models import (
     Contest,
+    Language,
     Problem,
     ProblemLimitChangeBatch,
     ProblemLimitChangeBatchSubmission,
@@ -26,10 +28,14 @@ from web.models import (
     User,
 )
 from web.models._base import _utcnow
+from web.services.contest_event_service import PendingContestEvent
 from web.services.contest_service import ensure_contest_admin_or_uberadmin
 from web.services.judgment_utils import get_current_judgment
 
-from .rejudge import queue_rejudge_for_loaded_submission
+from .rejudge import lock_problems_before_submissions, queue_rejudge_for_loaded_submission
+from .rejudge_lifecycle import announce_started
+
+_BATCH_REASON = "Rejudge requested from a problem limit-change batch."
 
 
 async def queue_limit_change_batch_rejudges(
@@ -55,6 +61,8 @@ async def queue_limit_change_batch_rejudges(
     if batch.contest_id != contest.id:
         raise HTTPException(status_code=404)
 
+    # Problem before batch rows and submissions: the lock order a limit save uses (#391).
+    await lock_problems_before_submissions(session, [batch.problem_id])
     locked_rows = (
         await session.execute(
             select(ProblemLimitChangeBatchSubmission)
@@ -87,39 +95,61 @@ async def queue_limit_change_batch_rejudges(
 
     now = _utcnow()
     new_judgments: list[SubmissionJudgment] = []
-    for row in pending_rows:
-        submission = submissions.get(row.submission_id)
-        if submission is None:
-            row.rejudge_status = "STALE"
+    # The display name is snapshotted, as the payload records labels rather than ids (#391).
+    language_row = await session.get(Language, language_id) if language_id else None
+    language = language_row.name if language_row is not None else (language_id or "all")
+    async with PendingContestEvent(
+        session,
+        contest,
+        ContestEventKind.REJUDGE_LIMIT_BATCH,
+        actor=actor,
+        public={"language": language, "queued_count": 0},
+        staff={"batch_id": batch.id},
+        reason=_BATCH_REASON,
+        reason_category=ContestEventReasonCategory.LIMITS,
+        problem_id=batch.problem_id,
+    ) as event:
+        for row in pending_rows:
+            submission = submissions.get(row.submission_id)
+            if submission is None:
+                row.rejudge_status = "STALE"
+                row.resolved_at = now
+                continue
+
+            active_judgment = get_current_judgment(submission)
+            if (
+                active_judgment is None
+                or active_judgment.id != row.original_judgment_id
+                or active_judgment.status != JudgmentStatus.DONE
+                or active_judgment.final_verdict is None
+                or active_judgment.final_verdict != row.original_final_verdict
+            ):
+                row.rejudge_status = "STALE"
+                row.resolved_at = now
+                continue
+
+            _, new_judgment = await queue_rejudge_for_loaded_submission(
+                session,
+                submission,
+                contest,
+                lock_client,
+                actor=actor,
+                reason=_BATCH_REASON,
+                source_batch_id=batch.id,
+                expected_origin_id=row.original_judgment_id,
+                event=event,
+            )
+            row.rejudge_status = "QUEUED"
+            row.queued_judgment_id = new_judgment.id
             row.resolved_at = now
-            continue
+            new_judgments.append(new_judgment)
 
-        active_judgment = get_current_judgment(submission)
-        if (
-            active_judgment is None
-            or active_judgment.id != row.original_judgment_id
-            or active_judgment.status != JudgmentStatus.DONE
-            or active_judgment.final_verdict is None
-            or active_judgment.final_verdict != row.original_final_verdict
-        ):
-            row.rejudge_status = "STALE"
-            row.resolved_at = now
-            continue
-
-        _, new_judgment = await queue_rejudge_for_loaded_submission(
-            session,
-            submission,
-            contest,
-            lock_client,
-            actor=actor,
-            reason="Rejudge requested from a problem limit-change batch.",
-            source_batch_id=batch.id,
-            expected_origin_id=row.original_judgment_id,
-        )
-        row.rejudge_status = "QUEUED"
-        row.queued_judgment_id = new_judgment.id
-        row.resolved_at = now
-        new_judgments.append(new_judgment)
-
-    await session.flush()
+        # One event per request that queued something (#391); none when every row was stale.
+        event.finalize(public={"language": language, "queued_count": len(new_judgments)}, staff={"batch_id": batch.id})
+        if event.event is not None:
+            problem = await session.get(Problem, batch.problem_id)
+            if problem is None:
+                raise RuntimeError("A queued rejudge requires its problem.")
+            await announce_started(session, contest, event.event, (problem,))
+        await session.flush()
     return new_judgments

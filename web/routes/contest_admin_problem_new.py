@@ -20,50 +20,32 @@ share the ``/c/{slug}/admin/problems`` prefix.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
-from fastapi_flash import FlashCategory, FlashDep
+from fastapi.responses import HTMLResponse
 
 from shared.enumerations import ProblemValidatorType
 from shared.services.problem_templates import guidelines_modal_context
-from shared.services.validator_choice import (
-    UnavailableValidatorChoiceError,
-    UnknownValidatorChoiceError,
-    resolve_validator_choice,
-)
+from shared.services.validator_choice import UnknownValidatorChoiceError, resolve_validator_choice
 from web.dependencies import ContestAdminContext, get_contest_admin_context
-from web.routes.contest_admin_problem_helpers import _html, _is_edit_allowed, _redirect
+from web.routes.contest_admin_problem_helpers import _html, _is_edit_allowed
 from web.services.problem_templates import web_problem_templates
 
 router = APIRouter(prefix="/c/{slug}/admin/problems", tags=["contest_admin_problems"])
 
 
-def resolve_choice_or_redirect(
-    request: Request,
-    flash: FlashDep,
-    slug: str,
-    raw_validator_type: str,
-) -> ProblemValidatorType | RedirectResponse:
+def resolve_choice_or_404(raw_validator_type: str) -> ProblemValidatorType:
     """Resolve a creation route's ``{validator_type}`` path segment.
 
     Args:
-        request: The active request, used to build the chooser URL.
-        flash: The flash dependency, used to explain a reserved strategy.
-        slug: The contest login slug.
         raw_validator_type: The raw path segment.
 
     Returns:
-        ProblemValidatorType | RedirectResponse: The choosable strategy, or a
-        ``303`` back to the chooser when the segment names the reserved
-        ``checker`` strategy -- so typing the URL cannot bypass its disabled card.
+        ProblemValidatorType: The strategy the segment names.
 
     Raises:
         HTTPException: ``404`` when the segment names no strategy at all.
     """
     try:
         return resolve_validator_choice(raw_validator_type)
-    except UnavailableValidatorChoiceError as exc:
-        flash(str(exc), FlashCategory.WARNING)
-        return _redirect(str(request.url_for("new_problem_choose", slug=slug)))
     except UnknownValidatorChoiceError as exc:
         raise HTTPException(404, "Unknown validation strategy.") from exc
 
@@ -98,6 +80,13 @@ async def new_problem_choose(
                         validator_type=ProblemValidatorType.INTERACTIVE.value,
                     )
                 ),
+                "checker_url": str(
+                    request.url_for(
+                        "new_problem_form",
+                        slug=slug,
+                        validator_type=ProblemValidatorType.OUTPUT_CHECKER.value,
+                    )
+                ),
                 "import_url": str(request.url_for("import_problem_form", slug=slug)),
                 **guidelines_modal_context(web_problem_templates()),
             },
@@ -105,4 +94,4 @@ async def new_problem_choose(
     )
 
 
-__all__ = ["router", "new_problem_choose", "resolve_choice_or_redirect"]
+__all__ = ["router", "new_problem_choose", "resolve_choice_or_404"]

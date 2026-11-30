@@ -34,6 +34,7 @@ from web.routes.contest_admin_problem_helpers import (
     _is_edit_allowed,
     _redirect,
 )
+from web.routes.contest_problem_access import contest_access_recheck, lock_web_problem_data
 from web.services.export_rate_limit import web_admin_export_rate_limit
 from web.services.problem_service import (
     build_problem_export,
@@ -153,8 +154,8 @@ async def import_problem_submit(
         and import_result.imported_interaction_count == 0
     ):
         flash(
-            "This package has a custom validator but no sample interactions, so the problem "
-            "shows no examples. Add them on the edit page below.",
+            "This interactive problem has no sample interactions, so it shows no examples. "
+            "Add them on the edit page below.",
             FlashCategory.WARNING,
         )
     edit_url = str(
@@ -210,6 +211,12 @@ async def export_problem(
     problem_id: str,
     ctx: ContestAdminContext = Depends(get_contest_admin_context),
 ) -> Response:
+    await lock_web_problem_data(
+        ctx.session,
+        ctx.contest,
+        problem_id,
+        recheck=contest_access_recheck(ctx.session, ctx.contest, ctx.actor, require_admin=True),
+    )
     problem = await get_problem_in_contest(ctx.session, ctx.contest, problem_id)
     if problem is None:
         raise Exception("Problem not found")

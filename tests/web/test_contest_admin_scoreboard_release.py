@@ -77,7 +77,7 @@ async def test_release_reveals_the_final_standings(
     assert stopped_contest.release_scoreboard_after_end is True
     written = [call for call in valkey.set.await_args_list if ":final:released:" in call.args[0]]
     assert len(written) == 1
-    assert written[0].args[0].startswith(f"scoreboard:v2:{stopped_contest.id}:")
+    assert written[0].args[0].startswith(f"scoreboard:v3:{stopped_contest.id}:")
     assert written[0].kwargs["ex"] == 5
 
 

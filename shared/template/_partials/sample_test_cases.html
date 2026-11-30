@@ -1,0 +1,45 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+  Public sample test cases of a standard or output-checker problem, rendered by
+  the Web and Arena problem pages. Interactive problems show sample interactions
+  instead.
+
+  Each sample shows its full input and output, stacked, the same way for both
+  strategies. Output checker samples show only the input and sample output.
+
+  Required context:
+    sample_cases       list of (ordinal, input, output or None, explanation)
+    checker            whether an output checker judges the problem
+    pre_class          classes of the preformatted blocks (module styling)
+    explanation_class  module class of the explanation block
+#}
+{% for ordinal, in_text, out_text, explanation in sample_cases %}
+    {% set input_class = "mb-3" if out_text is not none else "" %}
+    <div class="card shadow-sm mb-3">
+        <div class="card-header fw-semibold small">Sample {{ loop.index }}</div>
+        <div class="card-body">
+            <div class="{{ input_class }}">
+                <div class="text-muted small fw-semibold mb-1">Input</div>
+                <pre class="{{ pre_class }}">{{ in_text | e }}</pre>
+            </div>
+            {% if out_text is not none %}
+                <div>
+                    <div class="text-muted small fw-semibold mb-1">Output</div>
+                    <pre class="{{ pre_class }}">{{ out_text | e }}</pre>
+                    {% if checker %}<div class="form-text">The checker may accept other valid outputs.</div>{% endif %}
+                </div>
+            {% endif %}
+            {% if explanation %}
+                <div class="text-muted small mt-2">
+                    <div class="fw-semibold mb-1">Explanation of example #{{ loop.index }}:</div>
+                    <div class="{{ explanation_class }} noca-markdown" data-noca-markdown>{{ explanation | e }}</div>
+                </div>
+            {% endif %}
+        </div>
+    </div>
+{% endfor %}

@@ -28,6 +28,7 @@ async def get_adjacent_problem_numbers(
     collection_id: str | None = None,
     language: StatementLanguage | None = None,
     validator_type: ProblemValidatorType | None = None,
+    source: str = "",
     search: str = "",
     sort_by: str = "",
 ) -> tuple[int | None, int | None]:
@@ -45,6 +46,7 @@ async def get_adjacent_problem_numbers(
         collection_id: Resolved fixed collection scope, or no scope.
         language: Optional statement language.
         validator_type: Optional stored judge type.
+        source: Normalized exact-source filter from the originating list.
         search: Originating catalogue search.
         sort_by: Selected sort, or the catalogue's search-aware default.
 
@@ -63,6 +65,7 @@ async def get_adjacent_problem_numbers(
                 collection_id=collection_id,
                 language=language,
                 validator_type=validator_type,
+                source=source,
             )
         ).cte("filtered_neighbours")
 
@@ -76,6 +79,7 @@ async def get_adjacent_problem_numbers(
                 collection_id=collection_id,
                 language=language,
                 validator_type=validator_type,
+                source=source,
             )
         else:
             # Evaluate the search once while finding both sides in one scan.

@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy import and_, func, or_, select
 
 from shared.enumerations import TERMINAL_JUDGMENT_STATUSES, JudgmentStatus
+from shared.services.clarification_ownership import clarification_in_contest
 from shared.services.lock_service import get_locks
 from web.dependencies import ContestAdminContext
 from web.models.clarification import Clarification
@@ -220,10 +221,11 @@ async def _build_task_counters(request: Request, ctx: ContestAdminContext) -> Ta
         .outerjoin(Problem, Task.problem_id == Problem.id)
         .outerjoin(User, Task.team_id == User.id)
         .where(
+            Task.balloon_revoked.is_(False),
             or_(
                 Problem.contest_id == ctx.contest.id,
                 and_(Task.problem_id.is_(None), User.contest_id == ctx.contest.id),
-            )
+            ),
         )
     )
 
@@ -269,17 +271,15 @@ async def _build_task_counters(request: Request, ctx: ContestAdminContext) -> Ta
 async def _build_clarification_counters(ctx: ContestAdminContext) -> tuple[ClarificationCounters, int]:
     """Build clarification and announcement counters for one contest."""
     result = await ctx.session.execute(
-        select(Clarification.question, Clarification.answered_at)
-        .join(User, Clarification.team_id == User.id)
-        .where(User.contest_id == ctx.contest.id)
+        select(Clarification.is_announcement, Clarification.answered_at).where(clarification_in_contest(ctx.contest.id))
     )
 
     total = 0
     waiting_answer = 0
     answered = 0
     announcements_total = 0
-    for question, answered_at in result.all():
-        if question == "Announcement":
+    for is_announcement, answered_at in result.all():
+        if is_announcement:
             announcements_total += 1
             continue
         total += 1

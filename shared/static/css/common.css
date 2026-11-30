@@ -617,6 +617,17 @@ code:not(pre code) {
     font-variant-ligatures: var(--noca-font-variant-ligatures-literal);
 }
 
+/* An output checker's reference preview on the test-case edit page: bounded
+   server-side to a few KiB, so it scrolls instead of growing the page. */
+.noca-tc-reference-preview {
+    max-block-size: 20rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    font-family: var(--noca-font-mono);
+    font-variant-numeric: var(--noca-font-variant-numeric-mono);
+    font-variant-ligatures: var(--noca-font-variant-ligatures-literal);
+}
+
 /* Plain-text email samples are rendered by the shared constrained-template
    registry and shown in both admin modules. Preserve their line breaks while
    allowing long sample URLs and tokens to wrap instead of overflowing. */
@@ -690,6 +701,16 @@ code:not(pre code) {
 }
 
 /* ── Devicon language icons ──────────────────────────────────────────────── */
+
+/* Custom language artwork uses the same font-sized boxes as Devicon glyphs. */
+.noca-pypy::before {
+    content: "";
+    display: inline-block;
+    width: 1em;
+    height: 1em;
+    vertical-align: -0.125em;
+    background: url("/static/vendor/img/languages/pypy-original.svg") center / contain no-repeat;
+}
 
 /* Some devicon SVGs are pure-black monochrome artwork (e.g. rust-original.svg)
    and vanish on dark backgrounds. They are embedded as image elements, so page CSS
@@ -855,23 +876,6 @@ a.card.noca-validator-choice-card:focus-visible .noca-validator-choice-action .m
     }
 }
 
-.noca-validator-choice-card-disabled {
-    cursor: not-allowed;
-    color: var(--noca-on-surface-variant);
-    background-color: var(--noca-surface-container-low);
-    border-style: dashed;
-    box-shadow: none;
-}
-
-.noca-validator-choice-card-disabled .noca-validator-choice-icon {
-    color: var(--noca-on-surface-variant);
-    background-color: var(--noca-surface-container-high);
-}
-
-.noca-validator-choice-card-disabled .noca-validator-choice-action {
-    color: inherit;
-}
-
 /* Problem-editor save bar (shared by the Web and Arena tabbed editors).
    The editor is one form spread across five panes, so Save has to stay reachable
    from any scroll position -- an author who edits limits at the bottom of a long
@@ -961,4 +965,19 @@ a.card.noca-validator-choice-card:focus-visible .noca-validator-choice-action .m
 
 .noca-explanation-editor .editor-preview {
   overflow: auto;
+}
+
+/* Preserve the status label's contrast while fading the affected column. */
+td.noca-rejudging-column,
+th.noca-rejudging-column img {
+    opacity: 0.7;
+    filter: saturate(0.35);
+}
+
+.noca-rejudging-label {
+    display: block;
+    color: inherit;
+    font-size: 0.6875rem;
+    font-weight: 700;
+    line-height: 1.2;
 }

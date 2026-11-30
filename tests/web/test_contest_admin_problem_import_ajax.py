@@ -21,6 +21,7 @@ import logging
 import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -32,12 +33,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
+from shared.enumerations import ProblemValidatorType
 from shared.services.imageprocessing_service import ImageProcessingService
+from tests.shared._checker_package import checker_package_bytes
 from tests.web._web_templates import web_templates
+from tests.web.test_problem_import_service import _make_language
 from web.dependencies import ContestAdminContext, get_contest_admin_context
 from web.error_handlers import register_error_handlers
 from web.models.contest import Contest
-from web.models.problem import Problem
+from web.models.problem import Problem, ProblemCustomValidator
 from web.models.users import UberAdmin
 from web.routes.contest_admin_problem import router as problem_router
 from web.routes.contest_admin_problem_edit import router as problem_edit_router
@@ -335,3 +339,29 @@ async def test_non_editable_contest_without_ajax_redirects_with_flash(
         import_form = await client.get(response.headers["location"])
 
     assert "Contest is not editable." in import_form.text
+
+
+@pytest.mark.asyncio
+async def test_a_checker_package_import_queues_its_candidate_compile_job(
+    session: AsyncSession, uberadmin: UberAdmin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A version-6 checker package stages a PENDING checker and enqueues it after the commit."""
+    await _make_language(session, "python3", "Python 3")
+    enqueue = AsyncMock()
+    monkeypatch.setattr("web.routes.contest_admin_problem_io.enqueue_custom_validator_validation_job", enqueue)
+    slug = "import-ajax-editable"
+    async with await _client(session, uberadmin) as client:
+        response = await client.post(
+            _import_url(client, slug),
+            files={"zip_file": ("problem.zip", checker_package_bytes("Web Checker"), "application/zip")},
+            headers=_AJAX_HEADERS,
+        )
+
+    assert response.status_code == 200
+    problem = (await session.execute(select(Problem).where(Problem.title == "Web Checker"))).scalar_one()
+    assert problem.validator_type is ProblemValidatorType.OUTPUT_CHECKER
+    row = await session.scalar(select(ProblemCustomValidator).where(ProblemCustomValidator.problem_id == problem.id))
+    assert row is not None and row.candidate_token is not None
+    enqueue.assert_awaited_once()
+    job = enqueue.await_args.args[1]
+    assert (job.domain, job.problem_id, job.candidate_token) == ("contest", problem.id, row.candidate_token)

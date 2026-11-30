@@ -9,7 +9,7 @@
 Callers pass a domain-specific ``testcase_dir`` root (e.g. ``<root>/contest`` or
 ``<root>/arena``); the helpers are otherwise identical for the Web and Arena
 identity domains. Files are laid out as ``<testcase_dir>/<problem_id>/<NNN>.in``
-and ``<NNN>.out``, where ``NNN`` is the zero-padded 1-based ordinal.
+and may have ``<NNN>.out`` and private ``<NNN>.ref``, where ``NNN`` is the zero-padded 1-based ordinal.
 
 All write paths normalize content to Unix line endings (LF only) via
 ``shared.tc_zip.normalize_testcase_bytes`` so the on-disk byte length matches the
@@ -60,8 +60,8 @@ def get_problem_testcase_dir(problem_id: str, testcase_dir: Path) -> Path:
 
 
 def get_testcase_path(problem_id: str, ordinal: int, ext: str, testcase_dir: Path) -> Path:
-    """Return the path for one test-case file (``ext`` is ``"in"`` or ``"out"``)."""
-    if ext not in {"in", "out"}:
+    """Return the path for one test-case file (``ext`` is ``"in"``, ``"out"``, or ``"ref"``)."""
+    if ext not in {"in", "out", "ref"}:
         raise ValueError(f"Invalid testcase extension: {ext!r}")
     base = get_problem_testcase_dir(problem_id, testcase_dir)
     path = (base / f"{ordinal:03d}.{ext}").resolve(strict=False)
@@ -100,6 +100,25 @@ def save_testcase_files(
     """
     base = get_problem_testcase_dir(problem_id, testcase_dir)
     return write_testcase_files_into(base, ordinal, in_bytes, out_bytes)
+
+
+def read_checker_case_files(
+    problem_id: str, ordinal: int, testcase_dir: Path, *, is_sample: bool, has_reference: bool
+) -> tuple[bytes, bytes | None, bytes | None]:
+    """Read one administrative checker case without decoding its files."""
+    input_bytes = get_testcase_path(problem_id, ordinal, "in", testcase_dir).read_bytes()
+    output_bytes = get_testcase_path(problem_id, ordinal, "out", testcase_dir).read_bytes() if is_sample else None
+    reference = get_testcase_path(problem_id, ordinal, "ref", testcase_dir).read_bytes() if has_reference else None
+    return input_bytes, output_bytes, reference
+
+
+def save_testcase_reference(problem_id: str, ordinal: int, reference: bytes, testcase_dir: Path) -> int:
+    """Write an optional checker reference and return its normalized size."""
+    content = normalize_testcase_bytes(reference)
+    path = get_testcase_path(problem_id, ordinal, "ref", testcase_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_atomically(path, content)
+    return len(content)
 
 
 def write_testcase_files_into(
@@ -152,6 +171,7 @@ def delete_testcase_files_in(base: Path, ordinal: int) -> None:
     """Delete one test-case pair from an already-resolved directory."""
     (base / f"{ordinal:03d}.in").unlink(missing_ok=True)
     (base / f"{ordinal:03d}.out").unlink(missing_ok=True)
+    (base / f"{ordinal:03d}.ref").unlink(missing_ok=True)
 
 
 def read_testcase_preview(
@@ -177,6 +197,8 @@ def read_testcase_output_prefix(
     ordinal: int,
     testcase_dir: Path,
     max_bytes: int,
+    *,
+    missing_ok: bool = True,
 ) -> tuple[str, bool]:
     """Read at most ``max_bytes`` of one case's expected output.
 
@@ -189,21 +211,27 @@ def read_testcase_output_prefix(
         ordinal: 1-based test-case ordinal.
         testcase_dir: Domain-specific test-case root.
         max_bytes: Upper bound on bytes read; must be positive.
+        missing_ok: Read a missing ``.out`` as empty. A caller that must tell a
+            missing file from a valid empty one passes ``False``.
 
     Returns:
-        The decoded prefix (empty when the ``.out`` is missing) and whether the
-        file holds more bytes than were read.
+        The decoded prefix (empty when the ``.out`` is missing and ``missing_ok``)
+        and whether the file holds more bytes than were read.
+
+    Raises:
+        FileNotFoundError: If the ``.out`` is missing and ``missing_ok`` is false.
     """
     out_path = get_testcase_path(problem_id, ordinal, "out", testcase_dir)
-    data, truncated = _read_prefix(out_path, max_bytes)
+    data, truncated = _read_prefix(out_path, max_bytes, missing_ok=missing_ok)
     return data.decode("utf-8", errors="replace"), truncated
 
 
-def _read_prefix(path: Path, max_bytes: int) -> tuple[bytes, bool]:
+def _read_prefix(path: Path, max_bytes: int, *, missing_ok: bool = True) -> tuple[bytes, bool]:
     """Return the first ``max_bytes`` of ``path`` and whether more remained.
 
-    A missing file reads as empty and not truncated. One extra byte is requested
-    so truncation is detected without a second ``stat`` call.
+    A missing file reads as empty and not truncated, unless ``missing_ok`` is
+    false. One extra byte is requested so truncation is detected without a
+    second ``stat`` call.
     """
     if max_bytes < 1:
         raise ValueError("max_bytes must be positive")
@@ -211,6 +239,8 @@ def _read_prefix(path: Path, max_bytes: int) -> tuple[bytes, bool]:
         with path.open("rb") as handle:
             data = handle.read(max_bytes + 1)
     except FileNotFoundError:
+        if not missing_ok:
+            raise
         return b"", False
     return data[:max_bytes], len(data) > max_bytes
 
@@ -230,15 +260,17 @@ def read_testcase_full(problem_id: str, ordinal: int, testcase_dir: Path) -> tup
     return in_data, out_data
 
 
-def read_testcase_sizes(problem_id: str, ordinal: int, testcase_dir: Path) -> tuple[int, int]:
+def read_testcase_sizes(problem_id: str, ordinal: int, testcase_dir: Path) -> tuple[int, int | None]:
     """Return the on-disk byte sizes of one test-case pair via ``stat``.
 
-    Missing files report a size of 0.
+    A missing input reports 0. A missing ``.out`` reports ``None``, matching the
+    nullable size column: an interactive case and a checker case without a
+    reference output have no output file, which is not the same as an empty one.
     """
     in_path = get_testcase_path(problem_id, ordinal, "in", testcase_dir)
     out_path = get_testcase_path(problem_id, ordinal, "out", testcase_dir)
     in_size = in_path.stat().st_size if in_path.exists() else 0
-    out_size = out_path.stat().st_size if out_path.exists() else 0
+    out_size = out_path.stat().st_size if out_path.exists() else None
     return in_size, out_size
 
 
@@ -246,6 +278,7 @@ def delete_testcase_files(problem_id: str, ordinal: int, testcase_dir: Path) -> 
     """Delete one test-case pair if present."""
     get_testcase_path(problem_id, ordinal, "in", testcase_dir).unlink(missing_ok=True)
     get_testcase_path(problem_id, ordinal, "out", testcase_dir).unlink(missing_ok=True)
+    get_testcase_path(problem_id, ordinal, "ref", testcase_dir).unlink(missing_ok=True)
 
 
 def delete_all_testcase_files(problem_id: str, testcase_dir: Path) -> None:
@@ -256,7 +289,7 @@ def delete_all_testcase_files(problem_id: str, testcase_dir: Path) -> None:
 def renumber_testcase_files(problem_id: str, old_ordinal: int, new_ordinal: int, testcase_dir: Path) -> None:
     """Rename a test-case pair from ``old_ordinal`` to ``new_ordinal``."""
     base = get_problem_testcase_dir(problem_id, testcase_dir)
-    for ext in ("in", "out"):
+    for ext in ("in", "out", "ref"):
         src = base / f"{old_ordinal:03d}.{ext}"
         dst = base / f"{new_ordinal:03d}.{ext}"
         if src.exists():
@@ -294,20 +327,29 @@ def copy_testcase_files_into(problem_id: str, testcase_dir: Path, destination: P
     destination.mkdir(parents=True, exist_ok=True)
     seeded = 0
     for source in sorted(base.iterdir()):
-        if not source.is_file() or source.suffix not in {".in", ".out"}:
+        if not source.is_file() or source.suffix not in {".in", ".out", ".ref"}:
             continue
-        _seed_one(source, destination / source.name, testcase_dir)
+        link_or_copy_file(source, destination / source.name, testcase_dir)
         seeded += 1
     return seeded
 
 
-def _seed_one(source: Path, target: Path, testcase_dir: Path) -> None:
+def link_or_copy_file(source: Path, target: Path, testcase_dir: Path) -> None:
     """Link ``source`` to ``target``, falling back to a copy once per root.
+
+    Only call this for files residing on the same filesystem as ``testcase_dir``;
+    a cross-mount ``EXDEV`` would record ``testcase_dir`` in ``_NO_HARDLINK_ROOTS``
+    and disable hard-linked staging for the rest of the process.
 
     A link publishes bytes that are already durable, since it names the live
     file's inode. A *copy* writes new ones, so it is flushed like any other write
     the swap will promote -- a directory flush alone would leave the entry present
     and its content missing after a crash.
+
+    Args:
+        source: Existing file under ``testcase_dir``.
+        target: Destination path on the same filesystem.
+        testcase_dir: Domain test-case root used to cache hard-link capability.
     """
     root = str(testcase_dir)
     if root not in _NO_HARDLINK_ROOTS:
@@ -337,7 +379,7 @@ def reorder_testcase_files_in(base: Path, ordinal_map: dict[int, int]) -> None:
     changed_ordinals = {old: new for old, new in ordinal_map.items() if old != new}
     temp_paths: list[tuple[Path, Path]] = []
     for old_ordinal in changed_ordinals:
-        for ext in ("in", "out"):
+        for ext in ("in", "out", "ref"):
             src = base / f"{old_ordinal:03d}.{ext}"
             if not src.exists():
                 continue

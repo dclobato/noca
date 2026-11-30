@@ -1,0 +1,34 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+<section class="mt-4" aria-labelledby="scoreboard-judging-updates">
+    <h2 class="h5" id="scoreboard-judging-updates">Judging updates</h2>
+    <div class="table-responsive">
+        <table class="table table-sm align-middle">
+            <thead>
+                <tr>
+                    <th scope="col">Contest time</th>
+                    <th scope="col">Problem</th>
+                    <th scope="col">Rejudge</th>
+                    <th scope="col">Reason</th>
+                    <th scope="col">Requested by</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for update in judging_updates %}
+                    <tr>
+                        <td class="text-nowrap noca-tabular-nums">{{ update.time }}</td>
+                        <td>{{ update.problems or "—" }}</td>
+                        <td>{{ update.status }}</td>
+                        <td class="text-break">{{ update.reason }}</td>
+                        <td>{{ update.actor }}</td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>

@@ -99,6 +99,14 @@ fun RemoteScreen(
             )
         }
 
+        state.projection?.restartNotice?.let { notice ->
+            MessageBanner(
+                text = notice,
+                container = MaterialTheme.colorScheme.surfaceVariant,
+                onContainer = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
         if (state.stateUnusable) {
             Button(
                 onClick = { confirm = Confirm.Rebuild },

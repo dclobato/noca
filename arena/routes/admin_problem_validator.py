@@ -21,12 +21,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.database import get_db
 from arena.dependencies.admin import require_arena_problem_editor
+from arena.models.arena_problems import ArenaProblem
 from arena.models.arena_users import ArenaUser
 from arena.routes.admin_problem_common import flash_auto_disabled, get_problem_or_403
 from arena.routes.admin_problem_judgment_urls import judgment_page_url
 from arena.services import admin_problem_interaction_service
 from arena.services.admin_problem_validator_service import stage_validator_source
 from arena.services.problem_auto_disable import disable_if_unjudgeable
+from shared.enumerations import ProblemValidatorType
 from shared.language_configs import default_extension_for_language
 from shared.language_registry import highlightjs_language_for_language_id
 from shared.services.custom_validator import current_validator_source, remove_validator, status_view
@@ -34,6 +36,11 @@ from shared.services.public_export_generation import bump_public_export_generati
 from shared.services.valkey_service import enqueue_custom_validator_validation_job
 
 router = APIRouter(prefix="/admin", tags=["arena-admin"])
+
+
+def _is_interactive(problem: ArenaProblem) -> bool:
+    """Whether the problem's stored strategy is interactive."""
+    return problem.validator_type is ProblemValidatorType.INTERACTIVE
 
 
 @router.post("/problems/{problem_id}/validator", name="arena_admin_problem_validator_upload")
@@ -68,7 +75,7 @@ async def arena_admin_problem_validator_upload(
     await bump_public_export_generation(session, "arena", problem.id)
     await session.commit()
     await enqueue_custom_validator_validation_job(request.app.state.valkey_runtime, job)
-    flash("Custom validator queued for compilation.", FlashCategory.SUCCESS)
+    flash("Interactive validator queued for compilation.", FlashCategory.SUCCESS)
     return RedirectResponse(edit_url, 303)
 
 
@@ -80,9 +87,11 @@ async def arena_admin_problem_validator_download(
 ) -> Response:
     """Download the current validator source (active revision, else candidate)."""
     problem = await get_problem_or_403(problem_id, current_user, session)
-    validator_source = current_validator_source(problem.custom_validator)
+    # Interactive only: this falls back to a candidate's source, which an output
+    # checker's own routes must never expose under a validator name.
+    validator_source = current_validator_source(problem.custom_validator) if _is_interactive(problem) else None
     if validator_source is None:
-        raise HTTPException(404, "This problem has no custom validator.")
+        raise HTTPException(404, "This problem has no interactive validator.")
     filename = f"validator-{problem.arena_number}{default_extension_for_language(validator_source.language_id)}"
     return Response(
         content=validator_source.source.encode("utf-8"),
@@ -104,9 +113,11 @@ async def arena_admin_problem_validator_source_view(
 ) -> HTMLResponse:
     """Render the current validator source with syntax highlighting."""
     problem = await get_problem_or_403(problem_id, current_user, session)
-    validator_source = current_validator_source(problem.custom_validator)
+    # Interactive only: this falls back to a candidate's source, which an output
+    # checker's own routes must never expose under a validator name.
+    validator_source = current_validator_source(problem.custom_validator) if _is_interactive(problem) else None
     if validator_source is None:
-        raise HTTPException(404, "This problem has no custom validator.")
+        raise HTTPException(404, "This problem has no interactive validator.")
     highlight_language = highlightjs_language_for_language_id(validator_source.language_id)
     return HTMLResponse(
         request.app.state.arena_templates.get_template("admin/validator_source.html").render(
@@ -140,6 +151,8 @@ async def arena_admin_problem_validator_status(
 ) -> HTMLResponse:
     """Render the HTMX-polled Arena validator status partial."""
     problem = await get_problem_or_403(problem_id, current_user, session)
+    if not _is_interactive(problem):
+        raise HTTPException(404, "This problem has no interactive validator.")
     return HTMLResponse(
         request.app.state.arena_templates.get_template("admin/_validator_status.html").render(
             request=request,
@@ -171,6 +184,11 @@ async def arena_admin_problem_validator_remove(
     # was refused has to be corrected here, and one that was accepted is watched
     # here while it compiles.
     edit_url = judgment_page_url(request, problem.id, "validator")
+    # An output checker is removed through its own route, which has no
+    # interactions to account for.
+    if not _is_interactive(problem):
+        flash("Only interactive problems have a validator to remove here.", FlashCategory.DANGER)
+        return RedirectResponse(edit_url, 303)
     if problem.custom_validator is None:
         return RedirectResponse(edit_url, 303)
 
@@ -186,7 +204,7 @@ async def arena_admin_problem_validator_remove(
     disabled_reason = await disable_if_unjudgeable(session, problem)
     await session.commit()
 
-    flash("Custom validator removed.", FlashCategory.SUCCESS)
+    flash("Interactive validator removed.", FlashCategory.SUCCESS)
     flash_auto_disabled(flash, problem, disabled_reason)
     if affected:
         flash(

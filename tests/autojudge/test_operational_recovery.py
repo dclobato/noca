@@ -18,7 +18,7 @@ from _autojudge_worker_fakes import _FakeValkey, _uid
 
 from autojudge.compiler import _sync_compile
 from autojudge.operational import JudgeOperationalError, OperationalFailureReason
-from autojudge.types import ArenaQueuedTestCase, ProblemLimits, QueuedArenaSubmission
+from autojudge.types import ProblemLimits, QueuedArenaSubmission
 from autojudge.worker_cooldown import OperationalCooldown
 from shared.language_registry import default_language_registry
 from shared.queue_schema import JobKind
@@ -121,7 +121,6 @@ async def test_active_arena_validator_compile_failure_is_operational(
         language_id=language_id,
         source_code="source",
         limits=ProblemLimits(1000, 65536, 16, 65536),
-        test_cases=(ArenaQueuedTestCase("case-1", 1, b"", b""),),
     )
     monkeypatch.setattr(
         arena_submission_job,

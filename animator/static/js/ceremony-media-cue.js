@@ -63,7 +63,8 @@
     if (!projection) {
       return "none";
     }
-    return projection.phase + "|" + projection.revealed_count + "|" + (projection.focused_team_id || "");
+    var position = projection.phase + "|" + projection.revealed_count + "|" + (projection.focused_team_id || "");
+    return projection.dataset_generation ? projection.dataset_generation + "|" + position : position;
   }
 
   // deps: { findTrigger, isOpen, close, currentTeamId, escape }

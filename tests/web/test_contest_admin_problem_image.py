@@ -48,6 +48,7 @@ from web.routes.contest_admin_problem_limits import router as problem_limits_rou
 from web.routes.contest_admin_problem_tc import router as problem_tc_router
 from web.routes.contest_admin_problem_tc_pages import router as problem_tc_pages_router
 from web.routes.contest_admin_problem_validator import router as problem_validator_router
+from web.routes.contest_judging_fix import get_judging_data_context
 from web.routes.session import router as session_router
 from web.template_globals import register_template_globals
 
@@ -172,6 +173,7 @@ def _build_app(session: AsyncSession, contest: Contest, actor: UberAdmin, tmp_pa
         return ContestAdminContext(contest=contest, session=session, actor=actor)
 
     app.dependency_overrides[get_contest_admin_context] = _override_ctx
+    app.dependency_overrides[get_judging_data_context] = _override_ctx
     return app
 
 
@@ -248,12 +250,13 @@ async def _create_problem_with_validator(session: AsyncSession, contest: Contest
         title="Validator Problem",
         ordinal=7,
         color="#2f9e41",
-        validator_type=ProblemValidatorType.STANDARD,
+        validator_type=ProblemValidatorType.INTERACTIVE,
     )
     session.add(problem)
     await session.flush()
     session.add(
         ProblemCustomValidator(
+            validator_type=problem.validator_type,
             problem_id=problem.id,
             active_language_id="python3",
             active_source="print('validator')\n",
@@ -281,7 +284,7 @@ async def test_validator_source_view_renders_active_source(
     assert "NOCA Contest" in response.text
     assert "Upcoming Contest" in response.text
     assert "Problem G: Validator Problem" in response.text
-    assert "Custom validator source code" in response.text
+    assert "Interactive validator source code" in response.text
     assert "print(&#39;validator&#39;)" in response.text
     assert "language-python" in response.text
     assert "data-highlight-line-numbers" in response.text

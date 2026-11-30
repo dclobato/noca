@@ -11,18 +11,33 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response
 from sqlalchemy.orm import selectinload
 
-from shared.enumerations import RoleEnum
+from shared.enumerations import JudgmentStatus, ProblemValidatorType, RoleEnum
 from web.config import settings
 from web.dependencies import ContestContext, ensure_allowed_role, get_contest_context
 from web.models import Submission, SubmissionJudgment, SubmissionTestResult, User
 from web.models.language import Language
 from web.models.problem import Problem
 from web.routes.contest_admin_problem_helpers import _label
+from web.routes.contest_problem_access import lock_web_problem_data
 from web.routes.contest_submissions_helpers import _html, load_submission_in_contest
 from web.services.judgment_utils import get_active_judgment
 from web.services.problem_service import read_testcase_full
 
 router = APIRouter(prefix="/c/{slug}/submissions", tags=["contest_submissions"])
+
+
+async def _lock_current_case_snapshot(
+    ctx: ContestContext, submission: Submission, judgment: SubmissionJudgment
+) -> None:
+    """Verify the loaded judgment still describes the published files after waiting."""
+    await lock_web_problem_data(ctx.session, ctx.contest, submission.problem_id)
+    await ctx.session.refresh(submission.problem, attribute_names=["artifact_generation"])
+    await ctx.session.refresh(judgment, attribute_names=["status", "test_data_generation"])
+    if judgment.status == JudgmentStatus.SUPERSEDED or judgment.test_data_generation not in (
+        None,
+        submission.problem.artifact_generation,
+    ):
+        raise HTTPException(409, "This judgment used an older test-case snapshot.")
 
 
 @router.get(
@@ -61,7 +76,8 @@ async def test_case_detail(
     if tc_result is None or tc_result.test_case is None:
         raise HTTPException(status_code=404)
 
-    ordinal = tc_result.test_case.ordinal
+    await _lock_current_case_snapshot(ctx, submission, active_judgment)
+    ordinal = tc_result.test_case_ordinal
     tc_input, tc_expected = await anyio.to_thread.run_sync(
         lambda: read_testcase_full(submission.problem_id, ordinal, settings.PROBLEM_TESTCASE_DIR)
     )
@@ -121,7 +137,7 @@ async def download_submission_validator_source(
     submission_id: str,
     ctx: ContestContext = Depends(get_contest_context),
 ) -> Response:
-    """Download the problem's currently active validator source."""
+    """Download the problem's currently active validator or output-checker source."""
     ensure_allowed_role(ctx.actor, (RoleEnum.UBERADMIN, RoleEnum.ADMIN, RoleEnum.JUDGE))
 
     submission = await load_submission_in_contest(
@@ -136,11 +152,14 @@ async def download_submission_validator_source(
 
     validator = submission.problem.custom_validator
     if validator is None or validator.active_source is None or validator.active_language_id is None:
-        raise HTTPException(status_code=404, detail="This problem has no active custom validator.")
+        raise HTTPException(status_code=404, detail="This problem has no active interactive validator.")
 
     language = await ctx.session.get(Language, validator.active_language_id)
     source_filename = language.source_filename if language is not None else "source.txt"
-    filename = f"validator-{_label(submission.problem.ordinal)}-{source_filename}"
+    # No judgment records which revision judged it, so the file is named for what
+    # it is -- the problem's current active revision -- never for this submission.
+    kind = "checker-active" if submission.problem.validator_type is ProblemValidatorType.OUTPUT_CHECKER else "validator"
+    filename = f"{kind}-{_label(submission.problem.ordinal)}-{source_filename}"
     return Response(
         content=validator.active_source.encode("utf-8"),
         media_type="text/plain; charset=utf-8",
@@ -185,7 +204,8 @@ async def download_test_case_file(
         content = (tc_result.stdout_excerpt or "").encode("utf-8")
         filename = "team_output"
     else:
-        ordinal = tc_result.test_case.ordinal
+        await _lock_current_case_snapshot(ctx, submission, active_judgment)
+        ordinal = tc_result.test_case_ordinal
         tc_input, tc_expected = await anyio.to_thread.run_sync(
             lambda: read_testcase_full(submission.problem_id, ordinal, settings.PROBLEM_TESTCASE_DIR)
         )

@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -132,6 +132,7 @@ async def test_set_judgment_dispatched_resets_partial_state(
         SubmissionTestResult(
             judgment_id=j.id,
             test_case_id=tc.id,
+            test_case_ordinal=1,
             verdict=Verdict.WA,
             wall_time_ms=99,
             memory_kb=88,
@@ -198,6 +199,7 @@ async def test_set_judgment_dispatched_is_fenced_on_a_terminal_judgment(
         SubmissionTestResult(
             judgment_id=j.id,
             test_case_id=tc.id,
+            test_case_ordinal=1,
             verdict=Verdict.AC,
             wall_time_ms=10,
             memory_kb=20,
@@ -229,38 +231,6 @@ async def test_set_judgment_dispatched_is_fenced_on_a_terminal_judgment(
 
 
 # ---------------------------------------------------------------------------
-# Tests — get_test_case_id_map
-# ---------------------------------------------------------------------------
-
-
-async def test_get_test_case_id_map(
-    engine,
-    session: AsyncSession,
-    contest_problem: Problem,
-):
-    tc1 = ProblemTestCase(problem_id=contest_problem.id, ordinal=1)
-    tc2 = ProblemTestCase(problem_id=contest_problem.id, ordinal=2)
-    tc3 = ProblemTestCase(problem_id=contest_problem.id, ordinal=3)
-    session.add_all([tc1, tc2, tc3])
-    await session.flush()
-    await session.commit()
-
-    async with open_db(engine) as db:
-        mapping = await db.get_test_case_id_map(contest_problem.id)
-
-    assert len(mapping) == 3
-    assert mapping[1] == tc1.id
-    assert mapping[2] == tc2.id
-    assert mapping[3] == tc3.id
-
-
-async def test_get_test_case_id_map_empty(engine, session: AsyncSession):
-    async with open_db(engine) as db:
-        mapping = await db.get_test_case_id_map(_uid())
-    assert mapping == {}
-
-
-# ---------------------------------------------------------------------------
 # Tests — insert_test_result
 # ---------------------------------------------------------------------------
 
@@ -288,6 +258,7 @@ async def test_insert_test_result(
         await db.insert_test_result(
             judgment_id=j.id,
             test_case_id=tc.id,
+            test_case_ordinal=1,
             verdict=Verdict.AC,
             wall_time_ms=42,
             memory_kb=1024,

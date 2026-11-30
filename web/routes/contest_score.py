@@ -12,6 +12,7 @@ from fastapi.responses import HTMLResponse
 
 from shared.enumerations import RoleEnum
 from shared.services.balloon_assets import normalize_hex_color
+from shared.services.contest_rejudge_board import load_rejudge_updates, load_rejudging_labels
 from web.dependencies import ContestContext, get_contest_context
 from web.models.contest import Contest
 from web.models.users import UberAdmin, User
@@ -184,9 +185,8 @@ async def view(
         viewer_role = "admin" if is_admin else "public"
         snapshot = await _service.get_cached_or_compute(contest, viewer_role, ctx.session, valkey)
     # One short-lived Valkey entry for everything the page renders *around* the
-    # snapshot, so a scoreboard hit that finds a cached snapshot does no
-    # database work at all -- these two queries used to run on every refresh of
-    # the most-polled page in a live contest.
+    # snapshot. The rejudge log and pending state are loaded separately so they
+    # remain current even when scoring cells came from a cached projection.
     # Absent teams are wanted only while the contest runs: before the start
     # nobody is late, and after the end the absence is history rather than
     # something the venue staff can still act on. Passing None there skips the
@@ -219,6 +219,11 @@ async def view(
     if assigned_site is not None:
         assigned_site_url = all_sites_url.include_query_params(site_id=assigned_site.id)
 
+    judging_updates = []
+    rejudging_labels: set[str] = set()
+    if not contest.upcoming:
+        judging_updates = await load_rejudge_updates(ctx.session, contest.id)
+        rejudging_labels = await load_rejudging_labels(ctx.session, contest.id)
     return _html(
         templates.TemplateResponse(
             request,
@@ -241,6 +246,8 @@ async def view(
                 "all_sites_url": all_sites_url,
                 "assigned_site_url": assigned_site_url,
                 "scoreboard_refresh_url": refresh_url,
+                "judging_updates": judging_updates,
+                "rejudging_labels": rejudging_labels,
                 "viewer_role": viewer_role,
                 "is_final_scoreboard": is_final_scoreboard,
             },

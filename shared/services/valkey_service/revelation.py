@@ -57,6 +57,13 @@ if redis.call('GET', KEYS[1]) ~= ARGV[1] then
     return 0
 end
 redis.call('SET', KEYS[2], ARGV[2], 'EX', tonumber(ARGV[3]))
+if KEYS[3] then
+    if ARGV[4] ~= '' then
+        redis.call('SET', KEYS[3], ARGV[4], 'EX', tonumber(ARGV[3]))
+    else
+        redis.call('DEL', KEYS[3])
+    end
+end
 return 1
 """
 

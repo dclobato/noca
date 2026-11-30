@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -27,7 +27,6 @@ import pytest
 from autojudge.queue_ops import cleanup_claimed_job, dequeue_job_id
 from autojudge.reconcile import reconcile_queue_state
 from autojudge.types import (
-    ArenaQueuedTestCase,
     ProblemLimits,
     QueuedArenaSubmission,
     QueuedProfilingRun,
@@ -165,14 +164,6 @@ def _arena_submission_kind() -> _Kind:
                     memory_limit_kb=262144,
                     pids_limit=16,
                     output_limit_in_bytes=1024,
-                ),
-                test_cases=(
-                    ArenaQueuedTestCase(
-                        test_case_id="arena-case-1",
-                        ordinal=1,
-                        input_data=b"1",
-                        expected_output=b"1",
-                    ),
                 ),
             ),
         ),

@@ -21,6 +21,7 @@ import arena.models.arena_problem_sets  # noqa: F401
 import arena.models.arena_problems  # noqa: F401
 import arena.models.arena_submissions  # noqa: F401
 import arena.models.arena_users  # noqa: F401
+import arena.services.arena_stopping_case_result as stopping_module
 from arena.models.arena_classes import ArenaClass, ArenaClassMembership
 from arena.models.arena_problems import ArenaProblem, ArenaTestCase
 from arena.models.arena_submissions import ArenaSubmission, ArenaSubmissionJudgment, ArenaSubmissionTestResult
@@ -385,6 +386,8 @@ async def test_batch_feedback_data_includes_judgment_context(session: AsyncSessi
     )
     assert judgment is not None
     judgment.compile_log = "warning: unused variable"
+    # It ran the test data still published, so its diff may be shown (#14).
+    judgment.test_data_generation = problem.artifact_generation
     test_case = await session.scalar(
         select(ArenaTestCase).where(ArenaTestCase.problem_id == problem.id, ArenaTestCase.ordinal == 1)
     )
@@ -394,6 +397,7 @@ async def test_batch_feedback_data_includes_judgment_context(session: AsyncSessi
             id=str(uuid.uuid4()),
             judgment_id=judgment.id,
             test_case_id=test_case.id,
+            test_case_ordinal=test_case.ordinal,
             verdict=Verdict.WA.value,
             stdout_excerpt="0\n",
             stderr_excerpt="traceback\n",
@@ -427,6 +431,59 @@ async def test_batch_feedback_data_includes_judgment_context(session: AsyncSessi
     assert entry.ai_review.ai_response == "Check the loop invariant."
     assert entry.ai_review.ai_response_at == NOW.replace(tzinfo=None)
     assert entry.ai_review.used_platform_key is True
+
+
+@pytest.mark.asyncio
+async def test_a_held_problem_costs_the_page_one_check_not_one_per_student(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every student's diff shares the page's guard, so a lock timeout is paid once (#14)."""
+    teacher = await _make_user(session, role=ArenaRole.ARENA_JUDGE)
+    language = await _make_language(session)
+    arena_class = await _make_class(session, teacher)
+    problem = await _make_problem(session, teacher)
+    set_id = await _accepting_set(session, teacher, arena_class, problems=[problem])
+    test_case = await session.scalar(
+        select(ArenaTestCase).where(ArenaTestCase.problem_id == problem.id, ArenaTestCase.ordinal == 1)
+    )
+    assert test_case is not None
+    for _student in range(2):
+        student = await _make_user(session)
+        await _enroll(session, arena_class, student, status=ArenaClassMembershipStatus.ACTIVE)
+        submission = await _submit(
+            session, user=student, problem=problem, language=language, set_id=set_id, verdict=Verdict.WA
+        )
+        judgment = await session.scalar(
+            select(ArenaSubmissionJudgment).where(ArenaSubmissionJudgment.submission_id == submission.id)
+        )
+        assert judgment is not None
+        judgment.test_data_generation = problem.artifact_generation
+        session.add(
+            ArenaSubmissionTestResult(
+                id=str(uuid.uuid4()),
+                judgment_id=judgment.id,
+                test_case_id=test_case.id,
+                test_case_ordinal=1,
+                verdict=Verdict.WA.value,
+                stdout_excerpt="0\n",
+            )
+        )
+    await session.flush()
+    checks: list[str] = []
+
+    async def timed_out(_session: AsyncSession, problem_id: str) -> None:
+        checks.append(problem_id)
+        return None
+
+    monkeypatch.setattr(stopping_module, "_readable_generation", timed_out)
+
+    data = await svc.get_batch_feedback_data(
+        session, actor_id=teacher.id, actor_role=teacher.role, set_id=set_id, problem_id=problem.id
+    )
+
+    assert len(data.entries) == 2
+    assert all(entry.test_result is not None and entry.test_result.diff_unavailable for entry in data.entries)
+    assert checks == [problem.id]
 
 
 @pytest.mark.asyncio

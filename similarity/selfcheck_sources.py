@@ -79,6 +79,7 @@ print(acc)
 SELFCHECK_SOURCES = MappingProxyType(
     {
         "python3": (_PYTHON, _PYTHON_COPY),
+        "pypy3": (_PYTHON, _PYTHON_COPY),
         "gcc-c17": (
             "#include <stdio.h>\nint main(void) { int n = 5; int v[5] = {1, 2, 3, 4, 5}; "
             f'{_C_FAMILY_BODY} printf("%d", best); return 0; }}\n',

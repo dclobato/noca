@@ -14,7 +14,7 @@ clarifications = Table(
     "clarifications",
     metadata,
     _id_column(),
-    Column("team_id", String(36), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True),
+    Column("team_id", String(36), ForeignKey("users.id", ondelete="RESTRICT"), nullable=True, index=True),
     Column("judge_id", String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True),
     Column(
         "problem_id",
@@ -112,6 +112,11 @@ clarifications = Table(
     ),
     _created_at_column(),
     _updated_at_column(),
+    CheckConstraint(
+        "team_id IS NOT NULL OR (is_announcement AND is_contest_public AND problem_id IS NOT NULL "
+        "AND judge_id IS NULL AND answered_at IS NOT NULL AND answer IS NOT NULL)",
+        name="ck_clarifications_system_announcement",
+    ),
     CheckConstraint(
         "hidden_by_judge_id IS NULL OR hidden_by_admin_id IS NULL",
         name="ck_clarifications_hidden_by_judge_xor_admin",

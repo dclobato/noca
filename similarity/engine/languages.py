@@ -19,6 +19,7 @@ from types import MappingProxyType
 DOLOS_PARSER_BY_LANGUAGE_ID = MappingProxyType(
     {
         "python3": "python",
+        "pypy3": "python",
         "gcc-c17": "c",
         "gcc-cpp23": "cpp",
         "c-sharp": "c-sharp",

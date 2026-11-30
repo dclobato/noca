@@ -20,6 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.db_schema import contests as contests_t
 from shared.db_schema import languages as languages_t
+from shared.enumerations import ProblemValidatorType
+from shared.services.problem_package.testcase_names import testcase_member_names
 from web.services.contest_service import slug_format_is_valid
 
 from .models import (
@@ -142,6 +144,28 @@ def read_member_bytes(
     if observed != declared_size:
         raise ContestBackupError(f"Archive member {name!r} has an invalid uncompressed size.")
     return b"".join(chunks)
+
+
+def validate_checker_reference_outputs(
+    zip_path: Path,
+    index: ArchiveIndex,
+    problem_entries: list[dict[str, Any]],
+) -> None:
+    """Validate checker sample outputs and references before any restore writes."""
+    for entry in problem_entries:
+        if ProblemValidatorType(entry["problem"]["validator_type"]) is not ProblemValidatorType.OUTPUT_CHECKER:
+            continue
+        for test_case in entry["test_cases"]:
+            names = testcase_member_names(int(test_case["ordinal"]), 3)
+            members = (names.output, names.reference) if test_case["is_sample"] else (names.reference,)
+            for member in members:
+                name = f"{entry['dir']}/{member}"
+                if name not in index:
+                    continue
+                try:
+                    read_member_bytes(zip_path, index, name).decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise ContestBackupError(f"Checker case file {name!r} is not valid UTF-8 text.") from exc
 
 
 def parse_member_json(zip_path: Path, index: ArchiveIndex, name: str) -> Any:

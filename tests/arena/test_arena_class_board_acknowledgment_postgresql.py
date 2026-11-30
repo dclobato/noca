@@ -15,6 +15,7 @@ on PostgreSQL only; see ``class_board_postgres_fixtures``.
 from __future__ import annotations
 
 import asyncio
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -29,6 +30,7 @@ from arena.services.arena_class_board_acknowledgment_service import (
     oldest_pending_class_notice,
     pending_class_notices_statement,
 )
+from shared.db_schema.arena import arena_class_announcement_recipients, arena_class_announcements
 from tests.arena.class_board_helpers import publish, recipients, remove
 from tests.arena.class_board_postgres_fixtures import (  # noqa: F401 -- registers the fixtures
     World,
@@ -153,10 +155,40 @@ async def test_an_acknowledgment_does_not_wait_for_a_removal_and_survives_it(wor
 async def test_the_pending_lookup_is_planned_on_the_pending_only_index(world: World) -> None:
     """RT-02/RT-05: the page-load query must imply the partial index predicate.
 
-    The planner is denied sequential scans so that the choice is between the
-    general per-user index and the pending-only one, whatever the table size.
+    The planner is denied sequential scans so that the choice is between an
+    index on ``user_id`` (the primary key or the general per-user index) and
+    the pending-only one. With a single recipient row every candidate costs the
+    same, and the table's statistics, which other test workers change, broke the
+    tie either way. So the student also has many settled (non-compulsory)
+    notices, the case the partial index exists for, and the table is analyzed:
+    a ``user_id`` index must then read and filter every one of them, while the
+    partial index holds only the pending row. If the query stopped implying the
+    partial index's predicate, that index would not be a candidate at all.
     """
     student, _notice_id = await _compulsory_notice(world)
+    async with world.session() as session:
+        settled = [str(uuid.uuid4()) for _ in range(300)]
+        await session.execute(
+            arena_class_announcements.insert(),
+            [
+                {
+                    "id": notice_id,
+                    "class_id": world.class_id,
+                    "title": "Settled",
+                    "body": "Settled notice.",
+                    "published_by_id": world.teacher.id,
+                    "published_by_label": world.teacher.nome,
+                }
+                for notice_id in settled
+            ],
+        )
+        await session.execute(
+            arena_class_announcement_recipients.insert(),
+            [{"announcement_id": notice_id, "user_id": student.id, "required": False} for notice_id in settled],
+        )
+        await session.commit()
+        await session.execute(text("ANALYZE arena_class_announcement_recipients"))
+        await session.commit()
     statement = pending_class_notices_statement(student.id).compile(
         dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
     )

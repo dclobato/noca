@@ -1050,6 +1050,8 @@ async def test_response_never_exposes_raw_session_state(session: AsyncSession, u
         "medal_cutoffs",
         "teams",
         "next_cell",
+        "dataset_generation",
+        "restart_notice",
     }
     # `next_cell` names where the next step lands so the projector can glow
     # there. It must carry position only — never the result being revealed.

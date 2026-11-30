@@ -27,6 +27,7 @@ import pytest
 from shared.services.judgment_case_action import stage_case_action
 from shared.services.problem_editor_save import abandon_swap
 from shared.services.problem_package.edit_swap import commit_with_edit_swap
+from shared.services.problem_package.testcase_output_policy import TestCaseOutputPolicy
 from shared.services.problem_save_errors import PendingOpsError
 from shared.services.testcase_files import save_testcase_files
 from shared.services.testcase_pending_ops import CaseContent, PendingTestCaseOps
@@ -96,7 +97,7 @@ async def _act(session: _FakeSession, root: Path, ops: PendingTestCaseOps) -> No
         testcase_dir=root,
         current=_current(),
         ops=ops,
-        interactive=False,
+        output_policy=TestCaseOutputPolicy.REQUIRED,
     )
     await commit_with_edit_swap(cast(Any, session), swap)
 
@@ -186,7 +187,7 @@ async def test_a_failure_before_promotion_leaves_the_directory_untouched(tmp_pat
         testcase_dir=root,
         current=_current(),
         ops=_ACTIONS["delete"],
-        interactive=False,
+        output_policy=TestCaseOutputPolicy.REQUIRED,
     )
     await abandon_swap(cast(Any, session), swap)
 
@@ -207,7 +208,7 @@ async def test_abandon_swap_finishes_inside_an_already_cancelled_scope(tmp_path:
         testcase_dir=root,
         current=_current(),
         ops=_ACTIONS["delete"],
-        interactive=False,
+        output_policy=TestCaseOutputPolicy.REQUIRED,
     )
 
     with anyio.CancelScope() as scope:
@@ -295,7 +296,7 @@ async def test_a_staging_failure_leaves_nothing_behind(tmp_path: Path, monkeypat
             testcase_dir=root,
             current=_current(),
             ops=_ACTIONS["add"],
-            interactive=False,
+            output_policy=TestCaseOutputPolicy.REQUIRED,
         )
 
     assert _snapshot(root / PROBLEM_ID) == original
@@ -322,7 +323,7 @@ async def test_an_action_naming_a_vanished_case_is_refused(tmp_path: Path) -> No
             testcase_dir=root,
             current=survivors,
             ops=PendingTestCaseOps(removals=frozenset({"b"})),
-            interactive=False,
+            output_policy=TestCaseOutputPolicy.REQUIRED,
         )
 
     assert _snapshot(root / PROBLEM_ID) == original
@@ -343,7 +344,7 @@ async def test_a_reorder_naming_a_vanished_case_is_refused(tmp_path: Path) -> No
             testcase_dir=root,
             current=survivors,
             ops=PendingTestCaseOps(order=("c", "a", "b")),
-            interactive=False,
+            output_policy=TestCaseOutputPolicy.REQUIRED,
         )
 
     assert _snapshot(root / PROBLEM_ID) == original

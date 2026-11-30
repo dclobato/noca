@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.db_schema import clarification_reads as clarification_reads_table
 from shared.enumerations import RoleEnum
+from shared.services.clarification_ownership import clarification_in_contest
 from web.models._base import _utcnow
 from web.models.clarification import Clarification
 from web.models.contest import Contest
@@ -61,12 +62,10 @@ async def _mark_announcements_read(
 ) -> int:
     """Insert this team's read markers for the supplied contest announcements."""
     visible = await session.execute(
-        select(Clarification.id)
-        .join(User, Clarification.team_id == User.id)
-        .where(
+        select(Clarification.id).where(
             Clarification.id.in_(clarification_ids),
             announcement_visible_to_teams(),
-            User.contest_id == contest.id,
+            clarification_in_contest(contest.id),
         )
     )
     announcement_ids = list(visible.scalars().all())

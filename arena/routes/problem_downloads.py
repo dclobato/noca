@@ -8,23 +8,33 @@
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.background import BackgroundTask
 
 from arena.config import settings
 from arena.database import get_db
 from arena.dependencies.auth import require_arena_user
 from arena.dependencies.problem_export_rate_limit import arena_problem_export_rate_limit
 from arena.models.arena_users import ArenaUser
-from arena.routes.problem_view_helpers import _accessible_problem
+from arena.routes.problem_view_helpers import _accessible_problem, recheck_arena_problem_access
 from arena.services import admin_problem_io_service, problem_tc_export_service
-from shared.enumerations import Environment, ProblemValidatorType
+from shared.enumerations import Environment
 from shared.http_params import DbId
+from shared.services.locked_archive_snapshot import (
+    read_locked_export_metadata,
+    snapshot_public_export,
+)
+from shared.services.locked_testcase_reads import (
+    TestCaseNotPublic,
+    TestCaseReadUnavailable,
+    read_unavailable_error,
+)
+from shared.services.pinned_file import open_pinned_file, pinned_file_response
 from shared.services.problem_export_cache import SAMPLE_CASES_SUFFIX, ensure_cached_export, export_cache_dir
 from shared.services.problem_package import PackageError
 from shared.services.problem_package.upload import safe_package_filename, temporary_package_path
@@ -45,16 +55,20 @@ async def arena_problem_sample_testcases_zip(
 ) -> Response:
     """Download a ZIP archive of the sample test cases for a problem.
 
-    Layout A format: ``in/001.in`` + ``out/001.out`` (ordinal-based naming,
-    zero-padded to three digits).  Requires a logged-in user.
+    Layout A format: ``in/0001.in`` + ``out/0001.out`` (four-digit minimum).  Requires a logged-in user.
 
     Args:
         arena_number: Public arena number of the problem.
+        current_user: Authenticated Arena user.
         session: Async database session.
 
     Returns:
-        Response: application/zip attachment, or 404 when the problem is
-            disabled/missing or has no sample test cases.
+        Response: application/zip attachment streamed from a pinned handle, or
+            404 when the problem is disabled/missing or has no sample test cases.
+
+    Raises:
+        HTTPException: 409 when a required sample file is missing, or 503 with
+            ``Retry-After`` when test data is temporarily unavailable.
     """
     cache_dir = settings.PUBLIC_PROBLEM_PACK_PATH
     if cache_dir is None and settings.ENVIRONMENT == Environment.PRODUCTION:
@@ -63,41 +77,74 @@ async def arena_problem_sample_testcases_zip(
     if result is None:
         raise HTTPException(status_code=404, detail="Problem not found")
     problem, _ = result
-    sample_tcs = [tc for tc in problem.test_cases if tc.is_sample]
-    if not sample_tcs:
+
+    access_recheck = recheck_arena_problem_access(session, problem, current_user)
+    try:
+        meta = await read_locked_export_metadata(
+            session,
+            domain="arena",
+            problem_id=problem.id,
+            testcase_dir=settings.PROBLEM_TESTCASE_DIR,
+            recheck=access_recheck,
+        )
+    except TestCaseNotPublic as exc:
+        raise HTTPException(status_code=404, detail="Problem not found") from exc
+    except TestCaseReadUnavailable as exc:
+        raise read_unavailable_error() from exc
+
+    if not meta.has_samples:
         raise HTTPException(status_code=404, detail="No sample test cases available.")
     filename = f"sample-testcases-{arena_number}.zip"
 
-    def _build_bytes() -> bytes:
-        return problem_tc_export_service.build_sample_testcases_zip(
-            problem.id,
-            sample_tcs,
-            settings.PROBLEM_TESTCASE_DIR,
-            has_custom_validator=problem.validator_type is ProblemValidatorType.INTERACTIVE,
+    async def _build(destination: Path) -> int:
+        snapshot = await snapshot_public_export(
+            session,
+            domain="arena",
+            problem_id=problem.id,
+            testcase_dir=settings.PROBLEM_TESTCASE_DIR,
+            include_statement_and_interactions=False,
+            recheck=access_recheck,
         )
+        try:
+            if not snapshot.cases:
+                raise HTTPException(status_code=404, detail="No sample test cases available.")
+            try:
+                await anyio.to_thread.run_sync(
+                    partial(problem_tc_export_service.build_sample_testcases_zip_from_snapshot, snapshot, destination)
+                )
+            except FileNotFoundError as exc:
+                raise HTTPException(status_code=409, detail="A required sample test-case file is missing.") from exc
+            return snapshot.public_export_generation
+        finally:
+            await anyio.to_thread.run_sync(snapshot.close)
 
     if cache_dir is not None:
+        try:
+            pinned = await ensure_cached_export(
+                export_cache_dir(cache_dir),
+                problem.id,
+                meta.public_export_generation,
+                _build,
+                suffix=SAMPLE_CASES_SUFFIX,
+                filename=filename,
+            )
+        except TestCaseNotPublic as exc:
+            raise HTTPException(status_code=404, detail="Problem not found") from exc
+        except TestCaseReadUnavailable as exc:
+            raise read_unavailable_error() from exc
+        return pinned_file_response(pinned, media_type="application/zip")
 
-        async def _build(destination: Path) -> None:
-            data = await anyio.to_thread.run_sync(_build_bytes)
-            await anyio.to_thread.run_sync(destination.write_bytes, data)
-
-        archive_path = await ensure_cached_export(
-            export_cache_dir(cache_dir),
-            problem.id,
-            problem.public_export_generation,
-            _build,
-            suffix=SAMPLE_CASES_SUFFIX,
-        )
-        # The archive belongs to the cache, so the response must not delete it.
-        return FileResponse(archive_path, media_type="application/zip", filename=filename)
-
-    zip_bytes = await anyio.to_thread.run_sync(_build_bytes)
-    return Response(
-        content=zip_bytes,
-        media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+    with temporary_package_path() as destination:
+        try:
+            await _build(destination)
+            pinned = await open_pinned_file(destination, filename)
+        except TestCaseNotPublic as exc:
+            raise HTTPException(status_code=404, detail="Problem not found") from exc
+        except TestCaseReadUnavailable as exc:
+            raise read_unavailable_error() from exc
+        finally:
+            destination.unlink(missing_ok=True)
+    return pinned_file_response(pinned, media_type="application/zip")
 
 
 @router.get(
@@ -124,8 +171,8 @@ async def arena_problem_export(
         session: Async database session.
 
     Returns:
-        Response: application/zip attachment, or 404 when the problem is
-            disabled or missing.
+        Response: application/zip attachment streamed from a pinned handle, or
+            404 when the problem is disabled or missing.
     """
     cache_dir = settings.PUBLIC_PROBLEM_PACK_PATH
     if cache_dir is None and settings.ENVIRONMENT == Environment.PRODUCTION:
@@ -133,43 +180,66 @@ async def arena_problem_export(
     result = await _accessible_problem(session, arena_number, current_user)
     if result is None:
         raise HTTPException(status_code=404, detail="Problem not found")
-    problem, author_info = result
-    owner_name = (author_info.name if author_info else None) or ""
+    problem, _ = result
     filename = safe_package_filename(f"problem-{arena_number}-{problem.title}")
 
-    async def _build(destination: Path) -> None:
-        # The projection runs in a worker thread, where a lazy load would raise
-        # MissingGreenlet: everything it touches must be resolved on the loop first.
-        await session.refresh(problem, attribute_names=["sample_interactions"])
-        await anyio.to_thread.run_sync(
-            lambda: admin_problem_io_service.export_problem_package(
-                problem,
-                owner_name,
-                settings.PROBLEM_TESTCASE_DIR,
-                destination,
-                profile="public",
-            )
+    access_recheck = recheck_arena_problem_access(session, problem, current_user)
+    try:
+        meta = await read_locked_export_metadata(
+            session,
+            domain="arena",
+            problem_id=problem.id,
+            testcase_dir=settings.PROBLEM_TESTCASE_DIR,
+            recheck=access_recheck,
         )
+    except TestCaseNotPublic as exc:
+        raise HTTPException(status_code=404, detail="Problem not found") from exc
+    except TestCaseReadUnavailable as exc:
+        raise read_unavailable_error() from exc
+
+    async def _build(destination: Path) -> int:
+        snapshot = await snapshot_public_export(
+            session,
+            domain="arena",
+            problem_id=problem.id,
+            testcase_dir=settings.PROBLEM_TESTCASE_DIR,
+            recheck=access_recheck,
+        )
+        try:
+            await anyio.to_thread.run_sync(
+                partial(admin_problem_io_service.export_public_problem_package_from_snapshot, snapshot, destination)
+            )
+            return snapshot.public_export_generation
+        finally:
+            await anyio.to_thread.run_sync(snapshot.close)
 
     if cache_dir is not None:
         try:
-            archive_path = await ensure_cached_export(
-                export_cache_dir(cache_dir), problem.id, problem.public_export_generation, _build
+            pinned = await ensure_cached_export(
+                export_cache_dir(cache_dir),
+                problem.id,
+                meta.public_export_generation,
+                _build,
+                filename=filename,
             )
         except PackageError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        # The archive belongs to the cache, so the response must not delete it.
-        return FileResponse(archive_path, media_type="application/zip", filename=filename)
+        except TestCaseNotPublic as exc:
+            raise HTTPException(status_code=404, detail="Problem not found") from exc
+        except TestCaseReadUnavailable as exc:
+            raise read_unavailable_error() from exc
+        return pinned_file_response(pinned, media_type="application/zip")
 
     with temporary_package_path() as destination:
         try:
             await _build(destination)
+            pinned = await open_pinned_file(destination, filename)
         except PackageError as exc:
-            destination.unlink(missing_ok=True)
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return FileResponse(
-        destination,
-        media_type="application/zip",
-        filename=filename,
-        background=BackgroundTask(destination.unlink, missing_ok=True),
-    )
+        except TestCaseNotPublic as exc:
+            raise HTTPException(status_code=404, detail="Problem not found") from exc
+        except TestCaseReadUnavailable as exc:
+            raise read_unavailable_error() from exc
+        finally:
+            destination.unlink(missing_ok=True)
+    return pinned_file_response(pinned, media_type="application/zip")

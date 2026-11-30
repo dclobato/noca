@@ -120,6 +120,8 @@ class ArtifactPromoter:
             shutil.copyfile(case.input_path, staged / f"{case.ordinal:03d}.in")
             if case.output_path is not None:
                 shutil.copyfile(case.output_path, staged / f"{case.ordinal:03d}.out")
+            if case.reference_path is not None:
+                shutil.copyfile(case.reference_path, staged / f"{case.ordinal:03d}.ref")
         self._promotion.plan(staged, target, self.testcase_dir.resolve())
 
     def _stage_statement(self, package: ProblemPackage, problem_id: str) -> None:

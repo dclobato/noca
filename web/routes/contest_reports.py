@@ -20,6 +20,7 @@ from shared.services.render_pdf import RenderPdfError, ensure_render_pdf
 from shared.services.render_spool import RenderSpool
 from web.config import settings
 from web.dependencies import ContestContext, ensure_allowed_role, get_contest_context
+from web.routes.contest_events_report import router as contest_events_router
 from web.services.contest_report_cache import get_contest_report_page_data
 from web.services.contest_report_pdf_service import build_contest_report_spec
 from web.services.contest_report_service import ALL_VERDICTS
@@ -30,6 +31,8 @@ from web.services.site_service import get_site_in_contest, list_contest_sites
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/c/{slug}/stats", tags=["contest_reports"])
+# The Contest events report (#391) lives beside the stats, under the same prefix.
+router.include_router(contest_events_router)
 
 _ALLOWED = (RoleEnum.UBERADMIN, RoleEnum.ADMIN, RoleEnum.JUDGE)
 

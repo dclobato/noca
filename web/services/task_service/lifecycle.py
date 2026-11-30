@@ -12,7 +12,9 @@ import hashlib
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
+from shared.db_datetime import as_utc
 from shared.enumerations import RoleEnum, TaskType
 from shared.services.lock_service import (
     LockClient,
@@ -47,6 +49,7 @@ from .errors import (
 from .permissions import can_force_release_tasks, can_handle_tasks
 
 _EMPTY_SOURCE_HASH = hashlib.sha256(b"").hexdigest()
+_BALLOON_DELIVERIES = (TaskType.BALLOON, TaskType.FIRST_BALLOON)
 
 
 async def create_sos_task(
@@ -226,6 +229,19 @@ async def create_balloon_task(
     return task
 
 
+async def _lock_current_task(session: AsyncSession, task: Task, *, allow_revoked_delivery: bool = False) -> None:
+    """Serialize staff actions with revocation and re-read the task after waiting."""
+    locked = await session.scalar(
+        select(Task).where(Task.id == task.id).with_for_update().execution_options(populate_existing=True)
+    )
+    if locked is None or (
+        locked.balloon_revoked and not (allow_revoked_delivery and locked.type in _BALLOON_DELIVERIES)
+    ):
+        raise TaskAlreadyFinishedError("This task has been withdrawn.")
+    if task.acquired_at is not None:
+        set_committed_value(task, "acquired_at", as_utc(task.acquired_at))
+
+
 async def acquire_task(
     session: AsyncSession,
     contest: Contest,
@@ -234,6 +250,7 @@ async def acquire_task(
     lock_client: LockClient,
 ) -> Task:
     """Acquire a task lock so a staff member, admin or the chief judge may handle it."""
+    await _lock_current_task(session, task)
     if not contest.is_running:
         raise ContestNotRunningError("Tasks can only be acquired while the contest is running.")
     if not can_handle_tasks(actor, contest):
@@ -260,6 +277,8 @@ async def acquire_task(
     now = _utcnow()
     task.acquired_at = now
     task.acquired_timestamp_seconds = compute_timestamp_seconds(contest.start_time, now)
+    if task.type in _BALLOON_DELIVERIES:
+        task.staff_id = actor.id
     await session.flush()
     return task
 
@@ -272,30 +291,25 @@ async def release_task(
     lock_client: LockClient,
 ) -> Task:
     """Release a handler's lock on a task without finishing it."""
+    await _lock_current_task(session, task)
+    if task.type == TaskType.REVOKE_BALLOON and not contest.is_running:
+        raise ContestNotRunningError("Retrievals can only be released while the contest is running.")
     can_force = can_force_release_tasks(actor)
     if not can_force and not can_handle_tasks(actor, contest):
         raise ForbiddenTaskActionError("Only staff members, admins and the chief judge may release task locks.")
 
     lock = await get_lock(lock_client, kind="task", contest_id=contest.id, resource_id=task.id)
-    if lock is None:
-        if can_force:
-            return task
+    if lock is None and not can_force:
         raise TaskNotAcquiredByActorError("You do not hold the lock on this task.")
 
-    if can_force:
+    if lock is not None and can_force:
         await force_release_lock(lock_client, kind="task", contest_id=contest.id, resource_id=task.id)
-        return task
-
-    assert isinstance(actor, User)
-    if lock.holder_id != actor.id:
-        raise TaskNotAcquiredByActorError("You do not hold the lock on this task.")
-    await release_lock(
-        lock_client,
-        kind="task",
-        contest_id=contest.id,
-        resource_id=task.id,
-        holder_id=actor.id,
-    )
+    elif lock is not None:
+        if lock.holder_id != actor.id:
+            raise TaskNotAcquiredByActorError("You do not hold the lock on this task.")
+        await release_lock(lock_client, kind="task", contest_id=contest.id, resource_id=task.id, holder_id=actor.id)
+    if task.type in _BALLOON_DELIVERIES and task.finished_at is None:
+        task.staff_id = None
     return task
 
 
@@ -306,8 +320,9 @@ async def finish_task(
     task: Task,
     lock_client: LockClient,
 ) -> Task:
-    """Mark a task as finished by the handler who holds the lock."""
-    if not contest.is_running:
+    """Finish an active task or record a delivery its handler already made before revocation."""
+    await _lock_current_task(session, task, allow_revoked_delivery=True)
+    if not contest.is_running and not task.balloon_revoked:
         raise ContestNotRunningError("Tasks can only be finished while the contest is running.")
     if not can_handle_tasks(actor, contest):
         raise ForbiddenTaskActionError("Only staff members, admins and the chief judge may finish tasks.")
@@ -317,8 +332,11 @@ async def finish_task(
     lock = await get_lock(lock_client, kind="task", contest_id=contest.id, resource_id=task.id)
     if lock is not None and lock.holder_id != actor.id:
         raise TaskNotAcquiredByActorError("You must acquire this task before finishing it.")
-    if lock is None and getattr(lock_client, "is_available", True):
-        raise TaskNotAcquiredByActorError("You must acquire this task before finishing it.")
+    if lock is None:
+        if task.balloon_revoked and task.staff_id != actor.id:
+            raise TaskNotAcquiredByActorError("Only the assigned handler can record this revoked delivery.")
+        if not task.balloon_revoked and getattr(lock_client, "is_available", True):
+            raise TaskNotAcquiredByActorError("You must acquire this task before finishing it.")
 
     now = _utcnow()
     task.staff_id = actor.id

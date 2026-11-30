@@ -1,5 +1,5 @@
 #  NOCA -- Next Online Contest Administrator
-#  Copyright (c) 2026 Daniel Correa Lobato <daniel@lobato.org>
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
 #  This program is distributed in the hope that it will be useful,
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -237,6 +237,17 @@ class AnimatorEventStream:
         """Number of currently registered client channels."""
         return len(self._channels)
 
+    def watched_contest_ids(self) -> set[str]:
+        """Return the contests with open scoreboard streams."""
+        return {channel.contest.id for channel in self._channels}
+
+    def refresh_contest(self, contest_id: str) -> None:
+        """Invalidate a contest and ask its clients for an authoritative snapshot."""
+        self._notify_contest_changed(contest_id)
+        for channel in self._channels:
+            if channel.contest.id == contest_id:
+                channel.offer(_StreamEvent(EVENT_SCOREBOARD_REFRESH, ScoreboardRefreshPayload(), self.next_event_id()))
+
     def next_event_id(self) -> str:
         """Return the next monotonically increasing process-scoped event id."""
         self._id_counter += 1
@@ -363,15 +374,11 @@ class AnimatorEventStream:
             channel.offer(_StreamEvent(EVENT_SCOREBOARD_REFRESH, ScoreboardRefreshPayload(), self.next_event_id()))
 
     def _dispatch_submission(self, event: SubmissionEvent) -> None:
-        """Fan one submission nudge out to matching, non-frozen channels.
+        """Refresh matching channels without sending submission details while frozen.
 
-        The event is a low-latency signal only: the client reacts by refetching
-        the authoritative ``/snapshot`` (whose ``pending_submissions`` list is
-        freeze-safe) and flashing the cell. It is suppressed entirely while a
-        contest is frozen, so no post-freeze activity leaks, and no paired
-        ``scoreboard_refresh`` is enqueued — the client's ``submission`` handler
-        triggers the refetch, and queue overflow already coalesces a dropped
-        ``submission`` into the single pending-refresh flag.
+        The client fetches the authoritative snapshot in either phase. A frozen
+        channel gets a bare refresh to update the cell markers. An unfrozen
+        channel gets the submission event, which also drives the cell flash.
 
         Args:
             event: The new-submission event from Valkey.
@@ -382,6 +389,7 @@ class AnimatorEventStream:
             if channel.contest.id != event.contest_id:
                 continue
             if channel.contest.is_frozen_at(now):
+                channel.offer(_StreamEvent(EVENT_SCOREBOARD_REFRESH, ScoreboardRefreshPayload(), self.next_event_id()))
                 continue
             payload = SubmissionPayload(
                 submission_id=event.submission_id,

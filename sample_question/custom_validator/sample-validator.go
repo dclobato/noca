@@ -1,3 +1,9 @@
+//  NOCA -- Next Online Contest Administrator
+//  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+//  This program is distributed in the hope that it will be useful,
+//  but WITHOUT ANY WARRANTY; without even the implied warranty of
+//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 package main
 
 import (
@@ -51,20 +57,15 @@ func printLimits() {
 	if value, ok := os.LookupEnv("USER_LANGUAGE"); ok {
 		userLanguage = strconv.Quote(value)
 	}
-	perLanguageLimits := "null"
-	if value, ok := os.LookupEnv("PER_LANGUAGE_LIMITS"); ok {
-		perLanguageLimits = value
-	}
 
 	fmt.Fprintf(os.Stderr,
 		"{\"problem_time_limit\": %s, \"problem_output_limit\": %s, \"problem_memory_limit\": %s, "+
-			"\"problem_pid_limit\": %s, \"user_language\": %s, \"per_language_limits\": %s}\n",
+			"\"problem_pid_limit\": %s, \"user_language\": %s}\n",
 		envNumber("PROBLEM_TIME_LIMIT"),
 		envNumber("PROBLEM_OUTPUT_LIMIT"),
 		envNumber("PROBLEM_MEMORY_LIMIT"),
 		envNumber("PROBLEM_PID_LIMIT"),
 		userLanguage,
-		perLanguageLimits,
 	)
 }
 

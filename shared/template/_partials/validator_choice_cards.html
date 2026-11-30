@@ -12,14 +12,12 @@
   Required context:
     standard_url     str  target for the Standard creation editor
     interactive_url  str  target for the Interactive creation editor
+    checker_url      str  target for the Output checker creation editor
     import_url       str  target for the module's existing package import flow
 
   All URLs are pre-built by the calling route so this partial never resolves
-  module-specific url_for names. Output checker is deliberately inert: it is
-  reserved in the stored vocabulary but has no runtime in this release, so it
-  renders as a plain <div> -- never an <a> or <button> -- and is neither
-  clickable nor focusable. render_icon is called without `title=` so it resolves
-  under either module's _macros.html.
+  module-specific url_for names. render_icon is called without `title=` so it
+  resolves under either module's _macros.html.
 #}
 {% from "_macros.html" import render_icon with context %}
 <div class="row row-cols-1 row-cols-md-2 g-4">
@@ -69,8 +67,8 @@
         </a>
     </div>
     <div class="col">
-        <div class="card h-100 noca-validator-choice-card noca-validator-choice-card-disabled"
-             aria-disabled="true">
+        <a href="{{ checker_url }}"
+           class="card h-100 text-decoration-none noca-validator-choice-card">
             <div class="card-body">
                 <div class="noca-validator-choice-content">
                     <div class="noca-validator-choice-heading">
@@ -79,14 +77,17 @@
                     </div>
                     <p class="card-text mb-0">
                         For problems with many correct answers. The submission runs normally,
-                        then your checker inspects its output and decides whether it is valid.
+                        then your checker program inspects its output and decides whether it is
+                        valid. You upload the checker source after creating the
+                        problem; a reference output per test case is optional.
                     </p>
                 </div>
-                <div class="noca-validator-choice-action">
-                    <span class="badge text-bg-secondary">Coming soon</span>
+                <div class="noca-validator-choice-action" aria-hidden="true">
+                    <span>Choose Output checker</span>
+                    {{ render_icon(icon="arrow_forward") }}
                 </div>
             </div>
-        </div>
+        </a>
     </div>
     <div class="col">
         <a href="{{ import_url }}"

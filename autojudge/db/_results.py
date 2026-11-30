@@ -16,6 +16,8 @@ from __future__ import annotations
 import math
 import uuid
 
+from sqlalchemy import select
+
 from autojudge.db._base import RESULT_VOLATILE_COLUMNS, AttemptClaim, _DatabaseBase, _utcnow
 from autojudge.db._judge_diagnostics import standard_case_attempt_insert
 from autojudge.runtime_utils import decode_for_text_column
@@ -25,6 +27,7 @@ from shared.db_schema import profiling_case_results as _profiling_case_result
 from shared.db_schema import profiling_runs as _profiling_run
 from shared.db_schema import submission_judgments as _submission_judgment
 from shared.db_schema import submission_test_results as _submission_test_result
+from shared.db_schema import test_cases as _test_case
 from shared.enumerations import Verdict
 from shared.profiling_limits import profiled_time_limit_ms
 
@@ -36,7 +39,7 @@ class _ResultsMixin(_DatabaseBase):
         self,
         judgment_id: str,
         test_case_id: str,
-        verdict: Verdict,
+        verdict: Verdict | None,
         wall_time_ms: int | None,
         memory_kb: int | None,
         exit_code: int | None,
@@ -45,6 +48,8 @@ class _ResultsMixin(_DatabaseBase):
         stderr_excerpt: bytes,
         attempt_token: str | None = None,
         case_attempt: StandardCaseAttempt | None = None,
+        internal_failure: bool = False,
+        test_case_ordinal: int | None = None,
     ) -> None:
         """
         Persist the result of running one test case, for the owning attempt.
@@ -56,7 +61,8 @@ class _ResultsMixin(_DatabaseBase):
         Args:
             judgment_id: UUID of the parent judgment.
             test_case_id: UUID of the test case.
-            verdict: Verdict for this test case.
+            verdict: Verdict for this test case; ``None`` exactly when
+                ``internal_failure`` is set.
             wall_time_ms: Measured wall-clock time in milliseconds.
             memory_kb: Peak memory usage in kilobytes.
             exit_code: Process exit code.
@@ -66,17 +72,37 @@ class _ResultsMixin(_DatabaseBase):
             attempt_token: Claim stamped by this attempt's dispatch.
             case_attempt: The case's diagnostics row, written in the same
                 transaction and only when the result row is.
+            internal_failure: The output checker failed internally on this
+                case; the row keeps the contestant's measurements and excerpts.
+
+            test_case_ordinal: The case's ordinal in the job snapshot.
+
+        A result keeps its captured ordinal when its case is deleted.
 
         Raises:
             JudgmentOwnershipLost: If another attempt has claimed the judgment.
             RuntimeError: If a committed row for this case holds a different verdict.
         """
-        await self._insert_result_row_once(
+        claim = AttemptClaim(_submission_judgment, judgment_id, attempt_token) if attempt_token is not None else None
+        live_case_id = await self._lock_claim_then_live_case(claim, _test_case, test_case_id)
+        if test_case_ordinal is None and live_case_id is not None:
+            test_case_ordinal = await self._conn.scalar(
+                select(_test_case.c.ordinal).where(_test_case.c.id == live_case_id)
+            )
+        if test_case_ordinal is None:
+            await self._record_deleted_case_outcome(
+                claim, case_attempt, result_table=_submission_test_result, test_case_id=test_case_id
+            )
+            await self._conn.commit()
+            await self._invalidate_history(judgment_id=judgment_id)
+            return
+        inserted = await self._insert_result_row_once(
             _submission_test_result,
             values={
                 "id": str(uuid.uuid4()),
                 "judgment_id": judgment_id,
-                "test_case_id": test_case_id,
+                "test_case_id": live_case_id,
+                "test_case_ordinal": test_case_ordinal,
                 "verdict": verdict,
                 "wall_time_ms": wall_time_ms,
                 "memory_kb": memory_kb,
@@ -84,18 +110,17 @@ class _ResultsMixin(_DatabaseBase):
                 "exit_signal": exit_signal,
                 "stdout_excerpt": decode_for_text_column(stdout_excerpt),
                 "stderr_excerpt": decode_for_text_column(stderr_excerpt),
+                "internal_failure": internal_failure,
                 "created_at": _utcnow(),
             },
-            index_elements=("judgment_id", "test_case_id"),
-            # The case is already part of the key here, so only the verdict is
+            index_elements=("judgment_id", "test_case_ordinal"),
+            # The case is already part of the key here, so only the outcome is
             # left to disagree about.
-            identity_columns=("verdict",),
+            identity_columns=("verdict", "internal_failure"),
             volatile_columns=RESULT_VOLATILE_COLUMNS,
-            claim=(
-                AttemptClaim(_submission_judgment, judgment_id, attempt_token) if attempt_token is not None else None
-            ),
+            claim=claim,
         )
-        if case_attempt is not None:
+        if inserted and case_attempt is not None:
             await self._conn.execute(standard_case_attempt_insert(case_attempt))
         await self._conn.commit()
         await self._invalidate_history(judgment_id=judgment_id)
@@ -105,13 +130,16 @@ class _ResultsMixin(_DatabaseBase):
         profiling_run_id: str,
         test_case_id: str,
         ordinal: int,
-        verdict: Verdict,
+        verdict: Verdict | None,
         total_wall_time_ms: int | None,
         peak_memory_kb: int | None,
         peak_output_bytes: int | None,
         peak_pids: int | None,
         exit_code: int | None,
         attempt_token: str | None = None,
+        stdout_excerpt: bytes = b"",
+        stderr_excerpt: bytes = b"",
+        internal_failure: bool = False,
     ) -> None:
         """
         Persist the aggregated result of profiling one test case.
@@ -124,17 +152,31 @@ class _ResultsMixin(_DatabaseBase):
             profiling_run_id: UUID of the parent profiling run.
             test_case_id: UUID of the test case.
             ordinal: 1-based test case ordinal.
-            verdict: Verdict from the profiling execution.
+            verdict: Verdict from the profiling execution; ``None`` exactly when
+                ``internal_failure`` is set.
             total_wall_time_ms: Sum of wall time across repetitions.
             peak_memory_kb: Peak memory across repetitions.
             peak_output_bytes: Peak output size across repetitions.
             peak_pids: Peak PID count across repetitions.
             exit_code: Process exit code.
             attempt_token: Claim stamped by this attempt's dispatch.
+            stdout_excerpt: Bounded stdout of the last repetition.
+            stderr_excerpt: Bounded stderr.
+            internal_failure: The output checker failed internally on this case.
+
+        A case deleted since the job's snapshot gets no row, as its ``ON DELETE
+        CASCADE`` would have removed one written earlier.
 
         Raises:
             JudgmentOwnershipLost: If another attempt has claimed the run.
         """
+        claim = AttemptClaim(_profiling_run, profiling_run_id, attempt_token) if attempt_token is not None else None
+        if await self._lock_claim_then_live_case(claim, _test_case, test_case_id) is None:
+            await self._record_deleted_case_outcome(
+                claim, None, result_table=_profiling_case_result, test_case_id=test_case_id
+            )
+            await self._conn.commit()
+            return
         await self._insert_claimed_row(
             _profiling_case_result,
             values={
@@ -148,11 +190,12 @@ class _ResultsMixin(_DatabaseBase):
                 "peak_pids": peak_pids,
                 "verdict": verdict,
                 "exit_code": exit_code,
+                "stdout_excerpt": decode_for_text_column(stdout_excerpt),
+                "stderr_excerpt": decode_for_text_column(stderr_excerpt),
+                "internal_failure": internal_failure,
                 "created_at": _utcnow(),
             },
-            claim=(
-                AttemptClaim(_profiling_run, profiling_run_id, attempt_token) if attempt_token is not None else None
-            ),
+            claim=claim,
         )
         await self._conn.commit()
 

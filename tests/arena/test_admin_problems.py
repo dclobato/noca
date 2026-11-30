@@ -333,6 +333,7 @@ async def test_problem_list_renders_custom_validator_marker(session: AsyncSessio
     )
     session.add(
         ArenaProblemCustomValidator(
+            validator_type=problem.validator_type,
             problem_id=problem.id,
             active_language_id=language.id,
             active_source="print('validator')\n",
@@ -351,7 +352,7 @@ async def test_problem_list_renders_custom_validator_marker(session: AsyncSessio
     assert response.status_code == 200
     assert "Interactive Admin Problem" in response.text
     assert "published_with_changes" in response.text
-    assert "This problem uses a custom validator" in response.text
+    assert "This problem uses an interactive validator" in response.text
 
 
 @pytest.mark.asyncio
@@ -900,6 +901,7 @@ async def test_toggle_enabled_is_refused_after_removing_the_validator(
     )
     session.add(
         ArenaProblemCustomValidator(
+            validator_type=problem.validator_type,
             problem_id=problem.id,
             active_language_id=language.id,
             active_source="print('validator')\n",

@@ -13,6 +13,10 @@ const events = require(
   path.join(__dirname, "..", "..", "..", "animator", "static", "js", "animator-events.js"),
 );
 
+const judging = require(
+  path.join(__dirname, "..", "..", "..", "animator", "static", "js", "animator-judging-updates.js"),
+);
+
 class El {
   constructor(tag) {
     this.tagName = tag.toUpperCase();
@@ -47,6 +51,17 @@ class El {
   appendChild(child) {
     this.children.push(child);
     return child;
+  }
+  append(...children) {
+    children.forEach((child) => this.appendChild(child));
+  }
+  replaceChildren() {
+    this.children = [];
+  }
+  insertBefore(child, before) {
+    this.removeChild(child);
+    const index = before ? this.children.indexOf(before) : this.children.length;
+    this.children.splice(index, 0, child);
   }
   removeChild(child) {
     const index = this.children.indexOf(child);
@@ -364,6 +379,123 @@ function verdict(id, code = "AC") {
   assert.strictEqual(events.formatEventTime(NaN), "00:00");
   assert.strictEqual(events.formatEventTime(null), "00:00");
   assert.strictEqual(events.formatEventTime("42"), "00:42");
+})();
+
+(function testJudgingUpdatesSeedAndLiveReplay() {
+  const list = new El("ol");
+  const container = { hidden: true };
+  const ticker = judging.createJudgingUpdates(doc, container, list);
+  const start = { id: "start", time: "2:00", status: "Started", problems: "A", reason: "<test case>", actor: "Judge" };
+  const end = { ...start, id: "end", time: "3:00", status: "Completed" };
+
+  ticker.render({ judging_updates: [start] });
+  assert.strictEqual(container.hidden, false);
+  const initialNode = list.firstChild;
+  assert.ok(initialNode.textContent.includes("<test case>"));
+  ticker.render({ judging_updates: [end, start] });
+  ticker.render({ judging_updates: [end, start] });
+  assert.strictEqual(list.children.length, 2);
+  assert.strictEqual(list.children[1], initialNode);
+  assert.ok(list.firstChild.textContent.includes("Completed"));
+  ticker.render({ judging_updates: [start] });
+  assert.deepStrictEqual(list.children, [initialNode]);
+  ticker.render({ judging_updates: [] });
+  assert.strictEqual(container.hidden, true);
+})();
+
+(function testTickersShareActivityVelocityAndPauseIndependently() {
+  let sync;
+  const reducedMotion = { matches: false, addEventListener: () => {} };
+  const win = {
+    innerWidth: 1200,
+    addEventListener: () => {},
+    ResizeObserver: class {
+      constructor(callback) { sync = callback; }
+      observe() {}
+    },
+  };
+
+  function track(label, viewportWidth, contentWidth, pace) {
+    const button = new El("button");
+    button.getAttribute = () => label;
+    button.addEventListener = (type, callback) => { button[type] = callback; };
+    const viewport = new El("div");
+    viewport.clientWidth = viewportWidth;
+    viewport.parentElement = { querySelector: () => button };
+    const list = {
+      parentElement: viewport,
+      offsetWidth: contentWidth,
+      getAttribute: () => pace,
+      animate(keyframes, options) {
+        this.animation = {
+          duration: options.duration,
+          effect: { getComputedTiming: () => ({ progress: this.animation.currentTime / options.duration }) },
+          pause() { this.paused = true; },
+          play() { this.paused = false; },
+          cancel() { this.cancelled = true; },
+        };
+        return this.animation;
+      },
+    };
+    return { list, button };
+  }
+
+  const activity = track("Activity", 1000, 400, "short");
+  const judging = track("Judging updates", 900, 1500);
+  events.bindTickerMotion(win, activity.list, judging.list, reducedMotion);
+  assert.strictEqual(activity.list.animation.duration, 14000, "Activity keeps its 100 px/s velocity");
+  assert.strictEqual(judging.list.animation.duration, 24000, "different distances use different durations");
+
+  judging.list.animation.currentTime = 7000;
+  judging.button.click();
+  assert.strictEqual(judging.button.attributes["aria-label"], "Play Judging updates ticker");
+  assert.strictEqual(activity.button.attributes["data-paused"], "false");
+  judging.list.offsetWidth = 1700;
+  sync();
+  assert.strictEqual(judging.list.animation.currentTime, 7000, "a refresh does not move a paused rail");
+  assert.strictEqual(judging.list.animation.paused, true);
+  judging.button.click();
+  assert.strictEqual(judging.list.animation.paused, false);
+
+  reducedMotion.matches = true;
+  sync();
+  assert.strictEqual(judging.list.animation.cancelled, true);
+  assert.strictEqual(judging.button.disabled, true);
+})();
+
+(function testRejudgingColumnAppearsAndClears() {
+  function cell(tag, id) {
+    const node = new El(tag);
+    const classes = new Set();
+    node.classList = { toggle: (name, on) => on ? classes.add(name) : classes.delete(name) };
+    node.hasClass = (name) => classes.has(name);
+    node.getAttribute = () => id;
+    node.querySelector = (selector) => node.children.find((child) => "." + child.className === selector);
+    node.appendChild = (child) => {
+      node.children.push(child);
+      child.remove = () => node.removeChild(child);
+    };
+    return node;
+  }
+  const headingA = cell("th", "a");
+  const headingB = cell("th", "b");
+  const cellA = cell("td", "a");
+  const cellB = cell("td", "b");
+  const header = { querySelectorAll: () => [headingA, headingB] };
+  const rows = { querySelectorAll: () => [cellA, cellB] };
+  const problems = [{ label: "A", problemId: "a" }, { label: "B", problemId: "b" }];
+  const marker = "noca-rejudging-column";
+
+  judging.markColumns(doc, header, rows, problems, ["B"]);
+  judging.markColumns(doc, header, rows, problems, ["B"]);
+  assert.ok(headingB.hasClass(marker) && cellB.hasClass(marker));
+  assert.ok(!headingA.hasClass(marker) && !cellA.hasClass(marker));
+  assert.strictEqual(headingB.children.length, 1);
+  assert.strictEqual(headingB.firstChild.textContent, "Rejudging");
+
+  judging.markColumns(doc, header, rows, problems, []);
+  assert.ok(!headingB.hasClass(marker) && !cellB.hasClass(marker));
+  assert.strictEqual(headingB.children.length, 0);
 })();
 
 console.log("animator events contract: all assertions passed");

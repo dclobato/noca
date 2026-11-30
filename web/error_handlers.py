@@ -35,6 +35,7 @@ from shared.error_handlers import (
 )
 from shared.pdf_errors import PdfUnavailableError, create_pdf_exception_handler
 from shared.services.multipart_file_size import MultipartFileTooLargeError
+from web.routes.contest_judging_fix import StaleJudgingFixError
 from web.services.contest_service import get_contest_by_id
 from web.services.session_service import get_validated_auth_token
 from web.template_globals import ROLE_LABELS
@@ -75,6 +76,21 @@ def register_error_handlers(app: FastAPI) -> None:
 async def http_exception_response(request: Request, exc: Exception) -> Response:
     """Render browser-specific HTTP errors while preserving API responses."""
     http_exception = cast(StarletteHTTPException, exc)
+    if (
+        isinstance(http_exception, StaleJudgingFixError)
+        and request_accepts_html(request)
+        and not is_ajax_request(request)
+        and "session" in request.scope
+    ):
+        fallback = request.url_for(
+            "problem_judgment_home", slug=request.path_params["slug"], problem_id=request.path_params["problem_id"]
+        ).path
+        return_url = _safe_browser_return_url(request)
+        problem_path = fallback.rsplit("/", 1)[0] + "/"
+        destination = return_url if return_url.startswith(problem_path) else fallback
+        FlashService(request).flash(str(http_exception.detail), FlashCategory.WARNING)
+        return RedirectResponse(destination, status_code=303)
+
     if http_exception.status_code == 403:
         forbidden_response = await _logged_in_forbidden_response(request)
         if forbidden_response is not None:

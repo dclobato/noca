@@ -1,3 +1,9 @@
+--  NOCA -- Next Online Contest Administrator
+--  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+--  This program is distributed in the hope that it will be useful,
+--  but WITHOUT ANY WARRANTY; without even the implied warranty of
+--  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 import Control.Monad (when)
 import Data.Char (isDigit, isSpace)
 import Data.Maybe (fromMaybe)
@@ -45,14 +51,12 @@ printLimits = do
   memoryLimit <- envNumber "PROBLEM_MEMORY_LIMIT"
   pidLimit <- envNumber "PROBLEM_PID_LIMIT"
   userLanguage <- maybe "null" (\value -> "\"" ++ value ++ "\"") <$> lookupEnv "USER_LANGUAGE"
-  perLanguageLimits <- fromMaybe "null" <$> lookupEnv "PER_LANGUAGE_LIMITS"
   hPutStrLn stderr $
     "{\"problem_time_limit\": " ++ timeLimit
       ++ ", \"problem_output_limit\": " ++ outputLimit
       ++ ", \"problem_memory_limit\": " ++ memoryLimit
       ++ ", \"problem_pid_limit\": " ++ pidLimit
       ++ ", \"user_language\": " ++ userLanguage
-      ++ ", \"per_language_limits\": " ++ perLanguageLimits
       ++ "}"
   hFlush stderr
 

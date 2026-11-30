@@ -33,7 +33,12 @@ from shared.db_schema.arena import (
     arena_problem_set_verdict_count_snapshots,
     arena_submissions,
 )
-from shared.enumerations import ArenaAIBatchJobStatus, ArenaRole, CustomValidatorCandidateState, Verdict
+from shared.enumerations import (
+    ArenaAIBatchJobStatus,
+    ArenaRole,
+    CustomValidatorCandidateState,
+    Verdict,
+)
 from shared.services.testcase_files import get_problem_testcase_dir
 from tests.arena.test_arena_problem_set_service import (
     NOW,
@@ -496,6 +501,7 @@ async def test_purge_refuses_a_pending_custom_validator(session: AsyncSession, t
     problem = await _make_problem(session, owner)
     await session.execute(
         arena_problem_custom_validators.insert().values(
+            validator_type=problem.validator_type,
             problem_id=problem.id,
             candidate_language_id=language.id,
             candidate_source="int main(){}",
@@ -525,6 +531,7 @@ async def test_purge_allows_a_finished_invalid_custom_validator(session: AsyncSe
     problem = await _make_problem(session, owner)
     await session.execute(
         arena_problem_custom_validators.insert().values(
+            validator_type=problem.validator_type,
             problem_id=problem.id,
             candidate_language_id=language.id,
             candidate_source="int main(){}",

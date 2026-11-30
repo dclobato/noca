@@ -22,12 +22,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-import anyio
 from sqlalchemy import Row, and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.selectable import Subquery
 
-from arena.config import settings as arena_settings
 from arena.models.arena_problems import ArenaProblem
 from arena.services.arena_problem_set_service import (
     ArenaProblemSetNotFoundError,
@@ -37,27 +35,22 @@ from arena.services.arena_problem_set_service import (
     _needs_feedback,
     _set_problem_ids,
 )
-from arena.services.judgment_diagnostic_service import participant_compile_log
-from arena.services.output_diff import (
-    EXPECTED_PREFIX_BYTES,
-    OUTPUT_MISMATCH_VERDICTS,
-    OutputComparison,
-    build_output_comparison,
+from arena.services.arena_stopping_case_result import (
+    ExpectedOutputGuard,
+    StoppingCaseResult,
+    load_stopping_case_result,
 )
+from arena.services.judgment_diagnostic_service import participant_compile_log
 from shared.db_schema.arena import (
     arena_submission_ai_reviews,
     arena_submission_judgments,
     arena_submission_teacher_feedback,
-    arena_submission_test_results,
     arena_submissions,
-    arena_test_cases,
     arena_users,
 )
 from shared.enumerations import VERDICT_LABELS, ArenaRole, Verdict
 from shared.language_registry import highlightjs_language_for_language_id
 from shared.services.arena_query_helpers import active_arena_judgment_subquery, active_class_members_subquery
-from shared.services.testcase_files import read_testcase_output_prefix
-from shared.signal_names import describe_signal
 
 # Fixed summary order requested by the teacher UI — differs from both the
 # ``Verdict`` enum declaration order and ``VERDICT_PRIORITY``.
@@ -83,19 +76,6 @@ class VerdictCount:
 
 
 @dataclass(frozen=True)
-class BatchFeedbackTestResult:
-    """First non-AC test case context for one batch-feedback submission."""
-
-    verdict: str
-    stdout_excerpt: str | None
-    output_diff: OutputComparison | None
-    is_sample: bool
-    test_case_ordinal: int
-    stderr_excerpt: str | None
-    exit_signal_description: str | None
-
-
-@dataclass(frozen=True)
 class BatchFeedbackAiReview:
     """AI review context for one batch-feedback submission."""
 
@@ -116,7 +96,7 @@ class BatchFeedbackStudentEntry:
     highlight_language: str
     source_code: str
     compile_log: str | None
-    test_result: BatchFeedbackTestResult | None
+    test_result: StoppingCaseResult | None
     ai_review: BatchFeedbackAiReview | None
     existing_feedback_text: str | None
 
@@ -268,54 +248,6 @@ async def _most_recent_rows_for_set(
     return list(most_recent.values())
 
 
-async def _load_test_result(
-    session: AsyncSession, *, judgment_id: str | None, problem_id: str
-) -> BatchFeedbackTestResult | None:
-    """Return the first non-AC testcase context for a judgment, if present."""
-    if judgment_id is None:
-        return None
-    row = (
-        await session.execute(
-            select(
-                arena_submission_test_results.c.verdict,
-                arena_submission_test_results.c.stdout_excerpt,
-                arena_test_cases.c.is_sample,
-                arena_test_cases.c.ordinal,
-                arena_submission_test_results.c.stderr_excerpt,
-                arena_submission_test_results.c.exit_signal,
-            )
-            .select_from(
-                arena_submission_test_results.join(
-                    arena_test_cases,
-                    arena_submission_test_results.c.test_case_id == arena_test_cases.c.id,
-                )
-            )
-            .where(arena_submission_test_results.c.judgment_id == judgment_id)
-        )
-    ).one_or_none()
-    if row is None:
-        return None
-    output_diff: OutputComparison | None = None
-    if row.verdict in OUTPUT_MISMATCH_VERDICTS:
-        expected_prefix, expected_cut = await anyio.to_thread.run_sync(
-            read_testcase_output_prefix,
-            problem_id,
-            row.ordinal,
-            arena_settings.PROBLEM_TESTCASE_DIR,
-            EXPECTED_PREFIX_BYTES,
-        )
-        output_diff = build_output_comparison(row.stdout_excerpt, expected_prefix, expected_cut=expected_cut)
-    return BatchFeedbackTestResult(
-        verdict=row.verdict,
-        stdout_excerpt=row.stdout_excerpt,
-        output_diff=output_diff,
-        is_sample=row.is_sample,
-        test_case_ordinal=row.ordinal,
-        stderr_excerpt=row.stderr_excerpt,
-        exit_signal_description=describe_signal(row.exit_signal) if row.exit_signal is not None else None,
-    )
-
-
 async def get_non_ac_counts_for_set(
     session: AsyncSession, *, actor_id: str, actor_role: ArenaRole, set_id: str
 ) -> dict[str, int]:
@@ -370,6 +302,8 @@ async def get_batch_feedback_data(
     counts: dict[str, int] = {v.value: 0 for v in _SUMMARY_VERDICT_ORDER}
     entries: list[BatchFeedbackStudentEntry] = []
     languages: set[str] = set()
+    # One problem-lock attempt for the whole page, not one per student (#14).
+    diff_guard = ExpectedOutputGuard()
     for row in rows:
         if row.verdict is None:
             continue
@@ -379,7 +313,13 @@ async def get_batch_feedback_data(
             continue
         highlight_language = highlightjs_language_for_language_id(row.language_id)
         languages.add(highlight_language)
-        test_result = await _load_test_result(session, judgment_id=row.judgment_id, problem_id=row.problem_id)
+        test_result = (
+            await load_stopping_case_result(
+                session, judgment_id=row.judgment_id, problem_id=row.problem_id, guard=diff_guard
+            )
+            if row.judgment_id is not None
+            else None
+        )
         ai_review = None
         if row.ai_response is not None and row.ai_response_at is not None:
             ai_review = BatchFeedbackAiReview(

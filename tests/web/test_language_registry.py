@@ -1,3 +1,9 @@
+#  NOCA -- Next Online Contest Administrator
+#  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 from __future__ import annotations
 
 from scripts.fetch_assets import highlight_asset_languages
@@ -17,7 +23,7 @@ def test_default_language_registry_includes_javascript() -> None:
     assert cpp.source_filename == "source.cpp"
     assert cpp.compile_image == "noca/judge-gcc-cpp23:compile"
     assert cpp.run_image == "noca/judge-gcc-cpp23:run"
-    assert cpp.compile_cmd == ["g++", "-std=c++23", "-O2", "-o", "/sandbox/solution", "/sandbox/source.cpp"]
+    assert cpp.compile_cmd == ["g++", "-std=gnu++23", "-O2", "-o", "/sandbox/solution", "/sandbox/source.cpp"]
     assert cpp.run_cmd == ["/sandbox/solution"]
     assert cpp.artifact_path == "/sandbox/solution"
     assert cpp.artifact_is_source is False

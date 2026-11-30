@@ -120,6 +120,9 @@
 
       var taskType     = btn.getAttribute('data-task-type')     || '';
       var taskFinished = btn.getAttribute('data-task-finished') === 'true';
+      var isFirstBalloon = btn.getAttribute('data-first-balloon') === 'true';
+      var isRetrieval = taskType === 'REVOKE_BALLOON';
+      var isDeliveryRevoked = btn.getAttribute('data-balloon-revoked') === 'true';
       var teamName     = btn.getAttribute('data-team-name')     || '?';
       var teamLocation = btn.getAttribute('data-team-location') || '';
       var problemLabel = btn.getAttribute('data-problem-label') || '';
@@ -164,20 +167,39 @@
           materialIcon('download', 'me-1') + 'Download raw source</a>' +
           '</div>';
 
-      } else if (taskType === 'BALLOON' || taskType === 'FIRST_BALLOON') {
+      } else if (taskType === 'BALLOON' || taskType === 'FIRST_BALLOON' || isRetrieval) {
         // Strip leading '#' from hex color for the asset URL
         var colorHex = problemColor.replace(/^#/, '');
-        var assetKind = taskType === 'FIRST_BALLOON' ? 'star' : 'balloon';
-        var assetAlt = taskType === 'FIRST_BALLOON' ? 'star balloon' : 'balloon';
-        var balloonClass = taskType === 'FIRST_BALLOON' ? ' class="noca-first-balloon-lg"' : '';
+        var assetKind = isFirstBalloon ? 'star' : 'balloon';
+        var assetAlt = isFirstBalloon ? 'star balloon' : 'regular balloon';
+        var balloonClass = isFirstBalloon ? ' class="noca-first-balloon-lg"' : '';
         var assetUrl = '/assets/' + assetKind + '/' +
           encodeURIComponent(colorHex) + '/' + encodeURIComponent(problemLabel);
+        var balloonHtml = '<img src="' + _esc(assetUrl) + '" width="234" height="351"' + balloonClass +
+          ' alt="' + assetAlt + '">';
+        if (isRetrieval) {
+          balloonHtml = '<span class="noca-balloon-retrieval">' + balloonHtml + '</span>';
+        }
         var problemDisplay = problemTitle ? _esc(problemTitle) : '—';
+        var balloonNotice = '';
+        if (isRetrieval && !taskFinished) {
+          balloonNotice =
+            '<div class="alert alert-warning d-flex align-items-center gap-2">' +
+            materialIcon('undo', 'fs-4 flex-shrink-0') +
+            '<strong>Retrieve the ' + assetAlt + ' from this team.</strong></div>';
+        } else if (isRetrieval) {
+          balloonNotice = '<p class="fw-semibold mb-3">' +
+            (btn.getAttribute('data-auto-concluded') === 'true' ? 'Retrieval closed: ' : 'Retrieved ') + assetAlt + '</p>';
+        } else if (isDeliveryRevoked) {
+          var recorded = taskFinished && btn.getAttribute('data-auto-concluded') !== 'true';
+          var instruction = finishUrl ? ' Use Mark as delivered only if you already left it with the team.' : '';
+          balloonNotice = '<div class="alert alert-warning"><strong>' +
+            (recorded ? 'Delivered · revoked' : 'Delivery revoked.') + '</strong>' + instruction + '</div>';
+        }
         bodyHtml =
+          balloonNotice +
           '<div class="row align-items-center g-3">' +
-          '<div class="col-md-5 text-center">' +
-          '<img src="' + _esc(assetUrl) + '" width="234" height="351"' + balloonClass + ' alt="' + assetAlt + '">' +
-          '</div>' +
+          '<div class="col-md-5 text-center">' + balloonHtml + '</div>' +
           '<div class="col-md-7">' +
           '<div class="mb-1"><span class="fw-semibold text-muted small">Team</span></div>' +
           '<div class="fs-5">' + _esc(teamName) + '</div>' +
@@ -205,10 +227,16 @@
         var footerHtml =
           '<button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Close</button>';
         if (finishUrl) {
+          var finishLabel = 'Finish Task';
+          if (isRetrieval) {
+            finishLabel = 'Mark as retrieved';
+          } else if (isDeliveryRevoked) {
+            finishLabel = 'Mark as delivered';
+          }
           footerHtml +=
             '<form method="post" action="' + _esc(finishUrl) + '" class="d-inline ms-1">' +
             '<button type="submit" class="btn btn-success btn-sm">' +
-            materialIcon('check', 'me-1') + 'Finish Task</button></form>';
+            materialIcon('check', 'me-1') + finishLabel + '</button></form>';
         }
         if (releaseUrl) {
           footerHtml +=

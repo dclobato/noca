@@ -31,10 +31,11 @@ from shared.services.custom_validator import (
 )
 from shared.services.public_export_generation import bump_public_export_generation
 from shared.services.valkey_service import enqueue_custom_validator_validation_job
-from web.dependencies import ContestAdminContext, get_contest_admin_context
-from web.models.problem import ProblemCustomValidator
-from web.routes.contest_admin_problem_helpers import _html, _is_edit_allowed, _label
+from web.dependencies import ContestAdminContext
+from web.models.problem import Problem, ProblemCustomValidator
+from web.routes.contest_admin_problem_helpers import _html, _label
 from web.routes.contest_admin_problem_judgment_urls import judgment_page_url
+from web.routes.contest_judging_fix import JudgingEdit, get_judging_data_context, lock_judging_editor
 from web.services.problem_service import (
     convert_sample_test_cases_to_secret,
     delete_sample_interactions,
@@ -44,6 +45,12 @@ from web.services.problem_service import (
     unhide_sample_interactions,
 )
 from web.services.user_read_rate_limit import web_user_read_rate_limit
+
+
+def _is_interactive(problem: Problem) -> bool:
+    """Whether the problem's stored strategy is interactive."""
+    return problem.validator_type is ProblemValidatorType.INTERACTIVE
+
 
 router = APIRouter(
     prefix="/c/{slug}/admin/problems", tags=["contest_admin_problems"], dependencies=[Depends(web_user_read_rate_limit)]
@@ -57,7 +64,7 @@ async def upload_problem_custom_validator(
     flash: FlashDep,
     language_id: str = Form(...),
     source_file: UploadFile = File(...),
-    ctx: ContestAdminContext = Depends(get_contest_admin_context),
+    ctx: ContestAdminContext = Depends(get_judging_data_context),
 ) -> RedirectResponse:
     """Stage and enqueue a Contest validator without saving unrelated edits."""
     problem = await get_problem_in_contest(ctx.session, ctx.contest, problem_id)
@@ -68,17 +75,11 @@ async def upload_problem_custom_validator(
     # was refused has to be corrected here, and one that was accepted is watched
     # here while it compiles.
     edit_url = judgment_page_url(request, ctx.contest.login_slug, problem.id, "validator")
-    # A running contest's judgment data is frozen: the pages hide these actions,
-    # but hiding a control is not a permission check, and replacing the validator
-    # a live contest is being judged by changes verdicts under contestants.
-    if not _is_edit_allowed(ctx.contest):
-        flash("Contest is not editable.", FlashCategory.DANGER)
-        return RedirectResponse(edit_url, 303)
     # Only an interactive problem has anywhere to put a validator. This reads the
     # stored strategy, not the current source, so a problem whose source was
     # removed can still upload a replacement -- the documented recovery path.
     if problem.validator_type is not ProblemValidatorType.INTERACTIVE:
-        flash("Only an interactive problem can have a custom validator.", FlashCategory.DANGER)
+        flash("Only interactive problems can have a validator uploaded here.", FlashCategory.DANGER)
         return RedirectResponse(edit_url, 303)
     active_language_ids = {language.id for language in await get_active_languages(ctx.session)}
     if language_id not in active_language_ids:
@@ -89,25 +90,29 @@ async def upload_problem_custom_validator(
     except ValueError as exc:
         flash(str(exc), FlashCategory.DANGER)
         return RedirectResponse(edit_url, 303)
+    started = await lock_judging_editor(ctx, problem)
+    await ctx.session.refresh(problem, attribute_names=["custom_validator"])
     validator = problem.custom_validator
     if validator is None:
-        validator = ProblemCustomValidator(problem_id=problem.id)
+        validator = ProblemCustomValidator(problem_id=problem.id, validator_type=problem.validator_type)
         ctx.session.add(validator)
     token = stage_candidate(validator, language_id=language_id, source=source)
 
     # The problem is interactive from now on: it presents sample interactions, so
     # any public test case becomes secret, and interactions hidden by an earlier
     # validator removal resurface.
-    demoted = await convert_sample_test_cases_to_secret(ctx.session, problem.id)
-    resurfaced = await unhide_sample_interactions(ctx.session, problem.id)
-    # Staging a validator demotes public cases and resurfaces interactions,
-    # both of which the public package ships.
-    await bump_public_export_generation(ctx.session, "contest", problem.id)
+    demoted = resurfaced = 0
+    if not started:
+        demoted = await convert_sample_test_cases_to_secret(ctx.session, problem.id)
+        resurfaced = await unhide_sample_interactions(ctx.session, problem.id)
+        await bump_public_export_generation(ctx.session, "contest", problem.id)
+        await ctx.session.flush()
+        await JudgingEdit(request, ctx, problem).check_boundary()
     await ctx.session.commit()
 
     job = build_validation_job(domain="contest", problem_id=problem.id, candidate_token=token)
     await enqueue_custom_validator_validation_job(request.app.state.valkey_runtime, job)
-    flash("Custom validator queued for compilation.", FlashCategory.SUCCESS)
+    flash("Interactive validator queued for compilation.", FlashCategory.SUCCESS)
     if demoted:
         flash(
             f"{demoted} sample test case(s) became secret: interactive problems show sample interactions instead.",
@@ -121,15 +126,17 @@ async def upload_problem_custom_validator(
 @router.get("/{problem_id}/validator/source", name="download_problem_custom_validator")
 async def download_problem_custom_validator(
     problem_id: str,
-    ctx: ContestAdminContext = Depends(get_contest_admin_context),
+    ctx: ContestAdminContext = Depends(get_judging_data_context),
 ) -> Response:
     """Download the current validator source (active revision, else candidate)."""
     problem = await get_problem_in_contest(ctx.session, ctx.contest, problem_id)
-    if problem is None or problem.custom_validator is None:
-        raise HTTPException(404, "This problem has no custom validator.")
+    # Interactive only: these fall back to a candidate's source, which an output
+    # checker's own routes must never expose under a validator name.
+    if problem is None or problem.custom_validator is None or not _is_interactive(problem):
+        raise HTTPException(404, "This problem has no interactive validator.")
     validator_source = current_validator_source(problem.custom_validator)
     if validator_source is None:
-        raise HTTPException(404, "This problem has no custom validator.")
+        raise HTTPException(404, "This problem has no interactive validator.")
     filename = f"validator-{problem.ordinal}{default_extension_for_language(validator_source.language_id)}"
     return Response(
         content=validator_source.source.encode("utf-8"),
@@ -146,15 +153,17 @@ async def download_problem_custom_validator(
 async def view_problem_custom_validator_source(
     request: Request,
     problem_id: str,
-    ctx: ContestAdminContext = Depends(get_contest_admin_context),
+    ctx: ContestAdminContext = Depends(get_judging_data_context),
 ) -> HTMLResponse:
     """Render the current validator source with syntax highlighting."""
     problem = await get_problem_in_contest(ctx.session, ctx.contest, problem_id)
-    if problem is None or problem.custom_validator is None:
-        raise HTTPException(404, "This problem has no custom validator.")
+    # Interactive only: these fall back to a candidate's source, which an output
+    # checker's own routes must never expose under a validator name.
+    if problem is None or problem.custom_validator is None or not _is_interactive(problem):
+        raise HTTPException(404, "This problem has no interactive validator.")
     validator_source = current_validator_source(problem.custom_validator)
     if validator_source is None:
-        raise HTTPException(404, "This problem has no custom validator.")
+        raise HTTPException(404, "This problem has no interactive validator.")
     highlight_language = highlightjs_language_for_language_id(validator_source.language_id)
     return _html(
         request.app.state.templates.TemplateResponse(
@@ -183,12 +192,14 @@ async def view_problem_custom_validator_source(
 async def problem_custom_validator_status(
     request: Request,
     problem_id: str,
-    ctx: ContestAdminContext = Depends(get_contest_admin_context),
+    ctx: ContestAdminContext = Depends(get_judging_data_context),
 ) -> HTMLResponse:
     """Render the HTMX-polled Contest validator status partial."""
     problem = await get_problem_in_contest(ctx.session, ctx.contest, problem_id)
     if problem is None:
         raise ValueError("Problem not found")
+    if not _is_interactive(problem):
+        raise HTTPException(404, "This problem has no interactive validator.")
     return _html(
         request.app.state.templates.TemplateResponse(
             request,
@@ -209,7 +220,7 @@ async def remove_problem_custom_validator_route(
     problem_id: str,
     flash: FlashDep,
     keep_interactions: Literal["true", "false"] = Form(...),
-    ctx: ContestAdminContext = Depends(get_contest_admin_context),
+    ctx: ContestAdminContext = Depends(get_judging_data_context),
 ) -> RedirectResponse:
     """Clear both revisions; stale queued jobs become token mismatches.
 
@@ -226,12 +237,14 @@ async def remove_problem_custom_validator_route(
     # was refused has to be corrected here, and one that was accepted is watched
     # here while it compiles.
     edit_url = judgment_page_url(request, ctx.contest.login_slug, problem.id, "validator")
-    # A running contest's judgment data is frozen: the pages hide these actions,
-    # but hiding a control is not a permission check, and replacing the validator
-    # a live contest is being judged by changes verdicts under contestants.
-    if not _is_edit_allowed(ctx.contest):
-        flash("Contest is not editable.", FlashCategory.DANGER)
+    # An output checker is removed through its own route, which has no
+    # interactions to account for.
+    if not _is_interactive(problem):
+        flash("Only interactive problems have a validator to remove here.", FlashCategory.DANGER)
         return RedirectResponse(edit_url, 303)
+    edit = JudgingEdit(request, ctx, problem)
+    await edit.authorize()
+    await ctx.session.refresh(problem, attribute_names=["custom_validator"])
     if problem.custom_validator is None:
         return RedirectResponse(edit_url, 303)
 
@@ -246,9 +259,9 @@ async def remove_problem_custom_validator_route(
     # Removing the validator hides or deletes the interactions the public
     # package ships.
     await bump_public_export_generation(ctx.session, "contest", problem.id)
-    await ctx.session.commit()
+    await edit.commit()
 
-    flash("Custom validator removed.", FlashCategory.SUCCESS)
+    flash("Interactive validator removed.", FlashCategory.SUCCESS)
     if affected:
         flash(
             f"{affected} sample interaction(s) were "

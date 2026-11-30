@@ -10,7 +10,7 @@
     image {name, mime, caption}      optional figure, bytes in the job's img/
     statement                        "markdown" (body in `markdown`), "pdf", or "none"
     limits [{language, time_limit_ms, memory_limit_kb, pids_limit, output_limit_in_bytes}]
-    samples [{input, output, explanation}]
+    samples [{input, output, explanation}]  full public sample text
     interactive, interactions [{ordinal, transcript, explanation}]
     heading, metadata [{label, value}]           optional Arena problem metadata
   The statement and every explanation are author Markdown, each in its own
@@ -108,15 +108,17 @@
                             <div class="noca-print-sample-stacked">
                                 <p class="noca-print-sample-label">Sample input {{ loop.index }}</p>
                                 <pre>{{ sample.input }}</pre>
-                                <p class="noca-print-sample-label">Sample output {{ loop.index }}</p>
-                                <pre>{{ sample.output }}</pre>
+                                {% if sample.output is not none %}
+                                    <p class="noca-print-sample-label">Sample output {{ loop.index }}</p>
+                                    <pre>{{ sample.output }}</pre>
+                                {% endif %}
                             </div>
                         {% else %}
                             <table class="noca-print-sample-table">
                                 <thead>
                                     <tr>
                                         <th>Sample input {{ loop.index }}</th>
-                                        <th>Sample output {{ loop.index }}</th>
+                                        {% if sample.output is not none %}<th>Sample output {{ loop.index }}</th>{% endif %}
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -124,9 +126,11 @@
                                         <td>
                                             <pre>{{ sample.input }}</pre>
                                         </td>
-                                        <td>
-                                            <pre>{{ sample.output }}</pre>
-                                        </td>
+                                        {% if sample.output is not none %}
+                                            <td>
+                                                <pre>{{ sample.output }}</pre>
+                                            </td>
+                                        {% endif %}
                                     </tr>
                                 </tbody>
                             </table>

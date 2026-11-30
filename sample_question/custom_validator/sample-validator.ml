@@ -1,3 +1,10 @@
+(* NOCA -- Next Online Contest Administrator
+   Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+   This program is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+*)
+
 (* Sample interactive validator for the "guess the secret number" problem.
 
    Reads three secret values from stdin (max_value, max_tries, secret), reports the
@@ -49,17 +56,14 @@ let print_limits () =
   let user_language =
     match Sys.getenv_opt "USER_LANGUAGE" with Some value -> "\"" ^ value ^ "\"" | None -> "null"
   in
-  let per_language_limits =
-    match Sys.getenv_opt "PER_LANGUAGE_LIMITS" with Some value -> value | None -> "null"
-  in
   Printf.eprintf
     "{\"problem_time_limit\": %s, \"problem_output_limit\": %s, \"problem_memory_limit\": %s, \
-     \"problem_pid_limit\": %s, \"user_language\": %s, \"per_language_limits\": %s}\n%!"
+     \"problem_pid_limit\": %s, \"user_language\": %s}\n%!"
     (env_number "PROBLEM_TIME_LIMIT")
     (env_number "PROBLEM_OUTPUT_LIMIT")
     (env_number "PROBLEM_MEMORY_LIMIT")
     (env_number "PROBLEM_PID_LIMIT")
-    user_language per_language_limits
+    user_language
 
 let read_secret_value () =
   match read_trimmed_line () with

@@ -98,6 +98,7 @@
             </dd>
         </div>
     </dl>
+    <p class="small mb-3">{% include "contest/_rejudge_rule.html" %}</p>
     {% set timeline_static = true %}
     {% set timeline_duration = contest.duration_minutes %}
     {% set timeline_freeze = contest.stop_updating_scoreboard %}

@@ -21,10 +21,12 @@ def get_active_judgment(submission: Submission) -> SubmissionJudgment | None:
     Returns:
         The newest active judgment, or ``None`` when no active judgment exists.
     """
+    problem = vars(submission).get("problem")
     candidates = [
         judgment
         for judgment in submission.judgments
         if judgment.status not in {JudgmentStatus.SUPERSEDED, JudgmentStatus.FAILED}
+        and (problem is None or judgment.test_data_generation in (None, problem.artifact_generation))
     ]
     if not candidates:
         return None

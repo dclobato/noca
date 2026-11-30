@@ -1,3 +1,9 @@
+!  NOCA -- Next Online Contest Administrator
+!  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+!  This program is distributed in the hope that it will be useful,
+!  but WITHOUT ANY WARRANTY; without even the implied warranty of
+!  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 program sample_validator
     use iso_fortran_env, only: output_unit, error_unit
     implicit none
@@ -115,7 +121,6 @@ contains
 
     subroutine print_limits()
         character(len=64) :: language
-        character(len=8192) :: per_language_limits
         character(len=8192) :: user_language
         integer :: length, status
 
@@ -126,17 +131,11 @@ contains
             user_language = '"'//trim(language)//'"'
         end if
 
-        call get_environment_variable('PER_LANGUAGE_LIMITS', per_language_limits, length, status)
-        if (status /= 0 .or. length == 0) then
-            per_language_limits = 'null'
-        end if
-
         write (error_unit, '(A)') '{"problem_time_limit": '//trim(env_number('PROBLEM_TIME_LIMIT')) &
             //', "problem_output_limit": '//trim(env_number('PROBLEM_OUTPUT_LIMIT')) &
             //', "problem_memory_limit": '//trim(env_number('PROBLEM_MEMORY_LIMIT')) &
             //', "problem_pid_limit": '//trim(env_number('PROBLEM_PID_LIMIT')) &
-            //', "user_language": '//trim(user_language) &
-            //', "per_language_limits": '//trim(per_language_limits)//'}'
+            //', "user_language": '//trim(user_language)//'}'
         flush (error_unit)
     end subroutine print_limits
 

@@ -30,7 +30,7 @@ _PREFIX = "scoreboard"
 
 #: Scoreboard snapshot schema version embedded in every snapshot key.
 #: At release, bump once through bump-version if the snapshot changes shape or meaning.
-SNAPSHOT_VERSION = 2
+SNAPSHOT_VERSION = 3
 
 
 def scoreboard_snapshot_prefix(contest_id: str) -> str:

@@ -4,7 +4,11 @@
 #  but WITHOUT ANY WARRANTY; without even the implied warranty of
 #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
-"""Compile and promote staged custom-validator revisions."""
+"""Compile and promote staged custom-validator and output-checker revisions.
+
+A token fences promotion, and rejection leaves the active revision intact.
+The job compiles only; it never runs the validator or reads a test case.
+"""
 
 from __future__ import annotations
 
@@ -19,7 +23,8 @@ from autojudge.compiler import compile_submission
 from autojudge.languages import LanguageConfig
 from autojudge.operational import JudgeConfigurationError, OperationalFailureReason
 from autojudge.types import SubmissionSource
-from shared.db_schema import arena_problem_custom_validators, languages, problem_custom_validators
+from shared.db_datetime import as_utc
+from shared.db_schema import arena_problem_custom_validators, contests, languages, problem_custom_validators, problems
 from shared.enumerations import CustomValidatorActiveState, CustomValidatorCandidateState
 
 _LOG_LIMIT = 16_384
@@ -75,14 +80,36 @@ async def process_custom_validator_validation(
     if not result.success or result.artifact_data is None:
         await _reject(connection, table, problem_id, candidate_token, result.compile_log)
         return
-    await connection.execute(
-        update(table)
-        .where(
-            table.c.problem_id == problem_id,
-            table.c.candidate_token == candidate_token,
-            table.c.candidate_state == CustomValidatorCandidateState.PENDING,
+    candidate = update(table).where(
+        table.c.problem_id == problem_id,
+        table.c.candidate_token == candidate_token,
+        table.c.candidate_state == CustomValidatorCandidateState.PENDING,
+    )
+    if domain == "contest":
+        contest_id = select(problems.c.contest_id).where(problems.c.id == problem_id).scalar_subquery()
+        start_time = await connection.scalar(
+            select(contests.c.start_time).where(contests.c.id == contest_id).with_for_update(read=True)
         )
-        .values(
+        if (
+            start_time is None
+            or await connection.scalar(select(problems.c.id).where(problems.c.id == problem_id).with_for_update())
+            is None
+        ):
+            await connection.rollback()
+            return
+        now = datetime.now(UTC)
+        if as_utc(start_time) <= now:
+            await connection.execute(
+                candidate.values(
+                    candidate_state=CustomValidatorCandidateState.VALIDATED,
+                    candidate_validated_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.commit()
+            return
+    await connection.execute(
+        candidate.values(
             active_language_id=row["candidate_language_id"],
             active_source=row["candidate_source"],
             active_state=CustomValidatorActiveState.VALID,

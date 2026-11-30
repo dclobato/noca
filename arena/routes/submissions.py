@@ -21,7 +21,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, cast
 
-import anyio
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi_flash import FlashCategory, FlashDep
@@ -54,14 +53,10 @@ from arena.services.ai_review_request_service import (
 )
 from arena.services.ai_turnaround_stats_service import get_batch_turnaround_stats
 from arena.services.arena_problem_set_report_service import can_teacher_view_submission
+from arena.services.arena_stopping_case_result import StoppingCaseResult, load_stopping_case_result
 from arena.services.arena_teacher_feedback_service import delete_teacher_feedback, upsert_teacher_feedback
+from arena.services.checker_attempt_context import build_checker_view
 from arena.services.judgment_diagnostic_service import participant_judgment_diagnostics
-from arena.services.output_diff import (
-    EXPECTED_PREFIX_BYTES,
-    OUTPUT_MISMATCH_VERDICTS,
-    OutputComparison,
-    build_output_comparison,
-)
 from arena.services.session_service import build_current_next_url, build_login_redirect_response
 from shared.db_schema import languages as languages_table
 from shared.db_schema.arena import (
@@ -73,9 +68,7 @@ from shared.db_schema.arena import (
     arena_submission_interactive_attempts,
     arena_submission_judgments,
     arena_submission_teacher_feedback,
-    arena_submission_test_results,
     arena_submissions,
-    arena_test_cases,
     arena_users,
 )
 from shared.enumerations import (
@@ -88,8 +81,6 @@ from shared.enumerations import (
 from shared.language_registry import highlightjs_language_for_language_id
 from shared.services.arena_notification_service import create_arena_notification
 from shared.services.arena_query_helpers import single_active_arena_judgment_subquery
-from shared.services.testcase_files import read_testcase_output_prefix
-from shared.signal_names import describe_signal
 
 router = APIRouter(tags=["arena-submissions"], dependencies=[Depends(arena_user_read_rate_limit)])
 
@@ -128,32 +119,6 @@ class TeacherFeedbackData:
 
     feedback_text: str
     feedback_at: datetime
-
-
-@dataclass(frozen=True)
-class TestResultData:
-    """View-model for the first failing test case on the submission detail page.
-
-    Attributes:
-        verdict: Verdict string for this test case (e.g. "WA", "TLE").
-        stdout_excerpt: Truncated contestant standard output, or None if empty.
-        output_diff: Bounded side-by-side comparison with the expected output,
-            built only for an output-mismatch verdict (WA or PE); None otherwise.
-        is_sample: True when the failing test case is a sample (public) case.
-        test_case_ordinal: 1-based ordinal of the failing test case.
-        stderr_excerpt: Truncated standard error output, or None if empty.
-        exit_signal_description: Human-readable fatal signal description
-            (e.g. "SIGSEGV — segmentation fault"), or None when the process
-            was not signal-killed.
-    """
-
-    verdict: str
-    stdout_excerpt: str | None
-    output_diff: OutputComparison | None
-    is_sample: bool
-    test_case_ordinal: int
-    stderr_excerpt: str | None
-    exit_signal_description: str | None
 
 
 def _html(response: Any) -> HTMLResponse:
@@ -395,12 +360,22 @@ async def arena_submission_detail(
         )
     ).one_or_none()
 
+    checker_view = await build_checker_view(
+        session,
+        viewer=current_user,
+        problem_id=submission_row[5],
+        judgment_id=judgment_row[0] if judgment_row is not None else None,
+        judgment_status=judgment_row[1] if judgment_row is not None else None,
+        final_verdict=judgment_row[2] if judgment_row is not None else None,
+        held_at=judgment_row[8] if judgment_row is not None else None,
+    )
     judgment_for_view: Any = judgment_row
     if judgment_row is not None and not is_admin:
         visible_diagnostics = participant_judgment_diagnostics(
             compile_log=judgment_row[5],
             error_message=judgment_row[6],
             held_at=judgment_row[8],
+            checker_internal_failure=checker_view.mask_failure_message,
         )
         judgment_values = list(judgment_row)
         judgment_values[5] = visible_diagnostics.compile_log
@@ -502,8 +477,8 @@ async def arena_submission_detail(
     ):
         ai_turnaround_stats = await get_batch_turnaround_stats(request.app.state.valkey_runtime)
 
-    # Load the first failing test case result (at most one row per judgment)
-    test_result: TestResultData | None = None
+    # The case the judgment stopped on (none for an all-AC judgment)
+    test_result: StoppingCaseResult | None = None
     interactive_attempts: list[Any] = []
     if judgment_row is not None:
         # The judge keeps only the last executed case's attempts, so on an accepted
@@ -515,46 +490,9 @@ async def arena_submission_detail(
                 .order_by(arena_submission_interactive_attempts.c.attempt_number)
             )
             interactive_attempts = list(attempt_rows.mappings().all())
-        tr_row = (
-            await session.execute(
-                select(
-                    arena_submission_test_results.c.verdict,
-                    arena_submission_test_results.c.stdout_excerpt,
-                    arena_test_cases.c.is_sample,
-                    arena_test_cases.c.ordinal,
-                    arena_submission_test_results.c.stderr_excerpt,
-                    arena_submission_test_results.c.exit_signal,
-                )
-                .select_from(
-                    arena_submission_test_results.join(
-                        arena_test_cases,
-                        arena_submission_test_results.c.test_case_id == arena_test_cases.c.id,
-                    )
-                )
-                .where(arena_submission_test_results.c.judgment_id == judgment_row[0])
-            )
-        ).one_or_none()
-        if tr_row is not None:
-            output_diff: OutputComparison | None = None
-            if tr_row[0] in OUTPUT_MISMATCH_VERDICTS:
-                # Only a bounded prefix of the expected output ever leaves the disk.
-                expected_prefix, expected_cut = await anyio.to_thread.run_sync(
-                    read_testcase_output_prefix,
-                    submission_row[5],
-                    tr_row[3],
-                    arena_settings.PROBLEM_TESTCASE_DIR,
-                    EXPECTED_PREFIX_BYTES,
-                )
-                output_diff = build_output_comparison(tr_row[1], expected_prefix, expected_cut=expected_cut)
-            test_result = TestResultData(
-                verdict=tr_row[0],
-                stdout_excerpt=tr_row[1],
-                output_diff=output_diff,
-                is_sample=tr_row[2],
-                test_case_ordinal=tr_row[3],
-                stderr_excerpt=tr_row[4],
-                exit_signal_description=describe_signal(tr_row[5]) if tr_row[5] is not None else None,
-            )
+        test_result = await load_stopping_case_result(
+            session, judgment_id=judgment_row[0], problem_id=submission_row[5]
+        )
 
     diagnostics_context = await build_detail_diagnostics_context(request, session, current_user, submission_id)
     templates = request.app.state.arena_templates
@@ -563,6 +501,7 @@ async def arena_submission_detail(
             request,
             "submissions/submission_detail.html",
             diagnostics_context
+            | checker_view.context
             | {
                 "current_user": current_user,
                 # Submission

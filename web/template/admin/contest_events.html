@@ -1,0 +1,124 @@
+{#
+  NOCA -- Next Online Contest Administrator
+  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#}
+{% extends "_base.html" %}
+{% from "_macros.html" import admin_breadcrumb, render_icon with context %}
+{% block title_suffix %}
+    - Contest events
+{% endblock title_suffix %}
+{% block breadcrumb %}
+    {% call admin_breadcrumb(under_administration=False) %}
+        Contest events
+    {% endcall %}
+{% endblock breadcrumb %}
+{% block content %}
+    <div class="py-4 px-4">
+        <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
+            <div>
+                <h1 class="h3 mb-0">Contest events</h1>
+                <p class="text-muted small mb-0">
+                    Every unusual change to the contest: rejudges, overrides, users added, timing,
+                    settings and limit changes. Staff-only events are marked and never shown to teams.
+                </p>
+            </div>
+            {% if not access_blocked and pdf_configured %}
+                <a class="btn btn-secondary btn-sm d-inline-flex align-items-center gap-1"
+                   href="{{ pdf_url }}"
+                   target="_blank"
+                   rel="noopener">
+                    {{ render_icon(icon="picture_as_pdf") }}
+                    Generate PDF
+                    <span class="visually-hidden">(opens in a new tab)</span>
+                </a>
+            {% endif %}
+        </div>
+        {% if access_blocked %}
+            <div class="text-center text-muted py-5">Contest events are only available after the contest starts.</div>
+        {% else %}
+            <form method="get"
+                  action="{{ request.url_for('contest_events_report', slug=contest.login_slug) }}"
+                  class="row g-2 align-items-end mb-3">
+                <div class="col-12 col-md-6">
+                    <label for="events-kind" class="form-label small mb-1">Event kinds</label>
+                    <select id="events-kind"
+                            name="kind"
+                            class="form-select form-select-sm"
+                            multiple
+                            size="5">
+                        {% for value, label in kind_choices %}
+                            <option value="{{ value }}"
+                                    {% if value in selected_kinds %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-12 col-md-3">
+                    <label for="events-problem" class="form-label small mb-1">Problem</label>
+                    <select id="events-problem" name="problem" class="form-select form-select-sm">
+                        <option value="">All problems</option>
+                        {% for problem_id, label in problems %}
+                            <option value="{{ problem_id }}"
+                                    {% if problem_id == selected_problem %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-12 col-md-3 d-flex gap-2">
+                    <button type="submit"
+                            class="btn btn-secondary btn-sm d-inline-flex align-items-center gap-1">
+                        {{ render_icon(icon="filter_list") }}
+                        Filter
+                    </button>
+                    <a class="btn btn-link btn-sm {{ '' if selected_kinds or selected_problem else 'text-muted' }}"
+                       href="{{ request.url_for('contest_events_report', slug=contest.login_slug) }}">Clear filters</a>
+                </div>
+            </form>
+            <p class="text-muted small">{{ filter_label }} · {{ rows | length }} event{{ 's' if rows | length != 1 else '' }}</p>
+            <div class="table-responsive">
+                <table class="table table-sm align-top">
+                    <thead>
+                        <tr>
+                            <th scope="col">Time</th>
+                            <th scope="col">Event</th>
+                            <th scope="col">Problem</th>
+                            <th scope="col">By</th>
+                            <th scope="col">Category</th>
+                            <th scope="col">Details</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in rows %}
+                            <tr id="event-{{ row.id }}">
+                                <td class="text-nowrap">
+                                    {{ row.time }}
+                                    <span class="d-block small text-muted">{{ row.minutes }} min</span>
+                                </td>
+                                <td>
+                                    {{ row.kind_label }}
+                                    {% if row.staff_only %}<span class="badge text-bg-secondary ms-1">Staff only</span>{% endif %}
+                                    {% if row.caused_by_id %}
+                                        <a class="d-block small" href="#event-{{ row.caused_by_id }}">Caused by an earlier event</a>
+                                    {% endif %}
+                                </td>
+                                <td>{{ row.problem or "—" }}</td>
+                                <td>{{ row.actor }}</td>
+                                <td>{{ row.category or "—" }}</td>
+                                <td>
+                                    {{ row.summary }}
+                                    {% if row.team %}<span class="d-block small">Team: {{ row.team }}</span>{% endif %}
+                                    {% if row.reason %}<span class="d-block small text-muted">Reason: {{ row.reason }}</span>{% endif %}
+                                </td>
+                            </tr>
+                        {% else %}
+                            <tr>
+                                <td colspan="6" class="text-center text-muted py-4">No contest events recorded.</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% endif %}
+    </div>
+{% endblock content %}

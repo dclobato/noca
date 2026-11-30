@@ -26,6 +26,7 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from autojudge.standard_case_attempts import StandardCaseAttempt
 from autojudge.types import JudgmentOwnershipLost, _JudgmentState
 from shared.db_schema import submission_judgment_audit as _submission_judgment_audit
 from shared.db_schema import submission_judgments as _submission_judgment
@@ -147,7 +148,17 @@ class _DatabaseBase:
         )
 
     async def _holds_claim(self, claim: AttemptClaim | None) -> bool:
-        """Report whether this attempt still holds the run's claim.
+        """Report whether this attempt still holds the run's claim, locking the run row if so.
+
+        The check takes ``FOR SHARE`` on the run row, held until the caller
+        commits or rolls back. An unlocked read would see the last committed
+        token while a replacement's dispatch is still uncommitted, so a stale
+        attempt could write after the replacement cleared the run's results.
+        ``FOR SHARE`` conflicts with the dispatch's ``UPDATE``: it waits for a
+        takeover in flight and then re-reads the token, and once held it makes
+        the next takeover wait until this transaction ends. ``FOR KEY SHARE``,
+        the lock a foreign-key check takes, would not: a non-key ``UPDATE`` does
+        not conflict with it.
 
         Args:
             claim: The attempt's claim, or None when the caller has no claim to
@@ -159,8 +170,53 @@ class _DatabaseBase:
         """
         if claim is None:
             return True
-        held = await self._conn.execute(select(claim.table.c.id).where(self._claim_predicate(claim)))
+        held = await self._conn.execute(
+            select(claim.table.c.id).where(self._claim_predicate(claim)).with_for_update(read=True)
+        )
         return held.scalar_one_or_none() is not None
+
+    async def _lock_claim(self, claim: AttemptClaim | None, message: str) -> None:
+        """Lock the run row while this attempt owns it, or roll back and give up.
+
+        The one place a claim-fenced writer takes its claim lock, before any
+        other lock: the run row first, then the test case, then result rows
+        (see ``autojudge/docs/AUTOJUDGE_INFRA.md``, "Attempt claims"). Taking
+        the test case first could deadlock with an editor Save and a
+        replacement's dispatch.
+
+        Args:
+            claim: The attempt's claim, or None to skip the check.
+            message: The ``JudgmentOwnershipLost`` message if the claim is gone.
+
+        Raises:
+            JudgmentOwnershipLost: If another attempt has claimed the run. The
+                connection is rolled back first, releasing every lock this
+                transaction took.
+        """
+        if await self._holds_claim(claim):
+            return
+        await self._conn.rollback()
+        raise JudgmentOwnershipLost(message)
+
+    async def _lock_claim_then_live_case(
+        self, claim: AttemptClaim | None, table: Table, test_case_id: str | None
+    ) -> str | None:
+        """Lock the claim, then the test case, in that order.
+
+        Args:
+            claim: The attempt's claim, or None to skip the claim check.
+            table: ``test_cases`` or ``arena_test_cases``.
+            test_case_id: The case the result describes, or None.
+
+        Returns:
+            The case id while its row exists, else None (see ``_lock_live_test_case``).
+
+        Raises:
+            JudgmentOwnershipLost: If another attempt has claimed the run.
+        """
+        if claim is not None:
+            await self._lock_claim(claim, f"Discarded a {table.name} result: the run was claimed by another attempt")
+        return await self._lock_live_test_case(table, test_case_id)
 
     def _claimed_insert_source(
         self,
@@ -170,8 +226,10 @@ class _DatabaseBase:
     ) -> Select[Any]:
         """Build the SELECT feeding a claim-conditional INSERT.
 
-        Folding the ownership test into the INSERT's source leaves no window
-        between checking the claim and writing the row.
+        The ownership test folded into the INSERT's source is a second check.
+        On its own it is not enough: under READ COMMITTED the ``EXISTS`` reads
+        the last committed token and takes no lock, so it misses a takeover
+        still in flight. Writers lock the claim first (``_lock_claim``).
 
         Args:
             table: Table receiving the row, used for per-column bind types.
@@ -186,6 +244,65 @@ class _DatabaseBase:
             return source
         return source.where(exists(select(claim.table.c.id).where(self._claim_predicate(claim))))
 
+    async def _lock_live_test_case(self, table: Table, test_case_id: str | None) -> str | None:
+        """Return ``test_case_id`` while its row exists, holding it until the caller commits.
+
+        A job judges its snapshot to the end even when an editor Save deletes one
+        of its cases, so a result writer must not reference a row that is gone.
+        ``FOR KEY SHARE`` is the lock a foreign-key check takes: it waits for an
+        in-flight ``DELETE`` and then sees its outcome, and a found row cannot be
+        deleted until this transaction commits, at which point the delete applies
+        its own ``ON DELETE`` rule to the new result row.
+
+        Args:
+            table: ``test_cases`` or ``arena_test_cases``.
+            test_case_id: The case the result describes, or None.
+
+        Returns:
+            The id while the row exists, else None.
+        """
+        if test_case_id is None:
+            return None
+        found = await self._conn.scalar(
+            select(table.c.id).where(table.c.id == test_case_id).with_for_update(read=True, key_share=True)
+        )
+        return cast(str | None, found)
+
+    async def _record_deleted_case_outcome(
+        self,
+        claim: AttemptClaim | None,
+        case_attempt: StandardCaseAttempt | None,
+        *,
+        result_table: Table,
+        test_case_id: str,
+    ) -> None:
+        """Keep a deleted case's diagnostics when its ``ON DELETE CASCADE`` result row is skipped.
+
+        Had the result row been written a moment earlier, deleting its case would
+        have cascaded it away, so ending without it is the state the schema already
+        defines. The claim is still enforced, and the diagnostics row, keyed by
+        ordinal rather than by case, is written behind it. Does not commit.
+
+        Raises:
+            JudgmentOwnershipLost: If the claim no longer holds.
+        """
+        await self._lock_claim(claim, f"Discarded {result_table.name} row: the run was claimed by another attempt")
+        logger.info("Skipped the %s row of deleted test case %s", result_table.name, test_case_id)
+        if case_attempt is None:
+            return
+        from autojudge.db._judge_diagnostics import standard_case_attempt_values
+        from shared.db_schema import judge_case_attempts
+
+        values = standard_case_attempt_values(case_attempt)
+        inserted = await self._conn.execute(
+            judge_case_attempts.insert().from_select(
+                list(values), self._claimed_insert_source(judge_case_attempts, values, claim)
+            )
+        )
+        if inserted.rowcount == 0:
+            await self._conn.rollback()
+            raise JudgmentOwnershipLost("Discarded a case attempt row: the run was claimed by another attempt")
+
     async def _insert_claimed_row(
         self,
         table: Table,
@@ -199,6 +316,11 @@ class _DatabaseBase:
         attempt's late write would not collide with anything — it would simply
         interleave its rows with the new owner's. Does not commit.
 
+        The claim is locked first (a no-op when the writer already locked it
+        through ``_lock_claim_then_live_case``), so the write cannot land after
+        a replacement's dispatch cleared the run's results. The ``EXISTS`` in
+        the insert stays as a second check.
+
         Args:
             table: Table receiving the row.
             values: Full column mapping for the insert.
@@ -207,6 +329,8 @@ class _DatabaseBase:
         Raises:
             JudgmentOwnershipLost: If the claim no longer holds.
         """
+        message = f"Discarded {table.name} row: the run was claimed by another attempt"
+        await self._lock_claim(claim, message)
         inserted_id = (
             await self._conn.execute(
                 table.insert()
@@ -215,7 +339,8 @@ class _DatabaseBase:
             )
         ).scalar_one_or_none()
         if inserted_id is None:
-            raise JudgmentOwnershipLost(f"Discarded {table.name} row: the run was claimed by another attempt")
+            await self._conn.rollback()
+            raise JudgmentOwnershipLost(message)
 
     async def _insert_result_row_once(
         self,
@@ -226,7 +351,7 @@ class _DatabaseBase:
         identity_columns: Sequence[str],
         volatile_columns: Sequence[str],
         claim: AttemptClaim | None,
-    ) -> None:
+    ) -> bool:
         """Insert one judging result row for the attempt that owns the judgment.
 
         A reaper requeue can hand a judgment to a replacement attempt while the
@@ -237,8 +362,11 @@ class _DatabaseBase:
         there is nothing to collide with and the stale row simply lands in the
         new attempt's result set.
 
-        Both are handled by making the insert conditional on the claim, in one
-        statement so no window exists between checking ownership and writing:
+        Both are handled by locking the claim (``_lock_claim``, ``FOR SHARE`` on
+        the judgment row) before the insert, in the same transaction: a takeover
+        in flight is waited for and then seen, and a takeover that starts later
+        waits until this write commits, so its dispatch's ``DELETE`` removes the
+        row. The insert itself stays conditional on the claim as a second check:
 
         - the row is inserted: this attempt owns the judgment, nothing else to do;
         - nothing inserted and the claim is gone: the write belonged to work
@@ -250,7 +378,8 @@ class _DatabaseBase:
           different failures, which no ordering of one attempt's own work can
           produce, so it is raised rather than reconciled.
 
-        Does not commit — the caller commits.
+        Every raise rolls the connection back first, releasing this
+        transaction's locks. Otherwise does not commit — the caller commits.
 
         Args:
             table: Result table receiving the row.
@@ -263,10 +392,19 @@ class _DatabaseBase:
             claim: This attempt's claim on the judgment, or None to write
                 unconditionally (used by paths with no claim to assert).
 
+        Returns:
+            True if a row was inserted or False on an accepted replay.
+
         Raises:
             JudgmentOwnershipLost: If the claim no longer holds.
             RuntimeError: If an existing row disagrees on ``identity_columns``.
         """
+        claimed_by_other = (
+            f"Discarded {table.name} row for "
+            f"{', '.join(f'{name}={values[name]!r}' for name in index_elements)}: "
+            "the judgment was claimed by another attempt"
+        )
+        await self._lock_claim(claim, claimed_by_other)
         insert = sqlite_insert if self._conn.dialect.name == "sqlite" else postgresql_insert
         inserted_id = (
             await self._conn.execute(
@@ -277,14 +415,11 @@ class _DatabaseBase:
             )
         ).scalar_one_or_none()
         if inserted_id is not None:
-            return
+            return True
 
-        if not await self._holds_claim(claim):
-            raise JudgmentOwnershipLost(
-                f"Discarded {table.name} row for "
-                f"{', '.join(f'{name}={values[name]!r}' for name in index_elements)}: "
-                "the judgment was claimed by another attempt"
-            )
+        # The claim is locked above, so this re-check cannot fail for a writer
+        # that reached it with a claim; it stays as a defensive second check.
+        await self._lock_claim(claim, claimed_by_other)
 
         compared = (*identity_columns, *volatile_columns)
         existing = (
@@ -300,8 +435,9 @@ class _DatabaseBase:
         )
         if existing is None:
             # Only a dispatch deletes result rows, and a dispatch also replaces
-            # the claim, so a vanished row means the claim check above raced a
-            # takeover that has since completed.
+            # the claim. While this attempt holds the claim lock no dispatch can
+            # commit, so this is reachable only without a claim (``claim=None``).
+            await self._conn.rollback()
             raise JudgmentOwnershipLost(
                 f"Discarded {table.name} row for "
                 f"{', '.join(f'{name}={values[name]!r}' for name in index_elements)}: "
@@ -310,6 +446,7 @@ class _DatabaseBase:
 
         conflicting = [name for name in identity_columns if existing[name] != values[name]]
         if conflicting:
+            await self._conn.rollback()
             raise RuntimeError(
                 f"Conflicting {table.name} replay for "
                 f"{', '.join(f'{name}={values[name]!r}' for name in index_elements)} "
@@ -323,6 +460,7 @@ class _DatabaseBase:
             ", ".join(f"{name}={values[name]!r}" for name in index_elements),
             ", ".join(drifted) or "none",
         )
+        return False
 
     async def _insert_judgment_audit(
         self,

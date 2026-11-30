@@ -8,6 +8,8 @@
 Shared runtime helper predicates used across autojudge job pipelines.
 """
 
+from autojudge.types import RecoverableIsolateError
+
 
 def decode_for_text_column(data: bytes) -> str:
     """Decode untrusted program/compiler output for a PostgreSQL text column.
@@ -32,7 +34,8 @@ def is_recoverable_isolate_runtime_error(exc: Exception) -> bool:
     """
     Return whether an isolate failure looks like transient container breakage.
 
-    Three known-recoverable signatures are matched: the missing-cgroup-file
+    A :class:`~autojudge.types.RecoverableIsolateError` is recoverable by type.
+    Three further known-recoverable signatures are matched: the missing-cgroup-file
     pattern, the suspicious instant signal kill raised by the runner when a
     process dies at exec time with no output (sandbox breakage misreported by
     isolate as a contestant signal), and the Docker 409/404 raised when an exec
@@ -52,6 +55,8 @@ def is_recoverable_isolate_runtime_error(exc: Exception) -> bool:
         ``True`` when the error matches a known recoverable pattern, otherwise
         ``False``.
     """
+    if isinstance(exc, RecoverableIsolateError):
+        return True
     message = str(exc)
     if "suspicious sandbox signal kill" in message:
         return True

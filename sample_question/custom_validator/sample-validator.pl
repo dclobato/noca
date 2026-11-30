@@ -1,3 +1,9 @@
+%  NOCA -- Next Online Contest Administrator
+%  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+%  This program is distributed in the hope that it will be useful,
+%  but WITHOUT ANY WARRANTY; without even the implied warranty of
+%  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 :- initialization(main, main).
 :- use_module(library(readutil)).
 
@@ -43,11 +49,10 @@ print_limits :-
     ->  format(atom(UserLanguage), "\"~w\"", [Language])
     ;   UserLanguage = 'null'
     ),
-    env_number('PER_LANGUAGE_LIMITS', PerLanguageLimits),
     format(user_error,
            '{"problem_time_limit": ~w, "problem_output_limit": ~w, "problem_memory_limit": ~w, \c
-            "problem_pid_limit": ~w, "user_language": ~w, "per_language_limits": ~w}~n',
-           [TimeLimit, OutputLimit, MemoryLimit, PidLimit, UserLanguage, PerLanguageLimits]),
+            "problem_pid_limit": ~w, "user_language": ~w}~n',
+           [TimeLimit, OutputLimit, MemoryLimit, PidLimit, UserLanguage]),
     flush_output(user_error).
 
 read_secret_value(Value) :-

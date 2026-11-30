@@ -35,6 +35,7 @@ from autojudge.types import (
 from shared.db_schema import problems as _problem
 from shared.db_schema import solution_test_case_results as _solution_test_case_result
 from shared.db_schema import solution_test_runs as _solution_test_run
+from shared.db_schema import test_cases as _test_case
 from shared.enumerations import JudgmentStatus, Verdict
 
 _ACTIVE_STATUSES = JUDGMENT_DISPATCHABLE_STATUSES
@@ -354,7 +355,7 @@ class _SolutionTestMixin(_DatabaseBase):
         solution_test_run_id: str,
         test_case_id: str | None,
         ordinal: int,
-        verdict: Verdict,
+        verdict: Verdict | None,
         wall_time_ms: int | None = None,
         memory_kb: int | None = None,
         output_bytes: int | None = None,
@@ -366,6 +367,7 @@ class _SolutionTestMixin(_DatabaseBase):
         stderr_excerpt: bytes = b"",
         attempt_token: str | None = None,
         case_attempt: StandardCaseAttempt | None = None,
+        internal_failure: bool = False,
     ) -> None:
         """Persist one ordinary (non-interactive) test-case result.
 
@@ -377,7 +379,8 @@ class _SolutionTestMixin(_DatabaseBase):
             solution_test_run_id: UUID of the owning run.
             test_case_id: UUID of the executed test case, when it still exists.
             ordinal: 1-based test-case ordinal.
-            verdict: Verdict for this case.
+            verdict: Verdict for this case; ``None`` exactly when
+                ``internal_failure`` is set.
             wall_time_ms: Total wall time across repetitions.
             memory_kb: Peak memory.
             output_bytes: Peak stdout size.
@@ -390,16 +393,25 @@ class _SolutionTestMixin(_DatabaseBase):
             attempt_token: Claim stamped by this attempt's dispatch.
             case_attempt: The case's diagnostics row, written in the same
                 transaction and only when the result row is.
+            internal_failure: The output checker failed internally on this case.
+
+        A case deleted since the job's snapshot is written with
+        ``test_case_id = NULL``, which is what its ``ON DELETE SET NULL`` would
+        have made of a row written earlier.
 
         Raises:
             JudgmentOwnershipLost: If another attempt has claimed the run.
         """
+        claim = (
+            AttemptClaim(_solution_test_run, solution_test_run_id, attempt_token) if attempt_token is not None else None
+        )
+        live_case_id = await self._lock_claim_then_live_case(claim, _test_case, test_case_id)
         await self._insert_claimed_row(
             _solution_test_case_result,
             values={
                 "id": str(uuid.uuid4()),
                 "solution_test_run_id": solution_test_run_id,
-                "test_case_id": test_case_id,
+                "test_case_id": live_case_id,
                 "ordinal": ordinal,
                 "attempt_number": None,
                 "verdict": verdict,
@@ -413,13 +425,10 @@ class _SolutionTestMixin(_DatabaseBase):
                 "stdout_excerpt": decode_for_text_column(stdout_excerpt),
                 "stderr_excerpt": decode_for_text_column(stderr_excerpt),
                 "transcript": None,
+                "internal_failure": internal_failure,
                 "created_at": _utcnow(),
             },
-            claim=(
-                AttemptClaim(_solution_test_run, solution_test_run_id, attempt_token)
-                if attempt_token is not None
-                else None
-            ),
+            claim=claim,
         )
         if case_attempt is not None:
             await self._conn.execute(standard_case_attempt_insert(case_attempt))

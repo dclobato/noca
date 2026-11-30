@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.enumerations import RoleEnum
@@ -30,6 +29,7 @@ from web.services.rate_limit_service import (
     check_open_clarification_limit,
 )
 
+from .announcements import require_contest_problem, write_announcement
 from .errors import (
     ClarificationAlreadyAcquiredError,
     ClarificationAlreadyAnsweredError,
@@ -49,24 +49,6 @@ from .permissions import (
 )
 
 
-async def _require_contest_problem(session: AsyncSession, contest: Contest, problem_id: str | None) -> None:
-    """Validate that *problem_id*, when given, belongs to *contest*.
-
-    Args:
-        session: Active database session.
-        contest: Contest the problem must belong to.
-        problem_id: Problem identifier, or ``None`` for a general clarification.
-
-    Raises:
-        ValueError: If the problem does not belong to the contest.
-    """
-    if problem_id is None:
-        return
-    result = await session.execute(select(Problem).where(Problem.id == problem_id, Problem.contest_id == contest.id))
-    if result.scalar_one_or_none() is None:
-        raise ValueError(f"Problem '{problem_id}' not found in contest '{contest.id}'.")
-
-
 async def _resolve_clarification_contest(session: AsyncSession, clarification: Clarification) -> Contest | None:
     """Resolve the contest a clarification belongs to.
 
@@ -84,6 +66,8 @@ async def _resolve_clarification_contest(session: AsyncSession, clarification: C
         problem = await session.get(Problem, clarification.problem_id)
         if problem is not None:
             return await session.get(Contest, problem.contest_id)
+    if clarification.team_id is None:
+        return None
     author = await session.get(User, clarification.team_id)
     if author is None or author.contest_id is None:
         return None
@@ -136,7 +120,7 @@ async def create_clarification(
     if not can_request_clarification(actor, contest):
         raise ContestNotRunningError("Clarifications can only be requested while the contest is running.")
 
-    await _require_contest_problem(session, contest, problem_id)
+    await require_contest_problem(session, contest, problem_id)
 
     # Throttles come after validation: they count rows, not attempts, so a request
     # that writes nothing must not consume budget.
@@ -329,25 +313,9 @@ async def create_announcement(
             "unless published by a contest admin or the chief judge."
         )
 
-    await _require_contest_problem(session, contest, problem_id)
-
-    now = _utcnow()
-    clarification = Clarification(
-        team_id=actor.id,
-        judge_id=actor.id,
-        problem_id=problem_id,
-        question="Announcement",
-        answer=announcement.strip(),
-        is_contest_public=True,
-        is_announcement=True,
-        created_at=now,
-        created_timestamp_seconds=compute_timestamp_seconds(contest.start_time, now),
-        answered_at=now,
-        answered_timestamp_seconds=compute_timestamp_seconds(contest.start_time, now),
+    return await write_announcement(
+        session, contest, problem_id=problem_id, announcement=announcement, author_id=actor.id
     )
-    session.add(clarification)
-    await session.flush()
-    return clarification
 
 
 async def toggle_hidden_clarification(

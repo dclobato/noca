@@ -1,3 +1,9 @@
+//  NOCA -- Next Online Contest Administrator
+//  Copyright (c) 2026 The NOCA Authors (see AUTHORS)
+//  This program is distributed in the hope that it will be useful,
+//  but WITHOUT ANY WARRANTY; without even the implied warranty of
+//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
 /*
  * Sample interactive validator for the binary-search problem.
  *
@@ -117,18 +123,15 @@ STATIC FUNCTION EnvNumber( cName )
 STATIC PROCEDURE PrintLimits()
 
    LOCAL cLanguage := GetEnv( "USER_LANGUAGE" )
-   LOCAL cPerLanguage := GetEnv( "PER_LANGUAGE_LIMITS" )
 
    cLanguage := iif( Empty( cLanguage ), "null", '"' + cLanguage + '"' )
-   cPerLanguage := iif( Empty( cPerLanguage ), "null", cPerLanguage )
 
    OutErr( "{" + ;
       '"problem_time_limit": ' + EnvNumber( "PROBLEM_TIME_LIMIT" ) + ", " + ;
       '"problem_output_limit": ' + EnvNumber( "PROBLEM_OUTPUT_LIMIT" ) + ", " + ;
       '"problem_memory_limit": ' + EnvNumber( "PROBLEM_MEMORY_LIMIT" ) + ", " + ;
       '"problem_pid_limit": ' + EnvNumber( "PROBLEM_PID_LIMIT" ) + ", " + ;
-      '"user_language": ' + cLanguage + ", " + ;
-      '"per_language_limits": ' + cPerLanguage + ;
+      '"user_language": ' + cLanguage + ;
       "}" + hb_eol() )
 
    RETURN

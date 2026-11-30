@@ -28,7 +28,7 @@
 {% set has_source = validator_status and validator_status.configured %}
 {% set validator_language_extensions = validator_language_extensions | default({}) %}
 <div class="card noca-operational-card mb-4">
-    <h2 class="card-header h6 mb-0 fw-semibold">Custom interactive validator</h2>
+    <h2 class="card-header h6 mb-0 fw-semibold">Interactive validator</h2>
     <div class="card-body">
         {% if page.status_template %}
             {% include page.status_template %}
@@ -56,11 +56,14 @@
                     </button>
                 {% endif %}
             </div>
-            <div class="form-text">Remove the current validator to upload a different one.</div>
+            {% if not judging_fix %}
+                <div class="form-text">Remove the current validator to upload a different one.</div>
+            {% endif %}
             {% with validator_remove_url=page.remove_url, interaction_count=page.interaction_count %}
                 {% include "_partials/validator_remove_modal.html" %}
             {% endwith %}
-        {% elif is_edit_allowed %}
+        {% endif %}
+        {% if is_edit_allowed and (not has_source or judging_fix) %}
             <script id="validator-language-extensions" type="application/json">
                 {{ validator_language_extensions | tojson }}
             </script>
@@ -94,7 +97,7 @@
                     <button class="btn btn-primary btn-sm w-100" type="submit">Upload</button>
                 </div>
             </form>
-        {% else %}
+        {% elif not has_source %}
             <p class="text-muted small mb-0">This problem has no validator source yet.</p>
         {% endif %}
         <div class="form-text">

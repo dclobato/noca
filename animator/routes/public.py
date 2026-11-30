@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
@@ -39,6 +39,7 @@ from animator.routes.team_media import media_base_url
 from animator.services.contest_feed_service import build_snapshot_response_cached
 from animator.services.contest_meta_service import build_meta_response, build_meta_response_cached
 from animator.services.event_stream_service import EVENT_SCOREBOARD_REFRESH, AnimatorEventStream
+from animator.services.rejudge_snapshot import SnapshotRevisionChangedError
 
 router = APIRouter(prefix="/c/{slug}", tags=["animator-public"])
 
@@ -181,17 +182,22 @@ async def contest_snapshot(
     the entry lives and changes only when the snapshot is rebuilt — after a
     verdict or submission event, a phase change, or the TTL.
     """
-    snapshot, max_age = await build_snapshot_response_cached(
-        db,
-        contest,
-        site_id=scope.site_id,
-        cutoffs=scope.medal_cutoffs,
-        cache=cache,
-        # Presence is written by Web under the shared `contest` domain; the
-        # animator only reads it, so an install without Valkey simply falls back
-        # to the sign-in window rather than losing the marker.
-        valkey=getattr(request.app.state, "valkey_runtime", None),
-    )
+    try:
+        snapshot, max_age = await build_snapshot_response_cached(
+            db,
+            contest,
+            site_id=scope.site_id,
+            cutoffs=scope.medal_cutoffs,
+            cache=cache,
+            # Presence is written by Web under the shared `contest` domain; the
+            # animator only reads it, so an install without Valkey simply falls back
+            # to the sign-in window rather than losing the marker.
+            valkey=getattr(request.app.state, "valkey_runtime", None),
+        )
+    except SnapshotRevisionChangedError as exc:
+        raise HTTPException(
+            status_code=503, detail="Judging updates changed. Retry shortly.", headers={"Retry-After": "1"}
+        ) from exc
     response.headers["Cache-Control"] = f"public, max-age={max_age}"
     return snapshot
 

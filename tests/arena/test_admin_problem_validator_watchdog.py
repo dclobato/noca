@@ -70,6 +70,7 @@ async def _attach_validator(session: AsyncSession, problem_id: str) -> None:
     await session.flush()
     session.add(
         ArenaProblemCustomValidator(
+            validator_type=ProblemValidatorType.INTERACTIVE,
             problem_id=problem_id,
             active_language_id=language.id,
             active_source="print('validator')\n",

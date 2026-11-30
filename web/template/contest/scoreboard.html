@@ -70,7 +70,11 @@
                 {% endif %}
             {% endif %}
             <div id="scoreboard-live"
-                 {% if not is_final_scoreboard %} hx-get="{{ scoreboard_refresh_url }}" hx-trigger="every {{ 60 if contest.is_past else 30 }}s" hx-target="#scoreboard-live" hx-swap="outerHTML" hx-select="#scoreboard-live" {% endif %}>
+                 hx-get="{{ scoreboard_refresh_url }}"
+                 hx-trigger="every {{ 60 if contest.is_past else 30 }}s"
+                 hx-target="#scoreboard-live"
+                 hx-swap="outerHTML"
+                 hx-select="#scoreboard-live">
                 <div class="d-flex justify-content-end mb-2">
                     {% if snapshot %}
                         <div class="ms-auto small text-muted noca-tabular-nums">
@@ -129,7 +133,8 @@
                     {% endif %}
                     <div class="card noca-scoreboard-card">
                         <div class="card-body p-0">
-                            <div class="table-responsive">
+                            {# Contain the absolutely positioned screen-reader labels when the table overflows. #}
+                            <div class="table-responsive position-relative">
                                 <table class="table table-sm table-bordered table-hover align-middle mb-0 w-100 noca-scoreboard-table">
                                     <thead>
                                         <tr>
@@ -159,7 +164,8 @@
                                                        shows its letter instead: the asset route would answer 400, and
                                                        requesting a broken image on every refresh helps nobody. #}
                                                 {% set cell_color = problem_cell_colors[loop.index0] %}
-                                                <th class="problem-header text-center">
+                                                <th scope="col"
+                                                    class="problem-header text-center{% if label in rejudging_labels %} noca-rejudging-column{% endif %}">
                                                     {% if cell_color %}
                                                         <img src="/assets/balloon/{{ cell_color[1:] }}/{{ label }}"
                                                              alt="Problem {{ label }} balloon"
@@ -169,6 +175,7 @@
                                                     {% else %}
                                                         {{ label }}
                                                     {% endif %}
+                                                    {% if label in rejudging_labels %}<span class="noca-rejudging-label">Rejudging</span>{% endif %}
                                                 </th>
                                             {% endfor %}
                                         </tr>
@@ -217,6 +224,7 @@
                                                        the <style> block above, by column position. #}
 {% for label in snapshot.problems %}
 {% set pr = standing.problems.get(label) %}
+{% set rejudging_class = " noca-rejudging-column" if label in rejudging_labels else "" %}
 {% if pr and pr.solved %}
 {# Solved: the minute, then the attempts and the penalty they cost
                                                                as ONE line. No balloon here -- the column header carries it,
@@ -224,7 +232,7 @@
                                                                adds a star glyph inside the minute line, so it costs no row
                                                                height; it is decorative, and the visually-hidden text below
                                                                is its single announcement. #}
-<td class="problem-cell noca-cell-balloon-edge noca-problem-cell--solved {{ 'noca-problem-cell--first' if pr.is_first_balloon else '' }}">
+<td class="problem-cell noca-cell-balloon-edge noca-problem-cell--solved {{ 'noca-problem-cell--first' if pr.is_first_balloon else '' }}{{ rejudging_class }}">
 <div class="noca-problem-cell-inner">
 <div class="fw-semibold">
 {% if pr.is_first_balloon %}
@@ -253,7 +261,7 @@ solved
                                                                product the animator's feeds recompute for this cell, which
                                                                until now Web alone left off a pending cell. #}
 {% set pending_penalty = pr.attempts * contest.wa_penalty %}
-<td class="problem-cell noca-problem-cell--pending">
+<td class="problem-cell noca-problem-cell--pending{{ rejudging_class }}">
 <div class="noca-problem-cell-inner">
 <div class="fw-semibold" title="Judge pending">
 ?
@@ -275,7 +283,7 @@ judgment pending
                                                                so the cost of these attempts is computed here; it matches what
                                                                the animator's own feeds recompute for the same cell. #}
 {% set unsolved_penalty = pr.attempts * contest.wa_penalty %}
-<td class="problem-cell noca-problem-cell--attempted">
+<td class="problem-cell noca-problem-cell--attempted{{ rejudging_class }}">
 <div class="noca-problem-cell-inner">
 <div class="fw-semibold">
 −{{ pr.attempts }}
@@ -288,7 +296,7 @@ judgment pending
 </td>
 {% else %}
 {# Not attempted #}
-<td class="problem-cell">
+<td class="problem-cell{{ rejudging_class }}">
 <div class="noca-problem-cell-inner"></div>
 <span class="visually-hidden">no attempts</span>
 </td>
@@ -310,6 +318,9 @@ No teams are assigned to {{ selected_site_name }}.
 No teams registered yet, or no submissions have been made.
 {% endif %}
 </div>
+{% endif %}
+{% if judging_updates %}
+{% include "contest/_scoreboard_judging_updates.html" %}
 {% endif %}
 {% if snapshot.is_frozen and viewer_role == 'admin' and not is_final_scoreboard %}
 <div class="alert alert-info mt-3 small">

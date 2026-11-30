@@ -19,7 +19,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 
-from sqlalchemy import exists, select, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.models.arena_submissions import ArenaSubmissionJudgment
@@ -57,11 +57,16 @@ async def build_rejudge_jobs(session: AsyncSession, problem_id: str) -> RejudgeB
     submission two live judgments and fan out every query that outer-joins the
     active one.
 
-    The problem's submission rows are locked ``FOR UPDATE`` before the
-    in-flight check, so a concurrent request blocks until this one commits and
-    then finds every submission in flight. The caller owns the transaction and
-    must commit before enqueueing, so the worker never picks up a job whose
-    rows are not yet visible.
+    The problem's submission rows are locked ``FOR UPDATE`` first, and the
+    in-flight check is a **second** statement run with the locks held. Under READ
+    COMMITTED a statement keeps the snapshot it started with, so an ``EXISTS``
+    evaluated in the locking statement itself would still see the judgments from
+    before a concurrent rejudge it waited for -- and supersede the judgment that
+    rejudge had just queued (#14). Run after the locks, the check sees every
+    judgment committed before them. A concurrent bulk request therefore blocks
+    until this one commits and then finds every submission in flight. The caller
+    owns the transaction and must commit before enqueueing, so the worker never
+    picks up a job whose rows are not yet visible.
 
     Args:
         session: Active async database session (caller commits).
@@ -70,29 +75,33 @@ async def build_rejudge_jobs(session: AsyncSession, problem_id: str) -> RejudgeB
     Returns:
         The jobs to enqueue and how many submissions were skipped as in flight.
     """
-    in_flight = exists(
-        select(_judgments.c.id).where(
-            _judgments.c.submission_id == _submissions.c.id,
-            _judgments.c.status.not_in(_TERMINAL_STATUS_VALUES),
-        )
-    )
     rows = (
         await session.execute(
-            select(
-                _submissions.c.id,
-                _submissions.c.user_id,
-                _submissions.c.language_id,
-                in_flight.label("in_flight"),
-            )
+            select(_submissions.c.id, _submissions.c.user_id, _submissions.c.language_id)
             .where(_submissions.c.problem_id == problem_id)
+            .order_by(_submissions.c.id)
             .with_for_update(of=_submissions)
         )
     ).all()
+    in_flight = set(
+        (
+            await session.scalars(
+                select(_judgments.c.submission_id)
+                .where(
+                    _judgments.c.submission_id.in_(
+                        select(_submissions.c.id).where(_submissions.c.problem_id == problem_id)
+                    ),
+                    _judgments.c.status.not_in(_TERMINAL_STATUS_VALUES),
+                )
+                .distinct()
+            )
+        ).all()
+    )
 
     jobs: list[ArenaSubmissionJob] = []
     skipped = 0
-    for submission_id, user_id, language_id, is_in_flight in rows:
-        if is_in_flight:
+    for submission_id, user_id, language_id in rows:
+        if submission_id in in_flight:
             skipped += 1
             continue
         await session.execute(

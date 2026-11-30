@@ -4,6 +4,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import docker.errors
 import pytest
 
 from autojudge.pool import ContainerPool, PoolExhaustedError, PoolManager
@@ -207,4 +208,46 @@ async def test_pool_shutdown_awaits_inflight_replenish_and_discards_container(mo
     assert removed == ["late-container"]
     assert pool._replenish_tasks == set()
 
+    pool._executor.shutdown(wait=False)
+
+
+def test_sync_kill_and_remove_releases_box_id_after_kill_and_remove(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Box-id release must wait until kill and remove finish so cgroups are not reused prematurely."""
+    events: list[str] = []
+    fake_container = MagicMock()
+    fake_container.kill.side_effect = lambda **kwargs: events.append("kill")
+    fake_container.remove.side_effect = lambda **kwargs: events.append("remove")
+
+    fake_client = MagicMock()
+    fake_client.containers.get.return_value = fake_container
+
+    pool = ContainerPool(
+        language=_make_language(),
+        docker_client=fake_client,
+        executor=ThreadPoolExecutor(max_workers=1),
+    )
+    monkeypatch.setattr("autojudge.container_pool.box_registry.release", lambda cid: events.append(f"release:{cid}"))
+
+    pool._sync_kill_and_remove("ctr-1234567890ab")
+
+    assert events == ["kill", "remove", "release:ctr-1234567890ab"]
+    pool._executor.shutdown(wait=False)
+
+
+def test_sync_kill_and_remove_releases_box_id_when_container_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Box-id release must still run in finally when the container is already gone."""
+    released: list[str] = []
+    fake_client = MagicMock()
+    fake_client.containers.get.side_effect = docker.errors.NotFound("gone")
+
+    pool = ContainerPool(
+        language=_make_language(),
+        docker_client=fake_client,
+        executor=ThreadPoolExecutor(max_workers=1),
+    )
+    monkeypatch.setattr("autojudge.container_pool.box_registry.release", released.append)
+
+    pool._sync_kill_and_remove("ctr-missing")
+
+    assert released == ["ctr-missing"]
     pool._executor.shutdown(wait=False)

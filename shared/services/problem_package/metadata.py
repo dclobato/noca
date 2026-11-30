@@ -18,7 +18,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from shared.enumerations import ArenaEditorialReleasePolicy, ProblemValidatorType
+from shared.enumerations import ArenaEditorialReleasePolicy
 from shared.services.problem_package.constants import (
     DEFAULT_MEMORY_LIMIT_KB,
     DEFAULT_OUTPUT_LIMIT_BYTES,
@@ -36,7 +36,11 @@ from shared.services.problem_package.constants import (
     SUPPORTED_FORMAT_VERSIONS,
 )
 from shared.services.problem_package.errors import PackageError
-from shared.services.problem_package.model import EditorialSpec, PackageLanguageLimit, PackageMetadata, ValidatorSpec
+from shared.services.problem_package.metadata_strategy import (
+    parse_validator_spec,
+    resolve_validator_type,
+)
+from shared.services.problem_package.model import EditorialSpec, PackageLanguageLimit, PackageMetadata
 
 _LIMIT_DEFAULTS = {
     "time_limit_ms": DEFAULT_TIME_LIMIT_MS,
@@ -94,11 +98,13 @@ def parse_metadata(meta: Mapping[str, Any]) -> PackageMetadata:
         PackageError: On any invalid, mistyped, or over-long recognized field.
     """
     version = check_format_version(meta)
-    custom_validator = _validator_spec(meta.get("custom_validator"))
+    custom_validator = parse_validator_spec(meta.get("custom_validator"))
+    validator_type = resolve_validator_type(meta, version, custom_validator)
+    sha256 = _sha256_map(_absent_or(meta, "sha256"))
     editorial = meta.get("editorial")
     return PackageMetadata(
         format_version=version,
-        validator_type=_validator_type(meta, version, custom_validator),
+        validator_type=validator_type,
         editorial=_editorial_spec(editorial),
         editorial_release_policy=_editorial_release_policy(editorial),
         title=_required_string(meta, "title", MAX_TITLE_CHARS),
@@ -123,68 +129,8 @@ def parse_metadata(meta: Mapping[str, Any]) -> PackageMetadata:
         image_caption=_string(meta, "image_caption", MAX_IMAGE_CAPTION_CHARS),
         language_limits=_language_limits(_absent_or(meta, "language_limits")),
         custom_validator=custom_validator,
-        sha256=_sha256_map(_absent_or(meta, "sha256")),
+        sha256=sha256,
     )
-
-
-def _validator_type(
-    meta: Mapping[str, Any],
-    version: int,
-    custom_validator: ValidatorSpec | None,
-) -> ProblemValidatorType:
-    """Resolve the package's validation strategy for its declared version.
-
-    Version 1 predates the discriminator and can only be read one way: a package
-    declaring a custom validator was interactive, and any other package was
-    standard. A ``validator_type`` key in a version-1 package is **ignored**
-    rather than rejected -- the parser tolerates unrecognized keys everywhere
-    else, and the version the package claims is what decides how it is read.
-
-    Version 2 states the strategy and must agree with what ``problem.json``
-    alone can see, so an inconsistent package fails before anything is
-    persisted. Archive-member consistency is the reader's half of the rule.
-
-    Args:
-        meta: The decoded ``problem.json`` mapping.
-        version: The already-validated format version.
-        custom_validator: The parsed validator declaration, if any.
-
-    Returns:
-        ProblemValidatorType: The strategy the package describes.
-
-    Raises:
-        PackageError: On a missing, mistyped, unknown, or inconsistent value, and
-            on ``checker``, which this build cannot judge.
-    """
-    if version == LEGACY_FORMAT_VERSION:
-        return ProblemValidatorType.INTERACTIVE if custom_validator else ProblemValidatorType.STANDARD
-
-    raw = meta.get("validator_type")
-    if raw is None:
-        raise PackageError("problem.json: 'validator_type' is required in format version 2.")
-    if not isinstance(raw, str):
-        raise PackageError(f"problem.json: 'validator_type' must be a string; got {raw!r}.")
-    try:
-        strategy = ProblemValidatorType(raw.strip())
-    except ValueError as exc:
-        known = ", ".join(repr(member.value) for member in ProblemValidatorType)
-        raise PackageError(f"problem.json: unknown 'validator_type' {raw!r}; expected one of {known}.") from exc
-
-    # Rejected centrally, before any ProblemPackage exists, so neither domain
-    # importer implements the check itself and the two cannot diverge on it.
-    if strategy is ProblemValidatorType.OUTPUT_CHECKER:
-        raise PackageError("Output checker validation is not available in this build.")
-
-    if strategy is ProblemValidatorType.STANDARD and custom_validator is not None:
-        raise PackageError(
-            "problem.json: a 'standard' problem must declare 'custom_validator': null, "
-            "but this package declares a validator source."
-        )
-    if strategy is ProblemValidatorType.INTERACTIVE and custom_validator is None:
-        raise PackageError(
-            "problem.json: an 'interactive' problem must declare a 'custom_validator', but this package declares none."
-        )
-    return strategy
 
 
 def _editorial_spec(value: Any) -> EditorialSpec | None:
@@ -448,21 +394,6 @@ def _required_positive(entry: Mapping[str, Any], key: str, language_id: object) 
     if parsed is None:
         raise PackageError(f"problem.json: language_limits[{language_id!r}] is missing '{key}'.")
     return parsed
-
-
-def _validator_spec(value: Any) -> ValidatorSpec | None:
-    """Validate the ``custom_validator`` object's shape."""
-    if value is None:
-        return None
-    if not isinstance(value, dict):
-        raise PackageError(f"problem.json: 'custom_validator' must be an object; got {value!r}.")
-    language_id = value.get("language_id")
-    source_file = value.get("source_file")
-    if not isinstance(language_id, str) or not language_id.strip():
-        raise PackageError("problem.json: custom validator 'language_id' is required.")
-    if not isinstance(source_file, str) or not source_file.strip():
-        raise PackageError("problem.json: custom validator 'source_file' is required.")
-    return ValidatorSpec(language_id=language_id.strip(), source_file=source_file.strip())
 
 
 def _sha256_map(value: Any) -> Mapping[str, str]:

@@ -13,8 +13,6 @@ always allowed; only these gates refuse one.
 
 from __future__ import annotations
 
-import pytest
-
 from shared.enumerations import ProblemValidatorType
 from shared.services.problem_judgeability import ProblemJudgeabilityFacts, judgeability_error
 
@@ -84,7 +82,7 @@ def test_an_interactive_problem_without_an_active_revision_is_refused() -> None:
     error = judgeability_error(facts)
 
     assert error is not None
-    assert "no active valid custom validator" in error
+    assert "no active validator that compiled successfully" in error
 
 
 def test_an_interactive_problem_without_secret_cases_is_refused() -> None:
@@ -109,21 +107,23 @@ def test_missing_expected_output_never_blocks_an_interactive_problem() -> None:
     assert judgeability_error(facts) is None
 
 
-@pytest.mark.parametrize(
-    "facts",
-    [
-        _facts(ProblemValidatorType.OUTPUT_CHECKER),
-        _facts(ProblemValidatorType.OUTPUT_CHECKER, total=5, secret=5, valid_validator=True),
-    ],
-    ids=["empty", "otherwise complete"],
-)
-def test_the_reserved_output_checker_is_never_judgeable(facts: ProblemJudgeabilityFacts) -> None:
-    """It is refused explicitly, never by falling through to the standard rules.
+def test_an_output_checker_problem_with_a_case_and_a_valid_checker_is_judgeable() -> None:
+    """One case -- a sample is enough -- missing a reference output is fine."""
+    facts = _facts(ProblemValidatorType.OUTPUT_CHECKER, total=1, missing_output=1, valid_validator=True)
 
-    An otherwise complete checker problem is the case that matters: if the
-    decision fell through, it would be judged by the token comparator.
-    """
-    error = judgeability_error(facts)
+    assert judgeability_error(facts) is None
+
+
+def test_an_output_checker_problem_without_a_valid_checker_is_refused() -> None:
+    """A checker problem whose checker was removed stays a checker problem and accepts nothing."""
+    error = judgeability_error(_facts(ProblemValidatorType.OUTPUT_CHECKER, total=5, secret=5))
 
     assert error is not None
-    assert "not available in this build" in error
+    assert "no active valid checker" in error
+
+
+def test_an_output_checker_problem_without_test_cases_is_refused() -> None:
+    error = judgeability_error(_facts(ProblemValidatorType.OUTPUT_CHECKER, valid_validator=True))
+
+    assert error is not None
+    assert "no test cases" in error

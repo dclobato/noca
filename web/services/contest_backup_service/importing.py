@@ -11,17 +11,24 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import anyio
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from shared.enumerations import CustomValidatorCandidateState
 from shared.services.problem_package import DEFAULT_OUTPUT_LIMIT_BYTES
 from web.models.users import UberAdmin
 
+from .fix_state import validate_pending_fixes
 from .integrity import validate_backup_integrity
 from .models import (
     CLARIFICATIONS_MEMBER,
+    CONTEST_EVENTS_MEMBER,
+    JUDGING_FIXES_MEMBER,
+    JUDGMENT_PROVENANCE_VERSION,
     JUDGMENTS_MEMBER,
     MANIFEST_MEMBER,
     MEDIA_MEMBER,
+    PENDING_REJUDGES_MEMBER,
     PROBLEMS_MEMBER,
     SUBMISSIONS_MEMBER,
     TASKS_MEMBER,
@@ -29,11 +36,13 @@ from .models import (
     ContestBackupError,
     ContestImportResult,
 )
+from .rejudge_state import validate_rejudge_state
 from .restore import restore_contest
 from .validation import (
     inspect_archive,
     parse_member_json,
     parse_row_list,
+    validate_checker_reference_outputs,
     validate_languages_fail_closed,
     validate_manifest,
     validate_slug,
@@ -53,8 +62,13 @@ def _referenced_language_ids(
             if limit.get("language_id"):
                 referenced.add(str(limit["language_id"]))
         validator = entry.get("custom_validator")
-        if validator and validator.get("active_language_id"):
-            referenced.add(str(validator["active_language_id"]))
+        if validator:
+            if validator.get("active_language_id"):
+                referenced.add(str(validator["active_language_id"]))
+            if validator.get("candidate_state") == CustomValidatorCandidateState.VALIDATED and validator.get(
+                "candidate_language_id"
+            ):
+                referenced.add(str(validator["candidate_language_id"]))
     return referenced
 
 
@@ -109,6 +123,11 @@ async def import_contest_backup(
 
     archive_index = inspect_archive(zip_path)
     manifest = validate_manifest(parse_member_json(zip_path, archive_index, MANIFEST_MEMBER), archive_index)
+    has_fix_state = int(manifest["format_version"]) >= JUDGMENT_PROVENANCE_VERSION
+    if not has_fix_state and JUDGING_FIXES_MEMBER in archive_index:
+        raise ContestBackupError("judging_fixes.json requires contest backup format 10.")
+    if not has_fix_state and PENDING_REJUDGES_MEMBER in archive_index:
+        raise ContestBackupError("pending_rejudges.json requires contest backup format 10.")
     cleaned_slug = await validate_slug(session, new_slug)
 
     problems = [_normalize_legacy_problem(entry) for entry in parse_row_list(zip_path, archive_index, PROBLEMS_MEMBER)]
@@ -118,9 +137,15 @@ async def import_contest_backup(
     clarifications = parse_row_list(zip_path, archive_index, CLARIFICATIONS_MEMBER)
     tasks = parse_row_list(zip_path, archive_index, TASKS_MEMBER)
     media = parse_row_list(zip_path, archive_index, MEDIA_MEMBER) if MEDIA_MEMBER in archive_index else []
+    # Optional below CONTEST_EVENTS_VERSION; event validation requires it from that version on.
+    events = (
+        parse_row_list(zip_path, archive_index, CONTEST_EVENTS_MEMBER)
+        if CONTEST_EVENTS_MEMBER in archive_index
+        else None
+    )
 
     await validate_languages_fail_closed(session, _referenced_language_ids(manifest, problems, submissions))
-    validate_backup_integrity(
+    validated_events = validate_backup_integrity(
         manifest=manifest,
         problem_entries=problems,
         user_rows=users,
@@ -130,7 +155,28 @@ async def import_contest_backup(
         clarification_rows=clarifications,
         task_rows=tasks,
         archive_index=archive_index,
+        event_rows=events,
     )
+    pending_fixes = parse_row_list(zip_path, archive_index, JUDGING_FIXES_MEMBER) if has_fix_state else []
+    if has_fix_state:
+        validate_pending_fixes(
+            pending_fixes,
+            events=validated_events,
+            problems=problems,
+            users=users,
+            submissions=submissions,
+            judgments=judgments,
+        )
+    pending_rejudges = parse_row_list(zip_path, archive_index, PENDING_REJUDGES_MEMBER) if has_fix_state else []
+    if has_fix_state:
+        validate_rejudge_state(
+            pending_rejudges,
+            events=validated_events,
+            clarifications=clarifications,
+            submissions=submissions,
+            judgments=judgments,
+        )
+    await anyio.to_thread.run_sync(validate_checker_reference_outputs, zip_path, archive_index, problems)
 
     return await restore_contest(
         session,
@@ -149,4 +195,7 @@ async def import_contest_backup(
         new_slug=cleaned_slug,
         testcase_dir=testcase_dir,
         statement_dir=statement_dir,
+        events=validated_events,
+        pending_fixes=pending_fixes,
+        pending_rejudges=pending_rejudges,
     )

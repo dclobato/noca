@@ -29,7 +29,7 @@ from shared.services.testcase_files import get_testcase_path
 from web.config import settings
 from web.models.contest import Contest
 from web.models.language import Language
-from web.models.problem import ProblemCustomValidator, ProblemLanguageLimit, ProblemTestCase
+from web.models.problem import Problem, ProblemCustomValidator, ProblemLanguageLimit, ProblemTestCase
 from web.services.problem_service import (
     BALLOON_COLORS,
     build_problem_export,
@@ -769,3 +769,9 @@ async def test_import_refuses_a_validator_whose_language_is_not_active(session: 
             settings.PROBLEM_STATEMENT_DIR,
             ImageProcessingService(),
         )
+
+
+def test_released_export_requires_explicit_language_limits(tmp_path: Path) -> None:
+    """A release writes problem metadata and requires an explicit limits map."""
+    with pytest.raises(ValueError, match="language_limits is required for the released export profile"):
+        build_problem_export(Problem(), tmp_path, tmp_path, tmp_path / "released.zip", profile="released")
